@@ -30,7 +30,7 @@ import (
 )
 
 // ErrCustomerNotFound is a customer the merchant never declared or billed.
-var ErrCustomerNotFound = apperr.New(http.StatusNotFound, billing.CodeCustomerNotFound, "customer not found")
+var ErrCustomerNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "customer not found").WithParam("customer")
 
 // errDirectoryUnavailable is a read the merchant's directory could not answer.
 var errDirectoryUnavailable = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "The customer directory is unavailable.")
@@ -239,6 +239,7 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 	cut := pagination.Cut(rows, limit, func(c gen.BillingCustomer) any {
 		return pagination.TimeID{At: c.CreatedAt, ID: c.ID}
 	})
+	page.HasMore = cut.HasMore
 	page.Next = cut.Next
 	page.Items, err = s.customers(ctx, mid, cut.Items)
 	return page, err
@@ -325,6 +326,18 @@ func (s *Service) GetCustomerAccount(ctx context.Context, customer billing.Custo
 		return nil, err
 	}
 	return &billing.CustomerAccount{ID: billing.CustomerID(customer), Wallets: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(card), LowBalanceLines: lines}, nil
+}
+
+// CreateCustomer makes one customer OpenRails has not billed yet and returns
+// its customer record.
+func (s *Service) CreateCustomer(ctx context.Context, params billing.CreateCustomerParams) (*billing.Customer, error) {
+	if params.CustomerID.IsZero() {
+		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
+	}
+	if err := s.EnsureCustomers(ctx, []billing.CustomerID{params.CustomerID}); err != nil {
+		return nil, err
+	}
+	return s.GetCustomer(ctx, params.CustomerID)
 }
 
 // EnsureCustomers makes the customers ids names that OpenRails has not

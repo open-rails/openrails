@@ -296,7 +296,10 @@ func TestSingleOwnership(t *testing.T) {
 			map[string]string{"Idempotency-Key": "while-live-again"}))
 		id, err := billing.ParseProductAccessID(owner)
 		require.NoError(t, err)
-		require.NoError(t, a.alpha.Access().Revoke(t.Context(), id, billing.RevokeProductAccessParams{Reason: "support"}))
+		{
+			_, err := a.alpha.Access().Revoke(t.Context(), id, billing.RevokeProductAccessParams{Reason: "support"})
+			require.NoError(t, err)
+		}
 		buyNow(t, a, p, "after-revoke", 2_000_000, pass)
 		require.True(t, entitledTo(t, a.alpha, customerOf(a.alice), "day-pass:owned"))
 	})

@@ -331,7 +331,7 @@ func (s *Collector) resolveChange(ctx context.Context, req *SubscriptionChangeRe
 		sub, err = s.deps.subscriptions.GetByID(ctx, req.SubscriptionID)
 		// Ownership compares parsed customer ids, not their spelling.
 		if customer, _ := billing.ParseCustomerID(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
-			return nil, &TierChangeError{Code: billing.CodeSubscriptionNotFound, Message: "subscription not found"}
+			return nil, &TierChangeError{Code: billing.CodeResourceNotFound, Param: "subscription", Message: "subscription not found"}
 		}
 	} else if sub, err = s.deps.subscriptions.GetActiveSubscription(ctx, user.ID); err != nil {
 		return nil, ErrTierChangeNoSubscription
@@ -354,13 +354,13 @@ func (s *Collector) resolveChange(ctx context.Context, req *SubscriptionChangeRe
 	if ref := strings.TrimSpace(req.PriceID); ref != "" {
 		c.priceGiven = true
 		if c.price, err = catalog.ResolveReference(ctx, s.deps.prices, "", ref); err != nil {
-			return nil, &TierChangeError{Code: billing.CodePriceNotFound, Message: "price not found"}
+			return nil, &TierChangeError{Code: billing.CodeResourceNotFound, Param: "price", Message: "price not found"}
 		}
 		if c.price.Metered != nil {
 			return nil, &TierChangeError{Code: billing.CodeSubscriptionChangeTargetInactive, Message: "only a fixed price can bill a subscription"}
 		}
 		if c.product, err = s.deps.products.GetByID(ctx, c.price.ProductID); err != nil {
-			return nil, &TierChangeError{Code: billing.CodeProductNotFound, Message: "product not found"}
+			return nil, &TierChangeError{Code: billing.CodeResourceNotFound, Param: "product", Message: "product not found"}
 		}
 		c.tier = c.product.ID != c.currentProduct.ID
 		// A provider-run subscription moves within its provider's prices; an

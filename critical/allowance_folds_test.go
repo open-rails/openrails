@@ -411,7 +411,10 @@ products:
 
 		// Premium ends: the weeks since the fold drain at premium's thirty,
 		// and only the current one takes the base's ten.
-		require.NoError(t, w.alpha.Access().Revoke(t.Context(), premium.ID, billing.RevokeProductAccessParams{Reason: "downgrade"}))
+		{
+			_, err := w.alpha.Access().Revoke(t.Context(), premium.ID, billing.RevokeProductAccessParams{Reason: "downgrade"})
+			require.NoError(t, err)
+		}
 		w.clock.advanceTo(week1.AddDate(0, 0, 14).Add(time.Hour))
 		require.Equal(t, decQty(-30*catalog.Unit), customerAllowance(t, w.alpha, customer, "tokens").Remaining, "-70, -40, -10, then this week's ten less premium's thirty")
 	})

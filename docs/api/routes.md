@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (197), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (200), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -48,7 +48,7 @@ A customer acting on its own account.
 | POST | `/v1/me/checkout-sessions` | customer | — | `CreateMyCheckoutSessionParams` | 200 `CheckoutSession`<br>201 `CheckoutSession` | `Idempotency-Key` |
 | GET | `/v1/me/checkout-sessions/draft` | customer | — | — | 200 `CheckoutSession` |  |
 | PUT | `/v1/me/checkout-sessions/draft/lines/{price_id}` | customer | — | `SetDraftLineParams` | 200 `CheckoutSession` |  |
-| DELETE | `/v1/me/checkout-sessions/draft` | customer | — | — | 204 — |  |
+| DELETE | `/v1/me/checkout-sessions/draft` | customer | — | — | 200 `DeleteResult` |  |
 | POST | `/v1/me/checkout-sessions/preview` | customer | — | `PreviewMyCheckoutSessionParams` | 200 `Preview` |  |
 | GET | `/v1/me/checkout-sessions` | customer | — | — | 200 `ListPage<CheckoutSession>` |  |
 | GET | `/v1/me/checkout-sessions/{id}` | customer | — | — | 200 `CheckoutSession` |  |
@@ -80,7 +80,7 @@ A customer acting on its own account.
 | GET | `/v1/me/payment-methods` | customer | — | — | 200 `ListPage<PaymentMethod>` |  |
 | POST | `/v1/me/payment-methods` | customer | — | `CreatePaymentMethodParams` | 201 `PaymentMethod` | `Idempotency-Key` |
 | PATCH | `/v1/me/payment-methods/{id}` | customer | — | `UpdatePaymentMethodParams` | 200 `PaymentMethod` |  |
-| DELETE | `/v1/me/payment-methods/{id}` | customer | — | — | 204 — | error `metadata.removal` `PaymentMethodRemoval` |
+| DELETE | `/v1/me/payment-methods/{id}` | customer | — | — | 200 `DeleteResult` | error `metadata.removal` `PaymentMethodRemoval` |
 | POST | `/v1/me/payment-methods/{id}/confirm` | customer | — | `ConfirmPaymentMethodParams` | 200 `PaymentMethod` |  |
 | POST | `/v1/me/stripe/billing-portal-sessions` | customer | — | — | 200 `StripePortalSession` | when `stripe_portal` |
 | GET | `/v1/me/mandates` | customer | — | — | 200 `ListPage<Mandate>` |  |
@@ -111,16 +111,19 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/customers/{customer_id}/access-tenure` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `AccessTenure` |  |
 | GET | `/v1/entitlements` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CustomerEntitlement>` |  |
 | GET | `/v1/product-access` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<ProductAccessGrant>` |  |
-| POST | `/v1/product-access` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateProductAccessBatchParams` | 201 `CreateProductAccessBatchResult` | limit `grant`; `Idempotency-Key` |
-| POST | `/v1/product-access/{id}/revoke` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `RevokeProductAccessParams` | 204 — |  |
+| POST | `/v1/product-access` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateProductAccessParams` | 201 `ProductAccessGrant` | limit `grant`; `Idempotency-Key` |
+| POST | `/v1/product-access/batch` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateProductAccessBatchParams` | 201 `CreateProductAccessBatchResult` | limit `grant`; `Idempotency-Key` |
+| POST | `/v1/product-access/{id}/revoke` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `RevokeProductAccessParams` | 200 `DeleteResult` |  |
 | GET | `/v1/customers` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Customer>` |  |
 | GET | `/v1/customers/{customer_id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Customer` |  |
 | GET | `/v1/customers/{customer_id}/changes` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<LogEntry>` |  |
 | PATCH | `/v1/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateCustomerParams` | 200 `CustomerSettingsResult` | limit `grant` |
-| POST | `/v1/customers` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `EnsureCustomersParams` | 204 — |  |
-| DELETE | `/v1/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 204 — |  |
+| POST | `/v1/customers` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerParams` | 201 `Customer` |  |
+| POST | `/v1/customers/batch` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `EnsureCustomersParams` | 200 `EnsureCustomersResult` |  |
+| DELETE | `/v1/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | GET | `/v1/shared-cards` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<SharedCard>` |  |
-| POST | `/v1/wallet-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateWalletGrantBatchParams` | 201 `CreateWalletGrantBatchResult`<br>200 `CreateWalletGrantBatchResult` | limit `grant` |
+| POST | `/v1/wallet-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateWalletGrantParams` | 201 `WalletGrant`<br>200 `WalletGrant` | limit `grant` |
+| POST | `/v1/wallet-grants/batch` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateWalletGrantBatchParams` | 201 `CreateWalletGrantBatchResult`<br>200 `CreateWalletGrantBatchResult` | limit `grant` |
 | GET | `/v1/wallet-grants` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<WalletGrant>` |  |
 | GET | `/v1/wallet-grants/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `WalletGrant` |  |
 | GET | `/v1/customers/{customer_id}/wallet/transactions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<WalletTransaction>` |  |
@@ -139,7 +142,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/renewals` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Renewal>` |  |
 | GET | `/v1/renewals/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Renewal` |  |
 | GET | `/v1/customers/{customer_id}/payment-methods` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<PaymentMethod>` |  |
-| DELETE | `/v1/customers/{customer_id}/payment-methods/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 204 — | error `metadata.removal` `PaymentMethodRemoval` |
+| DELETE | `/v1/customers/{customer_id}/payment-methods/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` | error `metadata.removal` `PaymentMethodRemoval` |
 
 ## Catalog
 
@@ -157,7 +160,7 @@ The catalog, with `RouteGroups.Catalog`: its reads and edits and price migration
 | GET | `/v1/products` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<Product>` |  |
 | GET | `/v1/products/{id}` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `Product` |  |
 | PATCH | `/v1/products/{id}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `UpdateProductParams` | 200 `Product` | catalog update |
-| DELETE | `/v1/products/{id}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | — | 204 — | catalog update |
+| DELETE | `/v1/products/{id}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | — | 200 `DeleteResult` | catalog update |
 | POST | `/v1/prices` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `CreatePriceParams` | 201 `Price` | catalog update |
 | POST | `/v1/provider-prices` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `CreateProviderPriceParams` | 201 `Price` | catalog update |
 | GET | `/v1/prices` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<Price>` |  |
@@ -203,7 +206,7 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | GET | `/v1/psp-imports` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<PSPImport>` |  |
 | GET | `/v1/psp-imports/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `PSPImport` |  |
 | PATCH | `/v1/psp-imports/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdatePSPImportParams` | 200 `PSPImport` |  |
-| DELETE | `/v1/psp-imports/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 204 — |  |
+| DELETE | `/v1/psp-imports/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 200 `DeleteResult` |  |
 | GET | `/v1/psp-imports/{id}/records` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<PSPImportRecord>` |  |
 | GET | `/v1/psp-imports/{id}/plans` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<PSPImportPlan>` |  |
 | POST | `/v1/psp-imports/{id}/link` | merchant | `merchant:config:manage`<br>`root:config:manage` | `LinkPSPImportParams` | 202 `PSPImport` |  |

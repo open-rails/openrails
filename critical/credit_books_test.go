@@ -251,7 +251,7 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, amount("50 USD"), 365), 50_000_000, "pack-55")
 	s.spend(t, 11_000_000, "before-the-refund")
 
-	refund, err := a.alpha.Payments().Refund(t.Context(), "half-back", payment, billing.RefundPaymentParams{Amount: decUSD(25_000_000), Reason: "Half back"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(25_000_000), Reason: "Half back"}, openrails.WithIdempotencyKey("half-back"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	walletBalance(t, a.alpha, s.customer, 16_500_000, 0, 16_500_000)
@@ -299,7 +299,7 @@ func refundWithdrawsOwnGrant(t *testing.T) {
 	require.NoError(t, err)
 	walletBalance(t, a.alpha, s.customer, 90_000_000, 0, 90_000_000)
 
-	refund, err := a.alpha.Payments().Refund(t.Context(), "pack-a-back", paymentA, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return pack A"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), paymentA, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return pack A"}, openrails.WithIdempotencyKey("pack-a-back"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.EqualValues(t, 20_000_000, creditAdjustmentUnits(t, w, refund.ID.UUID()), "the 20 A held, of the 100 its cash bought")

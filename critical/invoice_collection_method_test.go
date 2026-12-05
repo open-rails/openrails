@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 )
@@ -68,14 +69,14 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		monthly, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "auto-plan-monthly", Currency: "USD", Kind: "fixed",
 			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
-		_, err = a.alpha.Invoices().Create(t.Context(), "auto-recurring", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: monthly.ID}},
-			CollectionMethod: billing.CollectChargeAutomatically})
+		_, err = a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: monthly.ID}},
+			CollectionMethod: billing.CollectChargeAutomatically}, openrails.WithIdempotencyKey("auto-recurring"))
 		require.ErrorContains(t, err, "recurring")
 		report := oneOffPrice(t, a, "report", amount("25 USD"), nil)
 		sent := len(p.core.Attempts())
 		p.core.SetDecline("4242", "202")
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "auto-report", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: report}},
-			CollectionMethod: billing.CollectChargeAutomatically})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: report}},
+			CollectionMethod: billing.CollectChargeAutomatically}, openrails.WithIdempotencyKey("auto-report"))
 		require.NoError(t, err)
 		require.Equal(t, billing.CollectChargeAutomatically, invoice.CollectionMethod)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)

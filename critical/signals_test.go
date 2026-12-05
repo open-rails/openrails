@@ -98,7 +98,7 @@ func TestSignalRules(t *testing.T) {
 		a, _ := newNMIWorld(t)
 		psp := onlyPSP(t, a.alpha)
 		fleet := quietFleet(t, a.world)
-		rejected := func(state billing.IncidentState) []billing.Incident {
+		rejected := func(state billing.IncidentStatus) []billing.Incident {
 			return incidentsOf(t, a.alpha, incidents.PSPWebhooks, "rejected:", state)
 		}
 
@@ -150,7 +150,7 @@ func TestSignalRules(t *testing.T) {
 		a, _ := newNMIWorld(t)
 		psp := onlyPSP(t, a.alpha)
 		fleet := quietFleet(t, a.world)
-		silent := func(state billing.IncidentState) []billing.Incident {
+		silent := func(state billing.IncidentStatus) []billing.Incident {
 			return incidentsOf(t, a.alpha, incidents.PSPWebhooks, "silent:", state)
 		}
 
@@ -346,7 +346,7 @@ func TestSignalRules(t *testing.T) {
 			Credentials: map[string]string{"salt": "critical-ccbill-salt", "datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password"}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, a.world)
-		silent := func(state billing.IncidentState) []billing.Incident {
+		silent := func(state billing.IncidentStatus) []billing.Incident {
 			return incidentsOf(t, a.alpha, incidents.PSPWebhooks, "silent:", state)
 		}
 

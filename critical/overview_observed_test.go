@@ -14,7 +14,9 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 )
 
@@ -100,7 +102,7 @@ func unknownForecast(t *testing.T) {
 	require.InDelta(t, 0, fraction(t, row["expected_involuntary_rate"]), 1e-12, "nobody was lost to a failed payment: a known rate")
 	require.EqualValues(t, 10_000_000, whole(t, row["expected_renewal_revenue"]), "expected in full: known, not unknown")
 
-	board, err := invoke[*billing.Dashboard](t.Context(), client, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), client, "GetDashboard")
 	require.NoError(t, err)
 	answers := overviewAnswers(t, client, board.Widgets, "USD")
 	require.EqualValues(t, 10_000_000, whole(t, only(t, answers["kpi-expected-renewals"])["expected_renewal_revenue"]))
@@ -131,7 +133,7 @@ func atRiskOnce(t *testing.T) {
 	tile := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_at_risk"}, Range: window, Filters: map[string][]string{"risk_reason": overviewRisk}})
 	require.EqualValues(t, weeklyTenMRR, whole(t, only(t, tile)["mrr_at_risk"]), "one subscription, counted once")
 
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	for _, w := range board.Widgets {
 		if w.ID == "kpi-at-risk" {
@@ -245,7 +247,7 @@ func membersByState(t *testing.T) {
 	back := buyCard(t, a, p, carolToken, other, "members-carol-back", "4646")
 	frank := buyCard(t, a, p, frankToken, plan, "members-frank", "4747")
 	erin := billing.CustomerID(uuid.New())
-	_, err := a.alpha.Access().Grant(t.Context(), "members-erin", []billing.CreateProductAccessParams{{CustomerID: erin, ProductID: frank.ProductID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp}})
+	_, err := a.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: erin, ProductID: frank.ProductID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("members-erin"))
 	require.NoError(t, err)
 	require.NotEqual(t, carol.ID, back.ID)
 	a.clock.Advance(time.Hour)
@@ -286,7 +288,7 @@ func membersByState(t *testing.T) {
 	// The overview leads with the owner's eight executive tiles in his order,
 	// then Members and revenue, then Retention. Over its range, the last 30
 	// days, all but Erin are new customers and Carol came back.
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	var sections, ids []string
 	for _, w := range board.Widgets {
@@ -328,7 +330,7 @@ func membersByState(t *testing.T) {
 
 // sectionWidgets are the ids of the widgets under the board's section titled
 // title, in order.
-func sectionWidgets(board *billing.Dashboard, title string) []string {
+func sectionWidgets(board *ops.Dashboard, title string) []string {
 	var ids []string
 	in := false
 	for _, w := range board.Widgets {

@@ -380,7 +380,7 @@ func TestBillingArchive(t *testing.T) {
 		}
 		before, err := invoke[*billing.EventPage](t.Context(), source.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
-		require.NotEmpty(t, before.Events)
+		require.NotEmpty(t, before.Data)
 		archive := archiveBytes(t, source.alpha)
 		require.NotContains(t, string(archive), "archive-contact@directory.invalid")
 		var inbox *notifypg.Store
@@ -422,17 +422,17 @@ func TestBillingArchive(t *testing.T) {
 		// the merchant it does not declare yet, as its configuration loads.
 		events, err := invoke[*billing.EventPage](t.Context(), target, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
-		for _, event := range events.Events {
+		for _, event := range events.Data {
 			require.True(t, strings.HasPrefix(event.Type, "incident."), "deployment event-log rows are not portable billing records: %s", event.Type)
-			require.False(t, slices.ContainsFunc(before.Events, func(e billing.Event) bool { return e.ID == event.ID }), "no source event is copied")
+			require.False(t, slices.ContainsFunc(before.Data, func(e billing.Event) bool { return e.ID == event.ID }), "no source event is copied")
 		}
-		_, err = invoke[*billing.EventPage](t.Context(), target, "ListEvents", billing.EventListParams{After: before.NextCursor, Limit: 100})
+		_, err = invoke[*billing.EventPage](t.Context(), target, "ListEvents", billing.EventListParams{Cursor: before.NextCursor, Limit: 100})
 		var expired *billing.StatusError
 		require.ErrorAs(t, err, &expired)
 		require.Equal(t, billing.CodeEventCursorExpired, expired.Code)
 		sourceEvents, err := invoke[*billing.EventPage](t.Context(), source.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
-		same(t, before.Events, sourceEvents.Events)
+		same(t, before.Data, sourceEvents.Data)
 		// Its configuration declared, its units are its own again.
 		target = bindRestoredMerchant(t, source, targetWorld, target.MerchantID())
 		walletBalance(t, target, customer, 12345, 0, 12345)
@@ -545,7 +545,7 @@ func TestBillingArchive(t *testing.T) {
 		serveCheckoutPage(t, page, target.engine)
 		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
 		request := billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: input.Lines, PayURL: &billing.CheckoutPayURLParams{SuccessURL: alphaSite + "/done"}}
-		_, err = client.Checkouts().Create(t.Context(), "destination-checkout", request)
+		_, err = client.Checkouts().Create(t.Context(), request, openrails.WithIdempotencyKey("destination-checkout"))
 		var held *billing.StatusError
 		require.ErrorAs(t, err, &held)
 		require.Equal(t, billing.CodeProviderWritesDisabled, held.Code)
@@ -553,7 +553,7 @@ func TestBillingArchive(t *testing.T) {
 		// Final source writers really stop before the operator authorizes the copy.
 		require.NoError(t, source.engine.Close(context.Background()))
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
-		session, err := client.Checkouts().Create(t.Context(), "destination-after-arm", request)
+		session, err := client.Checkouts().Create(t.Context(), request, openrails.WithIdempotencyKey("destination-after-arm"))
 		require.NoError(t, err)
 		require.NotNil(t, session.PayURL)
 		address, err := url.Parse(*session.PayURL)

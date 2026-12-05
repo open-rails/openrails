@@ -111,7 +111,7 @@ func (s Syncer) customers(ctx context.Context, merchant uuid.UUID, b *batch) err
 		}
 		id, ok := found[u.CustomerKey]
 		if !ok && b.early[i] == nil {
-			b.early[i] = apperr.New(http.StatusNotFound, billing.CodeCustomerNotFound, "no customer of the merchant holds the key").WithParam("customer_key")
+			b.early[i] = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "no customer of the merchant holds the key").WithParam("customer_key")
 		}
 		if b.early[i] != nil {
 			id = billing.CustomerID{}

@@ -354,8 +354,8 @@ func TestUsageRefusedItems(t *testing.T) {
 			report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByInvoker,
 				From: now.Add(-time.Hour), To: now.Add(time.Hour)})
 			require.NoError(t, err)
-			require.Len(t, report.Rows, 1, what)
-			require.Equal(t, [3]any{"app", int64(1), decCredits(200)}, [3]any{report.Rows[0].Key, report.Rows[0].EventCount, report.Rows[0].Amount}, what)
+			require.Len(t, report.Data, 1, what)
+			require.Equal(t, [3]any{"app", int64(1), decCredits(200)}, [3]any{report.Data[0].Key, report.Data[0].EventCount, report.Data[0].Amount}, what)
 		}
 		counted("from the raw events")
 		// Their window rolled up, the rollups count them nowhere either.

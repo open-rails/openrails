@@ -518,7 +518,7 @@ func (c *Client) remote(ctx context.Context, route string, args []string, key st
 		return err
 	}
 	var body any
-	if method != http.MethodGet {
+	if method != http.MethodGet && method != http.MethodDelete {
 		body = in
 	} else if in != nil {
 		q, ok := in.(url.Values)

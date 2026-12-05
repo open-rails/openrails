@@ -326,7 +326,7 @@ products:
 				From: now.Add(-time.Hour), To: now.Add(time.Hour)})
 			require.NoError(t, err)
 			out := map[string]int64{}
-			for _, r := range report.Rows {
+			for _, r := range report.Data {
 				out[r.Key] = parseQty(t, *r.Quantity)
 			}
 			return out
@@ -350,7 +350,7 @@ products:
 		require.Len(t, out.Refused, 1)
 		refused := refusedAt(t, out.Refused, 1)
 		require.Equal(t, http.StatusNotFound, refused.Status)
-		require.Equal(t, billing.CodeCustomerNotFound, refused.Error.Code)
+		require.Equal(t, billing.CodeResourceNotFound, refused.Error.Code)
 		require.Equal(t, "events[1].customer_key", *refused.Error.Param)
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 		walletBalance(t, w.alpha, other, 1000, 0, 1000)

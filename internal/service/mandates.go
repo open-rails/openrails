@@ -70,7 +70,7 @@ func (s *Service) ListMandates(ctx context.Context, customer billing.CustomerID,
 	}
 	cut := pagination.Cut(rows, limit, func(m gen.BillingMandate) any { return position{At: m.CreatedAt, I: m.ID} })
 	items, err := s.mandates(ctx, customer, cut.Items)
-	return billing.ListPage[billing.Mandate]{Items: items, Next: cut.Next}, err
+	return billing.ListPage[billing.Mandate]{Items: items, HasMore: cut.HasMore, Next: cut.Next}, err
 }
 
 // mandates are mandates as their customer reads them: the stored-credential

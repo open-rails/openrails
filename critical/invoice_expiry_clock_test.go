@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -78,7 +79,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		s.clock.Advance(11 * time.Minute)
 		// Past the cutoff, before the expiry pass, the merchant grants the
 		// product: the late transfer finds it owned and fulfils nothing.
-		_, err = s.alpha.Access().Grant(t.Context(), "grant-before-late-transfer", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonComp}})
+		_, err = s.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("grant-before-late-transfer"))
 		require.NoError(t, err)
 		sig, err := s.node.Pay(solanafake.Transfer{Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint, Amount: 10_000_000,
 			Reference: waiting.Payment.NextAction.Payload["reference"], BlockTime: s.clock.Now(), Memo: solanaMemo(t, prepared)})
@@ -112,7 +113,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		require.Equal(t, 1, windows(t, s.authorityWorld, product.ID), "the grant alone: the late transfer delivered nothing")
 		events, err := invoke[*billing.EventPage](t.Context(), s.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.completed", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, events.Events)
+		require.Empty(t, events.Data)
 	})
 
 	t.Run("OR-J09-S70/challenge-and-hosted-confirm-after-expiry-close-the-invoice-before-the-pass", func(t *testing.T) {
@@ -181,7 +182,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.expired", "invoice.paid", "checkout.session.completed"}, Limit: 100})
 		require.NoError(t, err)
 		var trail []string
-		for _, e := range events.Events {
+		for _, e := range events.Data {
 			if e.Subject.ID == paidLate.ID.String() || e.Subject.ID == invoice.ID.String() {
 				trail = append(trail, e.Type)
 			}
@@ -199,7 +200,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			lapsed = append(lapsed, readCheckout(t, raw).ID)
 		}
-		whileOpen, err := a.alphaRemote.Invoices().Create(t.Context(), "while-open", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}})
+		whileOpen, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}}, openrails.WithIdempotencyKey("while-open"))
 		require.NoError(t, err, "before its expiry an open checkout holds nothing")
 		require.Equal(t, billing.InvoiceOpen, whileOpen.Status)
 		a.clock.Advance(invoiceTTL)
@@ -209,7 +210,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		for _, line := range preview.Lines {
 			require.Nil(t, line.Refusal)
 		}
-		merchantInvoice, err := a.alpha.Invoices().Create(t.Context(), "after-expiry", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}})
+		merchantInvoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: forMerchant}}}, openrails.WithIdempotencyKey("after-expiry"))
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, merchantInvoice.Status)
 		draft := setDraftLine(t, a, a.aliceToken, forCart, nil)

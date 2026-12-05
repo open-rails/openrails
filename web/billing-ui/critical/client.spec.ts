@@ -114,7 +114,7 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
   })
   expect(facts.changed.low_balance_lines).toContainEqual(facts.low)
   expect(facts.usage.customer_id).toBe(facts.f.alice)
-  expect(facts.usage.rows).toMatchObject([
+  expect(facts.usage.data).toMatchObject([
     { key: "sdk-compute", amount: "0.00002", event_count: 1 },
   ])
   const entered = await card(page)
@@ -501,14 +501,14 @@ test("OR-UI-07: double clicks and a lost response reuse the NMI card removal", a
     "Card removal could not be confirmed"
   )
   expect(removalRequests).toBe(1)
-  expect(responseStatuses).toEqual([204])
+  expect(responseStatuses).toEqual([200])
   await expect(row).toBeVisible()
   await dialog.getByRole("button", { name: "Retry removal" }).click()
   await expect(dialog).toHaveCount(0)
   await expect(row).toHaveCount(0)
   await expect(page.getByText("Card removed.")).toBeVisible()
   expect(removalRequests).toBe(2)
-  expect(responseStatuses).toEqual([204, 204])
+  expect(responseStatuses).toEqual([200, 200])
 })
 
 test("OR-UI-08: the account's cancel dialog asks no reason and still cancels", async ({

@@ -9,8 +9,8 @@ import type { Incident } from "@openrails/billing-ui/wire"
 export function IncidentBadges({ incident: f }: { incident: Incident }) {
   return (
     <div className="flex flex-wrap gap-1">
-      <StatusBadge status={f.state} />
-      {f.state === "open" && (
+      <StatusBadge status={f.status} />
+      {f.status === "open" && (
         <Badge variant="secondary" data-needs-person={f.needs_person}>
           <AdminMessage id={f.needs_person ? "Needs a person" : "Repairing"} />
         </Badge>

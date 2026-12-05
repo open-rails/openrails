@@ -9,11 +9,11 @@ import (
 // Error codes of the catalog's nouns. A dashboard write to a catalog that
 // comes from a file is refused with catalog_managed_by_file.
 var (
-	productErrors = []billing.ErrorCode{"catalog_benefit_overlap", "catalog_managed_by_file", "metered_price_overlap", "product_not_found", "product_tier_group_conflict", "product_tier_group_in_use", "resource_conflict", "revision_mismatch"}
-	priceErrors   = []billing.ErrorCode{"catalog_benefit_overlap", "catalog_managed_by_file", "metered_price_overlap", "price_key_cadence_conflict", "price_key_not_found", "price_not_found", "price_not_sellable", "product_not_found", "resource_conflict", "revision_mismatch"}
+	productErrors = []billing.ErrorCode{"catalog_benefit_overlap", "catalog_managed_by_file", "metered_price_overlap", "product_tier_group_conflict", "product_tier_group_in_use", "resource_conflict", "resource_not_found", "revision_mismatch"}
+	priceErrors   = []billing.ErrorCode{"catalog_benefit_overlap", "catalog_managed_by_file", "metered_price_overlap", "price_key_cadence_conflict", "price_not_sellable", "resource_conflict", "resource_not_found", "revision_mismatch"}
 	meterErrors   = []billing.ErrorCode{
 		"catalog_managed_by_file", "invalid_param", "meter_in_use", "meter_price_conflict",
-		"revision_mismatch", "usage_meter_invalid", "usage_meter_not_found",
+		"resource_not_found", "revision_mismatch", "usage_meter_invalid",
 	}
 )
 
@@ -27,7 +27,7 @@ var catalogRoutes = []Route{
 			"hold two metered prices on one meter is refused whole (metered_price_overlap). A merchant whose catalog source is the " +
 			"dashboard refuses it (catalog_managed_by_dashboard). Over HTTP, a retry with the first request's " +
 			"Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
-		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes("catalog_apply_failed", "catalog_managed_by_dashboard", "catalog_revision_conflict", "currency_unsupported", "event_store_required", "idempotency_key_in_use", "idempotency_key_reused", "meter_price_conflict", "metered_price_overlap", "resource_conflict", "service_unavailable"), Handler: h(handlers.ApplyCatalog)},
+		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes("catalog_apply_failed", "catalog_managed_by_dashboard", "catalog_revision_conflict", "currency_unsupported", "event_store_required", "idempotency_key_in_use", "idempotency_key_reused", "invalid_param", "meter_price_conflict", "metered_price_overlap", "resource_conflict", "service_unavailable"), Handler: h(handlers.ApplyCatalog)},
 	{Method: GET, Path: "/v1/catalog/document", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetCatalogDocument", Level: LevelRead,
 		Doc: "GetCatalogDocument reads the merchant's live catalog as the document ApplyCatalog takes, so applying it " +
 			"changes nothing: a file. Archived products and price keys are left out, as a file leaves them out. Each " +
@@ -70,13 +70,13 @@ var catalogRoutes = []Route{
 			"migration, provider write or PSP link refers to is refused (billing.ErrConflict, code " +
 			"product_in_use): archive it with UpdateProduct instead. A stale ExpectedRevision is refused with " +
 			"revision_mismatch.",
-		Query: billing.DeleteProductParams{}, Responses: []Reply{{204, nil}}, Errors: codes(billing.CodeProductInUse, "catalog_managed_by_file", "product_not_found", "revision_mismatch"), Handler: h(handlers.DeleteProduct)},
+		Query: billing.DeleteProductParams{}, Responses: []Reply{{200, billing.DeleteResult{}}}, Errors: codes(billing.CodeProductInUse, "catalog_managed_by_file", "resource_not_found", "revision_mismatch"), Handler: h(handlers.DeleteProduct)},
 	{Method: POST, Path: "/v1/prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreatePrice", Level: LevelUpdate,
 		Doc: "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and " +
 			"ProductData. A fixed price defines checkout or renewal terms. A metered price defines how a meter's usage is charged: " +
 			"on a product in a tier group (a plan), its holders' usage; on a product outside any, as the meter's default, " +
 			"every other customer's. One that lets a customer hold two prices on one meter is refused with metered_price_overlap.",
-		Request: billing.CreatePriceParams{}, Responses: []Reply{{201, billing.Price{}}}, Errors: codes(append([]billing.ErrorCode{"currency_unsupported", billing.CodeEventStoreRequired, billing.CodeUsageMeterNotFound}, priceErrors...)...), Handler: h(handlers.CreatePrice)},
+		Request: billing.CreatePriceParams{}, Responses: []Reply{{201, billing.Price{}}}, Errors: codes(append([]billing.ErrorCode{"currency_unsupported", billing.CodeEventStoreRequired, billing.CodeResourceNotFound}, priceErrors...)...), Handler: h(handlers.CreatePrice)},
 	{Method: POST, Path: "/v1/provider-prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreateProviderPrice", Level: LevelUpdate,
 		Doc: "CreateProviderPrice links a price a provider owns and runs to a product (a legacy NMI plan, a Stripe " +
 			"price, a CCBill FlexForm). Its terms are read from the provider, declared for CCBill, and for an " +

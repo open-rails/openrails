@@ -114,7 +114,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.Empty(t, p.effects(t))
 		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, facts.Events)
+		require.Empty(t, facts.Data)
 
 		// On NMI with a ZIP-only checkout: a plain decline is reported as one,
 		// another price of the product is the one paid, and the declines raise
@@ -174,7 +174,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		extraB, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: extra.ID, Key: "nmi-extra-b", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(900_000)}})
 		require.NoError(t, err)
-		_, err = nmi.alphaRemote.Invoices().Create(t.Context(), "nmi-merchant-extra", billing.CreateInvoiceParams{CustomerID: aliceID, Lines: []billing.LineParams{{PriceID: extraA.ID}}})
+		_, err = nmi.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: aliceID, Lines: []billing.LineParams{{PriceID: extraA.ID}}}, openrails.WithIdempotencyKey("nmi-merchant-extra"))
 		require.NoError(t, err)
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", nmi.aliceToken, billing.PreviewMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: extraB.ID}}})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -277,7 +277,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		settle(waiting.ID, func(o billing.CheckoutSession) bool { return len(unresolved(o)) == 1 })
 		raised, _ := unsettledSales(t, nmi.alpha, waiting.ID.String())
 		require.Equal(t, "high", raised.Severity)
-		require.Equal(t, billing.IncidentOpen, raised.State)
+		require.Equal(t, billing.IncidentOpen, raised.Status)
 		require.True(t, raised.NeedsPerson)
 		require.Contains(t, *raised.Action, "openrails intents resolve")
 		current, err := nmi.alpha.Checkouts().Get(t.Context(), waiting.ID)
@@ -430,7 +430,7 @@ func nmiCheckoutPrice(t *testing.T, a *authorityWorld, key string, recurring boo
 // expires.
 func nmiCheckoutInvoice(t *testing.T, a *authorityWorld, key string, recurring bool) billing.Invoice {
 	t.Helper()
-	invoice, err := a.alpha.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: nmiCheckoutPrice(t, a, key, recurring)}}})
+	invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: nmiCheckoutPrice(t, a, key, recurring)}}}, openrails.WithIdempotencyKey(key))
 	require.NoError(t, err)
 	return *invoice
 }
@@ -982,7 +982,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "sub-cent", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(999)}})
 		require.NoError(t, err)
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "sub-cent", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("sub-cent"))
 		require.NoError(t, err)
 		require.EqualValues(t, 999, parseUSD(t, invoice.Total))
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: invoice.Total, Payment: billing.PaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false)}, map[string]string{"Idempotency-Key": invoice.ID.String()})
@@ -1033,7 +1033,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "sub-cent", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(999)}})
 		require.NoError(t, err)
-		invoice, err := a.alpha.Invoices().Create(t.Context(), "sub-cent", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("sub-cent"))
 		require.NoError(t, err)
 		require.EqualValues(t, 999, parseUSD(t, invoice.Total))
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: invoice.Total, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": invoice.ID.String()})

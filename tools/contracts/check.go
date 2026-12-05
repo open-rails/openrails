@@ -83,7 +83,7 @@ var (
 	schemeRe   = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 )
 
-var goPkgs = map[string]bool{"openrails": true, "billing": true, "catalog": true, "server": true, "openrailstest": true, "nmimock": true, "stripemock": true, "console": true}
+var goPkgs = map[string]bool{"openrails": true, "billing": true, "ops": true, "catalog": true, "server": true, "openrailstest": true, "nmimock": true, "stripemock": true, "console": true}
 
 var riverTables = map[string]bool{"river_job": true, "river_leader": true, "river_queue": true, "river_client": true, "river_client_queue": true, "river_migration": true}
 

@@ -225,7 +225,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		// forgotten: its usage never posts again.
 		old := streamMintedAt(a.clock.Now().Add(-retention.UsageStreams))
 		_, err = invoke[*billing.SyncUsageResult](t.Context(), a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: old, Events: []billing.UsageEvent{walletInput(alice, "forgotten", 1)}})
-		requireCode(t, err, billing.CodeUsageStreamNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		walletBalance(t, a.alphaRemote, alice, 1000, 0, 1000)
 
 		// A process resending an earlier stream's usage with close settles it

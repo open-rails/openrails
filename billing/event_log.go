@@ -10,9 +10,9 @@ const CodeEventCursorExpired ErrorCode = "event_cursor_expired"
 // EventListParams reads committed facts after a caller-owned cursor. Types is fixed
 // for that cursor; an empty cursor starts at the oldest retained fact.
 type EventListParams struct {
-	After string   `form:"after"`
-	Limit int      `form:"limit"`
-	Types []string `form:"type"`
+	Cursor string   `form:"cursor"`
+	Limit  int      `form:"limit"`
+	Types  []string `form:"type,comma"`
 }
 
 type EventSubject struct {
@@ -38,7 +38,7 @@ type Event struct {
 // EventPage changes no source state. Save NextCursor only after the returned
 // events have been processed. Even an empty page has a continuation cursor.
 type EventPage struct {
-	Events           []Event `json:"events"`
+	Data             []Event `json:"data"`
 	NextCursor       string  `json:"next_cursor"`
 	HasMore          bool    `json:"has_more"`
 	RetentionSeconds int64   `json:"retention_seconds"`

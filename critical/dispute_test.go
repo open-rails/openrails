@@ -26,6 +26,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
@@ -905,7 +906,7 @@ func disputeFraudWarning(t *testing.T) {
 		require.Empty(t, m.reversals(t), "the refund waits with everything else")
 		require.True(t, m.entitled(t), "access stays while the refund cannot be sent")
 		require.NotContains(t, cardStatuses(t, m.a, m.sub.CustomerID), "disputed")
-		changePosture(t, m.a, billing.ProviderWritesFull)
+		changePosture(t, m.a, ops.ProviderWritesFull)
 		eventually(t, func() bool {
 			reversals := m.reversals(t)
 			return len(reversals) == 1 && reversals[0].Status == billing.PaymentSucceeded
@@ -916,7 +917,7 @@ func disputeFraudWarning(t *testing.T) {
 	t.Run("nothing-to-refund-still-ends", func(t *testing.T) {
 		m := newDisputedMembership(t)
 		startFleet(t, m.a.world)
-		_, err := m.a.alpha.Payments().Refund(t.Context(), "efw-prior-refund", m.payment, billing.RefundPaymentParams{Full: true})
+		_, err := m.a.alpha.Payments().Refund(t.Context(), m.payment, billing.RefundPaymentParams{Full: true}, openrails.WithIdempotencyKey("efw-prior-refund"))
 		require.NoError(t, err)
 		m.fraudWarning(t, "evt_efw_refunded", "radar.early_fraud_warning.created", "issfr_refunded", true)
 		waitDisputeJobs(t, m.a)
@@ -1010,7 +1011,7 @@ func disputeMetrics(t *testing.T) {
 	s.dispute(t, paid[1].ID, "evt_metrics_won_created", "charge.dispute.created", "dp_metrics_won", "needs_response", "chargeback", "product_not_received", "13.1")
 	s.dispute(t, paid[1].ID, "evt_metrics_won_closed", "charge.dispute.closed", "dp_metrics_won", "won", "chargeback", "product_not_received", "13.1")
 	s.dispute(t, paid[2].ID, "evt_metrics_inquiry", "charge.dispute.created", "dp_metrics_inquiry", "warning_needs_response", "inquiry", "general", "")
-	_, err := s.a.alpha.Payments().Refund(t.Context(), "metrics-refund", paid[3].ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundDuplicate})
+	_, err := s.a.alpha.Payments().Refund(t.Context(), paid[3].ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundDuplicate}, openrails.WithIdempotencyKey("metrics-refund"))
 	require.NoError(t, err)
 	ch := s.charges[paid[2].ID]
 	body := stripeNotice(t, "evt_metrics_efw", "radar.early_fraud_warning.created", stripemock.Object{"id": "issfr_metrics", "object": "radar.early_fraud_warning",
@@ -1047,7 +1048,7 @@ func disputeMetrics(t *testing.T) {
 	require.Zero(t, lines["chargeback_rate"], "a chargeback rate is no program's ratio")
 	require.Equal(t, 3, lines["vamp_ratio"], "Visa's warning, and its excessive level before and from 1 April 2026")
 	require.Equal(t, 3, lines["ecm_ratio"], "Mastercard's warning, excessive and high excessive levels")
-	board, err := invoke[*billing.Dashboard](t.Context(), s.a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), s.a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	programs := 0
 	for _, w := range board.Widgets {
@@ -1252,10 +1253,10 @@ func disputeProgramDates(t *testing.T) {
 func disputeRefundReasons(t *testing.T) {
 	s := newSales(t)
 	named, plain, dashboard := s.buy(t, "reason-named"), s.buy(t, "reason-plain"), s.buy(t, "reason-dashboard")
-	refund, err := s.a.alpha.Payments().Refund(t.Context(), "reason-named", named.ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundDuplicate, Reason: "charged twice"})
+	refund, err := s.a.alpha.Payments().Refund(t.Context(), named.ID, billing.RefundPaymentParams{Full: true, RefundReason: billing.RefundDuplicate, Reason: "charged twice"}, openrails.WithIdempotencyKey("reason-named"))
 	require.NoError(t, err)
 	require.Equal(t, billing.RefundDuplicate, *refund.RefundReason)
-	refund, err = s.a.alpha.Payments().Refund(t.Context(), "reason-plain", plain.ID, billing.RefundPaymentParams{Full: true})
+	refund, err = s.a.alpha.Payments().Refund(t.Context(), plain.ID, billing.RefundPaymentParams{Full: true}, openrails.WithIdempotencyKey("reason-plain"))
 	require.NoError(t, err)
 	require.Equal(t, billing.RefundRequestedByCustomer, *refund.RefundReason)
 	ch := s.charges[dashboard.ID]
@@ -1553,16 +1554,16 @@ func setPosture(t *testing.T, a *authorityWorld, mode string) {
 
 // changePosture changes the merchant's writes as an operator does: the change
 // wakes what waits for it.
-func changePosture(t *testing.T, a *authorityWorld, mode billing.ProviderWrites) {
+func changePosture(t *testing.T, a *authorityWorld, mode ops.ProviderWrites) {
 	t.Helper()
-	_, err := invoke[*billing.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", billing.UpdateMerchantControlsParams{Writes: catalog.Value(mode), Reason: "critical: the operator changes the writes"})
+	_, err := invoke[*ops.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", ops.UpdateMerchantControlsParams{Writes: catalog.Value(mode), Reason: "critical: the operator changes the writes"})
 	require.NoError(t, err)
 }
 
 // armMerchant arms the merchant's destructive actions as an operator does.
 func armMerchant(t *testing.T, a *authorityWorld) {
 	t.Helper()
-	_, err := invoke[*billing.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", billing.UpdateMerchantControlsParams{DestructiveArmed: catalog.Value(true), Reason: "critical: the operator arms destructive actions"})
+	_, err := invoke[*ops.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", ops.UpdateMerchantControlsParams{DestructiveArmed: catalog.Value(true), Reason: "critical: the operator arms destructive actions"})
 	require.NoError(t, err)
 }
 
@@ -1676,7 +1677,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.Contains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
 	untouched(otherPayment, otherSubscription, otherCustomer)
 	require.NotContains(t, cardStatuses(t, a, otherCustomer), "disputed")
-	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked, State: billing.IncidentResolved})
+	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked, Status: billing.IncidentResolved})
 	require.NoError(t, err)
 	require.Len(t, findings.Items, 1)
 	require.Equal(t, unbooked.ID, findings.Items[0].ID)
@@ -1704,11 +1705,11 @@ func disputeNMIAttach(t *testing.T) {
 	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 	require.NoError(t, err)
 	require.Empty(t, findings.Items)
-	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked, State: billing.IncidentResolved})
+	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked, Status: billing.IncidentResolved})
 	require.NoError(t, err)
 	require.Len(t, findings.Items, 1)
 	require.Equal(t, unbooked.ID, findings.Items[0].ID)
-	require.Equal(t, billing.IncidentResolved, findings.Items[0].State)
+	require.Equal(t, billing.IncidentResolved, findings.Items[0].Status)
 	untouched(otherPayment, otherSubscription, otherCustomer)
 
 	status, body = nmiSignedDelivery(t, a, map[string]any{"event_id": "partial-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
@@ -1830,7 +1831,7 @@ func disputeNMISameDay(t *testing.T) {
 			require.NotEqual(t, payments[0], payments[1])
 			var refundID billing.PaymentID
 			if name == "refunded-duplicate" {
-				refund, err := a.alpha.Payments().Refund(t.Context(), "staff-refund-a", payments[0], billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"})
+				refund, err := a.alpha.Payments().Refund(t.Context(), payments[0], billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"}, openrails.WithIdempotencyKey("staff-refund-a"))
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentSucceeded, refund.Status)
 				refundID = refund.ID
@@ -2133,7 +2134,7 @@ func disputeNMIRefunded(t *testing.T) {
 			require.Len(t, paid.Items, 1)
 			payment := paid.Items[0]
 			if refunded {
-				refund, err := a.alpha.Payments().Refund(t.Context(), "staff-refund", payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"})
+				refund, err := a.alpha.Payments().Refund(t.Context(), payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"}, openrails.WithIdempotencyKey("staff-refund"))
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentSucceeded, refund.Status)
 			}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/stretchr/testify/require"
@@ -38,7 +39,7 @@ func checkLowActions(t *testing.T, w *world, customer billing.CustomerID, count 
 	events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{"balance.low"}, Limit: 100})
 	require.NoError(t, err)
 	var published int
-	for _, event := range events.Events {
+	for _, event := range events.Data {
 		var data struct {
 			CustomerID string `json:"customer_id"`
 		}
@@ -100,7 +101,7 @@ func TestBalanceActions(t *testing.T) {
 			m := newMixedSale(t, lowAt600)
 			payment := m.buy(t, "pack-low-refund")
 			fund(t, m.a.alpha, m.customer, "kept", 300)
-			_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-low-return", payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"})
+			_, err := m.a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"}, openrails.WithIdempotencyKey("pack-low-return"))
 			require.NoError(t, err)
 			walletBalance(t, m.a.alpha, m.customer, 300, 0, 300)
 			checkLowActions(t, m.a.world, m.customer, 1)
@@ -189,7 +190,7 @@ func TestBalanceActions(t *testing.T) {
 		m := newMixedSale(t, lowAt600)
 		payment := m.buy(t, "pack-refund")
 		walletBalance(t, m.a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-		_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-return", payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"})
+		_, err := m.a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Return the credit pack"}, openrails.WithIdempotencyKey("pack-return"))
 		require.NoError(t, err)
 		walletBalance(t, m.a.alpha, m.customer, 0, 0, 0)
 		requireDepletedNotice(t, m.a.world, m.customer, "")

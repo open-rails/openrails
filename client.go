@@ -58,6 +58,32 @@ type Client struct {
 
 var errNoHandle = errors.New("openrails: a Client comes from Engine.Merchant or Remote.Merchant")
 
+// CallOption configures a single SDK operation call.
+type CallOption func(*callOptions)
+
+type callOptions struct {
+	idempotencyKey string
+}
+
+// WithIdempotencyKey attaches an Idempotency-Key to a mutating operation so a
+// retry with the same key and parameters replays the original answer instead of
+// running twice.
+func WithIdempotencyKey(key string) CallOption {
+	return func(o *callOptions) {
+		o.idempotencyKey = key
+	}
+}
+
+func resolveCallOptions(opts []CallOption) callOptions {
+	var o callOptions
+	for _, fn := range opts {
+		if fn != nil {
+			fn(&o)
+		}
+	}
+	return o
+}
+
 // derive is a copy of the handle, sharing its transport and caches.
 func (c *Client) derive() *Client {
 	d := *c

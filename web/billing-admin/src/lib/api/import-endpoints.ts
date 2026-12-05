@@ -24,7 +24,7 @@ export interface PSPImportFilters {
 }
 
 export interface PSPImportRecordFilters {
-  state?: PSPImportRecord["state"]
+  status?: PSPImportRecord["status"]
   kind?: PSPImportRecord["kind"]
 }
 

@@ -24,7 +24,7 @@ var checkoutSessionRoutes = []Route{
 	{Method: PUT, Path: "/v1/me/checkout-sessions/draft/lines/{price_id}", Group: Customer, Auth: AuthCustomer,
 		Request: billing.SetDraftLineParams{}, Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.SetMyDraftLine)},
 	{Method: DELETE, Path: "/v1/me/checkout-sessions/draft", Group: Customer, Auth: AuthCustomer,
-		Responses: []Reply{{204, nil}}, Errors: codes("service_unavailable"), Handler: h(handlers.DeleteMyDraftCheckoutSession)},
+		Responses: []Reply{{200, billing.DeleteResult{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.DeleteMyDraftCheckoutSession)},
 	{Method: POST, Path: "/v1/me/checkout-sessions/preview", Group: Customer, Auth: AuthCustomer,
 		Request: billing.PreviewMyCheckoutSessionParams{}, Responses: []Reply{{200, billing.Preview{}}}, Errors: invoiceLineErrors, Handler: h(handlers.PreviewMyCheckoutSession)},
 	{Method: GET, Path: "/v1/me/checkout-sessions", Group: Customer, Auth: AuthCustomer,

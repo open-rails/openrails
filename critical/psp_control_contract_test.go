@@ -224,7 +224,7 @@ func TestPSPControls(t *testing.T) {
 		require.Equal(t, billing.PSPStatusActive, rearmed.Status)
 		closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, closed.State, "a re-armed PSP clears its duplicate incident")
+		require.Equal(t, billing.IncidentResolved, closed.Status, "a re-armed PSP clears its duplicate incident")
 		require.Zero(t, closed.OpenItems)
 		require.Empty(t, incidentItems(t, a.alpha, incident.ID))
 	})
@@ -256,7 +256,7 @@ func TestPSPControls(t *testing.T) {
 				})
 				eventually(t, func() bool {
 					closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
-					return err == nil && closed.State == billing.IncidentResolved && len(incidentItems(t, a.alpha, incident.ID)) == 0
+					return err == nil && closed.Status == billing.IncidentResolved && len(incidentItems(t, a.alpha, incident.ID)) == 0
 				}, 10*time.Second, 50*time.Millisecond)
 			})
 		}
@@ -310,12 +310,12 @@ func TestPSPControls(t *testing.T) {
 							})
 							eventually(t, func() bool {
 								closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
-								return err == nil && closed.State == billing.IncidentResolved && len(incidentItems(t, a.alpha, incident.ID)) == 0
+								return err == nil && closed.Status == billing.IncidentResolved && len(incidentItems(t, a.alpha, incident.ID)) == 0
 							}, 10*time.Second, 50*time.Millisecond)
 						}
 						closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident.ID)
 						require.NoError(t, err)
-						require.Equal(t, billing.IncidentResolved, closed.State)
+						require.Equal(t, billing.IncidentResolved, closed.Status)
 						require.Empty(t, incidentItems(t, a.alpha, incident.ID))
 						require.Empty(t, incidentsOf(t, a.alpha, incidents.ConfigInvalid, merchants.DuplicateAccount, ""))
 						for _, key := range keys {
@@ -822,7 +822,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.Equal(t, 1, incidentNoticeJobs(t, fleet, undeclared[0].ID), "days of passes tell it no more")
 		open, err := invoke[*billing.Incident](t.Context(), w.alpha, "GetIncident", undeclared[0].ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentOpen, open.State, "it stays open for a person")
+		require.Equal(t, billing.IncidentOpen, open.Status, "it stays open for a person")
 		require.True(t, open.NeedsPerson)
 		require.EqualValues(t, 1, open.Episode)
 	})

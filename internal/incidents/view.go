@@ -48,7 +48,7 @@ func Views(ctx context.Context, q *gen.Queries, rows []gen.BillingIncident, now 
 func View(row gen.BillingIncident, tally gen.TallyIncidentItemsRow, now time.Time) billing.Incident {
 	t, _ := Lookup(row.Type)
 	v := billing.Incident{ID: billing.IncidentID(row.ID), Deployment: row.MerchantID == nil, Type: row.Type, Label: Label(row.Type), Fix: t.Fix,
-		Provider: row.Rail, Subject: row.Subject, Severity: row.Severity, State: billing.IncidentState(row.State),
+		Provider: row.Rail, Subject: row.Subject, Severity: row.Severity, Status: billing.IncidentStatus(row.State),
 		NeedsPerson: row.State == StateOpen && row.NeedsPerson, ItemKey: tally.LastKey, OpenItems: tally.OpenItems, ItemsDropped: row.ItemsDropped,
 		Episode: row.Episode, OpenedAt: row.OpenedAt, LastSeenAt: row.LastSeenAt, AcknowledgedAt: row.AcknowledgedAt, AcknowledgedBy: row.AcknowledgedBy,
 		Action: row.Action, Evidence: map[string]any{}, ResolvedAt: row.ResolvedAt, ResolvedBy: row.ResolvedBy, Reason: row.Reason, ExpiresAt: row.ExpiresAt,

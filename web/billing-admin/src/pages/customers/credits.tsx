@@ -239,7 +239,7 @@ function CreditSupport({
                           {formatScaledAmount(amount, grant.currency, units)}
                         </TableCell>
                       ))}
-                      <TableCell>{grant.state}</TableCell>
+                      <TableCell>{grant.status}</TableCell>
                       <TableCell>
                         {grant.expires_at
                           ? formatDate(grant.expires_at)

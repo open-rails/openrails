@@ -124,7 +124,7 @@ func DeletePSPImport(r *httprequest.Request) {
 		writeRefusal(r, err, "PSP import delete failed")
 		return
 	}
-	r.NoContent()
+	r.SuccessJSON(billing.DeleteResult{ID: id.String(), Deleted: true})
 }
 
 func ListPSPImportRecords(r *httprequest.Request) {

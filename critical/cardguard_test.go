@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
 	embedded "github.com/open-rails/openrails/internal/engine"
@@ -256,9 +257,9 @@ func TestCardGuard(t *testing.T) {
 			params := billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: &pay}
 			var err error
 			if remote {
-				_, err = a.alphaRemote.Invoices().Create(t.Context(), key, params)
+				_, err = a.alphaRemote.Invoices().Create(t.Context(), params, openrails.WithIdempotencyKey(key))
 			} else {
-				_, err = a.alpha.Invoices().Create(t.Context(), key, params)
+				_, err = a.alpha.Invoices().Create(t.Context(), params, openrails.WithIdempotencyKey(key))
 			}
 			return err
 		}

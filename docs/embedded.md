@@ -195,10 +195,10 @@ users they are, where merchants share it.
 - **Writes.** A merchant is created readonly, its rebills held: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, in your own setup command or admin, with the merchant's `Merchant().UpdateControls` (a `Reason` is recorded with the change; `ActingFor` names the person deciding), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
 
   ```go guide:merchant-writes
-  controls, err := shop.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{
-  	Writes:      catalog.Value(billing.ProviderWritesFull), // OpenRails may charge, refund and cancel at the PSPs
-  	RebillsHeld: catalog.Value(false),                      // renewals and retries run
-  	Reason:      reason,                                    // recorded in the merchant's configuration history
+  controls, err := shop.Merchant().UpdateControls(ctx, ops.UpdateMerchantControlsParams{
+  	Writes:      catalog.Value(ops.ProviderWritesFull), // OpenRails may charge, refund and cancel at the PSPs
+  	RebillsHeld: catalog.Value(false),                  // renewals and retries run
+  	Reason:      reason,                                // recorded in the merchant's configuration history
   })
   if err != nil {
   	return err

@@ -371,7 +371,7 @@ func TestOperationsHistory(t *testing.T) {
 		})
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
 		journal.core.ClearIntercepts()
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Empty(t, journal.core.Vaults())
 
 		mu.Lock()

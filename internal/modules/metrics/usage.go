@@ -100,7 +100,7 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 		}
 		for _, part := range usageParts(r) {
 			values := map[string]string{"currency": r.Currency, "customer": r.CustomerID.String(), "invoker": r.Invoker,
-				"outcome": part.outcome, "rate_card": r.EventType}
+				"outcome": part.outcome, "event_type": r.EventType}
 			for _, m := range leaves {
 				dims, ok := usageDimsOf(plan, values)
 				if !ok {

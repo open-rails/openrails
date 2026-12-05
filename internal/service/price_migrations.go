@@ -8,6 +8,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // PreviewPriceMigration is what CreatePriceMigration would do, writing
@@ -51,4 +53,39 @@ func (s *Service) CreatePriceMigration(ctx context.Context, p billing.CreatePric
 	}
 	migration.Warnings = append(migration.Warnings, warnings...)
 	return migration, nil
+}
+
+// ListPriceMigrations lists the merchant's price migrations, newest first.
+func (s *Service) ListPriceMigrations(ctx context.Context, p billing.PriceMigrationListParams) (billing.ListPage[billing.PriceMigration], error) {
+	ids, err := pagination.IDs("ids", p.IDs)
+	if err != nil {
+		return billing.ListPage[billing.PriceMigration]{}, err
+	}
+	p.IDs = ids
+	if s.rt.PriceMigrationService == nil {
+		return billing.ListPage[billing.PriceMigration]{}, errors.New("price migration service unavailable")
+	}
+	return s.rt.PriceMigrationService.List(ctx, p)
+}
+
+// GetPriceMigration reads one price migration with its moves counted.
+func (s *Service) GetPriceMigration(ctx context.Context, id billing.PriceMigrationID) (*billing.PriceMigration, error) {
+	if id.IsZero() {
+		return nil, apperr.Invalidf("invalid price migration id").WithParam("id")
+	}
+	if s.rt.PriceMigrationService == nil {
+		return nil, errors.New("price migration service unavailable")
+	}
+	return s.rt.PriceMigrationService.Get(ctx, id)
+}
+
+// CancelPriceMigration stops a migration's moves not yet applied or pushed.
+func (s *Service) CancelPriceMigration(ctx context.Context, id billing.PriceMigrationID) (*billing.PriceMigrationCancel, error) {
+	if id.IsZero() {
+		return nil, apperr.Invalidf("invalid price migration id").WithParam("id")
+	}
+	if s.rt.PriceMigrationService == nil {
+		return nil, errors.New("price migration service unavailable")
+	}
+	return s.rt.PriceMigrationService.Cancel(ctx, id)
 }

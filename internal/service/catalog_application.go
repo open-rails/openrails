@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,11 +19,20 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
+
+const applyCatalogOperation = "catalog_documents.apply"
+
+type catalogApplyReplay struct {
+	Digest  string                             `json:"digest"`
+	Receipt *billing.CatalogApplicationReceipt `json:"receipt"`
+}
 
 // ApplyCatalog applies a catalog document: each object it declares is made
 // to match it, whole, and each live product and price key it does not
@@ -36,6 +47,63 @@ func (s *Service) ApplyCatalog(ctx context.Context, document catalogwire.Applica
 		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidRequestBody, err.Error())
 	}
 	return s.applyCatalog(ctx, document, "")
+}
+
+// ApplyCatalogWithKey applies a catalog document under idempotencyKey when
+// non-empty: a retry with the same key and document replays its receipt; the
+// same key with another document is refused with idempotency_key_reused.
+func (s *Service) ApplyCatalogWithKey(ctx context.Context, idempotencyKey string, document catalogwire.Application) (*billing.CatalogApplicationReceipt, error) {
+	key := strings.TrimSpace(idempotencyKey)
+	if key == "" {
+		return s.ApplyCatalog(ctx, document)
+	}
+	key, err := RequireIdempotencyKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if err := document.Validate(); err != nil {
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidRequestBody, err.Error())
+	}
+	if s.rt == nil || s.rt.Idempotency == nil {
+		return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog apply unavailable")
+	}
+	sum, err := document.CanonicalDigest()
+	if err != nil {
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidRequestBody, err.Error())
+	}
+	digest := hex.EncodeToString(sum[:])
+	claim, rec, err := s.rt.Idempotency.Begin(ctx, applyCatalogOperation, key)
+	if err != nil {
+		return nil, fmt.Errorf("claim idempotency key: %w", err)
+	}
+	if claim == nil {
+		if rec == nil || rec.Status != idempotency.StatusSucceeded {
+			return nil, apperr.New(http.StatusConflict, billing.CodeIdempotencyKeyInUse, "request with this Idempotency-Key is in progress")
+		}
+		var first catalogApplyReplay
+		if err := json.Unmarshal(rec.Result, &first); err != nil {
+			return nil, fmt.Errorf("read idempotency key: %w", err)
+		}
+		if first.Digest != digest {
+			return nil, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, "the Idempotency-Key was first sent with another catalog document")
+		}
+		return first.Receipt, nil
+	}
+	work, stop := claim.Hold(ctx)
+	receipt, err := s.ApplyCatalog(db.WithCommitGuard(work, claim.InTx), document)
+	stop()
+	if err != nil {
+		_ = claim.Fail(ctx, err)
+		return receipt, err
+	}
+	stored, err := json.Marshal(catalogApplyReplay{Digest: digest, Receipt: receipt})
+	if err == nil {
+		err = claim.Complete(ctx, stored)
+	}
+	if err != nil && !errors.Is(err, idempotency.ErrClaimLost) {
+		return nil, fmt.Errorf("settle idempotency key: %w", err)
+	}
+	return receipt, nil
 }
 
 // ApplyOperatorCatalog applies a catalog file for trusted operator tooling,

@@ -38,11 +38,11 @@ func (id *RunningChargeID) UnmarshalText(text []byte) error {
 	return err
 }
 
-type RunningChargeState string
+type RunningChargeStatus string
 
 const (
-	RunningChargeRunning RunningChargeState = "running"
-	RunningChargeStopped RunningChargeState = "stopped"
+	RunningChargeRunning RunningChargeStatus = "running"
+	RunningChargeStopped RunningChargeStatus = "stopped"
 )
 
 // MaxRunningChargeRatePerHour bounds RatePerHour, in native units.
@@ -90,30 +90,30 @@ type StopRunningChargeParams struct {
 // when it is final. PostedAmount is the part the balance took; the rest is
 // held against the customer's balance.
 type RunningCharge struct {
-	ID              RunningChargeID    `json:"id"`
-	Reference       string             `json:"reference"`
-	CustomerID      CustomerID         `json:"customer_id"`
-	Currency        catalog.Currency   `json:"currency"`
-	RatePerHour     catalog.Decimal    `json:"rate_per_hour"`
-	State           RunningChargeState `json:"state"`
-	StartedAt       time.Time          `json:"started_at"`
-	StoppedAt       *time.Time         `json:"stopped_at"`
-	ChargedAmount   catalog.Decimal    `json:"charged_amount"`
-	PostedAmount    catalog.Decimal    `json:"posted_amount"`
-	AsOf            time.Time          `json:"as_of"`
-	OverdraftAmount catalog.Decimal    `json:"overdraft_amount"`
-	Resource        *string            `json:"resource"`
-	CreatedAt       time.Time          `json:"created_at"`
-	UpdatedAt       time.Time          `json:"updated_at"`
+	ID              RunningChargeID     `json:"id"`
+	Reference       string              `json:"reference"`
+	CustomerID      CustomerID          `json:"customer_id"`
+	Currency        catalog.Currency    `json:"currency"`
+	RatePerHour     catalog.Decimal     `json:"rate_per_hour"`
+	Status          RunningChargeStatus `json:"status"`
+	StartedAt       time.Time           `json:"started_at"`
+	StoppedAt       *time.Time          `json:"stopped_at"`
+	ChargedAmount   catalog.Decimal     `json:"charged_amount"`
+	PostedAmount    catalog.Decimal     `json:"posted_amount"`
+	AsOf            time.Time           `json:"as_of"`
+	OverdraftAmount catalog.Decimal     `json:"overdraft_amount"`
+	Resource        *string             `json:"resource"`
+	CreatedAt       time.Time           `json:"created_at"`
+	UpdatedAt       time.Time           `json:"updated_at"`
 }
 
 // RunningChargeListParams pages the merchant's running charges, newest first:
-// of CustomerID and in State when set. Depleted lists only the running charges
+// of CustomerID and in Status when set. Depleted lists only the running charges
 // of customers whose capacity has run out: confirm with GetBalance, then stop
 // what they pay for.
 type RunningChargeListParams struct {
 	PageRequest
-	CustomerID CustomerID         `form:"customer_id"`
-	State      RunningChargeState `form:"state"`
-	Depleted   bool               `form:"depleted"`
+	CustomerID CustomerID          `form:"customer_id"`
+	Status     RunningChargeStatus `form:"status"`
+	Depleted   bool                `form:"depleted"`
 }

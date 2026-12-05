@@ -219,7 +219,7 @@ func TestCardCustody(t *testing.T) {
 		})
 		a.clock.Advance(time.Hour)
 		status, raw = a.request(t, http.MethodDelete, path, a.alphaKey.Secret, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		journal.core.ClearIntercepts()
 		require.Equal(t, []uuid.UUID{first.Reference.UUID()}, removals(), "the retry reused the removal it started")
 		var operationStatus string
@@ -401,7 +401,7 @@ func TestCardCustody(t *testing.T) {
 
 		// The customer asks again: the same removal runs, and erases the card.
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		var removals int
 		var operationStatus string
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), max(status) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND rail = 'platform'",

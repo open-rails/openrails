@@ -486,7 +486,10 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Len(t, messageArgs(t, a.world), 2, "each receipt queued its notice")
 
 		// The customer is erased before the notices' jobs run.
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), erased))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), erased)
+			require.NoError(t, err)
+		}
 		startFleet(t, a.world)
 		noticesDelivered(t, a.world)
 		require.Len(t, endpoint.to(alice.String()), 1, "another customer's receipt is told")
@@ -513,7 +516,10 @@ func TestNoticeDestinations(t *testing.T) {
 		require.Len(t, endpoint.to(other.String()), 1)
 
 		// Customer support erases the customer.
-		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customerOf(a.alice)))
+		{
+			_, err := a.alphaRemote.Customers().Delete(t.Context(), customerOf(a.alice))
+			require.NoError(t, err)
+		}
 		noticesDelivered(t, a.world)
 		erasure := loggedFacts(t, a.world, erasedEvent)
 		require.Len(t, erasure, 1)
@@ -537,7 +543,10 @@ func TestNoticeDestinations(t *testing.T) {
 		require.NotEmpty(t, accountNotices(t, inbox, a.alice.ID), "its payment notice is shown")
 		require.NotEmpty(t, oneTimeNotices(t, inbox, a.alice.ID), "and its purchase's")
 
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), customerOf(a.alice)), "the host's own erasure, in process")
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), customerOf(a.alice))
+			require.NoError(t, err, "the host's own erasure, in process")
+		}
 		noticesDelivered(t, a.world)
 		require.Empty(t, accountNotices(t, inbox, a.alice.ID))
 		require.Empty(t, oneTimeNotices(t, inbox, a.alice.ID))

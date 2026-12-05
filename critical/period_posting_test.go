@@ -278,7 +278,7 @@ func stopPostsNothing(t *testing.T) {
 	stoppedAt := w.clock.Now()
 	stopped, err := w.alpha.Charges().Stop(t.Context(), "quarter-hour", billing.StopRunningChargeParams{StoppedAt: ptr(stoppedAt)})
 	require.NoError(t, err)
-	require.Equal(t, billing.RunningChargeStopped, stopped.State)
+	require.Equal(t, billing.RunningChargeStopped, stopped.Status)
 	require.Equal(t, [2]int64{900, 0}, [2]int64{parseCredits(t, stopped.ChargedAmount), parseCredits(t, stopped.PostedAmount)}, "the stop posts nothing")
 	accrued := func(balance, accrued, available int64) {
 		t.Helper()
@@ -408,7 +408,7 @@ func unitPostingWithoutStore(t *testing.T) {
 
 	// The usage shows what it cost, by rate card and by invoker.
 	require.Equal(t, map[string]int64{"": 20}, usageChargedBetween(t, a, alice, used, a.clock.Now()))
-	require.Equal(t, map[string]int64{"image": 20}, usageChargedBetween(t, a, alice, used, a.clock.Now(), "rate_card"))
+	require.Equal(t, map[string]int64{"image": 20}, usageChargedBetween(t, a, alice, used, a.clock.Now(), "event_type"))
 	require.Equal(t, map[string]int64{alice.String(): 20}, usageChargedBetween(t, a, alice, used, a.clock.Now(), "invoker"))
 }
 

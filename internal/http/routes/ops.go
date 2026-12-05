@@ -2,6 +2,7 @@ package routes
 
 import (
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/http/handlers"
 	"github.com/open-rails/openrails/internal/http/router"
 )
@@ -43,12 +44,12 @@ var opsRoutes = []Route{
 		Query: billing.GetRevenueReportParams{}, Responses: []Reply{{200, billing.RevenueReport{}}}, Errors: codes("invalid_param", "service_unavailable"), Handler: h(handlers.MerchantRevenueReport)},
 	{Method: GET, Path: "/v1/dashboard", Group: Metrics, Auth: AuthMerchant, Name: "GetDashboard",
 		Doc:       "GetDashboard returns the merchant's widget layout.",
-		Responses: []Reply{{200, billing.Dashboard{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.GetMerchantDashboard)},
+		Responses: []Reply{{200, ops.Dashboard{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.GetMerchantDashboard)},
 	{Method: PUT, Path: "/v1/dashboard", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "SetDashboard",
 		Doc:     "SetDashboard replaces the merchant's widget layout.",
-		Request: billing.SetDashboardParams{}, Responses: []Reply{{200, billing.Dashboard{}}}, Errors: codes("dashboard_invalid", "service_unavailable"), Handler: h(handlers.PutMerchantDashboard)},
+		Request: ops.SetDashboardParams{}, Responses: []Reply{{200, ops.Dashboard{}}}, Errors: codes("dashboard_invalid", "service_unavailable"), Handler: h(handlers.PutMerchantDashboard)},
 	{Method: GET, Path: "/v1/incidents", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListIncidents", Level: LevelRead,
-		Doc: "ListIncidents pages the merchant's incidents, one per problem and subject: open ones unless params.State names " +
+		Doc: "ListIncidents pages the merchant's incidents, one per problem and subject: open ones unless params.Status names " +
 			"another, snoozed ones only with params.IncludeSnoozed; most severe first, then oldest. params.Type is one " +
 			"incident type or a prefix ending in \".*\" (\"pull.*\" lists what PSP reads found); params.NeedsPerson keeps the " +
 			"open ones that need a person, params.Acknowledged those a person did or did not acknowledge. params.Scope deployment " +
@@ -98,7 +99,7 @@ var opsRoutes = []Route{
 			"once its work completes. A refund or cancel whose every operation failed may be approved again, sending operations of " +
 			"its own; while any may still run, approving it again answers them. Only a person signed in, or the in-process host, approves.",
 		Request: billing.IncidentActionParams{}, Responses: []Reply{{200, billing.IncidentActionResult{}}},
-		Errors: codes("authorization_unavailable", "expected_count_mismatch", "idempotency_key_reused", "incident_action_failed", "incident_facts_moved", "incident_not_actionable", "invalid_param", "payment_not_found", "payment_not_refundable", "permission_required", "person_required", "rate_limit_exceeded", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"),
+		Errors: codes("authorization_unavailable", "expected_count_mismatch", "idempotency_key_reused", "incident_action_failed", "incident_facts_moved", "incident_not_actionable", "invalid_param", "payment_not_refundable", "permission_required", "person_required", "rate_limit_exceeded", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"),
 		Bind:   func(e *Env) router.Handler { return h(handlers.ActOnIncident(e.rootCan, e.permCan, e.staffCan)) }},
 	{Method: POST, Path: "/v1/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
 		Doc: "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, " +

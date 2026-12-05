@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -31,7 +32,7 @@ func openPurchase(t *testing.T, a *authorityWorld, price billing.PriceID, quanti
 // billFor is the merchant's bill to alice for price.
 func billFor(t *testing.T, a *authorityWorld, key string, price billing.PriceID) *billing.Invoice {
 	t.Helper()
-	bill, err := a.alphaRemote.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price}}})
+	bill, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price}}}, openrails.WithIdempotencyKey(key))
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoiceOriginMerchant, bill.Origin)
 	return bill

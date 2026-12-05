@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -242,7 +243,7 @@ func TestIncidentScopes(t *testing.T) {
 		status, raw = list(staff, "limit=100&scope=deployment")
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
-		for _, query := range []string{"limit=100", "limit=100&state=resolved", "limit=100&include_snoozed=true", "limit=100&type=" + incidents.ReplicasDisagree, "ids=" + id.String()} {
+		for _, query := range []string{"limit=100", "limit=100&status=resolved", "limit=100&include_snoozed=true", "limit=100&type=" + incidents.ReplicasDisagree, "ids=" + id.String()} {
 			status, raw = list(staff, query)
 			require.Equal(t, http.StatusOK, status, "%s: %s", query, raw)
 			require.NotContains(t, string(raw), id.String(), "a merchant's list never names the deployment's: %s", query)
@@ -289,7 +290,7 @@ func TestIncidentScopes(t *testing.T) {
 			require.Contains(t, string(raw), `"code":"resource_not_found"`)
 		}
 		// ids reads named records and takes no other parameter.
-		for _, query := range []string{"limit=100", "limit=100&state=resolved", "limit=100&state=dismissed", "limit=100&include_snoozed=true", "limit=100&type=" + incidents.OperationUnsettled, "ids=" + incident.ID.String()} {
+		for _, query := range []string{"limit=100", "limit=100&status=resolved", "limit=100&status=dismissed", "limit=100&include_snoozed=true", "limit=100&type=" + incidents.OperationUnsettled, "ids=" + incident.ID.String()} {
 			status, raw := a.request(t, http.MethodGet, "/v1/incidents?"+query, betaStaff, nil)
 			require.Equal(t, http.StatusOK, status, "%s: %s", query, raw)
 			require.NotContains(t, string(raw), incident.ID.String(), "beta's list never names alpha's incident: %s", query)
@@ -344,7 +345,7 @@ func TestRefundApprovals(t *testing.T) {
 		require.NotNil(t, item.ClearedAt, "the item clears once its refund completed")
 		eventually(t, func() bool {
 			f, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident)
-			return err == nil && f.State == billing.IncidentResolved && f.ResolvedBy != nil && *f.ResolvedBy == *item.ActedBy
+			return err == nil && f.Status == billing.IncidentResolved && f.ResolvedBy != nil && *f.ResolvedBy == *item.ActedBy
 		}, 10*time.Second, 50*time.Millisecond, "the incident resolves as the approver's")
 		// Approved again, it refunds nothing more.
 		status, raw, err = refundAction(t, a, person, incident)
@@ -368,7 +369,7 @@ func TestRefundApprovals(t *testing.T) {
 		require.Zero(t, queued, "OpenRails queued no refund")
 		f, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", incident)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentOpen, f.State, "refused, it stays open for its next read")
+		require.Equal(t, billing.IncidentOpen, f.Status, "refused, it stays open for its next read")
 		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", incident, billing.IncidentItemListParams{})
 		require.NoError(t, err)
 		require.Len(t, items.Items, 1)
@@ -533,7 +534,7 @@ func TestRefundApprovals(t *testing.T) {
 
 		t.Run("action-after-its-refund", func(t *testing.T) {
 			a, p, incident, payment := refundIncident(t)
-			_, err := a.alpha.Payments().Refund(t.Context(), "refunded-first", payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Refunded by support"})
+			_, err := a.alpha.Payments().Refund(t.Context(), payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Refunded by support"}, openrails.WithIdempotencyKey("refunded-first"))
 			require.NoError(t, err)
 			refundsRun(t, a, p, 1000)
 			one, _ := approvers(a)

@@ -26,10 +26,10 @@ import (
 const eventRetention = retention.EventLog
 
 func invalid(message string) error {
-	return apperr.New(http.StatusBadRequest, billing.CodeInvalidCursor, message).WithParam("after")
+	return apperr.New(http.StatusBadRequest, billing.CodeInvalidCursor, message).WithParam("cursor")
 }
 func expired() error {
-	return apperr.New(http.StatusGone, billing.CodeEventCursorExpired, "event cursor is no longer retained; resynchronize current state").WithParam("after")
+	return apperr.New(http.StatusGone, billing.CodeEventCursorExpired, "event cursor is no longer retained; resynchronize current state").WithParam("cursor")
 }
 
 // List uses shared cursor, retention and paging mechanics over the existing
@@ -45,7 +45,7 @@ func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, r
 	log := shared.Log{Source: "openrails", Scope: merchantID.String(), Retention: eventRetention, Now: func() time.Time { return now }, NormalizeQuery: normalizeQuery, ReadSnapshot: func(ctx context.Context, fn func(shared.Snapshot) error) error {
 		return database.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error { return fn(snapshot{q: gen.New(tx), mid: merchantID}) })
 	}}
-	p, err := log.ListEvents(ctx, shared.Query{After: query.After, Types: query.Types, Limit: query.Limit})
+	p, err := log.ListEvents(ctx, shared.Query{After: query.Cursor, Types: query.Types, Limit: query.Limit})
 	if errors.Is(err, shared.ErrInvalidCursor) {
 		err = invalid("invalid event cursor")
 	}
@@ -60,7 +60,7 @@ func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, r
 		msg := strings.TrimPrefix(err.Error(), shared.ErrInvalidQuery.Error()+": ")
 		err = apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, msg).WithParam(param)
 	}
-	out := billing.EventPage{Events: []billing.Event{}, NextCursor: p.NextCursor, HasMore: p.HasMore, RetentionSeconds: p.RetentionSeconds}
+	out := billing.EventPage{Data: []billing.Event{}, NextCursor: p.NextCursor, HasMore: p.HasMore, RetentionSeconds: p.RetentionSeconds}
 	if err != nil {
 		return out, err
 	}
@@ -69,7 +69,7 @@ func List(ctx context.Context, database *db.DB, merchantID billing.MerchantID, r
 		if err != nil {
 			return billing.EventPage{}, fmt.Errorf("event %s: %w", e.ID, err)
 		}
-		out.Events = append(out.Events, billing.Event{ID: e.ID, MerchantID: merchantID, Source: e.Source, Type: e.Type, Version: e.Version, OccurredAt: e.OccurredAt, RecordedAt: e.RecordedAt, Subject: billing.EventSubject{Type: e.Subject.Type, ID: e.Subject.ID}, Data: data})
+		out.Data = append(out.Data, billing.Event{ID: e.ID, MerchantID: merchantID, Source: e.Source, Type: e.Type, Version: e.Version, OccurredAt: e.OccurredAt, RecordedAt: e.RecordedAt, Subject: billing.EventSubject{Type: e.Subject.Type, ID: e.Subject.ID}, Data: data})
 	}
 	return out, nil
 }

@@ -76,7 +76,7 @@ func invoicePaidAmount(t *testing.T, client *openrails.Client, invoice billing.I
 	t.Helper()
 	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventInvoicePaid)}, Limit: 100})
 	require.NoError(t, err)
-	for _, e := range page.Events {
+	for _, e := range page.Data {
 		var data billing.InvoiceHostEvent
 		require.NoError(t, json.Unmarshal(e.Data, &data))
 		if data.InvoiceID == invoice {

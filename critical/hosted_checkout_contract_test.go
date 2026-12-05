@@ -70,7 +70,7 @@ func hostPageRequest(t *testing.T, server *httptest.Server, method, path, token 
 func hostPayInvoice(t *testing.T, a *authorityWorld, key string, embedded bool) (*billing.Invoice, string) {
 	t.Helper()
 	price := hostProduct(t, a.alpha, key)
-	invoice, err := a.alpha.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: &billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?invoice={INVOICE_ID}", Embedded: embedded}})
+	invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: &billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?invoice={INVOICE_ID}", Embedded: embedded}}, openrails.WithIdempotencyKey(key))
 	require.NoError(t, err)
 	require.NotNil(t, invoice.PayURL)
 	address, err := url.Parse(*invoice.PayURL)
@@ -165,11 +165,11 @@ func TestHostedCheckout(t *testing.T) {
 			CustomerID: customerOf(a.alice), Lines: []billing.LineParams{{PriceID: price.ID}},
 			PayURL: &billing.CheckoutPayURLParams{Embedded: true, SuccessURL: alphaSite + "/done?session={CHECKOUT_SESSION_ID}"},
 		}
-		first, err := a.alphaRemote.Checkouts().Create(t.Context(), "merchant-checkout-link", create)
+		first, err := a.alphaRemote.Checkouts().Create(t.Context(), create, openrails.WithIdempotencyKey("merchant-checkout-link"))
 		require.NoError(t, err)
 		require.NotNil(t, first.PayURL)
 		require.Equal(t, ptr(alphaSite+"/done?session="+first.ID.String()), first.SuccessURL)
-		retry, err := a.alphaRemote.Checkouts().Create(t.Context(), "merchant-checkout-link", create)
+		retry, err := a.alphaRemote.Checkouts().Create(t.Context(), create, openrails.WithIdempotencyKey("merchant-checkout-link"))
 		require.NoError(t, err)
 		require.Equal(t, first.PayURL, retry.PayURL)
 		address, err := url.Parse(*first.PayURL)
@@ -188,7 +188,7 @@ func TestHostedCheckout(t *testing.T) {
 		require.Equal(t, first.ID, found.ID)
 		require.Nil(t, found.PayURL)
 		create.PayURL = nil
-		second, err := a.alphaRemote.Checkouts().Create(t.Context(), "another-checkout-link", create)
+		second, err := a.alphaRemote.Checkouts().Create(t.Context(), create, openrails.WithIdempotencyKey("another-checkout-link"))
 		require.NoError(t, err)
 		invoice, invoiceSecret := hostPayInvoice(t, a, "separate-invoice-link", false)
 		for _, trial := range []struct{ path, secret string }{
@@ -221,8 +221,8 @@ func TestHostedCheckout(t *testing.T) {
 		price := hostProduct(t, a.alpha, "returns")
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		payURL := func(key, success string, cancel *string) error {
-			_, err := a.alphaRemote.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
-				PayURL: &billing.InvoicePayURLParams{SuccessURL: success, CancelURL: cancel}})
+			_, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
+				PayURL: &billing.InvoicePayURLParams{SuccessURL: success, CancelURL: cancel}}, openrails.WithIdempotencyKey(key))
 			return err
 		}
 		refused := func(err error, param string) {
@@ -400,8 +400,8 @@ func TestHostedCheckout(t *testing.T) {
 // made with a pay URL, and the URL's secret.
 func checkoutPayURL(t *testing.T, a *authorityWorld, key string, customer billing.CustomerID, price *billing.Price) (billing.CheckoutSessionID, string) {
 	t.Helper()
-	session, err := a.alphaRemote.Checkouts().Create(t.Context(), key, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
-		PayURL: &billing.CheckoutPayURLParams{SuccessURL: alphaSite + "/done?session={CHECKOUT_SESSION_ID}"}})
+	session, err := a.alphaRemote.Checkouts().Create(t.Context(), billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
+		PayURL: &billing.CheckoutPayURLParams{SuccessURL: alphaSite + "/done?session={CHECKOUT_SESSION_ID}"}}, openrails.WithIdempotencyKey(key))
 	require.NoError(t, err)
 	require.NotNil(t, session.PayURL)
 	address, err := url.Parse(*session.PayURL)

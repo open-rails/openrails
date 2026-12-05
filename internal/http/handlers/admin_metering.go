@@ -103,7 +103,8 @@ func writeMeteringError(r *httprequest.Request, err error) {
 	var code billing.ErrorCode
 	switch {
 	case errors.Is(err, billingservice.ErrUsageMeterNotFound):
-		status, code = http.StatusNotFound, billing.CodeUsageMeterNotFound
+		r.APIError(api.NewAPIError(http.StatusNotFound, billing.ErrorTypeInvalidRequest, billing.CodeResourceNotFound, err.Error()).WithParam("usage_meter"))
+		return
 	case errors.Is(err, billingservice.ErrMeterInUse):
 		status, code = http.StatusConflict, billing.CodeMeterInUse
 	case errors.Is(err, billingservice.ErrMeterPriceConflict):

@@ -15,12 +15,12 @@ Reporting is the metrics engine and the merchant dashboard. The engine answers a
 - **Plan**: a validated, compilable query (`metrics.Plan`).
 - **Compare**: `previous_period` runs the same plan over the preceding window of equal length, `previous_year` over the same window a year before. A figure's level (a snapshot whose registry entry names its `Change`: `mrr` `net_new_mrr`, `members` `net_new_members`, `mrr_at_risk` `net_new_mrr_at_risk`) compares with the level less that change since the compared window's end, so the difference is the business's and its percentage is of the level less it; under a dimension or filter its change does not take, it has no comparison. A series compares bucket by bucket.
 - **Deferred**: `metrics.Deferred` lists the measures later work builds; naming one is refused as planned. Any other unknown name is refused with a did-you-mean.
-- **Widget** (`billing.DashboardWidget`): `id`, `title`, `viz`, `query` (a `billing.QueryMetricsParams`), `chart` (a `billing.DashboardChart`: what a `kpi` draws over its range in place of its figure, its measures, the dimensions it draws apart (`by`), filters and a label saying what it draws), `grid` and `fixed_range`.
+- **Widget** (`ops.DashboardWidget`): `id`, `title`, `viz`, `query` (a `billing.QueryMetricsParams`), `chart` (a `ops.DashboardChart`: what a `kpi` draws over its range in place of its figure, its measures, the dimensions it draws apart (`by`), filters and a label saying what it draws), `grid` and `fixed_range`.
 - **Viz**: one of `dashboard.VizTypes`: `kpi`, `forecast`, `breakdown`, `stat`, `line`, `area`, `bar`, `donut`, `table`, `cohort`, `matrix`, `funnel`, `heading`, `programs`.
-- **Grid** (`billing.DashboardGrid`): `x`, `y`, `w`, `h` on the console's react-grid-layout grid.
+- **Grid** (`ops.DashboardGrid`): `x`, `y`, `w`, `h` on the console's react-grid-layout grid.
 - **Fixed range**: the widget keeps its query's own range; other widgets follow the console's range picker, their saved range the default.
 - **Layout**: the merchant's ordered widget list, stored whole.
-- **Profile** (`billing.DashboardProfile`): whether the merchant has subscriptions, card payments, metered usage, purchased credits and checkouts, read from data presence by `GetDashboardProfile`, and more than one recurring plan (`plans`: a product's recurring price key, its revisions one plan, a provider's price on another of its product's terms that one's plan).
+- **Profile** (`ops.DashboardProfile`): whether the merchant has subscriptions, card payments, metered usage, purchased credits and checkouts, read from data presence by `GetDashboardProfile`, and more than one recurring plan (`plans`: a product's recurring price key, its revisions one plan, a provider's price on another of its product's terms that one's plan).
 - **Health overview**: `DefaultWidgets(profile)`, answered with `is_default: true` and the profile while nothing is saved.
 
 ## Measures
@@ -146,7 +146,7 @@ There is no revision check: the last save wins. Validation runs in the merchant'
 
 ## Interfaces
 
-- HTTP: `POST /v1/metrics/query`, `POST /v1/metrics/batch`, `GET /v1/metrics/schema`, `GET /v1/dashboard` and `PUT /v1/dashboard`; types `billing.QueryMetricsParams`, `MetricsRange`, `MetricsOrder`, `MetricsResult`, `MetricsColumn`, `MetricsSchema`, `Dashboard`, `DashboardWidget`, `DashboardGrid`, `SetDashboardParams`.
+- HTTP: `POST /v1/metrics/query`, `POST /v1/metrics/batch`, `GET /v1/metrics/schema`, `GET /v1/dashboard` and `PUT /v1/dashboard`; types `billing.QueryMetricsParams`, `MetricsRange`, `MetricsOrder`, `MetricsResult`, `MetricsColumn`, `MetricsSchema`, `ops.Dashboard`, `ops.DashboardWidget`, `ops.DashboardGrid`, `ops.SetDashboardParams`.
 - HTTP: `POST /v1/metrics/query`, `POST /v1/metrics/batch`, `GET /v1/metrics/schema` and
   `GET /v1/dashboard`, in the `Metrics` route group (`merchant:metrics:read`
   or `root:metrics:read`), mounted only when the host turns on
@@ -206,7 +206,7 @@ The vocabulary itself (measure and dimension names) is in no generated snapshot,
 Checks:
 - `api/openapi.json` and `wire.ts` carry `QueryMetricsParams`, `MetricsResult` and `MetricsSchema`; `wire.ts` carries `Dashboard`, `DashboardProfile`, `DashboardWidget` and `SetDashboardParams`.
 - `Schema().Limits` reports `MaxBuckets` and `MaxLimit`, the same constants validation uses.
-- `DecodePut` decodes into `billing.DashboardWidget` with unknown fields refused, like the metrics API.
+- `DecodePut` decodes into `ops.DashboardWidget` with unknown fields refused, like the metrics API.
 - `registry` panics at start on a measure without a direction, a slice of a measure without `Agg`, or a slice value outside its dimension's values.
 - Compare the console's hand-written `Dashboard` and `Widget` (`web/billing-admin/src/lib/api/metrics.ts`) with `wire.ts`: `updated_at` and `updated_by` are optional there but `string | null` on the wire.
 

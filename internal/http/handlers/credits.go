@@ -70,6 +70,29 @@ func billingService(r *httprequest.Request) (*billingservice.Service, bool) {
 	return svc, true
 }
 
+// CreateWalletGrant grants prepaid credit to one customer. It answers 201, or
+// 200 when the grant replayed one already made.
+func CreateWalletGrant(r *httprequest.Request) {
+	var params billing.CreateWalletGrantParams
+	if !r.BindJSON(&params) {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	grant, err := svc.CreateWalletGrant(r.Request.Context(), params)
+	if err != nil {
+		writeRefusal(r, err, "wallet grant failed")
+		return
+	}
+	status := http.StatusCreated
+	if grant.Replayed {
+		status = http.StatusOK
+	}
+	r.JSON(status, grant)
+}
+
 // CreateWalletGrants grants prepaid credit across customers, all or none.
 // It answers 201, or 200 when every grant replayed one already made.
 func CreateWalletGrants(r *httprequest.Request) {

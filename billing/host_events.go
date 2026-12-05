@@ -126,13 +126,13 @@ type CustomerErasedHostEvent struct {
 // IncidentHostEvent is an incident.* event: the incident as the transition
 // left it.
 type IncidentHostEvent struct {
-	IncidentID IncidentID    `json:"incident_id"`
-	Type       string        `json:"type"`
-	Subject    string        `json:"subject"`
-	Severity   string        `json:"severity"`
-	State      IncidentState `json:"state"`
-	Episode    int32         `json:"episode"`
-	PSPID      *PSPID        `json:"psp_id,omitempty"`
+	IncidentID IncidentID     `json:"incident_id"`
+	Type       string         `json:"type"`
+	Subject    string         `json:"subject"`
+	Severity   string         `json:"severity"`
+	Status     IncidentStatus `json:"status"`
+	Episode    int32          `json:"episode"`
+	PSPID      *PSPID         `json:"psp_id,omitempty"`
 }
 
 // BalanceHostEvent is balance.low or balance.depleted: the customer's balance

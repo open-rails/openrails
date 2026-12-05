@@ -365,15 +365,15 @@ products:
 		require.Equal(t, []billing.LogAction{billing.LogActionUpdate, billing.LogActionCreate}, actions(objectHistory(t, a.alphaRemote, billing.LogObjectProduct, "second")))
 		require.Empty(t, objectHistory(t, a.alphaRemote, billing.LogObjectPrice, "second"))
 		since := products
-		since.Since = start.Add(30 * time.Minute)
+		since.From = start.Add(30 * time.Minute)
 		require.Len(t, historyOf(t, a.alphaRemote, since), 2)
 		until := products
-		until.Until = start.Add(30 * time.Minute)
+		until.To = start.Add(30 * time.Minute)
 		early := historyOf(t, a.alphaRemote, until)
 		require.Len(t, early, 1)
 		require.Equal(t, "first", early[0].ObjectID)
 		window := since
-		window.Until = start.Add(90 * time.Minute)
+		window.To = start.Add(90 * time.Minute)
 		middle := historyOf(t, a.alphaRemote, window)
 		require.Len(t, middle, 1)
 		require.Equal(t, billing.LogActionCreate, middle[0].Action)

@@ -62,12 +62,12 @@ func hostedCustomerAdmission(t *testing.T) {
 	w.command(t, map[string]string{"Op": "legacy-account-fact", "Merchant": "alpha", "Account": "alice"}, &policy)
 	events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventMandateRevoked)}})
 	require.NoError(t, err)
-	require.Len(t, events.Events, 1)
-	require.Equal(t, string(billing.HostEventMandateRevoked), events.Events[0].Type)
+	require.Len(t, events.Data, 1)
+	require.Equal(t, string(billing.HostEventMandateRevoked), events.Data[0].Type)
 	var legacy struct {
 		Legacy bool `json:"legacy"`
 	}
-	require.NoError(t, json.Unmarshal(events.Events[0].Data, &legacy))
+	require.NoError(t, json.Unmarshal(events.Data[0].Data, &legacy))
 	require.True(t, legacy.Legacy)
 	status, raw = w.request(t, http.MethodGet, "/v1/config", "", nil)
 	require.Equal(t, http.StatusOK, status, string(raw))

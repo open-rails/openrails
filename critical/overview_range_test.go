@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 )
 
@@ -27,7 +28,7 @@ func TestOverviewRange(t *testing.T) {
 
 // chartByDay is a tile's chart each day of the last 30, as the console draws
 // it: the days with a count.
-func chartByDay(t *testing.T, client *openrails.Client, w billing.DashboardWidget) map[string]int64 {
+func chartByDay(t *testing.T, client *openrails.Client, w ops.DashboardWidget) map[string]int64 {
 	t.Helper()
 	require.NotNil(t, w.Chart, w.ID)
 	q := billing.QueryMetricsParams{Measures: w.Chart.Measures, Filters: w.Chart.Filters, By: []string{"time"}, Grain: "day", Range: &billing.MetricsRange{Last: "30d"}}
@@ -72,7 +73,7 @@ func voluntaryCancelsByDay(t *testing.T) {
 	carolDay := a.clock.Now()
 	a.clock.Advance(8*day - 2*time.Hour)
 
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	tile := widget(t, board.Widgets, "kpi-voluntary-churn")
 	require.NotNil(t, tile.Chart, "the tile draws its cancellations each day")
@@ -96,7 +97,7 @@ func voluntaryCancelsByDay(t *testing.T) {
 	}
 	res := c.post(t, book)
 	require.Len(t, res.Imported, 2, "%v", res.Reasons)
-	board, err = invoke[*billing.Dashboard](t.Context(), c.a.alpha, "GetDashboard")
+	board, err = invoke[*ops.Dashboard](t.Context(), c.a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	tile = widget(t, board.Widgets, "kpi-voluntary-churn")
 	// Until NMI is read, the book's PSP is known through no instant: each
@@ -138,7 +139,7 @@ func failedPaymentEndsByDay(t *testing.T) {
 	require.Len(t, res.Imported, 3, "%v", res.Reasons)
 	readNMI(t, c)
 
-	board, err := invoke[*billing.Dashboard](t.Context(), c.a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), c.a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	tile := widget(t, board.Widgets, "kpi-involuntary-churn")
 	require.NotNil(t, tile.Chart, "the tile draws its failed-payment ends each day")
@@ -197,7 +198,7 @@ func compared(t *testing.T, client *openrails.Client, q billing.QueryMetricsPara
 }
 
 // widget is the overview's widget id.
-func widget(t *testing.T, widgets []billing.DashboardWidget, id string) billing.DashboardWidget {
+func widget(t *testing.T, widgets []ops.DashboardWidget, id string) ops.DashboardWidget {
 	t.Helper()
 	for _, w := range widgets {
 		if w.ID == id {
@@ -205,7 +206,7 @@ func widget(t *testing.T, widgets []billing.DashboardWidget, id string) billing.
 		}
 	}
 	require.Failf(t, "no widget", "%s", id)
-	return billing.DashboardWidget{}
+	return ops.DashboardWidget{}
 }
 
 // Carol subscribed fifty days ago and canceled at her period's end, twenty
@@ -232,11 +233,11 @@ func rangeTiles(t *testing.T) {
 	bob := buyCard(t, a, p, a.bobToken, plan, "range-bob", "4343")
 	a.clock.Advance(3*day - 3*time.Hour)
 
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	monthlyMembers, otherMembers := "kpi-members:"+productOf(t, a, plan), "kpi-members:"+productOf(t, a, other)
 	titles := map[string]string{"kpi-mrr": "MRR", monthlyMembers: "Members · range-monthly", otherMembers: "Members · range-other",
-		"kpi-new-customers": "New customers",
+		"kpi-new-customers":   "New customers",
 		"kpi-voluntary-churn": "Voluntary churn", "kpi-involuntary-churn": "Involuntary churn", "kpi-nrr": "Net revenue retention", "kpi-at-risk": "At-risk MRR"}
 	for id, title := range titles {
 		w := widget(t, board.Widgets, id)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 )
 
@@ -79,7 +80,7 @@ func revenueReport(t *testing.T) {
 
 	refundAt := time.Date(y, time.June, 20, 16, 0, 0, 0, time.UTC)
 	a.clock.advanceTo(refundAt)
-	refund, err := a.alpha.Payments().Refund(t.Context(), "s15-lifetime-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Partial refund"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("s15-lifetime-refund"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 
@@ -166,7 +167,7 @@ func revenueReport(t *testing.T) {
 	// August's activity (the monthly plan refunded in part, a new purchase)
 	// changes neither month.
 	a.clock.advanceTo(time.Date(y, time.August, 3, 15, 0, 0, 0, time.UTC))
-	_, err = a.alpha.Payments().Refund(t.Context(), "s15-monthly-refund", *monthly.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(2_000_000), Reason: "Partial refund"})
+	_, err = a.alpha.Payments().Refund(t.Context(), *monthly.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(2_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("s15-monthly-refund"))
 	require.NoError(t, err)
 	buy(t, a, s.p, "s15-august", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-august", amount("7 USD"), nil)}}, 7_000_000)
 	passAt(t, a, fleet, time.Date(y, time.August, 6, 5, 0, 0, 0, time.UTC))

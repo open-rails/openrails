@@ -299,7 +299,7 @@ function RefusedLink({ imp }: { imp: PSPImport }) {
   return (
     <Link
       className="underline"
-      to={`/data/provider-imports/${imp.id}/records?state=blocked`}
+      to={`/data/provider-imports/${imp.id}/records?status=blocked`}
     >
       {refused}
     </Link>

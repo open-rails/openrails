@@ -55,16 +55,16 @@ function Incidents() {
   const metrics = useMetrics()
   const [params, setParams] = useSearchParams()
   const deployment = root && params.get("scope") === "deployment"
-  const state = (STATES.find(([s]) => s === params.get("state"))?.[0] ??
-    "open") as Incident["state"]
+  const status = (STATES.find(([s]) => s === params.get("status"))?.[0] ??
+    "open") as Incident["status"]
   const severity = params.get("severity") ?? ""
   const type = params.get("type") ?? ""
   const needsPerson = params.get("needs_person") === "1"
   const unacknowledged = params.get("acknowledged") === "0"
-  const snoozed = state === "open" && params.get("snoozed") === "1"
+  const snoozed = status === "open" && params.get("snoozed") === "1"
   const filter: IncidentFilter = {
     scope: deployment ? "deployment" : undefined,
-    state,
+    status,
     severity: severity || undefined,
     type: type || undefined,
     needs_person: needsPerson || undefined,
@@ -88,7 +88,7 @@ function Incidents() {
   }
   const rows = data?.data ?? []
   const filtered =
-    severity || type || needsPerson || unacknowledged || state !== "open"
+    severity || type || needsPerson || unacknowledged || status !== "open"
 
   return (
     <div className="flex flex-col gap-4">
@@ -141,9 +141,9 @@ function Incidents() {
             <Button
               key={value}
               size="sm"
-              variant={state === value ? "default" : "outline"}
-              aria-pressed={state === value}
-              onClick={() => set("state", value === "open" ? "" : value)}
+              variant={status === value ? "default" : "outline"}
+              aria-pressed={status === value}
+              onClick={() => set("status", value === "open" ? "" : value)}
             >
               {text(label)}
             </Button>
@@ -187,7 +187,7 @@ function Incidents() {
         >
           <AdminMessage id={"Not acknowledged"} />
         </Button>
-        {state === "open" && (
+        {status === "open" && (
           <Button
             size="sm"
             variant="ghost"

@@ -9,6 +9,12 @@ import (
 // and the ids a List names. A longer batch is refused, never split.
 const MaxBatchItems = 100
 
+// DeleteResult is the wire answer of a delete or revoke operation.
+type DeleteResult struct {
+	ID      string `json:"id,omitempty"`
+	Deleted bool   `json:"deleted"`
+}
+
 // batchSize refuses a batch whose field holds n items, outside 1 to limit:
 // 400 invalid_param naming the field.
 func batchSize(field string, n, limit int) error {

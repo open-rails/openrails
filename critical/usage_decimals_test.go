@@ -53,7 +53,7 @@ func meterQuantities(t *testing.T, w *world, client *openrails.Client, customer 
 		From: now.Add(-time.Hour), To: now.Add(time.Hour)})
 	require.NoError(t, err)
 	out := map[string]int64{}
-	for _, r := range report.Rows {
+	for _, r := range report.Data {
 		require.NotNil(t, r.Quantity)
 		out[r.Key] = parseQty(t, *r.Quantity)
 	}

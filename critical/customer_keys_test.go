@@ -102,22 +102,25 @@ func TestCustomerKeys(t *testing.T) {
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{byKey(walletInput(customer, "after-clearing", 1), "acct-cleared")}})
 		refused := refusedItem(t, out, 0)
 		require.Equal(t, http.StatusNotFound, refused.Status)
-		require.Equal(t, billing.CodeCustomerNotFound, refused.Error.Code)
+		require.Equal(t, billing.CodeResourceNotFound, refused.Error.Code)
 		require.Equal(t, "events[0].customer_key", *refused.Error.Param)
 		walletBalance(t, w.alpha, customer, 900, 100, 1000)
 		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", "acct-cleared", report)
-		requireCode(t, err, billing.CodeCustomerNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 
 		// Another customer may take it, and its account deletion lets it go.
 		other := billing.CustomerID(uuid.New())
 		_, err = setKey(t, w.alpha, other, catalog.Value("acct-cleared"))
 		require.NoError(t, err)
-		require.NoError(t, w.alpha.Customers().Delete(t.Context(), other))
+		{
+			_, err := w.alpha.Customers().Delete(t.Context(), other)
+			require.NoError(t, err)
+		}
 		read, err = w.alpha.Customers().Get(t.Context(), other)
 		require.NoError(t, err)
 		require.Nil(t, read.Key, "an erasure clears the merchant's key for the customer")
 		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", "acct-cleared", report)
-		requireCode(t, err, billing.CodeCustomerNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		_, err = setKey(t, w.alpha, customer, catalog.Value("acct-cleared"))
 		require.NoError(t, err, "the key is free again")
 	})
@@ -164,14 +167,14 @@ func TestUsageByCustomerKey(t *testing.T) {
 			index  int
 			status int
 			code   billing.ErrorCode
-		}{{1, http.StatusNotFound, billing.CodeCustomerNotFound}, {2, http.StatusBadRequest, billing.CodeInvalidParam}, {3, http.StatusBadRequest, billing.CodeInvalidParam}} {
+		}{{1, http.StatusNotFound, billing.CodeResourceNotFound}, {2, http.StatusBadRequest, billing.CodeInvalidParam}, {3, http.StatusBadRequest, billing.CodeInvalidParam}} {
 			refused := refusedItem(t, out, want.index)
 			require.Equal(t, want.status, refused.Status, "event %d", want.index)
 			require.Equal(t, want.code, refused.Error.Code, "event %d", want.index)
 			require.Equal(t, fmt.Sprintf("events[%d].customer_key", want.index), *refused.Error.Param)
 		}
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
-		require.Equal(t, [][]string{{"both", "invalid_param"}, {"unknown", "customer_not_found"}, {"uuid-shaped", "invalid_param"}},
+		require.Equal(t, [][]string{{"both", "invalid_param"}, {"unknown", "resource_not_found"}, {"uuid-shaped", "invalid_param"}},
 			storeRows(t, w, "SELECT id, toString(refusal) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'refused' ORDER BY id"))
 	})
 
@@ -189,9 +192,9 @@ func TestUsageByCustomerKey(t *testing.T) {
 		report := billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByEventType, From: now.Add(-time.Hour), To: now.Add(time.Hour)}
 		byID, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, report)
 		require.NoError(t, err)
-		require.Len(t, byID.Rows, 1)
-		require.Equal(t, decCredits(500), byID.Rows[0].Amount)
-		require.EqualValues(t, 2, byID.Rows[0].EventCount)
+		require.Len(t, byID.Data, 1)
+		require.Equal(t, decCredits(500), byID.Data[0].Amount)
+		require.EqualValues(t, 2, byID.Data[0].EventCount)
 		read, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", key, report)
 		require.NoError(t, err)
 		same(t, *byID, *read)
@@ -206,11 +209,11 @@ func TestUsageByCustomerKey(t *testing.T) {
 		// A key no customer of the merchant holds finds no one; a reference no
 		// key can be is malformed.
 		_, err = invoke[*billing.Usage](t.Context(), w.beta, "GetUsage", key, report)
-		requireCode(t, err, billing.CodeCustomerNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", "acct-nobody", report)
-		requireCode(t, err, billing.CodeCustomerNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		_, err = invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", "acct-nobody", series)
-		requireCode(t, err, billing.CodeCustomerNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", strings.Repeat("k", billing.MaxCustomerKeyBytes+1), report)
 		requireCode(t, err, billing.CodeInvalidCustomerID)
 	})

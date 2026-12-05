@@ -125,7 +125,7 @@ func writePaymentPage(r *httprequest.Request, params billing.PaymentListParams, 
 		r.InternalError("failed to read payment refunds", err)
 		return
 	}
-	out := billing.ListPage[billing.Payment]{Items: make([]billing.Payment, 0, len(page.Items)), Next: page.Next}
+	out := billing.ListPage[billing.Payment]{Items: make([]billing.Payment, 0, len(page.Items)), HasMore: page.HasMore, Next: page.Next}
 	for _, p := range page.Items {
 		payment, err := billingservice.PaymentRefunded(p, refunded[p.ID])
 		if err != nil {
@@ -199,7 +199,7 @@ func RecordExternalPayment(r *httprequest.Request) {
 	switch {
 	case err == nil:
 	case db.IsNotFound(err):
-		r.ErrorCode(billing.CodeResourceNotFound, "invoice not found")
+		r.APIError(api.Coded(billing.CodeResourceNotFound, "invoice not found").WithParam("invoice_id"))
 		return
 	case errors.Is(err, billing.ErrIdempotencyKeyReused):
 		r.ErrorCode(billing.CodeIdempotencyKeyReused, "transaction_id was already recorded with other terms")

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
@@ -113,13 +114,13 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		require.NoError(t, err)
 		invoice := publicPurchase(t, a, p, price.ID, 1, 30_000_000, "moved-refund")
 		charge := *invoice.Payment.PaymentID
-		partial, err := a.alpha.Payments().Refund(t.Context(), "moved-partial", charge, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Partial refund"})
+		partial, err := a.alpha.Payments().Refund(t.Context(), charge, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("moved-partial"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, partial.Status)
 		read, err := a.alpha.Payments().Get(t.Context(), charge)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPartiallyRefunded, read.Status)
-		_, err = a.alpha.Payments().Refund(t.Context(), "moved-full", charge, billing.RefundPaymentParams{Full: true, Reason: "Refund the rest"})
+		_, err = a.alpha.Payments().Refund(t.Context(), charge, billing.RefundPaymentParams{Full: true, Reason: "Refund the rest"}, openrails.WithIdempotencyKey("moved-full"))
 		require.NoError(t, err)
 		read, err = a.alpha.Payments().Get(t.Context(), charge)
 		require.NoError(t, err)
@@ -174,15 +175,15 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		one := first.Payment.PaymentID.UUID()
 		// A refund, a replayed refund and money the merchant took by hand move
 		// nothing at a rail the feed has not reported.
-		_, err := nmi.alpha.Payments().Refund(t.Context(), "moved-feed-refund", *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(200_000), Reason: "Partial refund"})
+		_, err := nmi.alpha.Payments().Refund(t.Context(), *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(200_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("moved-feed-refund"))
 		require.NoError(t, err)
-		_, err = nmi.alpha.Payments().Refund(t.Context(), "moved-feed-refund", *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(200_000), Reason: "Partial refund"})
+		_, err = nmi.alpha.Payments().Refund(t.Context(), *first.Payment.PaymentID, billing.RefundPaymentParams{Amount: decUSD(200_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("moved-feed-refund"))
 		require.NoError(t, err)
 		extra, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "moved-bill", DisplayName: "Bill", Entitlements: []string{"moved:bill"}})
 		require.NoError(t, err)
 		billed, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: extra.ID, Key: "moved-bill", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(900_000)}})
 		require.NoError(t, err)
-		bill, err := nmi.alphaRemote.Invoices().Create(t.Context(), "moved-feed-bill", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: billed.ID}}})
+		bill, err := nmi.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: billed.ID}}}, openrails.WithIdempotencyKey("moved-feed-bill"))
 		require.NoError(t, err)
 		manual, err := invoke[*billing.Payment](t.Context(), nmi.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: bill.ID, Amount: decUSD(900_000), TransactionID: "wire-1"})
 		require.NoError(t, err)
@@ -193,7 +194,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		facts, err := invoke[*billing.EventPage](t.Context(), nmi.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 		require.NoError(t, err)
 		seen := map[string]int{}
-		for _, event := range facts.Events {
+		for _, event := range facts.Data {
 			seen[event.Subject.ID]++
 		}
 		require.Equal(t, map[string]int{billing.PaymentID(one).String(): 1, billing.PaymentID(two).String(): 1}, seen, "each rail charge once; refunds and a remittance never")
@@ -233,7 +234,7 @@ func settledEvents(t *testing.T, a *authorityWorld, payment uuid.UUID) int {
 	facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 	require.NoError(t, err)
 	n := 0
-	for _, event := range facts.Events {
+	for _, event := range facts.Data {
 		if event.Subject.ID == billing.PaymentID(payment).String() {
 			n++
 		}

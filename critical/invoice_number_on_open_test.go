@@ -44,7 +44,7 @@ func invoiceHostEvents(t *testing.T, client *openrails.Client, invoiceID billing
 	})
 	require.NoError(t, err)
 	out := map[billing.HostEventType]billing.InvoiceHostEvent{}
-	for _, ev := range page.Events {
+	for _, ev := range page.Data {
 		var data billing.InvoiceHostEvent
 		require.NoError(t, json.Unmarshal(ev.Data, &data))
 		if data.InvoiceID == invoiceID {
@@ -110,10 +110,10 @@ func TestInvoiceNumberOnOpen(t *testing.T) {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
-				inv, err := a.alphaRemote.Invoices().Create(t.Context(), fmt.Sprintf("num-conc-%d", idx), billing.CreateInvoiceParams{
+				inv, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
 					CustomerID: aliceID,
 					Lines:      []billing.LineParams{{PriceID: price.ID}},
-				})
+				}, openrails.WithIdempotencyKey(fmt.Sprintf("num-conc-%d", idx)))
 				concurrent[idx] = inv
 				errs[idx] = err
 			}(i)

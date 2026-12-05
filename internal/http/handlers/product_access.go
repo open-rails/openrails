@@ -29,9 +29,27 @@ func ListProductAccess(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// CreateProductAccess grants a batch of products free, across any customers,
-// all or none in one transaction.
+// CreateProductAccess grants one product free to one customer.
 func CreateProductAccess(r *httprequest.Request) {
+	var req billing.CreateProductAccessParams
+	if !r.BindJSON(&req) {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	granted, err := svc.CreateProductAccess(r.Request.Context(), r.Header("Idempotency-Key"), req)
+	if err != nil {
+		writeRefusal(r, err, "failed to grant product access")
+		return
+	}
+	r.JSON(http.StatusCreated, granted)
+}
+
+// CreateProductAccessBatch grants a batch of products free, across any
+// customers, all or none in one transaction.
+func CreateProductAccessBatch(r *httprequest.Request) {
 	var req billing.CreateProductAccessBatchParams
 	if !r.BindJSON(&req) {
 		return
@@ -68,5 +86,5 @@ func RevokeProductAccess(r *httprequest.Request) {
 		writeRefusal(r, err, "failed to revoke product access")
 		return
 	}
-	r.NoContent()
+	r.SuccessJSON(billing.DeleteResult{ID: id.String(), Deleted: true})
 }

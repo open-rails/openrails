@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,7 +66,7 @@ func TestSkipMigrations(t *testing.T) {
 		served, err := declaredMerchant(skipped, "alpha")
 		require.NoError(t, err)
 		require.Equal(t, provisioned.MerchantID(), served.MerchantID(), "it serves the merchants the database holds")
-		_, err = invoke[*billing.MerchantControls](t.Context(), served, "GetMerchantControls")
+		_, err = invoke[*ops.MerchantControls](t.Context(), served, "GetMerchantControls")
 		require.NoError(t, err)
 		require.Equal(t, before, migrationLedgers(t, w.pool, schema), "a start that skips migrations writes no ledger")
 

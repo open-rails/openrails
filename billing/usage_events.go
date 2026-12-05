@@ -29,7 +29,7 @@ const (
 //
 // It names its customer by CustomerID or by CustomerKey, the merchant's own
 // key for it (UpdateCustomerParams.Key), exactly one (invalid_param); a key no
-// customer of the merchant holds refuses it customer_not_found. Timestamp
+// customer of the merchant holds refuses it resource_not_found. Timestamp
 // places it in its pricing period and day: receipt when zero, up to 35 days
 // back and not ahead. The events route refuses one dated longer ago than the
 // store keeps raw events, less a day, with no copy found (usage_expired).

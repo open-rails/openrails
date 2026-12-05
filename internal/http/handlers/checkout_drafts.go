@@ -47,7 +47,7 @@ func DeleteMyDraftCheckoutSession(r *httprequest.Request) {
 		writeRefusal(r, err, "invoice request failed")
 		return
 	}
-	r.NoContent()
+	r.SuccessJSON(billing.DeleteResult{Deleted: true})
 }
 
 func writeDraft(r *httprequest.Request, draft *billing.CheckoutSession, err error) {

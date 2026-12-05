@@ -9,6 +9,7 @@ import (
 	"hash/fnv"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
@@ -17,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -26,9 +28,111 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
+
+// ListPayments lists one page of the merchant's payments, newest first.
+func (s *Service) ListPayments(ctx context.Context, params billing.PaymentListParams) (billing.ListPage[billing.Payment], error) {
+	var empty billing.ListPage[billing.Payment]
+	params.Rail = billing.Rail(strings.TrimSpace(string(params.Rail)))
+	params.TransactionID = strings.TrimSpace(params.TransactionID)
+	switch params.Status {
+	case "", billing.PaymentPending, billing.PaymentSucceeded, billing.PaymentFailed, billing.PaymentRefunded, billing.PaymentPartiallyRefunded:
+	default:
+		return empty, api.Coded(billing.CodeInvalidQuery, "status is invalid").WithParam("status")
+	}
+	switch params.Kind {
+	case "", billing.PaymentCharge, billing.PaymentRefund, billing.PaymentChargeback, billing.PaymentDisputeReversal:
+	default:
+		return empty, api.Coded(billing.CodeInvalidQuery, "kind is invalid").WithParam("kind")
+	}
+	ids, err := pagination.IDs("ids", params.IDs)
+	if err != nil {
+		return empty, err
+	}
+	params.IDs = ids
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return empty, err
+	}
+	defer release()
+	page, err := s.rt.PaymentService.ListPage(ctx, params)
+	if err != nil {
+		return empty, err
+	}
+	charges := make([]uuid.UUID, 0, len(page.Items))
+	for _, p := range page.Items {
+		if p.Amount > 0 && p.RefundedPaymentID == nil {
+			charges = append(charges, p.ID)
+		}
+	}
+	refunded, err := s.rt.PaymentService.RefundTotals(ctx, charges)
+	if err != nil {
+		return empty, err
+	}
+	out := billing.ListPage[billing.Payment]{Items: make([]billing.Payment, 0, len(page.Items)), HasMore: page.HasMore, Next: page.Next}
+	for _, p := range page.Items {
+		payment, err := PaymentRefunded(p, refunded[p.ID])
+		if err != nil {
+			return empty, err
+		}
+		out.Items = append(out.Items, payment)
+	}
+	customers := make([]billing.CustomerID, len(out.Items))
+	for i, p := range out.Items {
+		customers[i] = p.CustomerID
+	}
+	contacts := s.CustomerContacts(ctx, customers)
+	for i := range out.Items {
+		out.Items[i].CustomerContact = contacts[out.Items[i].CustomerID]
+	}
+	return out, nil
+}
+
+// RecordExternalPaymentView records money received outside OpenRails and
+// returns its wire view, including any recorded refunds on replay.
+func (s *Service) RecordExternalPaymentView(ctx context.Context, params billing.RecordExternalPaymentParams) (*billing.Payment, error) {
+	params.TransactionID = strings.TrimSpace(params.TransactionID)
+	switch {
+	case params.InvoiceID.IsZero():
+		return nil, api.Coded(billing.CodeInvalidParam, "invoice_id required").WithParam("invoice_id")
+	case !params.Amount.Valid() || params.Amount.Sign() <= 0:
+		return nil, api.Coded(billing.CodeInvalidParam, "amount must be positive").WithParam("amount")
+	case params.TransactionID == "" || len(params.TransactionID) > 255 || cardguard.ContainsPAN(params.TransactionID):
+		return nil, api.Coded(billing.CodeInvalidParam, "transaction_id of 1-255 bytes without card data is required").WithParam("transaction_id")
+	case params.PaidAt != nil && params.PaidAt.After(s.now().Add(time.Minute)):
+		return nil, api.Coded(billing.CodeInvalidParam, "paid_at must not be in the future").WithParam("paid_at")
+	}
+	payment, _, err := s.RecordPayment(ctx, params)
+	switch {
+	case err == nil:
+	case db.IsNotFound(err):
+		return nil, api.Coded(billing.CodeResourceNotFound, "invoice not found").WithParam("invoice_id")
+	case errors.Is(err, billing.ErrIdempotencyKeyReused):
+		return nil, api.Coded(billing.CodeIdempotencyKeyReused, "transaction_id was already recorded with other terms")
+	default:
+		return nil, err
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	full, refunds, err := s.rt.PaymentService.GetByIDWithDetails(ctx, payment.ID)
+	if err != nil {
+		return nil, err
+	}
+	if refunds == nil {
+		refunds = []*models.Payment{}
+	}
+	out, err := PaymentView(full, refunds)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
 
 // GetPayment reads one payment with its refunds.
 func (s *Service) GetPayment(ctx context.Context, id billing.PaymentID) (*billing.Payment, error) {
@@ -187,7 +291,7 @@ func (s *Service) checkRefundRail(ctx context.Context, paymentID uuid.UUID, idem
 	}
 	payment, err := paymentService.GetByID(ctx, paymentID)
 	if err != nil {
-		return api.Coded(billing.CodePaymentNotFound, "")
+		return api.Coded(billing.CodeResourceNotFound, "payment not found").WithParam("payment")
 	}
 
 	if payment.Rail == models.RailCCBill {
@@ -236,7 +340,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	}
 	payment, err := paymentService.GetByID(ctx, paymentID)
 	if err != nil {
-		return nil, api.Coded(billing.CodePaymentNotFound, "")
+		return nil, api.Coded(billing.CodeResourceNotFound, "payment not found").WithParam("payment")
 	}
 	if existing, err := paymentService.GetRefundByAdminIdempotencyKey(ctx, paymentID, idempotencyKey); err == nil {
 		if !adminRefundMatchesRequest(existing, req) {
@@ -333,7 +437,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 func (s *Service) CCBillRefundable(ctx context.Context, paymentID uuid.UUID) error {
 	payment, err := s.rt.PaymentService.GetByID(ctx, paymentID)
 	if err != nil {
-		return api.Coded(billing.CodePaymentNotFound, "")
+		return api.Coded(billing.CodeResourceNotFound, "payment not found").WithParam("payment")
 	}
 	refunded, err := s.rt.PaymentService.GetRefundTotalByPaymentID(ctx, paymentID)
 	if err != nil {

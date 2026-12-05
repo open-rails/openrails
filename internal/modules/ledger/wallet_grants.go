@@ -20,10 +20,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-var ErrWalletGrantNotFound = errors.New("wallet_grant_not_found")
+var ErrWalletGrantNotFound = errors.New("wallet grant not found")
 
-// walletGrantFromRow reads a grant's state from its columns, in
-// billing.WalletGrantState's order.
+// walletGrantFromRow reads a grant's status from its columns, in
+// billing.WalletGrantStatus's order.
 func walletGrantFromRow(reg currency.Registry, row gen.GetWalletGrantRow, now time.Time) (billing.WalletGrant, error) {
 	state := billing.WalletGrantActive
 	switch {
@@ -50,7 +50,7 @@ func walletGrantFromRow(reg currency.Registry, row gen.GetWalletGrantRow, now ti
 	}
 	out := billing.WalletGrant{ID: billing.WalletGrantID(row.ID), CustomerID: billing.CustomerID(row.CustomerID), Currency: catalog.Currency(row.Currency),
 		Amount: w.Amount(row.Amount, row.Currency), SpentAmount: w.Amount(row.Spent, row.Currency), RemainingAmount: w.Amount(row.Remaining, row.Currency),
-		ExpiredAmount: w.Amount(row.Expired, row.Currency), RefundedAmount: w.Amount(row.Refunded, row.Currency), Priority: int(row.Priority), State: state,
+		ExpiredAmount: w.Amount(row.Expired, row.Currency), RefundedAmount: w.Amount(row.Refunded, row.Currency), Priority: int(row.Priority), Status: state,
 		FundingSource: billing.WalletFundingSource(row.FundingSource), PaidAmount: paidAmount, PaidCurrency: paidCurrency,
 		SourceID: sourceRef(FundingSource(row.FundingSource), row.SourceID), Description: row.Description,
 		EffectiveAt: row.EffectiveAt, ExpiresAt: row.ExpiresAt, VoidedAt: row.VoidedAt, CreatedAt: row.CreatedAt}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
@@ -26,7 +27,7 @@ func TestRefundSendFence(t *testing.T) {
 
 		// Asked while the merchant's writes are read-only, the refund waits.
 		setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
-		refund, err := a.alpha.Payments().Refund(t.Context(), "held", charge.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), charge.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"}, openrails.WithIdempotencyKey("held"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, refund.Status)
 		operation := operationOf(t, a.world, intents.TypeRefund, charge.ID)

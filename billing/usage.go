@@ -78,7 +78,8 @@ type UsageRow struct {
 // its groups by total amount, largest first, then by key. Amounts are the
 // prices usage was taken at; Discount is what volume tiers took off the
 // window's usage as its quantity grew, so every group's amount less it is
-// what posts. NextCursor reads the next page; nil on the last.
+// what posts. HasMore reports whether another page follows; NextCursor reads
+// the next page (nil on the last).
 type Usage struct {
 	CustomerID CustomerID       `json:"customer_id"`
 	Currency   catalog.Currency `json:"currency"`
@@ -86,8 +87,9 @@ type Usage struct {
 	From       time.Time        `json:"from"`
 	To         time.Time        `json:"to"`
 	GroupBy    UsageGroupBy     `json:"group_by"`
-	Rows       []UsageRow       `json:"rows"`
+	Data       []UsageRow       `json:"data"`
 	Discount   catalog.Decimal  `json:"discount"`
+	HasMore    bool             `json:"has_more"`
 	NextCursor *string          `json:"next_cursor"`
 }
 

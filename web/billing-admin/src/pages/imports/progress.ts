@@ -55,10 +55,10 @@ export function successor(imp: PSPImport, imports: PSPImport[]) {
 // recordCount is how many staged records are in state, of kind when set.
 export function recordCount(
   imp: PSPImport,
-  state: PSPImport["counts"][number]["state"],
+  state: PSPImport["counts"][number]["status"],
   kind?: PSPImport["counts"][number]["kind"]
 ) {
   return imp.counts
-    .filter((c) => c.state === state && (!kind || c.kind === kind))
+    .filter((c) => c.status === state && (!kind || c.kind === kind))
     .reduce((sum, c) => sum + c.records, 0)
 }

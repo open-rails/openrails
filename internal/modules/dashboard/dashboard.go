@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 )
 
@@ -56,13 +57,13 @@ func Queryless(viz string) bool { return viz == Heading || viz == Programs }
 
 // Grid is a widget's react-grid-layout position ({i,x,y,w,h} minus the id,
 // which lives on the widget).
-type Grid = billing.DashboardGrid
+type Grid = ops.DashboardGrid
 
 // Widget is one dashboard tile: a metrics query, how to draw it, and where.
-type Widget = billing.DashboardWidget
+type Widget = ops.DashboardWidget
 
 // Dashboard is the GET/PUT payload.
-type Dashboard = billing.Dashboard
+type Dashboard = ops.Dashboard
 
 // MaxWidgets caps a layout; a dashboard is a page, not a database.
 const MaxWidgets = 80

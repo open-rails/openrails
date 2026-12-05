@@ -17,7 +17,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/disputerules"
@@ -202,11 +204,11 @@ func mrrRefunded(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, paid.Items, 1)
 	params := billing.RefundPaymentParams{Full: true, Reason: "Refund, not a cancel"}
-	refund, err := a.alpha.Payments().Refund(t.Context(), "refund-and-stay", paid.Items[0].ID, params)
+	refund, err := a.alpha.Payments().Refund(t.Context(), paid.Items[0].ID, params, openrails.WithIdempotencyKey("refund-and-stay"))
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status, "the refund finalizes")
 	subscriptionState(t, a, sub.ID, "active")
-	replay, err := a.alpha.Payments().Refund(t.Context(), "refund-and-stay", paid.Items[0].ID, params)
+	replay, err := a.alpha.Payments().Refund(t.Context(), paid.Items[0].ID, params, openrails.WithIdempotencyKey("refund-and-stay"))
 	require.NoError(t, err)
 	require.Equal(t, refund.ID, replay.ID)
 	require.Equal(t, billing.PaymentSucceeded, replay.Status)
@@ -535,7 +537,7 @@ func recurringMeasures(t *testing.T) {
 
 	// The overview reads the same: MRR now, and every widget answers;
 	// subscribers stays a measure, the overview's Members tile replacing it.
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	require.NotEmpty(t, answers["kpi-expected-renewals"])
@@ -569,9 +571,9 @@ func programLevels(t *testing.T) {
 	m.notice(t, "evt_levels_chargeback", "charge.dispute.created", m.dispute("dp_levels", "needs_response", "chargeback", "fraudulent"))
 	waitDisputeJobs(t, a)
 
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
-	shown := map[string]billing.DashboardWidget{}
+	shown := map[string]ops.DashboardWidget{}
 	for _, w := range board.Widgets {
 		shown[w.ID] = w
 	}

@@ -502,9 +502,9 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	p.add("DisputeID", disputeOf(t, a, m.payment).ID.String())
 
 	extra := hostProduct(t, a.alpha, "isolation-extra")
-	_, err := a.alpha.Invoices().Create(ctx, "isolation-open", billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: extra.ID}}})
+	_, err := a.alpha.Invoices().Create(ctx, billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: extra.ID}}}, openrails.WithIdempotencyKey("isolation-open"))
 	require.NoError(t, err)
-	_, err = a.alpha.Checkouts().Create(ctx, "isolation-open", billing.CreateCheckoutSessionParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: extra.ID}}})
+	_, err = a.alpha.Checkouts().Create(ctx, billing.CreateCheckoutSessionParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: extra.ID}}}, openrails.WithIdempotencyKey("isolation-open"))
 	require.NoError(t, err)
 
 	applyAllowances(t, a.alpha, votesCatalog)
@@ -523,10 +523,10 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	require.NoError(t, err)
 	p.add("reference", "isolation-running")
 
-	access, err := a.alpha.Access().Grant(ctx, "isolation-access", []billing.CreateProductAccessParams{
+	access, err := a.alpha.Access().Grant(ctx, []billing.CreateProductAccessParams{
 		{CustomerID: alice, ProductID: extra.ProductID, Hours: ptr(24), Reason: billing.GrantReasonComp},
 		{CustomerID: alice, ProductID: extra.ProductID, Hours: ptr(48), Reason: billing.GrantReasonComp},
-	})
+	}, openrails.WithIdempotencyKey("isolation-access"))
 	require.NoError(t, err)
 	require.Len(t, access, 2)
 	for _, grant := range access {
@@ -534,8 +534,14 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	}
 	// One revocation an hour trips alpha's breaker at the second.
 	a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(1) })
-	require.NoError(t, a.alpha.Access().Revoke(ctx, access[0].ID, billing.RevokeProductAccessParams{Reason: "isolation"}))
-	require.Error(t, a.alpha.Access().Revoke(ctx, access[1].ID, billing.RevokeProductAccessParams{Reason: "isolation"}))
+	{
+		_, err := a.alpha.Access().Revoke(ctx, access[0].ID, billing.RevokeProductAccessParams{Reason: "isolation"})
+		require.NoError(t, err)
+	}
+	{
+		_, err := a.alpha.Access().Revoke(ctx, access[1].ID, billing.RevokeProductAccessParams{Reason: "isolation"})
+		require.Error(t, err)
+	}
 	a.setLimits(func(*destructive.Limits) {})
 	p.add("IncidentID", onlyTrip(t, a.alpha).ID.String())
 
@@ -597,7 +603,7 @@ func TestIsolationSweeps(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 24, buyerLimitsOff)
 		alice := customerOf(a.alice)
 		extra := hostProduct(t, a.alpha, "isolation-extra")
-		_, err := a.alpha.Invoices().Create(t.Context(), "alice-open", billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: extra.ID}}})
+		_, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: extra.ID}}}, openrails.WithIdempotencyKey("alice-open"))
 		require.NoError(t, err)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: extra.ID}}},
 			map[string]string{"Idempotency-Key": "alice-open"})
@@ -660,7 +666,7 @@ func TestIsolationSweeps(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "alpha-work", 3))
 		settleUsage(t, w.beta, newStream(), walletInput(customer, "beta-work", 7))
 		vote(t, w.alpha, customer, "alpha-vote")
-		_, err := w.alpha.Access().Grant(ctx, "alpha-pass", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: allowanceProduct(t, w.alpha, "isolation-pass"), Hours: ptr(24), Reason: billing.GrantReasonComp}})
+		_, err := w.alpha.Access().Grant(ctx, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: allowanceProduct(t, w.alpha, "isolation-pass"), Hours: ptr(24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("alpha-pass"))
 		require.NoError(t, err)
 		// A gate at alpha holds two units of the customer's balance there.
 		g := newGate(t, w.alpha, openrails.GateDeps{})
@@ -691,7 +697,7 @@ func TestIsolationSweeps(t *testing.T) {
 		for client, amount := range map[*openrails.Client]int64{w.alpha: 300, w.beta: 700} {
 			report, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
 			require.NoError(t, err)
-			require.Equal(t, amount, computed(t, report.Rows), "usage report")
+			require.Equal(t, amount, computed(t, report.Data), "usage report")
 			series, err := invoke[*billing.UsageSeries](ctx, client, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByHour,
 				GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
 			require.NoError(t, err)

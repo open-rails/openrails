@@ -170,6 +170,7 @@ func (s *Service) ListEntitlements(ctx context.Context, p billing.EntitlementLis
 	}
 	if more {
 		last := rows[len(rows)-1]
+		out.HasMore = true
 		out.Next = pagination.Encode(entitlementCursor{Customer: last.Customer, Key: last.Key})
 	}
 	return out, nil
@@ -180,6 +181,16 @@ const maxGrantHours = math.MaxInt64 / int64(time.Hour)
 
 // maxGrantNote bounds the note kept with a free grant.
 const maxGrantNote = 1000
+
+// CreateProductAccess grants one product free to one customer under key,
+// reporting any validation param without a batch prefix.
+func (s *Service) CreateProductAccess(ctx context.Context, key string, item billing.CreateProductAccessParams) (*billing.ProductAccessGrant, error) {
+	granted, err := s.GrantProductAccess(ctx, key, []billing.CreateProductAccessParams{item})
+	if err != nil {
+		return nil, apperr.StripSingleItemParam(err)
+	}
+	return &granted[0], nil
+}
 
 // GrantProductAccess grants products free across any customers, all or none
 // under key, attributed to the admitted staff member.
@@ -343,6 +354,7 @@ func (s *Service) ListProductAccess(ctx context.Context, p billing.ProductAccess
 		out.Items[i] = productAccessGrant(row, now)
 	}
 	if more {
+		out.HasMore = true
 		out.Next = pagination.Encode(rows[len(rows)-1].ID)
 	}
 	return out, nil

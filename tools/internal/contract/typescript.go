@@ -78,6 +78,7 @@ func (m *model) wireTS() []byte {
 // One page of a cursor list: next_cursor is null on the last page.
 export type ListPage<T> = {
   data: T[]
+  has_more: boolean
   next_cursor: string | null
 }
 `)

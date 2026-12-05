@@ -217,7 +217,10 @@ func TestAllowances(t *testing.T) {
 		require.Equal(t, ptr("votes"), vote(t, w.alpha, customer, "eleventh").Refusal.Allowance)
 
 		// Losing premium reads the same week's count against the base.
-		require.NoError(t, w.alpha.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
+		{
+			_, err := w.alpha.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "plan ended"})
+			require.NoError(t, err)
+		}
 		require.Equal(t, []string{"requests", "votes"}, allowanceKeys(mustAllowances(t, w.alpha, customer)))
 		require.Equal(t, catalog.Decimal("0"), customerAllowance(t, w.alpha, customer, "requests").Capacity, "requests are back at the base's 0")
 		free := voteLine(t, w.alpha, customer)
@@ -376,9 +379,9 @@ func TestAllowances(t *testing.T) {
 		require.Equal(t, map[string]int64{"translation-votes": 0}, reversalUnits(t, a.world, before.ID), "the reversal gave nothing back")
 
 		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", billing.ConsumptionID(uuid.Must(uuid.NewV7())))
-		requireCode(t, err, billing.CodeConsumptionNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		_, err = invoke[*billing.Consumption](t.Context(), a.betaRemote, "ReverseConsumption", first.ID)
-		requireCode(t, err, billing.CodeConsumptionNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "unknown", strict(customer, "unknown", "undeclared"))
 		requireCode(t, err, billing.CodeInvalidParam)
 	})
@@ -420,7 +423,7 @@ func TestAllowances(t *testing.T) {
 		report, err := invoke[*billing.Usage](t.Context(), a.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType,
 			From: a.clock.Now().Add(-time.Hour), To: a.clock.Now().Add(time.Hour)})
 		require.NoError(t, err)
-		require.Equal(t, []billing.UsageRow{{Key: "translation-vote", EventCount: 1, Amount: "0"}}, report.Rows, "shown at amount 0")
+		require.Equal(t, []billing.UsageRow{{Key: "translation-vote", EventCount: 1, Amount: "0"}}, report.Data, "shown at amount 0")
 
 		_, err = invoke[*billing.Consumption](t.Context(), a.alpha, "Consume", "compute", strict(customer, "compute", "compute"))
 		requireCode(t, err, billing.CodeMeterPriced)
@@ -652,7 +655,10 @@ products:
 		// basic's ten.
 		w.clock.advanceTo(t0.AddDate(0, 0, 1))
 		grantAllowanceProduct(t, w.alpha, rolled, "basic", 24*60)
-		require.NoError(t, w.alpha.Access().Revoke(t.Context(), proroll.ID, billing.RevokeProductAccessParams{Reason: "downgrade"}))
+		{
+			_, err := w.alpha.Access().Revoke(t.Context(), proroll.ID, billing.RevokeProductAccessParams{Reason: "downgrade"})
+			require.NoError(t, err)
+		}
 		require.Equal(t, catalog.Decimal("30"), aiLine(t, w.alpha, rolled).Capacity, "basic's level")
 		require.Equal(t, catalog.Decimal("7"), aiLine(t, w.alpha, rolled).Remaining)
 		require.Equal(t, catalog.Decimal("30"), aiLine(t, w.alpha, downgraded).Capacity)

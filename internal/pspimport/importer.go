@@ -204,7 +204,7 @@ func (im *Importer) psp(ctx context.Context, mid billing.MerchantID, ref billing
 		return scope, err
 	}
 	if !found {
-		return scope, apperr.New(404, billing.CodePSPNotFound, fmt.Sprintf("PSP %s not found", ref.String())).WithParam("psp")
+		return scope, apperr.New(404, billing.CodeResourceNotFound, fmt.Sprintf("PSP %s not found", ref.String())).WithParam("psp")
 	}
 	return scope, nil
 }
@@ -370,8 +370,8 @@ func (im *Importer) ListRecords(ctx context.Context, id billing.PSPImportID, p b
 		return out, err
 	}
 	params := gen.ListPSPImportRecordsPageParams{MerchantID: row.MerchantID, ImportID: row.ID, AfterID: after.ID, RowLimit: pagination.Fetch(limit)}
-	if p.State != "" {
-		params.State = new(string(p.State))
+	if p.Status != "" {
+		params.State = new(string(p.Status))
 	}
 	if p.Kind != "" {
 		params.Kind = new(string(p.Kind))
@@ -523,7 +523,7 @@ func (im *Importer) view(ctx context.Context, row gen.BillingImport) (*billing.P
 		return nil, err
 	}
 	for _, c := range counts {
-		out.Counts = append(out.Counts, billing.PSPImportCount{Kind: billing.PSPImportRecordKind(c.Kind), State: billing.PSPImportRecordState(c.State), Records: int(c.Records)})
+		out.Counts = append(out.Counts, billing.PSPImportCount{Kind: billing.PSPImportRecordKind(c.Kind), Status: billing.PSPImportRecordStatus(c.State), Records: int(c.Records)})
 	}
 	return out, nil
 }
@@ -555,7 +555,7 @@ func (im *Importer) recordViews(ctx context.Context, rows []gen.BillingImportRec
 
 func recordView(r gen.BillingImportRecord) billing.PSPImportRecord {
 	out := billing.PSPImportRecord{ID: billing.PSPImportRecordID(r.ID), Import: billing.PSPImportID(r.ImportID), Kind: billing.PSPImportRecordKind(r.Kind), Ref: refOf(r),
-		CustomerRef: r.CustomerRef, SubscriptionRef: r.SubscriptionRef, OccurredAt: r.OccurredAt, State: billing.PSPImportRecordState(r.State),
+		CustomerRef: r.CustomerRef, SubscriptionRef: r.SubscriptionRef, OccurredAt: r.OccurredAt, Status: billing.PSPImportRecordStatus(r.State),
 		LinkedVia: r.LinkedVia, Reason: r.Reason, UpdatedAt: r.UpdatedAt, Facts: []billing.PSPImportFact{}}
 	if r.CustomerID != nil {
 		c := billing.CustomerID(*r.CustomerID)

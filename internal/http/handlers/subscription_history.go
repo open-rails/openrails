@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -39,7 +40,7 @@ func GetSubscriptionHistory(r *httprequest.Request) {
 	q := r.State.DB.Gen(ctx)
 	_, err = q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid, ID: id.UUID()})
 	if errors.Is(err, pgx.ErrNoRows) {
-		r.ErrorCode(billing.CodeSubscriptionNotFound, "subscription not found")
+		r.APIError(api.Coded(billing.CodeResourceNotFound, "subscription not found").WithParam("subscription"))
 		return
 	}
 	if err != nil {

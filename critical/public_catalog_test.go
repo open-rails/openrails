@@ -589,9 +589,9 @@ products:
 		buyable := billing.BuyerPrices(products.Items[0].Prices)
 		require.Len(t, buyable, 1)
 		require.Equal(t, catalog.PriceFixed, buyable[0].Kind)
-		_, err = a.alphaRemote.Invoices().Create(t.Context(), "metered-is-not-a-checkout-price", billing.CreateInvoiceParams{
+		_, err = a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{
 			CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: meteredPrice.ID}},
-		})
+		}, openrails.WithIdempotencyKey("metered-is-not-a-checkout-price"))
 		require.Error(t, err)
 		duplicate := price
 		duplicate.Key = "another-active-price"
@@ -770,7 +770,7 @@ products:
 			require.ErrorIs(t, err, billing.ErrInvalid)
 		}
 		for _, quantity := range []int{-1, 0} {
-			_, err := a.alphaRemote.Invoices().Create(t.Context(), fmt.Sprint("invalid-quantity-", quantity), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(quantity)}}})
+			_, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(quantity)}}}, openrails.WithIdempotencyKey(fmt.Sprint("invalid-quantity-", quantity)))
 			require.Error(t, err)
 		}
 		prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), a.alphaRemote, "ListPrices", billing.PriceListParams{ProductID: product.ID})
@@ -863,14 +863,14 @@ products:
 		access, err := a.alphaRemote.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"library:read"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["library:read"])
-		_, err = a.alphaRemote.Invoices().Create(t.Context(), "after-archive", billing.CreateInvoiceParams{CustomerID: invoice.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		_, err = a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: invoice.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("after-archive"))
 		require.Error(t, err)
 		require.Len(t, p.effects(t), 1)
 	})
 	t.Run("OR-J05-S05/accepted-invoice-terms-survive-price-and-PSP-edits", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		product, price := publicSale(t, a, "immutable", amount("9.99 USD"), ptr(24))
-		invoice, err := a.alphaRemote.Invoices().Create(t.Context(), "accepted-terms", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
+		invoice, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}}}, openrails.WithIdempotencyKey("accepted-terms"))
 		require.NoError(t, err)
 		next, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: price.Key, Currency: "USD", ExpectedRevision: &price.Revision, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(14_990_000), AccessDurationHours: ptr(48)}})
 		require.NoError(t, err)

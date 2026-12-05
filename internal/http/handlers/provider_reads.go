@@ -130,7 +130,7 @@ func CreateProviderRead(r *httprequest.Request) {
 		return
 	}
 	if !found || !scope.Declared {
-		r.ErrorCode(billing.CodePSPNotFound, "PSP not found")
+		r.APIError(api.Coded(billing.CodeResourceNotFound, "PSP not found").WithParam("psp"))
 		return
 	}
 	if !readable(r.State.Rails, billing.Rail(scope.Rail)) {

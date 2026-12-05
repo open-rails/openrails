@@ -140,7 +140,7 @@ func duplicatePair(a, b billing.SubscriptionID) string {
 
 // duplicates are the duplicate-subscription incidents in state ("" open)
 // and the items of the one there may be.
-func (w *dupWorld) duplicates(t *testing.T, state billing.IncidentState) ([]billing.Incident, []billing.IncidentItem) {
+func (w *dupWorld) duplicates(t *testing.T, state billing.IncidentStatus) ([]billing.Incident, []billing.IncidentItem) {
 	t.Helper()
 	found := incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateSubscriptions, state)
 	if len(found) != 1 {
@@ -375,7 +375,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		requireCode(t, err, billing.CodeInvalidParam) // a dismissal says why
 		res, err := invoke[*billing.Incident](t.Context(), w.a.alphaRemote, "DismissIncident", found[0].ID, billing.DismissIncidentParams{Item: records[0].Key, Reason: "both wanted"})
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, res.State, "its last item dismissed, it resolved")
+		require.Equal(t, billing.IncidentResolved, res.Status, "its last item dismissed, it resolved")
 		require.NotNil(t, res.ResolvedBy, "as the person's")
 
 		w.converge(t)

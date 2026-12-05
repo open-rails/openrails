@@ -260,7 +260,7 @@ func TestProviderTime(t *testing.T) {
 		batch("evt_chargeback_first")
 		require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:member"), "the chargeback ends access")
 		// The merchant wins the dispute and gives the member back access.
-		_, err = a.alpha.Access().Grant(t.Context(), "dispute-won", []billing.CreateProductAccessParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}})
+		_, err = a.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("dispute-won"))
 		require.NoError(t, err)
 		require.True(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:member"))
 		// The batch again, under another event id: the reversal is booked, so
@@ -354,7 +354,7 @@ func TestProviderTime(t *testing.T) {
 			require.NoError(t, response.Body.Close())
 			return answer(r, http.StatusServiceUnavailable, ""), nil
 		})
-		reservation, err := a.alpha.Payments().Refund(t.Context(), "unknown", pendingCharge, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"})
+		reservation, err := a.alpha.Payments().Refund(t.Context(), pendingCharge, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"}, openrails.WithIdempotencyKey("unknown"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, reservation.Status)
 		p.core.ClearIntercepts()
@@ -364,7 +364,7 @@ func TestProviderTime(t *testing.T) {
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(6_000_000)}})
 		require.NoError(t, err)
-		chargeInvoice, err := a.alpha.Invoices().Create(t.Context(), "charged-back", billing.CreateInvoiceParams{CustomerID: sub.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		chargeInvoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: sub.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("charged-back"))
 		require.NoError(t, err)
 		invoice = payNMICheckout(t, a, *chargeInvoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), true)
 		charge := *invoice.Payment.PaymentID

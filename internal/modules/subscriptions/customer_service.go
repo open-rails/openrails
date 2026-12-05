@@ -34,7 +34,7 @@ import (
 // Sentinel errors for subscription operations. The typed ones carry the
 // status and wire code handlers answer with.
 var (
-	ErrSubscriptionNotFound  = apperr.New(http.StatusNotFound, billing.CodeSubscriptionNotFound, "subscription not found")
+	ErrSubscriptionNotFound  = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "subscription not found").WithParam("subscription")
 	ErrSubscriptionNotActive = apperr.New(http.StatusConflict, billing.CodeSubscriptionNotActive, "subscription is not active")
 	// ErrCancelUnsupportedOnRail refuses a server-side cancel on a rail that has
 	// no cancel operation.

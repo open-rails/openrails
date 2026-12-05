@@ -78,6 +78,7 @@ func RequireSameCurrency(old, new PriceAmount) error {
 // which fixes the HTTP status.
 type TierChangeError struct {
 	Code    billing.ErrorCode
+	Param   string
 	Message string
 }
 

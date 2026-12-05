@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -50,12 +51,12 @@ func TestPublicCart(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, methods.Items, 1)
 		input := billing.CreateInvoiceParams{CustomerID: paid.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(2)}}}
-		unpaid, err := a.alphaRemote.Invoices().Create(t.Context(), "unpaid-application", input)
+		unpaid, err := a.alphaRemote.Invoices().Create(t.Context(), input, openrails.WithIdempotencyKey("unpaid-application"))
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, unpaid.Status)
 		require.Equal(t, decUSD(19_980_000), unpaid.Total)
 		require.Nil(t, unpaid.Payment.PaymentID)
-		replay, err := a.alphaRemote.Invoices().Create(t.Context(), "unpaid-application", input)
+		replay, err := a.alphaRemote.Invoices().Create(t.Context(), input, openrails.WithIdempotencyKey("unpaid-application"))
 		require.NoError(t, err)
 		require.Equal(t, unpaid.ID, replay.ID)
 		listed, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alphaRemote, "ListInvoices", billing.InvoiceListParams{CustomerID: paid.CustomerID, Status: billing.InvoiceOpen})
@@ -106,7 +107,7 @@ func TestPublicCart(t *testing.T) {
 		require.Empty(t, sessions.Items)
 		require.Empty(t, p.effects(t))
 		_, payable := publicSale(t, a, "pay-expected-total", amount("9.99 USD"), nil)
-		invoice, err := a.alphaRemote.Invoices().Create(t.Context(), "pay-expected-total", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: payable.ID}}})
+		invoice, err := a.alphaRemote.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: payable.ID}}}, openrails.WithIdempotencyKey("pay-expected-total"))
 		require.NoError(t, err)
 		pay := map[string]any{"payment": input.Payment}
 		status, raw = a.request(t, "POST", "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "pay-missing-total"})

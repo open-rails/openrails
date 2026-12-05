@@ -34,7 +34,7 @@ export async function collectPages<T>(
     (cursor) => loadPage(cursor, signal),
     signal
   )
-  return { data, next_cursor: null }
+  return { data, has_more: false, next_cursor: null }
 }
 
 // BELL_PAGE is how many incidents the bell reads.

@@ -233,7 +233,10 @@ func TestCustomerDirectory(t *testing.T) {
 			FROM `+table("custodians")+` c WHERE c.merchant_id = $1 AND c.psp_id = $4`, merchant, method, customer, psp.ID.UUID())
 		require.NoError(t, err)
 
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), billing.CustomerID(customer)))
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), billing.CustomerID(customer))
+			require.NoError(t, err)
+		}
 		var contacts, details bool
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT c.invoice_billing_contacts IS NULL, m.billing_details IS NULL FROM "+table("customers")+" c JOIN "+
 			table("payment_methods")+" m ON m.merchant_id = c.merchant_id AND m.customer_id = c.id WHERE c.merchant_id = $1 AND c.id = $2",
@@ -251,7 +254,10 @@ func TestCustomerDirectory(t *testing.T) {
 		imported := billing.CustomerID(uuid.New())
 		declareContact(t, a.alpha, imported, "imported", "Imported@Directory.invalid")
 		linked, unmatched, other := importedCopies(t, a.world, imported.UUID(), "imported@directory.invalid")
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), imported))
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), imported)
+			require.NoError(t, err)
+		}
 		requireRefsOnly(t, a.world, linked, unmatched)
 		facts, data := importedCopy(t, a.world, other)
 		require.Contains(t, facts, "name", "another person's record keeps its facts")
@@ -286,7 +292,10 @@ func TestCustomerDirectory(t *testing.T) {
 		contact = signedIn(a.aliceToken)
 		require.Equal(t, "alice@directory.invalid", deref(contact.Email), "undated claims never replace an import's dated report")
 		require.Equal(t, "alice-directory", deref(contact.Username))
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), alice))
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), alice)
+			require.NoError(t, err)
+		}
 		contact = signedIn(a.aliceToken)
 		require.True(t, contact == nil || contact.Email == nil && contact.Username == nil, "claims restore no erased contact: %+v", contact)
 		declareContact(t, a.alpha, alice, "alice-again", "alice@again.invalid")
@@ -562,7 +571,10 @@ func TestCustomerDirectory(t *testing.T) {
 		status, raw := a.request(t, http.MethodGet, "/v1/me", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		erased := keptCustomer(t, a, "erased-carol")
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), erased))
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), erased)
+			require.NoError(t, err)
+		}
 		alice := customerOf(a.alice)
 		require.ElementsMatch(t, []uuid.UUID{alice.UUID(), bob.UUID(), erased.UUID()}, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()),
 			"the direct customers' claims and declared contacts are kept, the published one's import is not, and the erasure is marked")

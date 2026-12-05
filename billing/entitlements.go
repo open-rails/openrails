@@ -95,7 +95,7 @@ type HeldEntitlements struct {
 type EntitlementListParams struct {
 	PageRequest
 	CustomerIDs  []CustomerID `form:"customer_id,comma"`
-	Entitlements []string     `form:"entitlement"`
+	Entitlements []string     `form:"entitlement,comma"`
 	Prefix       string       `form:"prefix"`
 	At           time.Time    `form:"at"`
 }

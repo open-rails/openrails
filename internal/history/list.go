@@ -30,11 +30,11 @@ func List(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p billing.L
 		}
 		params.ObjectID = &id
 	}
-	if !p.Since.IsZero() {
-		params.Since = new(p.Since.UTC())
+	if !p.From.IsZero() {
+		params.Since = new(p.From.UTC())
 	}
-	if !p.Until.IsZero() {
-		params.Until = new(p.Until.UTC())
+	if !p.To.IsZero() {
+		params.Until = new(p.To.UTC())
 	}
 	if params.Since != nil && params.Until != nil && !params.Until.After(*params.Since) {
 		return out, apperr.Invalidf("until must be after since").WithParam("until")

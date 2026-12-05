@@ -98,7 +98,7 @@ func TestOrphans(t *testing.T) {
 		recs := tw.records(t, imp.ID)
 		require.NoError(t, tw.link(t, imp.ID, billing.LinkPSPImportParams{Links: []billing.PSPImportLink{{Record: recs[bobVault].ID, Customer: new(customerOf(tw.bob))}}}))
 		recs = tw.apply(t, imp.ID)
-		require.Equal(t, billing.PSPImportBlocked, recs[staged].State, "its plan is unmapped")
+		require.Equal(t, billing.PSPImportBlocked, recs[staged].Status, "its plan is unmapped")
 		require.NotNil(t, recs[staged].Customer, "it keeps its customer while it waits")
 		require.Equal(t, "price.unmapped", tw.orphan(t, staged).Kind, "the applied import hands it over")
 
@@ -137,7 +137,7 @@ func TestOrphans(t *testing.T) {
 		require.NotNil(t, tw.incidentsOf(t, incidents.OrphanUnplaced, "price.unmapped:")["silver"].ResolvedAt, "the incident resolves with its last item")
 		// Mapping returned the import's record to linked; the placement's
 		// adoption landed it as that record, which its read settled.
-		require.Equal(t, billing.PSPImportRead, tw.records(t, imp.ID)[staged].State, "the import's record waits no longer")
+		require.Equal(t, billing.PSPImportRead, tw.records(t, imp.ID)[staged].Status, "the import's record waits no longer")
 	})
 
 	t.Run("OR-J62-S10/a-stripe-dispute-on-an-unknown-charge-attaches-when-the-charge-appears", func(t *testing.T) {

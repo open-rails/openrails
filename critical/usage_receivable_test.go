@@ -232,7 +232,7 @@ func TestUsageReceivable(t *testing.T) {
 		t.Run("refunds", func(t *testing.T) {
 			a, customer, payment, _ := cardCollectedUsage(t)
 			w := a.world
-			refund, err := a.alpha.Payments().Refund(t.Context(), "usage-goodwill", payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Goodwill"})
+			refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Goodwill"}, openrails.WithIdempotencyKey("usage-goodwill"))
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 			ctx, service := paymentService(t, w)
@@ -250,7 +250,7 @@ func TestUsageReceivable(t *testing.T) {
 			// again; the change is a loss.
 			a, customer, payment, _ := surplusCollectedUsage(t)
 			w := a.world
-			refund, err := a.alpha.Payments().Refund(t.Context(), "surplus-goodwill", payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Goodwill"})
+			refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Goodwill"}, openrails.WithIdempotencyKey("surplus-goodwill"))
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 			ctx, service := paymentService(t, w)
@@ -268,7 +268,7 @@ func TestUsageReceivable(t *testing.T) {
 			// refund.
 			a, customer, payment, _ := surplusCollectedUsage(t)
 			w := a.world
-			_, err := a.alpha.Payments().Refund(t.Context(), "won-goodwill", payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Goodwill"})
+			_, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Goodwill"}, openrails.WithIdempotencyKey("won-goodwill"))
 			require.NoError(t, err)
 			ctx, service := paymentService(t, w)
 			chargeback, err := service.Refund(ctx, payment.UUID(), "won-chargeback", 9_330_000, payments.ReversalChargeback)

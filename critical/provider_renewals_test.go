@@ -508,7 +508,7 @@ func (c *ccbillRebill) retry(t *testing.T, transaction string) {
 // exactly these transactions.
 func (c *ccbillRebill) oneRenewal(t *testing.T, transactions ...string) billing.Renewal {
 	t.Helper()
-	renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), c.a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: c.sub, DueSince: c.start})
+	renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), c.a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: c.sub, DueFrom: c.start})
 	require.NoError(t, err)
 	require.Len(t, renewals.Items, 1, "%+v", renewals.Items)
 	renewal := renewals.Items[0]

@@ -260,7 +260,7 @@ func TestAllowanceOverage(t *testing.T) {
 		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByEventType,
 			From: w.clock.Now().Add(-time.Hour), To: w.clock.Now().Add(time.Hour)})
 		require.NoError(t, err)
-		require.Equal(t, []billing.UsageRow{{Key: "completion", EventCount: 1, Amount: decCredits(300)}}, report.Rows)
+		require.Equal(t, []billing.UsageRow{{Key: "completion", EventCount: 1, Amount: decCredits(300)}}, report.Data)
 
 		// The posting bills the same thirty tokens.
 		fleet := quietFleet(t, w)

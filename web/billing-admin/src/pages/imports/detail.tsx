@@ -127,7 +127,7 @@ function ImportDetail() {
                         {n ? (
                           <Link
                             className="underline"
-                            to={`/data/provider-imports/${imp.id}/records?state=${state}&kind=${kind}`}
+                            to={`/data/provider-imports/${imp.id}/records?status=${state}&kind=${kind}`}
                           >
                             {n}
                           </Link>

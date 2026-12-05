@@ -476,7 +476,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Empty(t, p.effects(t))
 		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, facts.Events)
+		require.Empty(t, facts.Data)
 
 		// NMI owns the public removal contract; a truly removed stored method
 		// must be unusable afterward, even with its formerly valid public ID.
@@ -490,7 +490,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		var old billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &old))
 		status, raw = nmi.request(t, http.MethodDelete, "/v1/me/payment-methods/"+old.ID.String(), nmi.aliceToken, nil)
-		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 		product, err := invoke[*billing.Product](t.Context(), nmi.alpha, "CreateProduct", billing.CreateProductParams{Key: "removed-card", DisplayName: "Removed card purchase"})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), nmi.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(30_000_000)}})
@@ -502,7 +502,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		journal.money(t, 0, 0)
 		facts, err = invoke[*billing.EventPage](t.Context(), nmi.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 		require.NoError(t, err)
-		require.Empty(t, facts.Events)
+		require.Empty(t, facts.Data)
 	})
 	t.Run("OR-J12-S03/default-and-attached-card-change-preserve-accepted-instrument", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)

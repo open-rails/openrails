@@ -92,7 +92,7 @@ func (s *Service) checkMeteredPrice(ctx context.Context, q *gen.Queries, mid uui
 	}
 	row, err := q.GetUsageMeterForUpdate(ctx, gen.GetUsageMeterForUpdateParams{MerchantID: mid, MeterKey: terms.Meter})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apperr.New(http.StatusNotFound, billing.CodeUsageMeterNotFound, "the price's meter does not exist").WithParam("metered.meter")
+		return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "the price's meter does not exist").WithParam("metered.meter")
 	}
 	if err != nil {
 		return err

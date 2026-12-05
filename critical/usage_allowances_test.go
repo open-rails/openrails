@@ -56,7 +56,7 @@ func allowanceProduct(t *testing.T, client *openrails.Client, key string) billin
 
 func grantAllowanceProduct(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string, hours int) billing.ProductAccessGrant {
 	t.Helper()
-	granted, err := client.Access().Grant(t.Context(), uuid.NewString(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: allowanceProduct(t, client, key), Hours: ptr(hours), Reason: billing.GrantReasonComp}})
+	granted, err := client.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: allowanceProduct(t, client, key), Hours: ptr(hours), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey(uuid.NewString()))
 	require.NoError(t, err)
 	require.Len(t, granted, 1)
 	return granted[0]
@@ -274,13 +274,13 @@ func TestUsageAllowances(t *testing.T) {
 		require.Equal(t, billing.CatalogObjectAllowance, failedReceipt.Failed[0].Object)
 		require.Equal(t, "ghost_limit", failedReceipt.Failed[0].Key)
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "ghost_limit")
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		allowanceProduct(t, a.alphaRemote, "ghost")
 
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "missing")
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		_, err = invoke[*billing.Allowance](t.Context(), a.betaRemote, "GetAllowance", "five_hour")
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		foreign, err := invoke[*billing.ListPage[billing.Allowance]](t.Context(), a.betaRemote, "ListAllowances", billing.PageRequest{})
 		require.NoError(t, err)
 		require.Empty(t, foreign.Items, "another merchant's catalog declares none of them")
@@ -322,7 +322,7 @@ products:
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `unknown field \"rate_cards\"`, "the refusal names the field")
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "weekly")
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		meters, err := invoke[*billing.ListPage[billing.Meter]](t.Context(), a.alphaRemote, "ListMeters", billing.PageRequest{})
 		require.NoError(t, err)
 		require.Empty(t, meters.Items, "the refused document applied nothing")
@@ -357,7 +357,10 @@ products:
 		require.Equal(t, decQty(1000*catalog.Unit), customerAllowance(t, w.alpha, customer, "five_hour").Capacity)
 		w.clock.Advance(25 * time.Hour)
 		require.Equal(t, decQty(5000*catalog.Unit), customerAllowance(t, w.alpha, customer, "weekly").Capacity, "a lapsed product gives nothing")
-		require.NoError(t, w.alpha.Access().Revoke(t.Context(), pro.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
+		{
+			_, err := w.alpha.Access().Revoke(t.Context(), pro.ID, billing.RevokeProductAccessParams{Reason: "plan ended"})
+			require.NoError(t, err)
+		}
 		ended, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", customer)
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{"five_hour": 0, "weekly": 0}, allowanceCapacities(ended.Items), "a revoked product gives nothing: each line refuses what it counts")
@@ -427,7 +430,7 @@ products:
 		_, err = invoke[*billing.CustomerAllowance](t.Context(), a.betaRemote, "RefillCustomerAllowance", alice, billing.RefillCustomerAllowanceParams{Allowance: "spend", SourceID: "spend", Reason: "support ticket"})
 		requireCode(t, err, billing.CodeInvalidParam)
 		_, err = invoke[*billing.CustomerAllowance](t.Context(), a.betaRemote, "RefillCustomerAllowance", alice, billing.RefillCustomerAllowanceParams{Allowance: "five_hour", SourceID: "foreign", Reason: "support ticket"})
-		requireCode(t, err, billing.CodeAllowanceNotFound)
+		requireCode(t, err, billing.CodeResourceNotFound)
 		for _, line := range mustAllowances(t, a.alphaRemote, bob) {
 			if line.Allowance != catalog.BalanceAllowance {
 				require.Equal(t, catalog.Decimal("0"), line.Capacity, "%s: a customer's capacity is its own", line.Allowance)

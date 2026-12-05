@@ -635,7 +635,7 @@ func TestUsageCounting(t *testing.T) {
 			From: now.Add(-time.Hour), To: now.Add(time.Hour)})
 		require.NoError(t, err)
 		amounts := map[string]int64{}
-		for _, r := range report.Rows {
+		for _, r := range report.Data {
 			amounts[r.Key] = parseCredits(t, r.Amount)
 		}
 		require.Equal(t, map[string]int64{"old": 200, "new": 300}, amounts, "each invoker's usage at its own version's price")

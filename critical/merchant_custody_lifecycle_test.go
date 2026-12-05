@@ -510,7 +510,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.Equal(t, 200, status, string(raw))
 			require.NoError(t, invokeErr(t.Context(), a.alpha, "DeletePaymentMethod", method.CustomerID, method.ID), "a trusted embedded host removes an unused card without impersonating its customer")
 			status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
-			require.Equal(t, http.StatusNoContent, status, string(raw))
+			require.Equal(t, http.StatusOK, status, string(raw))
 			vendor.mu.Lock()
 			deletions := vendor.deletions
 			remaining := len(vendor.tokens)

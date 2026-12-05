@@ -385,15 +385,15 @@ func TestTransactionPooler(t *testing.T) {
 		for status := range statuses {
 			counts[status]++
 		}
-		require.Equal(t, len(r.grants), counts[http.StatusNoContent]+counts[http.StatusTooManyRequests], "%v", counts)
-		require.LessOrEqual(t, counts[http.StatusNoContent], 2, "the merchant's quota admits at most two")
+		require.Equal(t, len(r.grants), counts[http.StatusOK]+counts[http.StatusTooManyRequests], "%v", counts)
+		require.LessOrEqual(t, counts[http.StatusOK], 2, "the merchant's quota admits at most two")
 		var active []billing.ProductAccessGrant
 		for _, grant := range r.grants {
 			if destructiveAccess(t, r.authorityWorld, grant.ID).RevokedAt == nil {
 				active = append(active, grant)
 			}
 		}
-		require.Len(t, active, len(r.grants)-counts[http.StatusNoContent], "each answer matches its grant")
+		require.Len(t, active, len(r.grants)-counts[http.StatusOK], "each answer matches its grant")
 		// The burst tripped the merchant once, and the trip holds its day
 		// whatever the hour's count: a revoke that would fit is refused too.
 		hold := onlyTrip(t, r.alpha)
@@ -411,7 +411,7 @@ func TestTransactionPooler(t *testing.T) {
 		r.clock.Advance(time.Minute)
 		admitted := 0
 		for _, grant := range append(active, destructiveAccesses(t, r.authorityWorld, 3, "pooled-access")...) {
-			if status, _, raw = r.revoke(t, grant); status != http.StatusNoContent {
+			if status, _, raw = r.revoke(t, grant); status != http.StatusOK {
 				break
 			}
 			admitted++

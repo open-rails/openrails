@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -124,10 +125,10 @@ func balanceIsGrantsAndTransactions(t *testing.T) {
 	require.EqualValues(t, 4_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the free gift went first, then the paid pack")
 	read, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", gifts[0].ID)
 	require.NoError(t, err)
-	require.Equal(t, billing.WalletGrantSpent, read.State)
+	require.Equal(t, billing.WalletGrantSpent, read.Status)
 	read, err = invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", first)
 	require.NoError(t, err)
-	require.Equal(t, billing.WalletGrantActive, read.State)
+	require.Equal(t, billing.WalletGrantActive, read.Status)
 	require.Equal(t, decCredits(4_000_000), read.RemainingAmount)
 
 	a.clock.Advance(49 * time.Hour)
@@ -135,11 +136,11 @@ func balanceIsGrantsAndTransactions(t *testing.T) {
 	require.EqualValues(t, 0, balanceAgrees(t, w, s.customer, walletUnit), "the pack lapsed what it still held")
 	read, err = invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", first)
 	require.NoError(t, err)
-	require.Equal(t, billing.WalletGrantExpired, read.State)
+	require.Equal(t, billing.WalletGrantExpired, read.Status)
 	require.Equal(t, decCredits(4_000_000), read.ExpiredAmount)
 
 	payment, second := s.buy(t, s.pack(t, "s64-second", 10_000_000, 10_000_000, 30), 10_000_000, "s64-second")
-	_, err = a.alpha.Payments().Refund(t.Context(), "s64-refund", payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Partial refund"})
+	_, err = a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("s64-refund"))
 	require.NoError(t, err)
 	require.EqualValues(t, 6_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the refund withdrew what its cash bought")
 	read, err = invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", second)
@@ -215,7 +216,7 @@ func concurrentBalanceMoves(t *testing.T) {
 			})
 		},
 		func() error {
-			_, err := a.alpha.Payments().Refund(context.Background(), "s65-refund", payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Partial refund"})
+			_, err := a.alpha.Payments().Refund(context.Background(), payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Partial refund"}, openrails.WithIdempotencyKey("s65-refund"))
 			return err
 		},
 	} {

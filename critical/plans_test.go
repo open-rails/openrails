@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 )
 
 // The Plans section: how customers already paying move between plans and
@@ -84,7 +85,7 @@ func netExpansion(t *testing.T) {
 	t0 := a.clock.Now()
 	plans := func() []string {
 		t.Helper()
-		board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+		board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 		require.NoError(t, err)
 		var ids []string
 		for _, w := range board.Widgets {
@@ -229,7 +230,7 @@ func netExpansion(t *testing.T) {
 
 	// The section's tiles read the same over the range, against nothing
 	// the period before; rate and time-to-first-upgrade remain queryable directly.
-	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	for id, want := range map[string]int64{"kpi-net-expansion": -15_000_000, "kpi-entry-arpa": 10_000_000} {
 		q := widget(t, board.Widgets, id).Query

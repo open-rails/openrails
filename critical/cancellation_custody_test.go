@@ -119,7 +119,7 @@ func TestCancellationCustody(t *testing.T) {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", f.ID)
 				require.NoError(t, err)
-				return closed.State != billing.IncidentOpen
+				return closed.Status != billing.IncidentOpen
 			}, 15*time.Second, 20*time.Millisecond, "the completed refund resolves the charge's incident")
 			require.Empty(t, incidentItems(t, a.alpha, f.ID))
 			var refunded int64
@@ -148,7 +148,7 @@ func TestCancellationCustody(t *testing.T) {
 		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeEnforce, nil)
 		closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", record.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, closed.State)
+		require.Equal(t, billing.IncidentResolved, closed.Status)
 		require.Nil(t, closed.ResolvedBy, "OpenRails recorded it")
 		chargeAfterCancelRefund(t, a, member)
 	})
@@ -168,7 +168,7 @@ func TestCancellationCustody(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		ignored, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", refund.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentDismissed, ignored.State)
+		require.Equal(t, billing.IncidentDismissed, ignored.Status)
 		require.Equal(t, "refunded at CCBill", *ignored.Reason)
 		require.NotNil(t, ignored.ResolvedBy, "dismissed as its person's")
 		require.False(t, ignored.NeedsPerson, "a dismissed incident is told no more")
@@ -181,9 +181,9 @@ func TestCancellationCustody(t *testing.T) {
 		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeEnforce, nil)
 		again, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", refund.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentDismissed, again.State)
-		listed := func(state billing.IncidentState) []billing.IncidentID {
-			page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: "pull.*", State: state})
+		require.Equal(t, billing.IncidentDismissed, again.Status)
+		listed := func(state billing.IncidentStatus) []billing.IncidentID {
+			page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: "pull.*", Status: state})
 			require.NoError(t, err)
 			var ids []billing.IncidentID
 			for _, f := range page.Items {

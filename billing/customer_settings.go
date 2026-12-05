@@ -141,7 +141,17 @@ type UpdateCustomerParams struct {
 	InvoiceProfile  catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
 }
 
+// CreateCustomerParams creates one customer OpenRails has not billed yet.
+type CreateCustomerParams struct {
+	CustomerID CustomerID `json:"customer_id"`
+}
+
 // EnsureCustomersParams names 1 to MaxBatchItems customers to make.
 type EnsureCustomersParams struct {
+	CustomerIDs []CustomerID `json:"customer_ids"`
+}
+
+// EnsureCustomersResult lists the customer IDs ensured by a batch call.
+type EnsureCustomersResult struct {
 	CustomerIDs []CustomerID `json:"customer_ids"`
 }

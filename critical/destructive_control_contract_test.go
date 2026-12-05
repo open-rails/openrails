@@ -22,7 +22,7 @@ func destructiveAccesses(t *testing.T, a *authorityWorld, count int, source stri
 	for i := range items {
 		items[i] = billing.CreateProductAccessParams{CustomerID: billing.CustomerID(uuid.New()), ProductID: product.ID}
 	}
-	grants, err := a.alpha.Access().Grant(t.Context(), "destructive-"+source, items)
+	grants, err := a.alpha.Access().Grant(t.Context(), items, openrails.WithIdempotencyKey("destructive-"+source))
 	require.NoError(t, err)
 	require.Len(t, grants, count)
 	return grants
@@ -43,10 +43,13 @@ func hostHeldAccess(t *testing.T) (*authorityWorld, []billing.ProductAccessGrant
 	a := newAuthorityWorld(t, merchantHourly(5))
 	grants := destructiveAccesses(t, a, 7, "hold-access")
 	for i := range 5 {
-		require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), grants[i].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		{
+			_, err := a.alphaRemote.Access().Revoke(t.Context(), grants[i].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			require.NoError(t, err)
+		}
 		require.NotNil(t, destructiveAccess(t, a, grants[i].ID).RevokedAt)
 	}
-	err := a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+	_, err := a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
 	require.Error(t, err)
 	return a, grants, onlyTrip(t, a.alpha)
 }
@@ -73,7 +76,7 @@ func TestDestructiveControls(t *testing.T) {
 		requireTrip(t, hold, "merchant", "hour", 5, 5)
 		require.Equal(t, "revoke_access", hold.Evidence["kind"])
 		require.EqualValues(t, 1, hold.Evidence["requested"])
-		require.Equal(t, billing.IncidentOpen, hold.State)
+		require.Equal(t, billing.IncidentOpen, hold.Status)
 		trigger, target, resolvedBy := holdEvidence(t, a.alpha, hold)
 		require.NotEmpty(t, trigger.ID)
 		require.NotEmpty(t, trigger.Issuer)
@@ -82,7 +85,7 @@ func TestDestructiveControls(t *testing.T) {
 		revoked := destructiveAccess(t, a, grants[0].ID)
 		require.NotNil(t, revoked.RevokedAt, "the earlier access correction took effect")
 		for range 2 {
-			err := a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			_, err := a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
 			require.Error(t, err)
 		}
 		require.Nil(t, destructiveAccess(t, a, grants[5].ID).RevokedAt)
@@ -95,9 +98,12 @@ func TestDestructiveControls(t *testing.T) {
 		low := newAuthorityWorld(t, merchantHourly(2))
 		lowGrants := destructiveAccesses(t, low, 3, "low-access")
 		for i := range 2 {
-			require.NoError(t, low.alphaRemote.Access().Revoke(t.Context(), lowGrants[i].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+			{
+				_, err := low.alphaRemote.Access().Revoke(t.Context(), lowGrants[i].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+				require.NoError(t, err)
+			}
 		}
-		err := low.alphaRemote.Access().Revoke(t.Context(), lowGrants[2].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+		_, err := low.alphaRemote.Access().Revoke(t.Context(), lowGrants[2].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
 		require.Error(t, err)
 		requireTrip(t, onlyTrip(t, low.alpha), "merchant", "hour", 2, 2)
 	})
@@ -121,13 +127,13 @@ func TestDestructiveControls(t *testing.T) {
 		path := "/v1/product-access/" + grants[5].ID.String() + "/revoke"
 		status, raw = a.request(t, "POST", path, a.alphaKey.Secret, billing.RevokeProductAccessParams{Reason: "operator correction"}, map[string]string{"X-Actor-ID": a.bob.ID, "X-Invoker-ID": a.bob.ID})
 		require.Equal(t, 429, status, string(raw))
-		require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, hold.ID).State)
+		require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, hold.ID).Status)
 		require.Nil(t, destructiveAccess(t, a, grants[5].ID).RevokedAt)
 		// A person holding the merchant's configuration authority resets it
 		// over HTTP: a merchant's trip needs no root unlock.
 		reset, err := invoke[*billing.Incident](t.Context(), a.remote(t, a.alpha.MerchantID(), a.aliceToken), "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed"})
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, reset.State)
+		require.Equal(t, billing.IncidentResolved, reset.Status)
 		_, _, resolvedBy := holdEvidence(t, a.alpha, hold)
 		require.NotNil(t, resolvedBy)
 		require.Contains(t, *resolvedBy, a.alice.ID)
@@ -138,19 +144,25 @@ func TestDestructiveControls(t *testing.T) {
 		require.NoError(t, err)
 		reset, err := invoke[*billing.Incident](t.Context(), reviewer, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed seven independent corrections"})
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentResolved, reset.State)
+		require.Equal(t, billing.IncidentResolved, reset.Status)
 		require.Equal(t, hold.ID, reset.ID)
 		_, _, resolvedBy := holdEvidence(t, a.alpha, hold)
 		require.NotNil(t, resolvedBy)
 		require.Equal(t, holdReviewer.Issuer+"|"+holdReviewer.ID, *resolvedBy, "the reset records the person the host named")
-		require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		{
+			_, err := a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			require.NoError(t, err)
+		}
 		revoked := destructiveAccess(t, a, grants[5].ID)
 		require.NotNil(t, revoked.RevokedAt)
-		require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		{
+			_, err := a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			require.NoError(t, err)
+		}
 		same(t, revoked.RevokedAt, destructiveAccess(t, a, grants[5].ID).RevokedAt)
 		require.Nil(t, destructiveAccess(t, a, grants[6].ID).RevokedAt)
 		require.Equal(t, 1, incidentEvents(t, a.alpha, billing.HostEventIncidentResolved, hold.ID))
-		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).State)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).Status)
 	})
 	t.Run("OR-J34-S04/an-application-cannot-resolve-or-dismiss-a-trip", func(t *testing.T) {
 		a, grants, hold := hostHeldAccess(t)
@@ -161,7 +173,7 @@ func TestDestructiveControls(t *testing.T) {
 		_, err = invoke[*billing.Incident](t.Context(), a.alphaRemote, "DismissIncident", hold.ID, billing.DismissIncidentParams{Reason: "hide incident"})
 		requireCode(t, err, billing.CodeIncidentNotActionable)
 		// Incident operations cannot clear financial authority.
-		err = a.alphaRemote.Access().Revoke(t.Context(), grants[6].ID, billing.RevokeProductAccessParams{Reason: "another correction"})
+		_, err = a.alphaRemote.Access().Revoke(t.Context(), grants[6].ID, billing.RevokeProductAccessParams{Reason: "another correction"})
 		require.Error(t, err)
 		require.Equal(t, hold.ID, onlyTrip(t, a.alpha).ID)
 		require.Nil(t, destructiveAccess(t, a, grants[5].ID).RevokedAt)

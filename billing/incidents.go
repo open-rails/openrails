@@ -26,15 +26,15 @@ func (id *IncidentID) UnmarshalText(b []byte) error {
 	return err
 }
 
-// IncidentState is where an incident stands: open; resolved (its cause
+// IncidentStatus is where an incident stands: open; resolved (its cause
 // cleared, or a person resolved it); dismissed (a person accepted it, with
 // why: it resolves when its items clear).
-type IncidentState string
+type IncidentStatus string
 
 const (
-	IncidentOpen      IncidentState = "open"
-	IncidentResolved  IncidentState = "resolved"
-	IncidentDismissed IncidentState = "dismissed"
+	IncidentOpen      IncidentStatus = "open"
+	IncidentResolved  IncidentStatus = "resolved"
+	IncidentDismissed IncidentStatus = "dismissed"
 )
 
 // IncidentScope is whose incidents a list reads: the merchant's, or the
@@ -62,10 +62,10 @@ type Incident struct {
 	PSPID      *PSPID     `json:"psp_id"`
 	// Subject is what it is about within its type and PSP: empty for one per
 	// type and PSP.
-	Subject     string        `json:"subject"`
-	Severity    string        `json:"severity"`
-	State       IncidentState `json:"state"`
-	NeedsPerson bool          `json:"needs_person"`
+	Subject     string         `json:"subject"`
+	Severity    string         `json:"severity"`
+	Status      IncidentStatus `json:"status"`
+	NeedsPerson bool           `json:"needs_person"`
 	// ItemKey is the item it holds open last seen, else the one last seen;
 	// OpenItems how many it holds open; ItemsDropped how many past its cap it
 	// did not store.
@@ -103,7 +103,7 @@ type Incident struct {
 	UpdatedAt time.Time    `json:"updated_at"`
 }
 
-// IncidentListParams pages incidents: open ones unless State names another,
+// IncidentListParams pages incidents: open ones unless Status names another,
 // most severe first, then oldest; a snoozed one only with IncludeSnoozed.
 // Scope deployment lists the deployment's, which needs a root: permission.
 // Type is one incident type or a prefix ending in ".*" ("pull.*" lists what
@@ -114,15 +114,15 @@ type Incident struct {
 // page, open or closed; unknown ones are absent.
 type IncidentListParams struct {
 	PageRequest
-	IDs            []IncidentID  `form:"ids,comma"`
-	Scope          IncidentScope `form:"scope"`
-	State          IncidentState `form:"state"`
-	Severity       string        `form:"severity"`
-	Type           string        `form:"type"`
-	PSPID          PSPID         `form:"psp_id"`
-	IncludeSnoozed bool          `form:"include_snoozed"`
-	NeedsPerson    bool          `form:"needs_person"`
-	Acknowledged   *bool         `form:"acknowledged"`
+	IDs            []IncidentID   `form:"ids,comma"`
+	Scope          IncidentScope  `form:"scope"`
+	Status         IncidentStatus `form:"status"`
+	Severity       string         `form:"severity"`
+	Type           string         `form:"type"`
+	PSPID          PSPID          `form:"psp_id"`
+	IncludeSnoozed bool           `form:"include_snoozed"`
+	NeedsPerson    bool           `form:"needs_person"`
+	Acknowledged   *bool          `form:"acknowledged"`
 }
 
 // IncidentItem is one record an incident is about: open until it clears.

@@ -36,11 +36,11 @@ func (s *Collector) ownedStripeEngineOperation(ctx context.Context, id uuid.UUID
 	}
 	in, err := intents.NewStore(s.deps.db).Get(ctx, id)
 	if err != nil {
-		return empty, apperr.New(404, billing.CodePaymentNotFound, "payment not found")
+		return empty, apperr.New(404, billing.CodeResourceNotFound, "payment not found").WithParam("payment")
 	}
 	params, err := intents.StripeEngineParams(in)
 	if err != nil || in.MerchantID != mid.UUID() || params.CustomerID.String() != principal.SubjectID {
-		return empty, apperr.New(404, billing.CodePaymentNotFound, "payment not found")
+		return empty, apperr.New(404, billing.CodeResourceNotFound, "payment not found").WithParam("payment")
 	}
 	return in, nil
 }

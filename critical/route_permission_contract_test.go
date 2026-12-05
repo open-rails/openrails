@@ -261,7 +261,7 @@ func TestRoutePermissions(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"permission_required"`)
 		after, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", refund)
 		require.NoError(t, err)
-		require.Equal(t, before.State, after.State, "a refused action leaves the incident as it was")
+		require.Equal(t, before.Status, after.Status, "a refused action leaves the incident as it was")
 		require.Equal(t, before.OpenItems, after.OpenItems)
 		// A resolution that touches no customer stays the configuration's.
 		raiseRecommendation(t, a, "ownership:acknowledge", recommend.Recommendation{})
@@ -287,7 +287,7 @@ func TestRoutePermissions(t *testing.T) {
 		for i := range items {
 			items[i] = billing.CreateProductAccessParams{CustomerID: customer, ProductID: product.ID, Hours: &hours}
 		}
-		status, raw := a.request(t, "POST", "/v1/product-access", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
+		status, raw := a.request(t, "POST", "/v1/product-access/batch", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
 		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
 		// Approving a grant grants a product too, so it spends the same limit
 		// and is refused.
@@ -297,7 +297,7 @@ func TestRoutePermissions(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
 		open, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", grant)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentOpen, open.State, "a refused action leaves the incident open")
+		require.Equal(t, billing.IncidentOpen, open.Status, "a refused action leaves the incident open")
 	})
 	t.Run("OR-J01-S71/an-incident-grant-spends-one-operation-per-item-it-names", func(t *testing.T) {
 		a := newAuthorityWorld(t)
@@ -336,7 +336,7 @@ func TestRoutePermissions(t *testing.T) {
 		for i := range items {
 			items[i] = billing.CreateProductAccessParams{CustomerID: customer, ProductID: batched, Hours: &hours}
 		}
-		status, raw := a.request(t, "POST", "/v1/product-access", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
+		status, raw := a.request(t, "POST", "/v1/product-access/batch", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
 		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
 		// One approval granting two products spends the two left.
 		two := raiseRecommendationsOn(t, a, incidents.AccessUnjustified, "ownership:grants", map[string]recommend.Recommendation{
@@ -359,7 +359,7 @@ func TestRoutePermissions(t *testing.T) {
 		require.Positive(t, seconds)
 		open, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", one)
 		require.NoError(t, err)
-		require.Equal(t, billing.IncidentOpen, open.State, "a refused action leaves the incident open")
+		require.Equal(t, billing.IncidentOpen, open.Status, "a refused action leaves the incident open")
 	})
 	t.Run("OR-J01-S66/an-incident-action-needs-its-own-permission-pair-and-a-person", func(t *testing.T) {
 		a := newAuthorityWorld(t)
@@ -418,11 +418,17 @@ func TestDirectoryAuthority(t *testing.T) {
 			require.True(t, read.Contact == nil || read.Contact.Email == nil, "no contact: %+v", read.Contact)
 		}
 
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), customer))
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), customer)
+			require.NoError(t, err)
+		}
 		contactErased()
 		invoiceKept()
 		// A customer the merchant has no record of has nothing to erase.
-		require.NoError(t, a.alpha.Customers().Delete(t.Context(), billing.CustomerID(uuid.New())))
+		{
+			_, err := a.alpha.Customers().Delete(t.Context(), billing.CustomerID(uuid.New()))
+			require.NoError(t, err)
+		}
 
 		// Over HTTP, customer support's manage permission erases a customer;
 		// the configuration's alone is refused.
@@ -431,7 +437,10 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
 		remote := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
-		require.NoError(t, remote.Customers().Delete(t.Context(), other))
+		{
+			_, err := remote.Customers().Delete(t.Context(), other)
+			require.NoError(t, err)
+		}
 		read, err := a.alpha.Customers().Get(t.Context(), other)
 		require.NoError(t, err)
 		require.Nil(t, read.Contact)
@@ -446,9 +455,15 @@ func TestDirectoryAuthority(t *testing.T) {
 		}
 		// The first spends the budget of one; the second waits, and the
 		// application's retries of it answer that erasure.
-		require.NoError(t, remote.Customers().Delete(t.Context(), spent))
+		{
+			_, err := remote.Customers().Delete(t.Context(), spent)
+			require.NoError(t, err)
+		}
 		for range 3 {
-			require.NoError(t, remote.Customers().Delete(t.Context(), waiting))
+			{
+				_, err := remote.Customers().Delete(t.Context(), waiting)
+				require.NoError(t, err)
+			}
 		}
 		var erasures int
 		var state string
@@ -479,7 +494,10 @@ func TestDirectoryAuthority(t *testing.T) {
 		// A bulk erasure past the budget of two: two run, the third trips the
 		// erasure hold and the fourth waits behind it.
 		for _, id := range customers {
-			require.NoError(t, support.Customers().Delete(t.Context(), id))
+			{
+				_, err := support.Customers().Delete(t.Context(), id)
+				require.NoError(t, err)
+			}
 		}
 		for _, id := range customers[:2] {
 			require.Nil(t, contact(id), "an erasure within the budget runs")
@@ -553,7 +571,10 @@ func TestDirectoryAuthority(t *testing.T) {
 		// application that asked.
 		var issuer, actor string
 		for _, id := range users[:2] {
-			require.NoError(t, support.Customers().Delete(t.Context(), id))
+			{
+				_, err := support.Customers().Delete(t.Context(), id)
+				require.NoError(t, err)
+			}
 			var state string
 			issuer, actor, state = erasure(id)
 			require.NotEmpty(t, issuer)
@@ -569,7 +590,10 @@ func TestDirectoryAuthority(t *testing.T) {
 
 		// The third waits, its contact kept, and the merchant's erasure hold
 		// opens.
-		require.NoError(t, support.Customers().Delete(t.Context(), users[2]))
+		{
+			_, err := support.Customers().Delete(t.Context(), users[2])
+			require.NoError(t, err)
+		}
 		_, _, state := erasure(users[2])
 		require.Equal(t, "reserved", state)
 		require.NotNil(t, contact(users[2]), "a waiting erasure erases nothing yet")
@@ -588,7 +612,10 @@ func TestDirectoryAuthority(t *testing.T) {
 		// A merchant's keys are one principal; each erasure names the key
 		// that asked.
 		other := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "other-erasure", billing.MerchantCustomerManage))
-		require.NoError(t, other.Customers().Delete(t.Context(), users[3]))
+		{
+			_, err := other.Customers().Delete(t.Context(), users[3])
+			require.NoError(t, err)
+		}
 		_, otherActor, state := erasure(users[3])
 		require.Equal(t, "reserved", state)
 		require.Equal(t, actor, otherActor, "a merchant's keys are one principal")
@@ -600,7 +627,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		grants := destructiveAccesses(t, a, 3, "erasure-scope-access")
 		for i, grant := range grants {
 			staff := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "support-"+strconv.Itoa(i), billing.MerchantCustomerManage))
-			err := staff.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			_, err := staff.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
 			if i < 2 {
 				require.NoError(t, err)
 				continue
@@ -636,12 +663,15 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Nil(t, contact(users[2]))
 		require.Nil(t, contact(users[3]))
 		require.Equal(t, otherKey, credential(users[3]), "the drained erasure keeps the key that asked")
-		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).State)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).Status)
 
 		// The next erasure past the budget opens the hold again, a new
 		// episode; a root operator holding root:admin-rate-limits:unlock
 		// resolves it.
-		require.NoError(t, support.Customers().Delete(t.Context(), users[4]))
+		{
+			_, err := support.Customers().Delete(t.Context(), users[4])
+			require.NoError(t, err)
+		}
 		again := onlyErasureHold(t, a.alpha)
 		require.Equal(t, hold.ID, again.ID)
 		require.EqualValues(t, 2, again.Episode, "a second episode of the erasure hold")

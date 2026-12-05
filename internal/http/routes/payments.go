@@ -31,7 +31,7 @@ var paymentsRoutes = []Route{
 			"with it returns the same refund and never refunds twice; the same key with other terms is " +
 			"ErrIdempotencyKeyReused, whose metadata says what the key did (state, a RefundKeyState) and names the " +
 			"refund it made (refund_id, absent when none). Send a new key only after no_effect: in_progress may still refund.",
-		Request: billing.RefundPaymentParams{}, Responses: []Reply{{201, billing.Payment{}}, {202, billing.Payment{}}}, Errors: codes("idempotency_key_required", "idempotency_key_reused", "invalid_param", "payment_not_found", "payment_not_refundable", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found"),
+		Request: billing.RefundPaymentParams{}, Responses: []Reply{{201, billing.Payment{}}, {202, billing.Payment{}}}, Errors: codes("idempotency_key_required", "idempotency_key_reused", "invalid_param", "payment_not_refundable", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found"),
 		ErrorMetadata: map[string]any{"refund_id": billing.PaymentID{}, "state": billing.RefundKeyState("")}, Handler: h(handlers.RefundPayment)},
 	{Method: GET, Path: "/v1/payment-attempts", Group: Admin, Auth: AuthMerchant, Name: "ListPaymentAttempts", Level: LevelRead,
 		Doc:       "ListPaymentAttempts is one page of the merchant's payment attempts, newest first.",

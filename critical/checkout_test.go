@@ -55,10 +55,10 @@ func TestCheckout(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["download:owned"])
 		require.False(t, access.Entitlements["another:unowned"])
-		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{After: before.NextCursor, Limit: 100})
+		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Cursor: before.NextCursor, Limit: 100})
 		require.NoError(t, err)
 		settled, completed := 0, 0
-		for _, event := range events.Events {
+		for _, event := range events.Data {
 			require.Equal(t, a.alpha.MerchantID(), event.MerchantID)
 			if event.Type == "payment.settled" {
 				settled++

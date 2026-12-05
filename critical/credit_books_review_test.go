@@ -36,7 +36,7 @@ func TestCreditBooksEdges(t *testing.T) {
 		price := s.pack(t, "pack-55", 55_000_000, amount("50 USD"), 365)
 		payment, grant := s.buy(t, price, 50_000_000, "pack-55")
 		s.spend(t, 55_000_000, "all-of-it")
-		refund, err := a.alphaRemote.Payments().Refund(t.Context(), "spent-pack", payment, billing.RefundPaymentParams{Amount: decUSD(25_000_000), Reason: "Refund pack"})
+		refund, err := a.alphaRemote.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(25_000_000), Reason: "Refund pack"}, openrails.WithIdempotencyKey("spent-pack"))
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		require.EqualValues(t, 0, creditAdjustmentUnits(t, w, refund.ID.UUID()))
@@ -206,7 +206,7 @@ func piecedAndUnitRefunds(t *testing.T) {
 		w := s.a.world
 		payment, grant := s.buy(t, s.pack(t, "tiny", 3, amount("1 USD"), 365), 1_000_000, "tiny")
 		for i, cents := range []int64{400_000, 300_000, 300_000} {
-			refund, err := s.a.alpha.Payments().Refund(t.Context(), "piece-"+string(rune('a'+i)), payment, billing.RefundPaymentParams{Amount: decUSD(cents), Reason: "Piece"})
+			refund, err := s.a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(cents), Reason: "Piece"}, openrails.WithIdempotencyKey("piece-"+string(rune('a'+i))))
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		}

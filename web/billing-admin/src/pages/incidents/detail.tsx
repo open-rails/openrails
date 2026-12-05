@@ -99,7 +99,7 @@ function IncidentDetail() {
     facts.push(["Snoozed until", formatDate(incident.snoozed_until)])
   if (incident.resolved_at)
     facts.push([
-      incident.state === "dismissed" ? "Dismissed" : "Resolved",
+      incident.status === "dismissed" ? "Dismissed" : "Resolved",
       `${formatDate(incident.resolved_at)} · ${incident.resolved_by ?? "OpenRails"}`,
     ])
   if (incident.reason) facts.push(["Reason", incident.reason])
@@ -216,7 +216,7 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
   )
   const snooze = useMutation(adminMutations.snoozeIncident(queryClient))
   const [asked, setAsked] = React.useState<Asked | null>(null)
-  const open = f.state === "open"
+  const open = f.status === "open"
   const busy = acknowledge.isPending || snooze.isPending
   const run = async (
     work: () => Promise<unknown>,
@@ -233,7 +233,7 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
   const price = unmappedPrice(f)
   const held = holdActions(f).filter(may)
   const hold = Boolean(f.hold) && !personReset(f)
-  const resolvable = canUpdate && !kept(f) && !hold && f.state !== "resolved"
+  const resolvable = canUpdate && !kept(f) && !hold && f.status !== "resolved"
   const dismissible = canUpdate && open && !kept(f) && !f.hold
 
   return (
@@ -340,7 +340,7 @@ function IncidentItems({ incident }: { incident: Incident }) {
   const { text } = useAdminUI()
   const canUpdate = useIncidentUpdates(incident)
   const may = useActionGrant()
-  const open = incident.state === "open"
+  const open = incident.status === "open"
   const pages = useCursorPages(incident.id, 25)
   const { data, isPending, isFetching } = useQuery(
     adminQueries.incidentItems(

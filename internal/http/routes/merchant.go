@@ -2,6 +2,7 @@ package routes
 
 import (
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/billingimport"
 	"github.com/open-rails/openrails/internal/http/handlers"
 )
@@ -27,13 +28,13 @@ var merchantRoutes = []Route{
 		Doc: "GetMerchantControls reads the merchant's operator controls: its provider writes, whether the charges " +
 			"OpenRails initiates are held, whether its destructive actions are armed, and the last change. A new " +
 			"merchant is readonly, rebills held and disarmed.",
-		Responses: []Reply{{200, billing.MerchantControls{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.GetMerchantControls)},
+		Responses: []Reply{{200, ops.MerchantControls{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.GetMerchantControls)},
 	{Method: PATCH, Path: "/v1/controls", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdateMerchantControls", Person: true,
 		Doc: "UpdateMerchantControls changes the merchant's operator controls and records the change, with its reason, " +
 			"in the configuration history; a control already at its value records nothing. Writes full lets OpenRails " +
 			"charge, refund and cancel at the merchant's providers. Only a person signed in, or the in-process host, " +
 			"changes them.",
-		Request: billing.UpdateMerchantControlsParams{}, Responses: []Reply{{200, billing.MerchantControls{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.UpdateMerchantControls)},
+		Request: ops.UpdateMerchantControlsParams{}, Responses: []Reply{{200, ops.MerchantControls{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.UpdateMerchantControls)},
 
 	// What changed in the catalog and the configuration, and who changed it.
 	{Method: GET, Path: "/v1/changes", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListChanges",
@@ -82,10 +83,10 @@ var merchantRoutes = []Route{
 			"transaction history (reads only), reads again each plan or price its provider prices bind, and links " +
 			"what it pulled to customers by the import's rules. One import per PSP pulls or applies at a time. The " +
 			"pull runs in the background; GetPSPImport reports it. ListPSPImportPlans then lists the plans to map.",
-		Request: billing.CreatePSPImportParams{}, Responses: []Reply{{202, billing.PSPImport{}}}, Errors: codes("invalid_param", "psp_import_in_progress", "psp_not_found", "service_unavailable"), Handler: h(handlers.CreatePSPImport)},
+		Request: billing.CreatePSPImportParams{}, Responses: []Reply{{202, billing.PSPImport{}}}, Errors: codes("invalid_param", "psp_import_in_progress", "resource_not_found", "service_unavailable"), Handler: h(handlers.CreatePSPImport)},
 	{Method: GET, Path: "/v1/psp-imports", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListPSPImports",
 		Doc:   "ListPSPImports lists the merchant's PSP imports, newest first: one PSP's when set.",
-		Query: billing.PSPImportListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PSPImport]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "psp_not_found", "service_unavailable"), Handler: h(handlers.ListPSPImports)},
+		Query: billing.PSPImportListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PSPImport]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "resource_not_found", "service_unavailable"), Handler: h(handlers.ListPSPImports)},
 	{Method: GET, Path: "/v1/psp-imports/{id}", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetPSPImport",
 		Doc:       "GetPSPImport reads one PSP import with its records counted.",
 		Responses: []Reply{{200, billing.PSPImport{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetPSPImport)},
@@ -94,7 +95,7 @@ var merchantRoutes = []Route{
 		Request: billing.UpdatePSPImportParams{}, Responses: []Reply{{200, billing.PSPImport{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.UpdatePSPImport)},
 	{Method: DELETE, Path: "/v1/psp-imports/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "DeletePSPImport",
 		Doc:       "DeletePSPImport deletes an import and its staged records; what it landed stays.",
-		Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.DeletePSPImport)},
+		Responses: []Reply{{200, billing.DeleteResult{}}}, Errors: codes("invalid_param", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.DeletePSPImport)},
 	{Method: GET, Path: "/v1/psp-imports/{id}/records", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListPSPImportRecords",
 		Doc: "ListPSPImportRecords lists an import's staged provider objects, by state or kind: the unmatched ones " +
 			"are what no rule linked.",
@@ -123,5 +124,5 @@ var merchantRoutes = []Route{
 		Doc: "ListProviderCatalog reads one PSP's prices (Stripe prices, NMI plans) from the provider on each call, " +
 			"each with the provider price mapping it: map one by creating a provider price. A provider that does not " +
 			"answer is provider_price_unreadable; retry.",
-		Query: billing.ProviderCatalogListParams{}, Responses: []Reply{{200, billing.ListPage[billing.ProviderCatalogPrice]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "provider_price_unreadable", "psp_not_found", "service_unavailable"), Handler: h(handlers.ListProviderCatalog)},
+		Query: billing.ProviderCatalogListParams{}, Responses: []Reply{{200, billing.ListPage[billing.ProviderCatalogPrice]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "provider_price_unreadable", "resource_not_found", "service_unavailable"), Handler: h(handlers.ListProviderCatalog)},
 }

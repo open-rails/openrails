@@ -379,7 +379,7 @@ func TestDefaultCard(t *testing.T) {
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "keep-default", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
 		require.NoError(t, err)
-		issued, err := a.alpha.Invoices().Create(t.Context(), "keep-default-invoice", billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		issued, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("keep-default-invoice"))
 		require.NoError(t, err)
 
 		// The customer pays with their other card in billing-ui, ticking keep.
