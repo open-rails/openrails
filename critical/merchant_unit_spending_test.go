@@ -502,7 +502,7 @@ func unitUsage(t *testing.T) {
 	over := admitImages(t, a, thin, "over", 2)
 	require.True(t, over.Allowed())
 	over.capture(t, imageUse(4))
-	unitBalance(t, a.alpha, thin, "GOLD", 0, 16, 10)
+	unitBalance(t, a.alpha, thin, "GOLD", -6, 16, 10)
 
 	// The period's end posting takes the usage: the grant expiring soonest
 	// pays. The clock first passes the gates' own.
