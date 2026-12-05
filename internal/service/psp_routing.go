@@ -14,7 +14,7 @@ import (
 // It runs the production decision path, so the answer is what purchase would
 // actually do, not a prediction of it.
 func (s *Service) PreviewPSPRouting(ctx context.Context, in billing.PreviewPSPRoutingParams) (*billing.PSPRoutingPreview, error) {
-	collections, err := s.requireCollectionService()
+	collections, err := s.requireCollector()
 	if err != nil {
 		return nil, err
 	}

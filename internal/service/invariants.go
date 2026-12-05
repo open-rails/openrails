@@ -17,11 +17,11 @@ func (s *Service) ledgerService() *ledger.Service {
 	return s.rt.LedgerService
 }
 
-func (s *Service) moneyService() *checkout.MoneyService {
+func (s *Service) collector() *checkout.Collector {
 	if s == nil || s.rt == nil {
 		return nil
 	}
-	return s.rt.MoneyService
+	return s.rt.Collector
 }
 
 func (s *Service) runtime() (*app.Runtime, error) {
@@ -73,15 +73,15 @@ func (s *Service) requirePriceService() (*catalog.PriceService, error) {
 	return rt.PriceService, nil
 }
 
-func (s *Service) requireCollectionService() (*checkout.CollectionService, error) {
+func (s *Service) requireCollector() (*checkout.Collector, error) {
 	rt, err := s.runtime()
 	if err != nil {
 		return nil, err
 	}
-	if rt.CollectionService == nil {
+	if rt.Collector == nil {
 		return nil, fmt.Errorf("billing service: not initialized")
 	}
-	return rt.CollectionService, nil
+	return rt.Collector, nil
 }
 
 func (s *Service) requireDB() (*db.DB, error) {

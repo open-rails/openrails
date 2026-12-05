@@ -33,7 +33,7 @@ var ErrEngineCollectionNotDue = fmt.Errorf("%w: engine subscription is not due",
 
 // AdmitDueSubscriptionCollection freezes one due engine obligation. Existing
 // accepted work is recovered before a hold can refuse a new admission.
-func (s *MoneyService) AdmitDueSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time) (gen.BillingProviderIntent, error) {
+func (s *Collector) AdmitDueSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time) (gen.BillingProviderIntent, error) {
 	in, _, err := s.admitSubscriptionCollection(ctx, subscriptionID, admittedAt, uuid.Nil, "", nil)
 	return in, err
 }
@@ -41,7 +41,7 @@ func (s *MoneyService) AdmitDueSubscriptionCollection(ctx context.Context, subsc
 // AdmitCustomerSubscriptionCollection uses the same locked obligation and
 // receipt custody as scheduled collection. A verified customer may bypass only
 // retry delay after a released attempt, never unresolved financial ownership.
-func (s *MoneyService) AdmitCustomerSubscriptionCollection(ctx context.Context, subscriptionID, customer uuid.UUID, key string, method *uuid.UUID, principal billingauth.Payer) (gen.BillingProviderIntent, bool, error) {
+func (s *Collector) AdmitCustomerSubscriptionCollection(ctx context.Context, subscriptionID, customer uuid.UUID, key string, method *uuid.UUID, principal billingauth.Payer) (gen.BillingProviderIntent, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return gen.BillingProviderIntent{}, false, err
@@ -55,7 +55,7 @@ func (s *MoneyService) AdmitCustomerSubscriptionCollection(ctx context.Context, 
 	return s.admitSubscriptionCollection(ctx, subscriptionID, s.now(), customer, payments.CustomerPaymentKey(subscriptions.TypeManualRebill, customer, strings.TrimSpace(key)), method)
 }
 
-func (s *MoneyService) admitSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time, customer uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
+func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time, customer uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
 	replayed := false
 
 	var accepted gen.BillingProviderIntent
@@ -67,13 +67,13 @@ func (s *MoneyService) admitSubscriptionCollection(ctx context.Context, subscrip
 		return accepted, replayed, errors.New("engine admission time is required")
 	}
 	admittedAt = admittedAt.UTC().Truncate(time.Microsecond)
-	repo := subscriptions.NewSubscriptionRepo(s.db)
+	repo := subscriptions.NewSubscriptionRepo(s.deps.db)
 	observed, err := repo.GetByID(ctx, subscriptionID)
 	if err != nil {
 		return accepted, replayed, err
 	}
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.db.NewWithPgxTx(tx)
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.deps.db.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: observed.CustomerID}); err != nil {
 			return err
@@ -174,18 +174,18 @@ func (s *MoneyService) admitSubscriptionCollection(ctx context.Context, subscrip
 
 // OpenDueRenewalInvoice opens the renewal invoice of a due subscription whose
 // card cannot be charged: its customer pays it once the card is fixed.
-func (s *MoneyService) OpenDueRenewalInvoice(ctx context.Context, subscriptionID uuid.UUID, at time.Time) error {
+func (s *Collector) OpenDueRenewalInvoice(ctx context.Context, subscriptionID uuid.UUID, at time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
 	at = at.UTC().Truncate(time.Microsecond)
-	observed, err := subscriptions.NewSubscriptionRepo(s.db).GetByID(ctx, subscriptionID)
+	observed, err := subscriptions.NewSubscriptionRepo(s.deps.db).GetByID(ctx, subscriptionID)
 	if err != nil {
 		return err
 	}
-	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.db.NewWithPgxTx(tx)
+	return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.deps.db.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: observed.CustomerID}); err != nil {
 			return err
@@ -227,7 +227,7 @@ func RenewalInvoiceOf(terms subscriptions.RenewalTerms) invoices.Renewal {
 // QuoteDueSubscriptionCollection is the collection the due pass would admit
 // for sub, locked in d's transaction, at at: what it would charge, on which
 // card, through which PSP. It writes nothing.
-func (s *MoneyService) QuoteDueSubscriptionCollection(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) (subscriptions.RenewalQuote, error) {
+func (s *Collector) QuoteDueSubscriptionCollection(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) (subscriptions.RenewalQuote, error) {
 	quote, err := s.quoteCollection(ctx, d, sub, at.UTC().Truncate(time.Microsecond), uuid.Nil, nil)
 	if err != nil {
 		return subscriptions.RenewalQuote{}, err
@@ -254,7 +254,7 @@ type collectionQuote struct {
 // merchant's held rebills (a renewal its customer pays now never waits), its
 // due period, its attempt ordinal, the card and the terms. A due pass's
 // admission and a forecast both quote through it.
-func (s *MoneyService) quoteCollection(ctx context.Context, d *db.DB, sub *models.Subscription, admittedAt time.Time, customer uuid.UUID, requestedMethod *uuid.UUID) (collectionQuote, error) {
+func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.Subscription, admittedAt time.Time, customer uuid.UUID, requestedMethod *uuid.UUID) (collectionQuote, error) {
 	var quote collectionQuote
 	mid, err := merchant.Require(ctx)
 	if err != nil {

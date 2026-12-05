@@ -23,28 +23,21 @@ func (e *CardAttemptsBlockedError) Error() string {
 	return fmt.Sprintf("purchase: too many declined card attempts; retry after %s", e.RetryAfter)
 }
 
-// SetCardFailureLedger arms card-testing blocks on every purchase path.
-func (s *CollectionService) SetCardFailureLedger(l *abuse.FailureLedger) {
-	if s != nil {
-		s.cardFailures = l
-	}
-}
-
 // GuardCardAttempt refuses a card attempt while the customer or their client
 // address is blocked by the card-testing ledger. Saved cards bypass it when
 // the customer has no declines in either window.
-func (s *CollectionService) GuardCardAttempt(ctx context.Context, user *CustomerIdentity, saved bool) error {
-	if s == nil || s.cardFailures == nil || user == nil {
+func (s *Collector) GuardCardAttempt(ctx context.Context, user *CustomerIdentity, saved bool) error {
+	if s == nil || s.deps == nil || s.deps.cardFailures == nil || user == nil {
 		return nil
 	}
 	id, ok := merchant.FromContext(ctx)
 	if !ok || id.IsZero() {
 		return nil
 	}
-	if saved && !s.cardFailures.HasFailures(ctx, id.UUID(), abuse.CustomerSubject(user.ID)) {
+	if saved && !s.deps.cardFailures.HasFailures(ctx, id.UUID(), abuse.CustomerSubject(user.ID)) {
 		return nil
 	}
-	if wait, blocked := s.cardFailures.Blocked(ctx, id.UUID(), abuse.CustomerSubject(user.ID), abuse.AddressSubject(user.ClientIP)); blocked {
+	if wait, blocked := s.deps.cardFailures.Blocked(ctx, id.UUID(), abuse.CustomerSubject(user.ID), abuse.AddressSubject(user.ClientIP)); blocked {
 		return &CardAttemptsBlockedError{RetryAfter: wait}
 	}
 	return nil
@@ -52,28 +45,28 @@ func (s *CollectionService) GuardCardAttempt(ctx context.Context, user *Customer
 
 // NoteCardAttempt counts a declined card against the customer, their client
 // address and the merchant.
-func (s *CollectionService) NoteCardAttempt(ctx context.Context, user *CustomerIdentity) {
-	if s == nil || s.cardFailures == nil || user == nil {
+func (s *Collector) NoteCardAttempt(ctx context.Context, user *CustomerIdentity) {
+	if s == nil || s.deps == nil || s.deps.cardFailures == nil || user == nil {
 		return
 	}
 	id, ok := merchant.FromContext(ctx)
 	if !ok || id.IsZero() {
 		return
 	}
-	s.cardFailures.Record(ctx, id.UUID(), abuse.CustomerSubject(user.ID), abuse.AddressSubject(user.ClientIP), abuse.MerchantSubject)
+	s.deps.cardFailures.Record(ctx, id.UUID(), abuse.CustomerSubject(user.ID), abuse.AddressSubject(user.ClientIP), abuse.MerchantSubject)
 }
 
 // clientNetwork is the keyed hash of the network the customer pays from,
 // which their attempt records; empty when unknown.
-func (s *CollectionService) clientNetwork(ctx context.Context, user *CustomerIdentity) string {
-	if s == nil || s.cardFailures == nil || user == nil {
+func (s *Collector) clientNetwork(ctx context.Context, user *CustomerIdentity) string {
+	if s == nil || s.deps == nil || s.deps.cardFailures == nil || user == nil {
 		return ""
 	}
 	id, ok := merchant.FromContext(ctx)
 	if !ok || id.IsZero() {
 		return ""
 	}
-	return s.cardFailures.Network(ctx, id.UUID(), user.ClientIP)
+	return s.deps.cardFailures.Network(ctx, id.UUID(), user.ClientIP)
 }
 
 // cardAttemptFailed reports a provider refusal, never a transport ambiguity.
@@ -88,27 +81,27 @@ func cardAttemptFailed(err error) bool {
 // paymentPage reports an invoice page of the payment page (/pay/...): a
 // redirect PSP or bank challenge started there comes back inside it, framed
 // or not.
-func (s *CollectionService) paymentPage(raw string) bool {
-	if s.checkoutOrigin == nil {
+func (s *Collector) paymentPage(raw string) bool {
+	if s == nil || s.deps == nil || s.deps.checkoutOrigin == nil {
 		return false
 	}
 	origin, ok := config.URLOrigin(raw)
 	u, err := url.Parse(strings.TrimSpace(raw))
-	return ok && err == nil && u.User == nil && origin != "" && origin == s.checkoutOrigin() && strings.HasPrefix(u.Path, paymentpage.PagePrefix)
+	return ok && err == nil && u.User == nil && origin != "" && origin == s.deps.checkoutOrigin() && strings.HasPrefix(u.Path, paymentpage.PagePrefix)
 }
 
 // validateReturnURLs refuses redirect targets outside the merchant's return
 // origins and the payment page.
-func (s *CollectionService) validateReturnURLs(ctx context.Context, urls ...string) error {
+func (s *Collector) validateReturnURLs(ctx context.Context, urls ...string) error {
 	var allowed []string
-	if s != nil && s.returnOrigins == nil {
-		allowed = config.ReturnOrigins(s.config, "", nil)
-	} else if s != nil {
+	if s != nil && s.deps != nil && s.deps.returnOrigins == nil {
+		allowed = config.ReturnOrigins(s.deps.config, "", nil)
+	} else if s != nil && s.deps != nil {
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return err
 		}
-		if allowed, err = s.returnOrigins(ctx, mid); err != nil {
+		if allowed, err = s.deps.returnOrigins(ctx, mid); err != nil {
 			return err
 		}
 	}
@@ -116,7 +109,7 @@ func (s *CollectionService) validateReturnURLs(ctx context.Context, urls ...stri
 		if strings.TrimSpace(raw) == "" {
 			continue
 		}
-		if s == nil || !config.ReturnURLAllowed(allowed, raw) && !s.paymentPage(raw) {
+		if s == nil || s.deps == nil || !config.ReturnURLAllowed(allowed, raw) && !s.paymentPage(raw) {
 			return fmt.Errorf("%w: return URL origin is not allowed", ErrCollectionValidation)
 		}
 	}

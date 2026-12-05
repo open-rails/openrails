@@ -172,7 +172,7 @@ func TestUsageReceivable(t *testing.T) {
 			require.Equal(t, billing.InvoiceOpen, reopened.Status)
 			require.Len(t, usageInvoices(t, a.alpha, customer), 2)
 			database := configuredDB(t, w)
-			billed, err := ledger.NewService(database, checkout.NewMoneyService(database, w.clock).CanCollectUsage, w.clock).BillDueUsageAccount(ctx, customer.UUID(), "USD", w.clock.Now())
+			billed, err := ledger.NewService(database, checkout.NewCollector(checkout.Deps{DB: database, Clock: w.clock}).CanCollectUsage, w.clock).BillDueUsageAccount(ctx, customer.UUID(), "USD", w.clock.Now())
 			require.NoError(t, err)
 			require.False(t, billed, "nothing is left to bill")
 		})

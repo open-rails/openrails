@@ -19,7 +19,6 @@ import (
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
@@ -51,7 +50,6 @@ func (r *Rail) ConvergeSubscription(ctx context.Context, rawEnv any, req rails.S
 		SubscriptionRepo:             env.SubscriptionRepo,
 		SubscriptionLifecycleService: env.SubscriptionLifecycleService,
 		PaymentService:               env.PaymentService,
-		MoneyService:                 env.MoneyService,
 		Log:                          env.Log,
 	}
 	if adopter, ok := env.Adopter.(*pspimport.Importer); ok && adopter != nil {
@@ -78,7 +76,6 @@ type NMIConvergeService struct {
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
-	MoneyService                 *checkout.MoneyService
 	// Adopter lands a live subscription OpenRails does not hold.
 	Adopter *pspimport.Importer
 	Log     *slog.Logger

@@ -35,7 +35,7 @@ func (h *InitialMembershipIntentHandler) stripeEngine(in gen.BillingProviderInte
 }
 
 func (h *InitialMembershipIntentHandler) executeStripeInitial(ctx context.Context, in gen.BillingProviderIntent, p InitialMembershipPayload) intents.Outcome {
-	if h.Purchases.Config == nil {
+	if h.Collector.deps.config == nil {
 		return intents.Parked("Stripe engine writes unavailable")
 	}
 	if posture := (controls.View{DB: h.database()}).Posture(ctx, in.MerchantID); posture.ReadOnly() {
@@ -129,10 +129,10 @@ func (h *InitialMembershipIntentHandler) executeStripeInitialDecline(ctx context
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	if h.Purchases.Config == nil {
+	if h.Collector.deps.config == nil {
 		return intents.Parked("Stripe execution mode unavailable")
 	}
-	if blocked, reason := intents.GateExecution(ctx, h.Purchases.Posture, current.MerchantID, intents.ActingOrigin(current)); blocked {
+	if blocked, reason := intents.GateExecution(ctx, h.Collector.deps.posture, current.MerchantID, intents.ActingOrigin(current)); blocked {
 		return intents.Parked(reason)
 	}
 	engine, target, err := h.stripeEngine(current)
@@ -179,5 +179,5 @@ func (h *InitialMembershipIntentHandler) executeStripeInitialDecline(ctx context
 }
 
 func (h *InitialMembershipIntentHandler) authenticationAbandoned(p InitialMembershipPayload) bool {
-	return h.Purchases.Clock().Now().After(p.Terms.AcceptedAt.Add(subscriptions.EngineAuthenticationWindow))
+	return h.Collector.Clock().Now().After(p.Terms.AcceptedAt.Add(subscriptions.EngineAuthenticationWindow))
 }

@@ -20,11 +20,11 @@ import (
 // re-derives the tier rules; a subscription that cannot change at all answers
 // why. Staff pass the subscription's customer as user, and every preview is
 // then a staff change: one that waits for the next renewal.
-func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscriptionID uuid.UUID, user *CustomerIdentity, staff bool) ([]billing.SubscriptionChangeOption, error) {
-	if s.SubscriptionRepo == nil || s.ProductService == nil || s.PriceService == nil {
+func (s *Collector) SubscriptionChangeOptions(ctx context.Context, subscriptionID uuid.UUID, user *CustomerIdentity, staff bool) ([]billing.SubscriptionChangeOption, error) {
+	if s == nil || s.deps == nil || s.deps.subscriptions == nil || s.deps.products == nil || s.deps.prices == nil {
 		return nil, errors.New("subscription change services unavailable")
 	}
-	sub, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
+	sub, err := s.deps.subscriptions.GetByID(ctx, subscriptionID)
 	if customer, _ := billing.ParseCustomerID(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionNotFound, Message: "subscription not found"}
 	}
@@ -34,7 +34,7 @@ func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscri
 	if err := s.refuseTierChangeInFlight(ctx, sub); err != nil {
 		return nil, err
 	}
-	current, err := s.ProductService.GetByID(ctx, sub.ProductID)
+	current, err := s.deps.products.GetByID(ctx, sub.ProductID)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +42,7 @@ func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscri
 		return []billing.SubscriptionChangeOption{}, nil
 	}
 	live := false
-	products, err := s.ProductService.List(ctx, catalog.ProductFilter{TierGroup: *current.TierGroup, Archived: &live}, billing.PageRequest{Limit: 100})
+	products, err := s.deps.products.List(ctx, catalog.ProductFilter{TierGroup: *current.TierGroup, Archived: &live}, billing.PageRequest{Limit: 100})
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +52,7 @@ func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscri
 			others = append(others, product.ID)
 		}
 	}
-	prices, err := s.PriceService.CurrentByProducts(ctx, others)
+	prices, err := s.deps.prices.CurrentByProducts(ctx, others)
 	if err != nil {
 		return nil, err
 	}

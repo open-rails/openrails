@@ -34,7 +34,7 @@ var ErrEngineMethodUnusable = errors.New("the subscription's payment method cann
 // engineCollectionMethod checks the local instrument and account facts shared
 // by admission and recovery readback. Call with the customer/subscription locked;
 // the handle lock precedes the method lock, as it does in method retirement.
-func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub *models.Subscription) (gen.BillingPaymentMethod, payments.FrozenInstrument, custodians.FrozenBinding, error) {
+func (s *Collector) engineCollectionMethod(ctx context.Context, d *db.DB, sub *models.Subscription) (gen.BillingPaymentMethod, payments.FrozenInstrument, custodians.FrozenBinding, error) {
 	var method gen.BillingPaymentMethod
 	var instrument payments.FrozenInstrument
 	var binding custodians.FrozenBinding
@@ -90,7 +90,7 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 	} else if err != nil {
 		return readFailure(err)
 	}
-	configuration := merchants.Of(s.db)
+	configuration := merchants.Of(s.deps.db)
 	if configuration == nil {
 		return readFailure(errors.New("merchant configuration is unavailable"))
 	}
@@ -137,7 +137,7 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 			return unusable(errors.New("archived custodian cannot admit a new engine renewal"))
 		}
 	}
-	binding, err = engineCollectionBinding(ctx, s.custodiansRegistry(), q, configuration, method, psp, s.hyperSwitchDeployment)
+	binding, err = engineCollectionBinding(ctx, s.custodiansRegistry(), q, configuration, method, psp, s.deps.hyperSwitchDeployment)
 	if err != nil {
 		return unsupported(err)
 	}

@@ -522,7 +522,7 @@ func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invo
 	if err != nil || len(options) == 0 {
 		return options, err
 	}
-	failed, err := s.rt.CollectionService.FailedAttempts(ctx, invoice.ID)
+	failed, err := s.rt.Collector.FailedAttempts(ctx, invoice.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -570,7 +570,7 @@ func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor 
 	if page, ok := paymentpage.FromContext(ctx); ok && !page.SavedPaymentMethods {
 		customer = uuid.Nil
 	}
-	options, err := s.rt.CollectionService.CustomerInvoiceOptions(ctx, customer, prices, products)
+	options, err := s.rt.Collector.CustomerInvoiceOptions(ctx, customer, prices, products)
 	if err != nil {
 		return nil, err
 	}
@@ -599,7 +599,7 @@ func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor 
 // invoiceCustomerAllowed refuses every customer of a merchant whose provider
 // writes are fenced.
 func (s *Service) invoiceCustomerAllowed(ctx context.Context, _ billing.CustomerID) error {
-	if err := s.rt.CollectionService.TakesInvoices(ctx); err != nil {
+	if err := s.rt.Collector.TakesInvoices(ctx); err != nil {
 		if errors.Is(err, checkout.ErrProviderWritesDisabled) {
 			return err
 		}
@@ -610,7 +610,7 @@ func (s *Service) invoiceCustomerAllowed(ctx context.Context, _ billing.Customer
 
 type invoiceRuntime struct {
 	Invoices    *invoices.Service
-	Attempts    *checkout.CollectionService
+	Attempts    *checkout.Collector
 	Idempotency *idempotency.Store
 	DB          interface {
 		Gen(context.Context) *gen.Queries
@@ -622,10 +622,10 @@ func (s *Service) invoiceRuntime() (*invoiceRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rt.Invoices == nil || rt.CollectionService == nil || rt.Idempotency == nil || rt.DB == nil || rt.PriceService == nil || rt.ProductService == nil {
+	if rt.Invoices == nil || rt.Collector == nil || rt.Idempotency == nil || rt.DB == nil || rt.PriceService == nil || rt.ProductService == nil {
 		return nil, errors.New("billing service: invoices unavailable")
 	}
-	return &invoiceRuntime{Invoices: rt.Invoices, Attempts: rt.CollectionService, Idempotency: rt.Idempotency, DB: rt.DB}, nil
+	return &invoiceRuntime{Invoices: rt.Invoices, Attempts: rt.Collector, Idempotency: rt.Idempotency, DB: rt.DB}, nil
 }
 
 func invoiceDigest(v any) []byte {
@@ -655,7 +655,7 @@ func (s *Service) RecordPayment(ctx context.Context, params billing.RecordExtern
 		return nil, false, invoices.ErrNotPayable
 	}
 	if invoice.Origin == string(billing.InvoiceOriginUsage) {
-		payment, created, err = s.moneyService().RecordUsageRemittance(ctx, checkout.UsageRemittance{InvoiceID: invoice.ID, Amount: params.Amount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
+		payment, created, err = s.collector().RecordUsageRemittance(ctx, checkout.UsageRemittance{InvoiceID: invoice.ID, Amount: params.Amount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
 		if errors.Is(err, checkout.ErrUsageActionNotAllowed) {
 			err = errUsageActionRefused
 		}

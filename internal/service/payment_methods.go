@@ -136,7 +136,7 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 	if err != nil {
 		return nil, err
 	}
-	def, err := checkout.NewMoneyService(s.rt.DB, timeutil.FirstClock(s.rt.Clock)).DefaultPaymentMethod(ctx, customer)
+	def, err := checkout.NewCollector(checkout.Deps{DB: s.rt.DB, Clock: timeutil.FirstClock(s.rt.Clock)}).DefaultPaymentMethod(ctx, customer)
 	if err != nil {
 		return nil, err
 	}

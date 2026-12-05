@@ -37,7 +37,7 @@ type UsageInvoiceWorker struct {
 	WorkerDefaults[ledger.UsageInvoiceArgs]
 	DB     *db.DB
 	Ledger *ledger.Service
-	Money  *checkout.MoneyService
+	Money  *checkout.Collector
 	Config *billing.Config
 	Clock  clockwork.Clock
 	Log    *slog.Logger

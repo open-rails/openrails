@@ -60,7 +60,7 @@ type stripeCardSave struct {
 	psp      uuid.UUID
 }
 
-func (s *PurchaseService) stripeCardAccount(ctx context.Context, psp uuid.UUID, user *CustomerIdentity, railReg *rails.Registry) (*stripeCardSave, error) {
+func (s *Collector) stripeCardAccount(ctx context.Context, psp uuid.UUID, user *CustomerIdentity, railReg *rails.Registry) (*stripeCardSave, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -69,13 +69,13 @@ func (s *PurchaseService) stripeCardAccount(ctx context.Context, psp uuid.UUID, 
 	if err != nil || customer == uuid.Nil {
 		return nil, errors.New("Stripe card save needs its customer")
 	}
-	if railReg == nil && s != nil {
-		railReg = s.RailsRegistry
+	if railReg == nil && s != nil && s.deps != nil {
+		railReg = s.deps.railsRegistry
 	}
-	if s == nil || s.SubscriptionRepo == nil || s.Config == nil || railReg == nil {
+	if s == nil || s.deps == nil || s.deps.db == nil || s.deps.config == nil || railReg == nil {
 		return nil, errors.New("Stripe card save unavailable")
 	}
-	account, err := s.SubscriptionRepo.Database().Gen(ctx).GetPSP(ctx, gen.GetPSPParams{MerchantID: mid.UUID(), ID: psp})
+	account, err := s.deps.db.Gen(ctx).GetPSP(ctx, gen.GetPSPParams{MerchantID: mid.UUID(), ID: psp})
 	if err != nil || account.Rail != string(models.RailStripe) {
 		return nil, ErrCollectionValidation
 	}
@@ -105,13 +105,13 @@ func StripeCardID(merchantID, customer uuid.UUID, token string) uuid.UUID {
 
 // SaveStripeCard saves the card behind token, a pm_ the page's Stripe fields
 // made, to the customer.
-func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, token string, user *CustomerIdentity, railReg *rails.Registry) (SavedCard, error) {
+func (s *Collector) SaveStripeCard(ctx context.Context, psp uuid.UUID, token string, user *CustomerIdentity, railReg *rails.Registry) (SavedCard, error) {
 	token = strings.TrimSpace(token)
 	account, err := s.stripeCardAccount(ctx, psp, user, railReg)
 	if err != nil {
 		return SavedCard{}, err
 	}
-	d := s.SubscriptionRepo.Database()
+	d := s.deps.db
 	id := StripeCardID(account.params.MerchantID, account.customer, token)
 	if existing, err := d.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: account.params.MerchantID, ID: id}); err == nil {
 		return s.ConfirmStripeCard(ctx, existing.ID, user, railReg)
@@ -184,12 +184,12 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 // ConfirmStripeCard reads the SetupIntent of a card the bank asked to
 // authenticate: succeeded saves it; still waiting answers its next action; a
 // refusal removes it.
-func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.UUID, user *CustomerIdentity, railReg *rails.Registry) (SavedCard, error) {
+func (s *Collector) ConfirmStripeCard(ctx context.Context, methodID uuid.UUID, user *CustomerIdentity, railReg *rails.Registry) (SavedCard, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return SavedCard{}, err
 	}
-	d := s.SubscriptionRepo.Database()
+	d := s.deps.db
 	row, err := d.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: methodID})
 	if db.IsNotFound(err) || err == nil && row.CustomerID.String() != user.ID {
 		return SavedCard{}, payments.ErrPaymentMethodNotFound

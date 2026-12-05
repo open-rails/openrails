@@ -9,6 +9,6 @@ import (
 // and runner the fleet runs.
 func (r *Runtime) Forecaster() *forecast.Forecaster {
 	clock := timeutil.FirstClock(r.Clock)
-	return &forecast.Forecaster{DB: r.DB, Dunning: r.DunningWorker(clock), Money: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
+	return &forecast.Forecaster{DB: r.DB, Dunning: r.DunningWorker(clock), Money: r.Collector, Lifecycle: r.SubscriptionLifecycleService,
 		Runner: r.IntentRunner(), Messages: r.Messages, Clock: clock, Log: r.Log}
 }

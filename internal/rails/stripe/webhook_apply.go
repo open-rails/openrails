@@ -49,9 +49,8 @@ type StripeWebhookService struct {
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
-	MoneyService                 *checkout.MoneyService
 	DeduplicationService         *webhooks.DeduplicationService
-	CollectionService            *checkout.CollectionService
+	Collector                    *checkout.Collector
 	Clock                        clockwork.Clock
 	// ConvergeEnqueuer: subscription-state events are wake-up signals; the
 	// handler marks the subscription dirty and the coalesced River job fetches
@@ -693,7 +692,7 @@ func zeroTimePtr(t time.Time) *time.Time {
 }
 
 func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context, obj json.RawMessage) error {
-	if s.CollectionService == nil {
+	if s.Collector == nil {
 		return nil
 	}
 
@@ -702,7 +701,7 @@ func (s *StripeWebhookService) handleCheckoutSessionExpired(ctx context.Context,
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
 	if invoicePayment(sess) {
-		return s.CollectionService.CloseInvoiceHosted(ctx, parseOperationID(sess.Metadata), false)
+		return s.Collector.CloseInvoiceHosted(ctx, parseOperationID(sess.Metadata), false)
 	}
 
 	return nil
@@ -741,14 +740,14 @@ func (s *StripeWebhookService) handleCheckoutSessionCompleted(ctx context.Contex
 	if strings.TrimSpace(sess.Metadata["order_id"]) == "" {
 		return nil
 	}
-	if s.CollectionService == nil {
+	if s.Collector == nil {
 		return errors.New("invoice purchase settlement unavailable")
 	}
 	// A page OpenRails opened names its collection, committed before the page
 	// was: one it cannot find is money nothing records.
 	operation := parseOperationID(sess.Metadata)
 	if operation != uuid.Nil {
-		err := s.CollectionService.SettleInvoiceHosted(ctx, operation, sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
+		err := s.Collector.SettleInvoiceHosted(ctx, operation, sess.ID, sess.PaymentIntent, sess.Currency, sess.AmountTotal)
 		if err == nil || !db.IsNotFound(err) {
 			return err
 		}
@@ -782,7 +781,7 @@ func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx conte
 	if err := json.Unmarshal(obj, &sess); err != nil {
 		return fmt.Errorf("parse checkout session: %w", err)
 	}
-	if s.CollectionService == nil {
+	if s.Collector == nil {
 		return nil
 	}
 	sessionID := parseOperationID(sess.Metadata)
@@ -790,7 +789,7 @@ func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx conte
 		return nil
 	}
 	if invoicePayment(sess) {
-		return s.CollectionService.CloseInvoiceHosted(ctx, sessionID, true)
+		return s.Collector.CloseInvoiceHosted(ctx, sessionID, true)
 	}
 	return nil
 }

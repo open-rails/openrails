@@ -23,7 +23,7 @@ import (
 // SaveTokenVaultCard verifies a collected card without taking money and saves
 // it for this customer via the custodian's TokenCaptureAdapter. It neither
 // selects a default nor changes any subscription.
-func (s *PurchaseService) SaveTokenVaultCard(ctx context.Context, req billing.CreatePaymentMethodParams, user *CustomerIdentity) (SavedCard, error) {
+func (s *Collector) SaveTokenVaultCard(ctx context.Context, req billing.CreatePaymentMethodParams, user *CustomerIdentity) (SavedCard, error) {
 	token := strings.TrimSpace(req.Token)
 	collectedID, err := uuid.Parse(token)
 	if err != nil || collectedID == uuid.Nil || req.Card != nil || req.PSPID.IsZero() {
@@ -39,10 +39,10 @@ func (s *PurchaseService) SaveTokenVaultCard(ctx context.Context, req billing.Cr
 		return SavedCard{}, err
 	}
 	custody := db.CustodianIDFromContext(ctx)
-	if s.CustodianSaleService == nil || custody == uuid.Nil {
+	if s == nil || s.deps == nil || s.deps.db == nil || custody == uuid.Nil {
 		return SavedCard{}, ErrCardCaptureUnavailable
 	}
-	d := s.CustodianSaleService.DB
+	d := s.deps.db
 	// One collection has one identity, including when another customer submits
 	// the same handle. Returning an existing card still checks its owner.
 	id := uuidutil.DerivedV7(uuidutil.TimeOf(collectedID), uuid.NameSpaceURL, "openrails:platform-card-setup:"+mid.String()+":"+custody.String()+":"+token)
@@ -56,7 +56,7 @@ func (s *PurchaseService) SaveTokenVaultCard(ctx context.Context, req billing.Cr
 	if err := refuseWhileReadOnly(ctx, d, mid.UUID()); err != nil {
 		return SavedCard{}, err
 	}
-	cfg, creds, capture, err := s.CustodianSaleService.tokenCapture(ctx, req.PSPID.UUID())
+	cfg, creds, capture, err := s.tokenCapture(ctx, req.PSPID.UUID())
 	if err != nil {
 		return SavedCard{}, err
 	}
@@ -80,7 +80,7 @@ func (s *PurchaseService) SaveTokenVaultCard(ctx context.Context, req billing.Cr
 				return SavedCard{}, readErr
 			}
 		}
-		target, targetErr := s.CustodianSaleService.gatewayTarget(ctx, cfg)
+		target, targetErr := s.gatewayTarget(ctx, cfg)
 		if targetErr != nil {
 			return SavedCard{}, targetErr
 		}

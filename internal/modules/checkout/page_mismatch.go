@@ -37,7 +37,7 @@ var pageFailure = &billing.PaymentFailure{Reason: billing.DeclineProcessingError
 // than its collection froze, in one transaction: the payment, at what Stripe
 // took, beside its payable, which it does not pay; the payable takes another
 // payment; an incident recommends the refund. A replay records nothing.
-func (s *CollectionService) holdMismatchedPage(ctx context.Context, attempt gen.BillingProviderIntent, paymentID uuid.UUID, sessionID, paymentIntent, transaction, currency string, amountMinor int64) error {
+func (s *Collector) holdMismatchedPage(ctx context.Context, attempt gen.BillingProviderIntent, paymentID uuid.UUID, sessionID, paymentIntent, transaction, currency string, amountMinor int64) error {
 	paid := moneyutil.NormalizeCurrency(currency)
 	amount, err := moneyutil.RailMinorToNative(paid, moneyutil.Cents(amountMinor))
 	if moneyutil.RequireFiatCurrency(paid) != nil || err != nil || amountMinor < 0 {
@@ -49,8 +49,8 @@ func (s *CollectionService) holdMismatchedPage(ctx context.Context, attempt gen.
 	}
 	psp, customer := pspOf(attempt), customerOf(attempt)
 	ctx = db.WithPSPID(ctx, psp)
-	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.db.NewWithPgxTx(tx)
+	return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.deps.db.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer}); err != nil {
 			return err
@@ -64,7 +64,7 @@ func (s *CollectionService) holdMismatchedPage(ctx context.Context, attempt gen.
 		payment := &models.Payment{ID: paymentID, CustomerID: customer, InvoiceID: attempt.InvoiceID, CheckoutSessionID: attempt.CheckoutSessionID,
 			Channel: models.ChannelRail, Rail: models.RailStripe, PspID: &psp, TransactionID: transaction, Amount: amount, Currency: paid,
 			OccurredAt: now, CreatedAt: now, Metadata: map[string]any{"stripe_payment_intent_id": paymentIntent, "stripe_checkout_session_id": sessionID}}
-		if err := payments.NewPaymentService(d, s.clock).Create(ctx, payment); err != nil {
+		if err := payments.NewPaymentService(d, s.deps.clock).Create(ctx, payment); err != nil {
 			return err
 		}
 		if _, err := q.SettleCollection(ctx, gen.SettleCollectionParams{MerchantID: mid.UUID(), ID: attempt.ID, PaymentID: paymentID, TransactionID: &transaction, Now: now}); err != nil {
@@ -80,9 +80,9 @@ func (s *CollectionService) holdMismatchedPage(ctx context.Context, attempt gen.
 // refuseUnrecordablePage closes a page whose money no payment can hold at
 // its scale: the payable takes another payment, and a repair asks for the
 // refund at Stripe.
-func (s *CollectionService) refuseUnrecordablePage(ctx context.Context, attempt gen.BillingProviderIntent, sessionID, transaction string, refused error) error {
-	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.db.NewWithPgxTx(tx)
+func (s *Collector) refuseUnrecordablePage(ctx context.Context, attempt gen.BillingProviderIntent, sessionID, transaction string, refused error) error {
+	return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.deps.db.NewWithPgxTx(tx)
 		if err := incidents.RecordLedgerRepair(ctx, d, s.now(), incidents.LedgerRepair{
 			Provider: string(models.RailStripe), Operation: StripeCheckoutUnhonored, TransactionID: transaction,
 			IdempotencyKey: StripeCheckoutUnhonored + ":" + sessionID, Err: refused,
@@ -100,12 +100,12 @@ func (s *CollectionService) refuseUnrecordablePage(ctx context.Context, attempt 
 
 // reopenPayable ends a page collection that paid its payable nothing, in d's
 // transaction: the payable takes another payment.
-func (s *CollectionService) reopenPayable(ctx context.Context, d *db.DB, attempt gen.BillingProviderIntent, failure *billing.PaymentFailure) error {
+func (s *Collector) reopenPayable(ctx context.Context, d *db.DB, attempt gen.BillingProviderIntent, failure *billing.PaymentFailure) error {
 	switch {
-	case attempt.CheckoutSessionID != nil && s.checkouts != nil:
-		return s.checkouts.Declined(ctx, d, *attempt.CheckoutSessionID, attempt.ID, failure)
-	case attempt.InvoiceID != nil && s.invoices != nil:
-		return s.invoices.Declined(ctx, d, *attempt.InvoiceID, attempt.ID, failure)
+	case attempt.CheckoutSessionID != nil && s.sessions != nil:
+		return s.sessions.Declined(ctx, d, *attempt.CheckoutSessionID, attempt.ID, failure)
+	case attempt.InvoiceID != nil && s.deps.invoices != nil:
+		return s.deps.invoices.Declined(ctx, d, *attempt.InvoiceID, attempt.ID, failure)
 	}
 	return errors.New("collection payable is unavailable")
 }

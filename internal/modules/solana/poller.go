@@ -53,7 +53,7 @@ const (
 )
 
 // InvoiceSettler is the invoice side of a landed Solana Pay transaction.
-// Implemented by *payment.CollectionService.
+// Implemented by *checkout.Collector.
 type InvoiceSettler interface {
 	// SettleSolanaTransfer settles one transfer on a purchase's reference
 	// exactly once, crediting the purchase when the transfer pays it.

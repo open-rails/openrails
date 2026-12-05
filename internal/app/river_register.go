@@ -161,8 +161,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		SubscriptionRepo:             r.SubscriptionRepo,
 		SubscriptionLifecycleService: r.SubscriptionLifecycleService,
 		PaymentService:               r.PaymentService,
-		MoneyService:                 r.MoneyService,
-		CollectionService:            r.CollectionService,
 		Importer:                     r.PSPImporter,
 		Log:                          r.Log,
 	}); err != nil {
@@ -242,7 +240,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// Usage invoices: due accounts billed, due collections queued as
 	// operations; a full page continues in its own job.
-	usage := &riverjobs.UsageInvoiceWorker{DB: r.DB, Ledger: r.LedgerService, Money: r.MoneyService, Config: r.Config, Clock: clock, Log: r.Log}
+	usage := &riverjobs.UsageInvoiceWorker{DB: r.DB, Ledger: r.LedgerService, Money: r.Collector, Config: r.Config, Clock: clock, Log: r.Log}
 	if err := addWorker(workers, usage); err != nil {
 		return fmt.Errorf("add usage invoice worker: %w", err)
 	}
@@ -264,7 +262,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	creditExpiry := &riverjobs.CreditExpiryWorker{DB: r.DB, Ledger: r.LedgerService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
-	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Pages: r.CollectionService, Clock: clock}
+	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Pages: r.Collector, Clock: clock}
 	storedCards := &riverjobs.StoredCardRefreshDueWorker{DB: r.DB, Clock: clock, Merchants: func() *merchants.Service { return r.Merchants }, Posture: r.Posture(), Tokens: r.CollectionResolver, Log: r.Log}
 	posting := &riverjobs.UsagePostingWorker{DB: r.DB, Ledger: r.LedgerService, Log: r.Log}
 	scans := []riverjobs.Scan{
@@ -356,8 +354,8 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		ccbillrail.NewCCBillRefundAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL),
 	)
 	tierChanges := intents.NewTierChangeHandler(
-		checkout.NewNMITierChangeAdapter(r.PurchaseService),
-		checkout.NewStripeTierChangeAdapter(r.PurchaseService),
+		checkout.NewNMITierChangeAdapter(r.Collector),
+		checkout.NewStripeTierChangeAdapter(r.Collector),
 		r.SolanaPlanChanges(clock),
 	)
 	rebill := nmirail.NewManualRebillHandler(r.DB, r.Config, nmiClients, clock)
@@ -378,8 +376,8 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// Write-through kinds live with their domain services, which every
 		// worker runtime has (validateBillingWorkerRuntime): an accepted
 		// operation of an unregistered kind would never run.
-		checkout.NewNMISaleIntentHandler(r.Log, r.PurchaseService.NMISaleService),
-		checkout.NewInitialMembershipIntentHandler(r.Log, r.PurchaseService, r.Rails),
+		checkout.NewNMISaleIntentHandler(r.Log, r.Collector),
+		checkout.NewInitialMembershipIntentHandler(r.Log, r.Collector, r.Rails),
 		tierChanges,
 		// A price migration's moves carried to Stripe and NMI schedules.
 		intents.NewPriceMigrationPushHandler(r.DB, r.PriceMigrationService),
@@ -438,7 +436,7 @@ func (r *Runtime) Posture() controls.View {
 
 // DunningWorker is the billing pass's due scan, as the fleet runs it.
 func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker {
-	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, Rails: r.Rails, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
+	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, Rails: r.Rails, EngineCollections: r.Collector, Lifecycle: r.SubscriptionLifecycleService,
 		DeferDelete: r.DeferredDeletes, Log: r.Log}
 	if r.Verifier != nil {
 		w.Readers = &r.Verifier.Builder
@@ -478,8 +476,8 @@ func (r *Runtime) validateBillingWorkerRuntime() error {
 	if r.WebhookDispatcher == nil {
 		return fmt.Errorf("billing worker runtime webhook dispatcher is required")
 	}
-	if r.PurchaseService == nil || r.PurchaseService.NMISaleService == nil || r.PurchaseService.CustodianSaleService == nil {
-		return fmt.Errorf("billing worker runtime purchase service is required")
+	if r.Collector == nil {
+		return fmt.Errorf("billing worker runtime collector is required")
 	}
 	if r.RailPaymentMethodService == nil {
 		return fmt.Errorf("billing worker runtime payment method service is required")
@@ -525,7 +523,7 @@ func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefr
 			if err != nil {
 				return err
 			}
-			_, err = r.MoneyService.RecoverObservedUsagePayment(ctx, receipt)
+			_, err = r.Collector.RecoverObservedUsagePayment(ctx, receipt)
 			var owned *checkout.UsageRecoveryOperationOwned
 			if errors.As(err, &owned) {
 				if wakeErr := intents.NewStore(r.DB).WakeOperation(ctx, owned.OperationID, clock.Now()); wakeErr != nil {

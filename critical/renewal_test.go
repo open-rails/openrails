@@ -167,7 +167,7 @@ func TestRenewal(t *testing.T) {
 		var row gen.BillingProviderIntent
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			var err error
-			row, err = rt.MoneyService.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
+			row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 			return err
 		}))
 		// Admission uses database time; align it before delaying the first send.
