@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -385,12 +386,12 @@ func (t *Ticket) captureUsage(u *billing.CaptureUsage) error {
 }
 
 // statedAmount is what a dynamic card charges the request's usage.
-func statedAmount(p billing.AdmitParams) *int64 {
+func statedAmount(p billing.AdmitParams) *catalog.Decimal {
 	switch {
 	case p.Usage != nil && p.Usage.Amount != nil:
 		v := *p.Usage.Amount
 		return &v
-	case p.Usage == nil && p.EstimatedAmount > 0:
+	case p.Usage == nil && p.EstimatedAmount.Sign() > 0:
 		v := p.EstimatedAmount
 		return &v
 	}
@@ -420,8 +421,15 @@ func recordEvent(e billing.UsageEvent) (billing.UsageEvent, error) {
 		return billing.UsageEvent{}, invalidParam("event_type", "event_type is required")
 	case len(e.ID) > 255 || len(e.Source) > 255:
 		return billing.UsageEvent{}, invalidParam("id", "id and source must be at most 255 bytes")
-	case e.Amount != nil && *e.Amount < 0:
-		return billing.UsageEvent{}, invalidParam("amount", "amount must be nonnegative")
+	case e.Amount != nil && (!e.Amount.Valid() || e.Amount.Sign() < 0):
+		return billing.UsageEvent{}, invalidParam("amount", "amount must be a nonnegative decimal")
+	}
+	if e.Amount != nil && e.Currency != "" {
+		if u, ok := currency.Lookup(string(e.Currency)); ok {
+			if _, err := e.Amount.ParseInt64(u.Decimals); err != nil {
+				return billing.UsageEvent{}, invalidParam("amount", err.Error())
+			}
+		}
 	}
 	if e.ID == "" {
 		e.ID = uuid.Must(uuid.NewV7()).String()
@@ -446,18 +454,30 @@ func normalizeGateAdmit(p *billing.AdmitParams) error {
 		return invalidParam("currency", "currency is required")
 	case moneyutil.ValidateBalanceCurrency(string(p.Currency)) != nil:
 		return currencyUnsupported()
-	case p.EstimatedAmount < 0:
-		return invalidParam("estimated_amount", "estimated_amount must be nonnegative")
-	case p.Usage != nil && p.EstimatedAmount != 0:
+	case p.EstimatedAmount != "" && (!p.EstimatedAmount.Valid() || p.EstimatedAmount.Sign() < 0):
+		return invalidParam("estimated_amount", "estimated_amount must be a nonnegative decimal")
+	case p.Usage != nil && p.EstimatedAmount != "" && !p.EstimatedAmount.IsZero():
 		return invalidParam("usage", "state usage or estimated_amount, not both")
+	}
+	if u, ok := currency.Lookup(string(p.Currency)); ok && p.EstimatedAmount != "" {
+		if _, err := p.EstimatedAmount.ParseInt64(u.Decimals); err != nil {
+			return invalidParam("estimated_amount", err.Error())
+		}
 	}
 	if p.Usage != nil {
 		p.Usage.EventType = strings.TrimSpace(p.Usage.EventType)
 		if p.Usage.EventType == "" {
 			return invalidParam("usage.event_type", "usage.event_type is required")
 		}
-		if p.Usage.Amount != nil && *p.Usage.Amount < 0 {
-			return invalidParam("usage.amount", "usage.amount must be nonnegative")
+		if p.Usage.Amount != nil {
+			if !p.Usage.Amount.Valid() || p.Usage.Amount.Sign() < 0 {
+				return invalidParam("usage.amount", "usage.amount must be a nonnegative decimal")
+			}
+			if u, ok := currency.Lookup(string(p.Currency)); ok {
+				if _, err := p.Usage.Amount.ParseInt64(u.Decimals); err != nil {
+					return invalidParam("usage.amount", err.Error())
+				}
+			}
 		}
 	}
 	p.Resource = strings.TrimSpace(p.Resource)

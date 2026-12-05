@@ -17,7 +17,7 @@ import (
 // types, the action and the merchant's brand. It names no contact and
 // greets no one: the receiver holds the customer's.
 func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
-	m := alpha(models.NotificationPaymentMethodFailed, billing.NotificationData{Currency: "USD", Amount: amount(9_990_000), ProductName: "Pro"})
+	m := alpha(models.NotificationPaymentMethodFailed, billing.NotificationData{Currency: "USD", Amount: amount("9.99"), ProductName: "Pro"})
 	raw, err := json.Marshal(contentOf(m, "alpha", false))
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestAPublishingDestinationTellsOngoingNoticesTheMessagesLeaveOut(t *testing
 // The direct destination sends a published notice's message as composed:
 // its words, fields and link survive the data.
 func TestADirectSendIsTheComposedMessage(t *testing.T) {
-	m := alpha(models.NotificationOneOffPurchaseCompleted, billing.NotificationData{Currency: "USD", Amount: amount(10_000_000), ProductName: "Pass", InvoiceNumber: 7})
+	m := alpha(models.NotificationOneOffPurchaseCompleted, billing.NotificationData{Currency: "USD", Amount: amount("10"), ProductName: "Pass", InvoiceNumber: 7})
 	raw, err := json.Marshal(contentOf(m, "alpha", true))
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 )
 
@@ -26,11 +27,12 @@ type gateState struct {
 	outbox UsageOutbox
 	stream billing.UsageStreamID
 
-	// vmu guards views, sets and prices. Lock order: mu, vmu, a customer.
-	vmu    sync.RWMutex
-	views  map[billing.CustomerID]*customerViews
-	sets   map[string]*billing.AllowanceSet
-	prices map[priceKey]*pricing
+	// vmu guards views, sets, prices and unitScales. Lock order: mu, vmu, a customer.
+	vmu        sync.RWMutex
+	views      map[billing.CustomerID]*customerViews
+	sets       map[string]*parsedAllowanceSet
+	prices     map[priceKey]*pricing
+	unitScales map[string]int
 
 	mu sync.Mutex
 	// builds counts the syncs built; gates is the last answer's live streams.
@@ -91,7 +93,7 @@ type viewWait struct {
 
 func newGateState(c *Client, outbox UsageOutbox) *gateState {
 	return &gateState{c: c, outbox: outbox, stream: newStreamID(),
-		views: map[billing.CustomerID]*customerViews{}, sets: map[string]*billing.AllowanceSet{}, prices: map[priceKey]*pricing{},
+		views: map[billing.CustomerID]*customerViews{}, sets: map[string]*parsedAllowanceSet{}, prices: map[priceKey]*pricing{}, unitScales: map[string]int{},
 		wanted: map[string]billing.ViewParams{}, waiters: map[string]*viewWait{}, tickets: map[*Ticket]struct{}{},
 		queues: map[billing.UsageStreamID]*usageQueue{}, synced: make(chan struct{}), recovered: outbox == nil,
 		kick: make(chan struct{}, 1), wkick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
@@ -126,13 +128,14 @@ func (g *gateState) offline() outage {
 }
 
 // lookup is the allowance set, view and pricing of a request's attributes.
-func (g *gateState) lookup(attrs string, p billing.AdmitParams) (*billing.AllowanceSet, *custView, *pricing) {
+func (g *gateState) lookup(attrs string, p billing.AdmitParams) (*parsedAllowanceSet, *custView, *pricing, int) {
 	g.vmu.RLock()
 	defer g.vmu.RUnlock()
-	return g.lookupLocked(attrs, p)
+	set, v, pr := g.lookupLocked(attrs, p)
+	return set, v, pr, gateUnitScale(g.unitScales, string(p.Currency))
 }
 
-func (g *gateState) lookupLocked(attrs string, p billing.AdmitParams) (*billing.AllowanceSet, *custView, *pricing) {
+func (g *gateState) lookupLocked(attrs string, p billing.AdmitParams) (*parsedAllowanceSet, *custView, *pricing) {
 	set := g.sets[attrs]
 	if set == nil {
 		return nil, nil, nil
@@ -152,7 +155,7 @@ type priceKey struct {
 }
 
 // lines are a view's lines a set claims, nil when one is missing.
-func (v *custView) claimed(set *billing.AllowanceSet) []*lineState {
+func (v *custView) claimed(set *parsedAllowanceSet) []*lineState {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	out := make([]*lineState, len(set.Allowances))
@@ -195,7 +198,7 @@ func (g *gateState) waitLocked(attrs string) *viewWait {
 
 // tryAdmit looks up and decides an admission while holding g.vmu.RLock so
 // evict cannot drop the view before v.decide records its open hold.
-func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, r request, now time.Time, down outage) (*billing.AllowanceSet, *custView, decision, error) {
+func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, now time.Time, down outage) (*parsedAllowanceSet, *custView, decision, error) {
 	g.vmu.RLock()
 	defer g.vmu.RUnlock()
 	set, v, pr := g.lookupLocked(attrs, p)
@@ -204,6 +207,10 @@ func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, r request, now
 	}
 	if set == nil || v == nil {
 		return nil, nil, decision{}, nil
+	}
+	r, err := admitRequest(p, gateUnitScale(g.unitScales, string(p.Currency)))
+	if err != nil {
+		return nil, nil, decision{}, err
 	}
 	lines := v.claimed(set)
 	if lines != nil && pr.free(r) {
@@ -224,14 +231,13 @@ func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, r request, now
 func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams) (*Ticket, error) {
 	g.ensureStarted()
 	attrs := attrsKey(p)
-	r := admitRequest(p)
 	// The wait is registered with the ask: a sync that answers before the
 	// request waits answers it.
 	w := g.serve(attrs, p)
 	for round := 0; ; round++ {
 		now := time.Now()
 		down := g.offline()
-		set, v, d, err := g.tryAdmit(attrs, p, r, now, down)
+		set, v, d, err := g.tryAdmit(attrs, p, now, down)
 		if err != nil {
 			return nil, err
 		}
@@ -333,12 +339,16 @@ func (g *gateState) await(ctx context.Context, attrs string, p billing.AdmitPara
 
 func (g *gateState) capture(ctx context.Context, t *Ticket, u billing.CaptureUsage) error {
 	item := captureEvent(t, u, time.Now())
-	_, _, pr := g.lookup(attrsKey(t.params), t.params)
+	_, _, pr, scale := g.lookup(attrsKey(t.params), t.params)
 	lines := make([]*lineState, len(t.takes))
 	for i, tk := range t.takes {
 		lines[i] = tk.line
 	}
-	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), t.spendRates, t.view.freeOf(lines, time.Now(), t.takes))
+	ur, err := usageRequest(item, scale)
+	var costs []int64
+	if err == nil {
+		costs, err = pr.costs(lines, ur, string(item.Currency), t.spendRates, t.view.freeOf(lines, time.Now(), t.takes))
+	}
 	if err != nil {
 		costs = make([]int64, len(t.takes))
 		for i, tk := range t.takes {
@@ -412,7 +422,11 @@ func (g *gateState) holdRecord(attrs string, p billing.AdmitParams, item billing
 	if lines == nil {
 		return v, nil
 	}
-	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), set.SpendRates, v.freeOf(lines, time.Now(), nil))
+	ur, err := usageRequest(item, gateUnitScale(g.unitScales, string(item.Currency)))
+	if err != nil {
+		return v, nil
+	}
+	costs, err := pr.costs(lines, ur, string(item.Currency), set.SpendRates, v.freeOf(lines, time.Now(), nil))
 	if err != nil {
 		return v, nil
 	}
@@ -702,6 +716,7 @@ func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.
 		allowance, unit string
 	}
 	sum := map[key]int64{}
+	scales := map[key]int{}
 	var order []key
 	add := func(v *custView, takes []take) {
 		if v == nil {
@@ -711,6 +726,7 @@ func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.
 			k := key{v.key.customer, t.allowance, t.unit}
 			if _, ok := sum[k]; !ok {
 				order = append(order, k)
+				scales[k] = t.scale
 			}
 			sum[k] = satAdd(sum[k], t.cost)
 		}
@@ -728,7 +744,7 @@ func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.
 	out := make([]billing.UsageHold, 0, len(order))
 	for _, k := range order {
 		if sum[k] > 0 && len(out) < billing.MaxSyncHolds {
-			out = append(out, billing.UsageHold{CustomerID: k.customer, Allowance: k.allowance, Unit: k.unit, Amount: sum[k]})
+			out = append(out, billing.UsageHold{CustomerID: k.customer, Allowance: k.allowance, Unit: k.unit, Amount: catalog.FormatDecimal(sum[k], scales[k])})
 		}
 	}
 	return out
@@ -895,6 +911,9 @@ func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys [
 		u := customerUpdate(c)
 		u.answers = append(u.answers, answer{view: v, data: data})
 	}
+	for code, scale := range res.UnitScales {
+		g.unitScales[normalizeCurrency(code)] = scale
+	}
 	for c, u := range updates {
 		c.mu.Lock()
 		for _, item := range u.settled {
@@ -904,12 +923,12 @@ func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys [
 			}
 		}
 		for _, a := range u.answers {
-			a.view.apply(a.data, sent)
+			a.view.apply(a.data, sent, g.unitScales)
 		}
 		c.mu.Unlock()
 	}
 	for _, p := range res.Pricing {
-		g.prices[priceKey{p.CustomerID, normalizeCurrency(string(p.Currency)), p.EventType}] = newPricing(p)
+		g.prices[priceKey{p.CustomerID, normalizeCurrency(string(p.Currency)), p.EventType}] = newPricing(p, g.unitScales)
 	}
 	// A refused request's attributes decide nothing locally until a view
 	// answers them again.
@@ -930,9 +949,10 @@ func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys [
 			continue
 		}
 		if len(g.sets) >= maxGateSets {
-			g.sets = map[string]*billing.AllowanceSet{}
+			g.sets = map[string]*parsedAllowanceSet{}
 		}
-		g.sets[keys[i]] = ls
+		parsed := parseAllowanceSet(*ls, g.unitScales)
+		g.sets[keys[i]] = &parsed
 	}
 	g.vmu.Unlock()
 	g.evict()
