@@ -351,7 +351,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeRouteNotFound, 404, invalid, "No route matches the path."},
 	{CodeMethodNotAllowed, 405, invalid, "The path exists but not for this method; Allow lists its methods."},
 	{CodeMerchantMismatch, 412, invalid, "The credential is bound to a different merchant than OpenRails-Expected-Merchant; the operation was not executed."},
-	{CodeIdempotencyKeyRequired, 400, invalid, "The operation needs an Idempotency-Key header."},
+	{CodeIdempotencyKeyRequired, 400, invalid, "The operation needs an idempotency key: the Idempotency-Key header, or the idempotency_key query parameter of a read that takes one."},
 	{CodeCSRFOriginDenied, 403, authz, "A cookie-authenticated request came from an origin that is not allowed."},
 	{CodeCaptchaRequired, 403, invalid, "The caller must solve a captcha and resend with its token."},
 	{CodeCaptchaInvalid, 403, invalid, "The captcha token was rejected."},
