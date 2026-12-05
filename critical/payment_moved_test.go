@@ -33,7 +33,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		require.Equal(t, billing.AttemptDeclined, tried.Items[0].Outcome)
 		require.Nil(t, tried.Items[0].PaymentID)
 		require.Zero(t, recoveryCount(t, nmi.world, "payments", "customer_id = $2", customer.UUID()), "a decline writes no payment row")
-		require.Equal(t, 1, recoveryCount(t, nmi.world, "provider_intents", "checkout_session_id = $2 AND intent_type = 'card_sale' AND status = 'failed_terminal' AND payment_id IS NULL", declined.ID.UUID()),
+		require.Equal(t, 1, recoveryCount(t, nmi.world, "provider_intents", "checkout_session_id = $2 AND intent_type = 'nmi_sale' AND status = 'failed_terminal' AND payment_id IS NULL", declined.ID.UUID()),
 			"its collection records the decline")
 		listed, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), nmi.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)

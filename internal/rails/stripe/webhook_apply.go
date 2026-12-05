@@ -737,7 +737,7 @@ func (s *StripeWebhookService) handleCheckoutSessionCompleted(ctx context.Contex
 		s.Log.InfoContext(ctx, "Stripe checkout session not paid; waiting for async payment success", "checkout_session_id", sess.ID, "status", sess.Status, "payment_status", sess.PaymentStatus)
 		return nil
 	}
-	if stripeMetadataInvoiceID(sess.Metadata) == "" {
+	if strings.TrimSpace(sess.Metadata["order_id"]) == "" {
 		return nil
 	}
 	if s.Collector == nil {
@@ -758,8 +758,8 @@ func (s *StripeWebhookService) handleCheckoutSessionCompleted(ctx context.Contex
 // refuseUnknownCheckout raises the repair a paid page with no collection
 // needs, as an unhonored CCBill sale does, and refuses the event for good.
 func (s *StripeWebhookService) refuseUnknownCheckout(ctx context.Context, sess stripeCheckoutSession) error {
-	named := stripeMetadataOperationIDRaw(sess.Metadata)
-	refused := fmt.Errorf("stripe checkout session %s names no collection (operation_id %q)", sess.ID, named)
+	named := strings.TrimSpace(sess.Metadata["order_attempt_id"])
+	refused := fmt.Errorf("stripe checkout session %s names no collection (order_attempt_id %q)", sess.ID, named)
 	transaction := strings.TrimSpace(sess.PaymentIntent)
 	if transaction == "" {
 		transaction = sess.ID
@@ -768,7 +768,7 @@ func (s *StripeWebhookService) refuseUnknownCheckout(ctx context.Context, sess s
 		Provider: string(models.RailStripe), Operation: checkout.StripeCheckoutUnhonored, TransactionID: transaction,
 		IdempotencyKey: checkout.StripeCheckoutUnhonored + ":" + sess.ID, Err: refused,
 		Action:   fmt.Sprintf("Stripe Checkout Session %s was paid, but OpenRails has no collection for it, so nothing was granted. Refund payment %s in Stripe.", sess.ID, transaction),
-		Metadata: map[string]any{"checkout_session_id": sess.ID, "operation_id": named, "order_attempt_id": named, "payable_id": stripeMetadataInvoiceID(sess.Metadata)},
+		Metadata: map[string]any{"checkout_session_id": sess.ID, "order_attempt_id": named, "payable_id": strings.TrimSpace(sess.Metadata["order_id"])},
 	}); err != nil {
 		return fmt.Errorf("record unhonored Stripe checkout repair alert: %w", err)
 	}
@@ -796,7 +796,15 @@ func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx conte
 
 // invoicePayment reports a Checkout Session that pays a collection.
 func invoicePayment(sess stripeCheckoutSession) bool {
-	return stripeMetadataInvoiceID(sess.Metadata) != "" && parseOperationID(sess.Metadata) != uuid.Nil
+	return strings.TrimSpace(sess.Metadata["order_id"]) != "" && parseOperationID(sess.Metadata) != uuid.Nil
+}
+
+func parseOperationID(metadata map[string]string) uuid.UUID {
+	if metadata == nil {
+		return uuid.Nil
+	}
+	id, _ := webhooks.ProviderOperationID(metadata["order_attempt_id"])
+	return id
 }
 
 func (s *StripeWebhookService) handleRefund(ctx context.Context, obj json.RawMessage) error {

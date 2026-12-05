@@ -1001,7 +1001,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 			require.NoError(t, rows.Err())
 			return out
 		}
-		held := map[string]string{"card_sale": "mastercard 5454", "invoice_collection": "visa 4242"}
+		held := map[string]string{"nmi_sale": "mastercard 5454", "invoice_collection": "visa 4242"}
 		require.Equal(t, held, cards(source.world))
 		// The reporter is done: its stream holds nothing the archive drops.
 		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})

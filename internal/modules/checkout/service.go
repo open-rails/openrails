@@ -170,7 +170,7 @@ type stripeCheckoutParams struct {
 	CustomerID    string // resolved Stripe customer (cus_...); takes precedence over CustomerEmail
 	CustomerEmail string
 	// OperationID is the collection the session pays (pin_), sent as
-	// metadata operation_id (and legacy order_attempt_id).
+	// metadata order_attempt_id.
 	OperationID string
 	// InvoiceID names the invoice or checkout session a payment-mode session
 	// pays.

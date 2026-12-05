@@ -360,7 +360,6 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	)
 	rebill := nmirail.NewManualRebillHandler(r.DB, r.Config, nmiClients, clock)
 	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
-	cardSale := checkout.NewCardSaleIntentHandler(r.Log, r.Collector)
 	registry := intents.NewRegistry(
 		nmirail.NewNMIRecurringConfirmationHandler(r.DB, nmiClients, clock),
 		cancels,
@@ -377,7 +376,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// Write-through kinds live with their domain services, which every
 		// worker runtime has (validateBillingWorkerRuntime): an accepted
 		// operation of an unregistered kind would never run.
-		cardSale,
+		checkout.NewNMISaleIntentHandler(r.Log, r.Collector),
 		checkout.NewInitialMembershipIntentHandler(r.Log, r.Collector, r.Rails),
 		tierChanges,
 		// A price migration's moves carried to Stripe and NMI schedules, and
@@ -395,9 +394,6 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		nmirail.NewNMIVaultDiscardHandler(nmiClients),
 		nmirail.NewNMICardVaultHandler(r.DB, nmiClients, intents.NewStore(r.DB), r.Posture(), clock),
 	)
-	// Keep the 1-release legacy "nmi_sale" alias registered directly on the
-	// card-sale handler so in-flight and parked historical rows drain cleanly.
-	registry.RegisterAlias(payments.TypeNMISale, cardSale)
 	// An account-updater request is billed and may mint a vault token.
 	if r.CollectionResolver != nil {
 		registry.Register(&riverjobs.AccountUpdaterHandler{DB: r.DB, Clock: clock, Updaters: r.CollectionResolver, Lifecycle: r.SubscriptionLifecycleService, Policy: intents.DefaultBackoff, Log: r.Log})

@@ -21,7 +21,7 @@ import (
 
 const stripeSaleIntentKey = "stripe_payment_intent_id"
 
-func (h *CardSaleIntentHandler) stripeEngine(in gen.BillingProviderIntent) (rails.CardEngineAdapter, rails.PSPTarget, error) {
+func (h *NMISaleIntentHandler) stripeEngine(in gen.BillingProviderIntent) (rails.CardEngineAdapter, rails.PSPTarget, error) {
 	if h.Collector == nil || h.Collector.deps == nil || h.Collector.deps.railsRegistry == nil {
 		return nil, rails.PSPTarget{}, errors.New("Stripe sale account resolver unavailable")
 	}
@@ -40,7 +40,7 @@ func (h *CardSaleIntentHandler) stripeEngine(in gen.BillingProviderIntent) (rail
 }
 
 // submitStripeSale runs only for the unique submission-fence winner.
-func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *NMISaleIntentHandler) submitStripeSale(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
 	engine, target, err := h.stripeEngine(in)
 	if err != nil {
 		return intents.Ambiguous("submitted Stripe sale account unavailable: " + err.Error())
@@ -68,7 +68,7 @@ func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bil
 
 // recoverStripeSale is the Execute-lease path after submission: it may cancel
 // the SAME declined PaymentIntent (gated) before settling the refusal.
-func (h *CardSaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *NMISaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
 	current, err := intents.NewStore(h.database()).Get(ctx, in.ID)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -118,7 +118,7 @@ func (h *CardSaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.Bi
 }
 
 // verifyStripeSale never writes to the provider.
-func (h *CardSaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *NMISaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
 	engine, target, err := h.stripeEngine(in)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -173,7 +173,7 @@ func (h *CardSaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.Bil
 	}
 }
 
-func (h *CardSaleIntentHandler) resolveStripeSale(ctx context.Context, in gen.BillingProviderIntent, reference string) (intents.Outcome, error) {
+func (h *NMISaleIntentHandler) resolveStripeSale(ctx context.Context, in gen.BillingProviderIntent, reference string) (intents.Outcome, error) {
 	if _, _, err := h.stripeEngine(in); err != nil {
 		return intents.Outcome{}, err
 	}
@@ -190,7 +190,7 @@ func (h *CardSaleIntentHandler) resolveStripeSale(ctx context.Context, in gen.Bi
 
 // authenticationAbandoned: a buyer who started an issuer challenge and never
 // finished it releases the purchase after the engine's authentication window.
-func (h *CardSaleIntentHandler) authenticationAbandoned(in gen.BillingProviderIntent) bool {
+func (h *NMISaleIntentHandler) authenticationAbandoned(in gen.BillingProviderIntent) bool {
 	if h.Collector == nil {
 		return false
 	}
