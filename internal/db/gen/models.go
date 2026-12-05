@@ -1618,7 +1618,7 @@ type BillingWallet struct {
 	UpdatedAt         time.Time
 }
 
-// Wallet grants: prepaid money or units added to a customer's wallet (bought, given, issued by a credit allowance, imported or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.
+// Wallet grants: prepaid money or units added to a customer's wallet (bought, given, imported or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.
 type BillingWalletGrant struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1631,8 +1631,6 @@ type BillingWalletGrant struct {
 	Amount int64
 	// What is left: amount plus the wallet transactions naming the grant. Only ever falls, moved by balance.Post with each transaction.
 	Remaining int64
-	// Set on a grant a credit allowance issued for one window of its usage period: what of it the window before carried over (rollover), 0 for none. The window's level is its grants' amounts less their carried amounts. NULL for every other grant.
-	CarriedAmount *int64
 	// Spending order, 0 to 255, lowest first; its creator writes it: by default 1 for a free grant, 2 for a paid one.
 	Priority int16
 	// purchase was paid by a one-off invoice line; grant and promotion were given; import came from another system and may declare what was paid.

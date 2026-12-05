@@ -59,8 +59,21 @@ func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Q
 	return reader, nil
 }
 
+// ListMyAllowances is ListCustomerAllowances for the customer's own read: its
+// credit allowances issue what they owe first.
+func (s *Service) ListMyAllowances(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerAllowance], error) {
+	if !customer.IsZero() {
+		if err := s.issueWalletCredit(ctx, customer, ""); err != nil {
+			return billing.ListPage[billing.CustomerAllowance]{}, err
+		}
+	}
+	return s.ListCustomerAllowances(ctx, customer)
+}
+
 // ListCustomerAllowances is where the customer stands on every declared allowance
-// and on balance in each currency it holds one in, by key, in one page.
+// and on balance in each currency it holds one in, by key, in one page. Its
+// balance lines count what credit allowances owe and have not issued, as
+// views do; a staff or host read issues nothing.
 func (s *Service) ListCustomerAllowances(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerAllowance], error) {
 	var out billing.ListPage[billing.CustomerAllowance]
 	if customer.IsZero() {
@@ -73,11 +86,6 @@ func (s *Service) ListCustomerAllowances(ctx context.Context, customer billing.C
 	defer release()
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return out, err
-	}
-	// Its balance lines read its wallets: their credit allowances issue what
-	// they owe first.
-	if err := s.issueWalletCredit(ctx, customer, ""); err != nil {
 		return out, err
 	}
 	// One snapshot: a posting between a balance and its pending usage would

@@ -2227,7 +2227,6 @@ CREATE TABLE billing.wallet_grants (
     unit_scale smallint NOT NULL CHECK (unit_scale BETWEEN 0 AND 18),
     amount bigint NOT NULL CHECK (amount > 0),
     remaining bigint NOT NULL,
-    carried_amount bigint CHECK (carried_amount >= 0),
     priority smallint NOT NULL CHECK (priority BETWEEN 0 AND 255),
     funding_source text NOT NULL CHECK (funding_source IN ('purchase', 'grant', 'promotion', 'import')),
     paid_amount bigint NOT NULL CHECK (paid_amount >= 0),
@@ -2253,24 +2252,22 @@ CREATE TABLE billing.wallet_grants (
     CONSTRAINT wallet_grants_paid_check CHECK ((paid_amount > 0) = (paid_currency IS NOT NULL)),
     CONSTRAINT wallet_grants_funding_check CHECK ((funding_source = 'purchase') = (paid_amount > 0) OR funding_source = 'import'),
     CONSTRAINT wallet_grants_remaining_check CHECK (remaining BETWEEN 0 AND amount),
-    CONSTRAINT wallet_grants_carried_check CHECK (carried_amount IS NULL OR carried_amount < amount AND funding_source = 'grant' AND paid_amount = 0),
     CONSTRAINT wallet_grants_emptied_check CHECK ((remaining = 0) = (emptied_at IS NOT NULL)),
     CONSTRAINT wallet_grants_valid_window_check CHECK (expires_at IS NULL OR effective_at < expires_at),
     CONSTRAINT wallet_grants_currency_unit_check CHECK (currency NOT IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR')),
     CONSTRAINT wallet_grants_paid_currency_registry_check CHECK (paid_currency IS NULL
         OR paid_currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR'))
 );
-COMMENT ON TABLE billing.wallet_grants IS 'Wallet grants: prepaid money or units added to a customer''s wallet (bought, given, issued by a credit allowance, imported or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.wallet_grants IS 'Wallet grants: prepaid money or units added to a customer''s wallet (bought, given, imported or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.wallet_grants.currency IS 'The wallet the grant is in: a registry currency, or a merchant-defined unit.';
 COMMENT ON COLUMN billing.wallet_grants.unit_scale IS 'The decimal scale the grant''s amounts were written at: the registry''s for a currency, the merchant''s declaration for its own unit when the grant was made. A configuration that later rescales a unit with grants is caught at load.';
 COMMENT ON COLUMN billing.wallet_grants.amount IS 'The face value the grant delivered, in its currency.';
 COMMENT ON COLUMN billing.wallet_grants.remaining IS 'What is left: amount plus the wallet transactions naming the grant. Only ever falls, moved by balance.Post with each transaction.';
-COMMENT ON COLUMN billing.wallet_grants.carried_amount IS 'Set on a grant a credit allowance issued for one window of its usage period: what of it the window before carried over (rollover), 0 for none. The window''s level is its grants'' amounts less their carried amounts. NULL for every other grant.';
 COMMENT ON COLUMN billing.wallet_grants.priority IS 'Spending order, 0 to 255, lowest first; its creator writes it: by default 1 for a free grant, 2 for a paid one.';
 COMMENT ON COLUMN billing.wallet_grants.emptied_at IS 'When remaining reached zero; NULL while any is left.';
 COMMENT ON COLUMN billing.wallet_grants.funding_source IS 'purchase was paid by a one-off invoice line; grant and promotion were given; import came from another system and may declare what was paid.';
 COMMENT ON COLUMN billing.wallet_grants.paid_amount IS 'What was paid for the grant, in paid_currency (a registry currency); 0 for a free grant, which has no paid_currency. Its amount is worth paid_amount - floor(paid_amount * consumed / amount). A grant of usage given back (source usage_reversal) is worth its amount at face.';
-COMMENT ON COLUMN billing.wallet_grants.source IS 'The label the funding named, part of its once-only key; usage_reversal for usage given back, allowance for a credit allowance''s window.';
+COMMENT ON COLUMN billing.wallet_grants.source IS 'The label the funding named, part of its once-only key; usage_reversal for usage given back.';
 COMMENT ON COLUMN billing.wallet_grants.source_id IS 'The funding''s own id: the caller''s key, or the payment that bought the grant. Unique per customer.';
 COMMENT ON COLUMN billing.wallet_grants.invoker IS 'Who funded the grant: the customer, or the staff or host that granted it.';
 COMMENT ON COLUMN billing.wallet_grants.effective_at IS 'When the grant starts to be spendable.';
@@ -2294,9 +2291,6 @@ CREATE INDEX wallet_grants_customer_id_created_at_idx ON billing.wallet_grants (
 CREATE INDEX wallet_grants_created_at_idx ON billing.wallet_grants (merchant_id, created_at);
 CREATE INDEX wallet_grants_product_id_idx ON billing.wallet_grants (merchant_id, product_id)
     WHERE product_id IS NOT NULL;
-CREATE INDEX wallet_grants_allowance_idx ON billing.wallet_grants (merchant_id, customer_id, currency, effective_at)
-    WHERE carried_amount IS NOT NULL;
-COMMENT ON INDEX billing.wallet_grants_allowance_idx IS 'The grants credit allowances issued a customer in a unit, by window start: what each window issued.';
 
 -- A grant's facts never change; its remaining amount only falls, and it is
 -- emptied and voided once each.
