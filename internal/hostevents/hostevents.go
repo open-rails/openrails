@@ -4,6 +4,7 @@ package hostevents
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -12,10 +13,68 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
+
+func init() {
+	db.OnCustomerCreated = func(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, createdAt time.Time) error {
+		if createdAt.IsZero() {
+			createdAt = time.Now().UTC()
+		}
+		return Record(ctx, q, Fact{
+			MerchantID:  merchantID,
+			EventType:   string(billing.HostEventCustomerCreated),
+			SubjectType: "customer",
+			SubjectID:   customerID,
+			OccurredAt:  createdAt.UTC(),
+			Data:        []byte(`{}`),
+			DedupeKey:   "customer.created:" + customerID.String(),
+		})
+	}
+}
+
+// RecordCustomerUpdated records customer.updated with the changed field names
+// (free of personal data) in q's transaction.
+func RecordCustomerUpdated(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, updatedFields []string, at time.Time, dedupeKey string) error {
+	payload := map[string]any{}
+	if len(updatedFields) > 0 {
+		payload["updated_fields"] = updatedFields
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return Record(ctx, q, Fact{
+		MerchantID:  merchantID,
+		EventType:   string(billing.HostEventCustomerUpdated),
+		SubjectType: "customer",
+		SubjectID:   customerID,
+		OccurredAt:  at.UTC(),
+		Data:        raw,
+		DedupeKey:   dedupeKey,
+	})
+}
+
+// RecordPaymentMethod records a payment_method.* lifecycle fact in q's
+// transaction. Payloads contain only non-sensitive card summary metadata.
+func RecordPaymentMethod(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, kind billing.HostEventType, ev billing.PaymentMethodHostEvent, at time.Time, dedupeKey string) error {
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	return Record(ctx, q, Fact{
+		MerchantID:  merchantID,
+		EventType:   string(kind),
+		SubjectType: "payment_method",
+		SubjectID:   ev.PaymentMethodID.UUID(),
+		OccurredAt:  at.UTC(),
+		Data:        raw,
+		DedupeKey:   dedupeKey,
+	})
+}
 
 // Fact is one host fact. DedupeKey names its transition: the fact's log id
 // derives from it, so recording the key again, while the first is retained,
@@ -65,23 +124,46 @@ func check(f Fact) error {
 	type shape struct {
 		subject                   string
 		payment, amount, currency bool
+		optionalMoney             bool
 	}
 	var want shape
 	switch billing.HostEventType(f.EventType) {
-	case billing.HostEventPaymentSettled:
+	case billing.HostEventPaymentSettled, billing.HostEventPaymentRefunded:
 		if f.PaymentID == nil || *f.PaymentID != f.SubjectID || (f.Amount != nil && *f.Amount <= 0) {
 			return fmt.Errorf("host event %s: names its payment and a positive amount", f.EventType)
 		}
-		want = shape{"payment", true, true, true}
+		want = shape{subject: "payment", payment: true, amount: true, currency: true}
+	case billing.HostEventPaymentFailed:
+		if f.Amount != nil && *f.Amount < 0 {
+			return fmt.Errorf("host event %s: a negative amount", f.EventType)
+		}
+		want = shape{subject: "payment_attempt", optionalMoney: true}
 	case billing.HostEventDelinquencyGrace, billing.HostEventDelinquencyEntered, billing.HostEventDelinquencyCleared, billing.HostEventBalanceLow, billing.HostEventBalanceDepleted,
 		billing.HostEventReceivableHigh:
 		want = shape{subject: "customer", currency: true}
-	case billing.HostEventCustomerErased:
+	case billing.HostEventCustomerCreated, billing.HostEventCustomerUpdated, billing.HostEventCustomerErased:
 		want = shape{subject: "customer"}
-	case billing.HostEventInvoicePaid, billing.HostEventInvoiceRequiresAction, billing.HostEventInvoicePaymentFailed, billing.HostEventInvoiceVoided:
+	case billing.HostEventInvoiceCreated, billing.HostEventInvoiceFinalized, billing.HostEventInvoicePaid, billing.HostEventInvoiceRequiresAction,
+		billing.HostEventInvoicePaymentFailed, billing.HostEventInvoiceVoided, billing.HostEventInvoiceMarkedUncollectible:
 		// The invoice's total: a usage invoice's is negative when its period
 		// credited more than it charged.
 		want = shape{subject: "invoice", amount: true, currency: true}
+	case billing.HostEventSubscriptionCreated, billing.HostEventSubscriptionUpdated, billing.HostEventSubscriptionRenewed,
+		billing.HostEventSubscriptionCanceled, billing.HostEventSubscriptionPastDue, billing.HostEventSubscriptionResumed,
+		billing.HostEventSubscriptionEnded:
+		want = shape{subject: "subscription"}
+	case billing.HostEventDisputeCreated, billing.HostEventDisputeUpdated, billing.HostEventDisputeClosed:
+		if f.Amount != nil && *f.Amount < 0 {
+			return fmt.Errorf("host event %s: a negative amount", f.EventType)
+		}
+		want = shape{subject: "dispute", optionalMoney: true}
+	case billing.HostEventPaymentMethodAttached, billing.HostEventPaymentMethodDetached, billing.HostEventPaymentMethodUpdated:
+		want = shape{subject: "payment_method"}
+	case billing.HostEventCreditGrantCreated, billing.HostEventCreditGrantRevoked, billing.HostEventCreditGrantExpired:
+		if f.Amount != nil && *f.Amount <= 0 {
+			return fmt.Errorf("host event %s: needs a positive amount", f.EventType)
+		}
+		want = shape{subject: "credit_grant", amount: true, currency: true}
 	case billing.HostEventCheckoutSessionCompleted, billing.HostEventCheckoutSessionExpired:
 		if f.Amount != nil && *f.Amount < 0 {
 			return fmt.Errorf("host event %s: a negative amount", f.EventType)
@@ -97,6 +179,13 @@ func check(f Fact) error {
 		want = shape{subject: "incident"}
 	default:
 		return fmt.Errorf("host event type %q is unknown", f.EventType)
+	}
+	if want.optionalMoney {
+		if f.SubjectType != want.subject || (f.PaymentID != nil) != want.payment || (f.Amount != nil) != (f.Currency != nil) {
+			return fmt.Errorf("host event %s: subject %s, payment %t, amount %t, currency %t; want %+v",
+				f.EventType, f.SubjectType, f.PaymentID != nil, f.Amount != nil, f.Currency != nil, want)
+		}
+		return nil
 	}
 	if f.SubjectType != want.subject || (f.PaymentID != nil) != want.payment || (f.Amount != nil) != want.amount || (f.Currency != nil) != want.currency {
 		return fmt.Errorf("host event %s: subject %s, payment %t, amount %t, currency %t; want %+v",
@@ -129,16 +218,25 @@ func event(ctx context.Context, q *gen.Queries, f Fact) (eventlog.Event, error) 
 		payload["product_id"] = "prod_" + f.SubjectID.String()
 	case "mandate":
 		payload["mandate_id"] = "mdt_" + f.SubjectID.String()
+	case "subscription":
+		payload["subscription_id"] = "sub_" + f.SubjectID.String()
+	case "dispute":
+		payload["dispute_id"] = "dsp_" + f.SubjectID.String()
+	case "payment_method":
+		payload["payment_method_id"] = "pm_" + f.SubjectID.String()
+	case "credit_grant":
+		payload["credit_grant_id"] = "wgr_" + f.SubjectID.String()
+	case "payment_attempt":
+		payload["payment_attempt_id"] = "att_" + f.SubjectID.String()
 	}
 	if f.PaymentID != nil {
 		payload["payment_id"] = "pay_" + f.PaymentID.String()
 	}
-	if customer, ok := payload["customer_id"]; ok {
+	if customer, ok := payload["customer_id"]; ok && customer != nil && fmt.Sprint(customer) != "" {
 		id, err := uuid.Parse(fmt.Sprint(customer))
 		if err != nil {
 			return eventlog.Event{}, fmt.Errorf("host event %s: customer_id %v is not an id", f.DedupeKey, customer)
 		}
-		payload["account_id"] = id.String()
 		payload["account_issuer"], err = eventlog.AccountIssuer(ctx, q, f.MerchantID, id)
 		if err != nil {
 			return eventlog.Event{}, err

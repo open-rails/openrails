@@ -360,9 +360,10 @@ func TestAccountNotificationChannel(t *testing.T) {
 		eventually(t, func() bool { return len(accountNotices(t, inbox, a.alice.ID)) == 0 }, 20*time.Second, 20*time.Millisecond)
 		_, err := inbox.Get(t.Context(), uinotify.Recipient{Audience: uinotify.AudienceUser, ID: a.alice.ID}, item.ID)
 		require.ErrorIs(t, err, uinotify.ErrNotFound)
-		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment_method_failed"}, Limit: 100})
+		require.Len(t, loggedFacts(t, a.world, "payment_method_failed"), 1, "withdrawing the inbox item must preserve the general billing fact")
+		external, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment_method_failed"}, Limit: 100})
 		require.NoError(t, err)
-		require.Len(t, facts.Events, 1, "withdrawing the inbox item must preserve the general billing fact")
+		require.Empty(t, external.Events, "internal notification facts are filtered out of external ListEvents")
 	})
 
 	t.Run("replacement-method-withdraws-the-method-request-before-payment", func(t *testing.T) {
@@ -416,9 +417,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 			noticesDelivered(t, a.world)
 			_, err := inbox.Get(t.Context(), uinotify.Recipient{Audience: uinotify.AudienceUser, ID: a.alice.ID}, items[0].ID)
 			require.ErrorIs(t, err, uinotify.ErrNotFound, "an ended renewal must not keep asking the customer to repair its payment")
-			facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{tc.kind}, Limit: 100})
-			require.NoError(t, err)
-			require.Len(t, facts.Events, 1)
+			require.Len(t, loggedFacts(t, a.world, tc.kind), 1)
 		})
 	}
 
@@ -493,9 +492,7 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 				_, err = inbox.Get(t.Context(), uinotify.Recipient{Audience: uinotify.AudienceUser, ID: a.alice.ID}, item.ID)
 				require.ErrorIs(t, err, uinotify.ErrNotFound, "settled or waived debt must retire the request")
 			}
-			facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{factKind(item)}, Limit: 100})
-			require.NoError(t, err)
-			require.Len(t, facts.Events, 1, "resolution preserves the declined collection fact")
+			require.Len(t, loggedFacts(t, a.world, factKind(item)), 1, "resolution preserves the declined collection fact")
 			p.money(t, 0, 0)
 		})
 	}
@@ -738,9 +735,7 @@ func TestNoticesFollowState(t *testing.T) {
 		require.Nil(t, second.ReadAt, "an update marks the notice unread again")
 		retried := subscriptionState(t, a, sub.ID, "past_due")
 		require.Equal(t, retriesLeft(second), *retried.Dunning.RetriesLeft)
-		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment_method_failed"}, Limit: 100})
-		require.NoError(t, err)
-		require.Len(t, facts.Events, 1, "one email a dunning case: the retry updates the inbox only")
+		require.Len(t, loggedFacts(t, a.world, "payment_method_failed"), 1, "one email a dunning case: the retry updates the inbox only")
 	})
 
 	t.Run("OR-J39-S51/a-payment-notice-stays-while-provider-dunning-turns-unverified", func(t *testing.T) {
@@ -1033,25 +1028,19 @@ func TestNoticesFollowState(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "active")
 
-		updated, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"notice_updated"}, Limit: 100})
-		require.NoError(t, err)
-		require.Len(t, updated.Events, 1)
-		var data billing.NotificationData
-		require.NoError(t, json.Unmarshal(updated.Events[0].Data, &data))
-		require.Equal(t, "payment_method_failed", data.NoticeKind)
-		require.Equal(t, sub.ID, data.SubscriptionID)
-		require.NotNil(t, data.RetriesLeft)
-		require.Equal(t, 1, *data.RetriesLeft)
-		require.Equal(t, "customer", updated.Events[0].Subject.Type)
+		updated := loggedFacts(t, a.world, "notice_updated")
+		require.Len(t, updated, 1)
+		require.Equal(t, "payment_method_failed", updated[0].Data.NoticeKind)
+		require.Equal(t, sub.ID, updated[0].Data.SubscriptionID)
+		require.NotNil(t, updated[0].Data.RetriesLeft)
+		require.Equal(t, 1, *updated[0].Data.RetriesLeft)
+		require.Equal(t, "customer", updated[0].SubjectType)
 
-		resolved, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"notice_resolved"}, Limit: 100})
-		require.NoError(t, err)
+		resolved := loggedFacts(t, a.world, "notice_resolved")
 		var kinds []string
-		for _, e := range resolved.Events {
-			var data billing.NotificationData
-			require.NoError(t, json.Unmarshal(e.Data, &data))
-			require.Equal(t, sub.ID, data.SubscriptionID)
-			kinds = append(kinds, data.NoticeKind)
+		for _, e := range resolved {
+			require.Equal(t, sub.ID, e.Data.SubscriptionID)
+			kinds = append(kinds, e.Data.NoticeKind)
 		}
 		slices.Sort(kinds)
 		require.Equal(t, []string{"payment_method_failed", "payment_method_update_required", "subscription_ended"}, kinds,
@@ -1060,8 +1049,8 @@ func TestNoticesFollowState(t *testing.T) {
 		for _, args := range messageArgs(t, a.world) {
 			queued[args.EventID] = true
 		}
-		require.False(t, queued[updated.Events[0].ID], "with no publishing destination an update queues no notice job")
-		for _, e := range resolved.Events {
+		require.False(t, queued[updated[0].ID], "with no publishing destination an update queues no notice job")
+		for _, e := range resolved {
 			require.False(t, queued[e.ID], "with no publishing destination a resolution queues no notice job")
 		}
 	})
@@ -1373,16 +1362,18 @@ func noticesRedelivered(t *testing.T, fleet *river.Client[pgx.Tx], w *world) {
 // native units): recorded_at in microseconds is the sequence its notice
 // change carries.
 type loggedFact struct {
-	ID       string
-	Sequence int64
-	Data     models.NotificationData
+	ID          string
+	SubjectType string
+	SubjectID   string
+	Sequence    int64
+	Data        models.NotificationData
 }
 
-// loggedFacts are the world's facts of eventType in log order.
+// loggedFacts are the world's non-erased facts of eventType in log order.
 func loggedFacts(t *testing.T, w *world, eventType string) []loggedFact {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT id, recorded_at, data FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
-		" WHERE event_type = $1 ORDER BY position", eventType)
+	rows, err := w.pool.Query(t.Context(), "SELECT id, subject_type, COALESCE(subject_id, ''), recorded_at, data FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE event_type = $1 AND erased_at IS NULL ORDER BY position", eventType)
 	require.NoError(t, err)
 	defer rows.Close()
 	var out []loggedFact
@@ -1390,7 +1381,7 @@ func loggedFacts(t *testing.T, w *world, eventType string) []loggedFact {
 		var f loggedFact
 		var at time.Time
 		var data []byte
-		require.NoError(t, rows.Scan(&f.ID, &at, &data))
+		require.NoError(t, rows.Scan(&f.ID, &f.SubjectType, &f.SubjectID, &at, &data))
 		require.NoError(t, json.Unmarshal(data, &f.Data))
 		f.Sequence = at.UnixMicro()
 		out = append(out, f)

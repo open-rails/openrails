@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -683,7 +684,7 @@ func (s *Service) openAccounts(ctx context.Context, q *gen.Queries, merchantID u
 			}
 			balances[i] = CustomerCurrency{Customer: a.customer, Currency: a.currency}
 		}
-		if err := q.EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: merchantID, Ids: customers}); err != nil {
+		if err := db.EnsureCustomerRowsQ(ctx, q, merchantID, customers); err != nil {
 			return nil, nil, err
 		}
 		if err := s.balances(q, merchantID).EnsureMany(ctx, balances); err != nil {

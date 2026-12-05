@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -479,7 +480,16 @@ func (s *Collector) ConfirmCustodianCard(ctx context.Context, id uuid.UUID, user
 		if changed != 1 {
 			return ErrCollectionConflict
 		}
-		return nil
+		return hostevents.RecordPaymentMethod(c, q, owner.UUID(), billing.HostEventPaymentMethodAttached, billing.PaymentMethodHostEvent{
+			PaymentMethodID: billing.PaymentMethodID(id),
+			CustomerID:      billing.CustomerID(method.CustomerID),
+			Rail:            billing.Rail(method.Rail),
+			Status:          payments.CardStatusActive,
+			CardBrand:       models.DerefStr(brand),
+			CardLast4:       models.DerefStr(last4),
+			CardExpMonth:    month,
+			CardExpYear:     year,
+		}, s.now(), "payment_method.attached:"+id.String())
 	})
 	if err != nil {
 		return SavedCard{}, err

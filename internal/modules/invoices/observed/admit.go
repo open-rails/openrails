@@ -8,12 +8,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -112,6 +115,12 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 		if err := createLine(ctx, q, invoice, b.SubscriptionID, i, line, now); err != nil {
 			return invoice, false, err
 		}
+	}
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
+		return invoice, false, err
+	}
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{}); err != nil {
+		return invoice, false, err
 	}
 	return invoice, true, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,6 +73,9 @@ func (s *Service) RecordFraudWarning(ctx context.Context, d *db.DB, w FraudWarni
 		switch {
 		case err == nil:
 			out, added = row, true
+			if err := recordDisputeEvent(ctx, q, billing.HostEventDisputeCreated, row, row.DisputedAt, "dispute.created:"+row.ID.String()); err != nil {
+				return err
+			}
 			if err := jobargs.QueueDisputeMonitor(ctx, txDB, mid.UUID(), w.PSPID); err != nil {
 				return err
 			}
@@ -85,6 +89,14 @@ func (s *Service) RecordFraudWarning(ctx context.Context, d *db.DB, w FraudWarni
 			}
 			if out, err = q.NoteFraudWarningActionable(ctx, gen.NoteFraudWarningActionableParams{MerchantID: mid.UUID(), ID: existing.ID, Actionable: w.Actionable}); err != nil {
 				return fmt.Errorf("update fraud warning %s: %w", ref, err)
+			}
+			prevActionable := existing.Actionable != nil && *existing.Actionable
+			nextActionable := out.Actionable != nil && *out.Actionable
+			if prevActionable != nextActionable {
+				if err := recordDisputeEvent(ctx, q, billing.HostEventDisputeUpdated, out, s.now(),
+					"dispute.updated:"+out.ID.String()+":actionable:"+strconv.FormatBool(nextActionable)); err != nil {
+					return err
+				}
 			}
 		default:
 			return fmt.Errorf("record fraud warning %s: %w", ref, err)

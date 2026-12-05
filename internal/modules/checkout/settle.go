@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -185,6 +186,21 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	if err := q.CopyCheckoutInvoiceLines(ctx, gen.CopyCheckoutInvoiceLinesParams{
 		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
 	}); err != nil {
+		return "", err
+	}
+	createdInvoice := gen.BillingInvoice{
+		MerchantID:    row.MerchantID,
+		ID:            id,
+		CustomerID:    row.CustomerID,
+		Status:        string(billing.InvoiceOpen),
+		PaymentStatus: string(billing.PaymentIntentRequiresPaymentMethod),
+		Total:         models.DerefInt64(row.Total),
+		Currency:      models.DerefStr(row.Currency),
+	}
+	if err := invoiceevent.Enqueue(ctx, q, &createdInvoice, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
+		return "", err
+	}
+	if err := invoiceevent.Enqueue(ctx, q, &createdInvoice, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{}); err != nil {
 		return "", err
 	}
 	outcome, err := s.deps.invoices.SettleCheckoutInvoice(ctx, d, id, charge)

@@ -151,7 +151,7 @@ FROM billing.custodians c
 WHERE c.merchant_id = $19::uuid
   AND (c.id = $20::uuid
        OR ($20::uuid IS NULL AND c.psp_id = $21::uuid))
-RETURNING custodian, custodian_id
+RETURNING custodian, custodian_id, created_at
 `
 
 type CreatePaymentMethodParams struct {
@@ -181,6 +181,7 @@ type CreatePaymentMethodParams struct {
 type CreatePaymentMethodRow struct {
 	Custodian   string
 	CustodianID uuid.UUID
+	CreatedAt   time.Time
 }
 
 // billing.payment_methods.
@@ -214,7 +215,7 @@ func (q *Queries) CreatePaymentMethod(ctx context.Context, arg CreatePaymentMeth
 		arg.PspID,
 	)
 	var i CreatePaymentMethodRow
-	err := row.Scan(&i.Custodian, &i.CustodianID)
+	err := row.Scan(&i.Custodian, &i.CustodianID, &i.CreatedAt)
 	return i, err
 }
 

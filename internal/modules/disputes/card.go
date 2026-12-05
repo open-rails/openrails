@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -47,8 +48,30 @@ func (s *Service) BlockCard(ctx context.Context, d *db.DB, payment *models.Payme
 			note = "No saved card is known to have made the charge, so none was blocked."
 		default:
 			q := txDB.Gen(ctx)
-			if _, err := q.MarkPaymentMethodDisputed(ctx, gen.MarkPaymentMethodDisputedParams{MerchantID: mid.UUID(), ID: *payment.PaymentMethodID}); err != nil {
+			marked, err := q.MarkPaymentMethodDisputed(ctx, gen.MarkPaymentMethodDisputedParams{MerchantID: mid.UUID(), ID: *payment.PaymentMethodID})
+			if err != nil {
 				return fmt.Errorf("block disputed card: %w", err)
+			}
+			if marked > 0 {
+				pm, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: *payment.PaymentMethodID})
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if err == nil {
+					if err := hostevents.RecordPaymentMethod(ctx, q, mid.UUID(), billing.HostEventPaymentMethodUpdated, billing.PaymentMethodHostEvent{
+						PaymentMethodID: billing.PaymentMethodID(pm.ID),
+						CustomerID:      billing.CustomerID(pm.CustomerID),
+						Rail:            billing.Rail(pm.Rail),
+						Status:          pm.Status,
+						CardBrand:       models.DerefStr(pm.CardBrand),
+						CardLast4:       models.DerefStr(pm.CardLast4),
+						CardExpMonth:    pm.CardExpMonth,
+						CardExpYear:     pm.CardExpYear,
+						Change:          "disputed",
+					}, s.now(), "payment_method.updated:"+pm.ID.String()+":disputed"); err != nil {
+						return err
+					}
+				}
 			}
 			if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, mid.UUID(), *payment.PaymentMethodID); err != nil {
 				return err

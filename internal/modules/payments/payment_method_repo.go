@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -93,9 +94,6 @@ func heldBy(ctx context.Context, m *models.PaymentMethod) (uuid.UUID, error) {
 }
 
 func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod) error {
-	if err := db.EnsureCustomerRow(ctx, r.db.Qx(ctx), uuid.Nil, m.CustomerID); err != nil {
-		return err
-	}
 	details, err := models.BillingDetailsColumn(m.BillingDetails)
 	if err != nil {
 		return err
@@ -123,44 +121,59 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 		m.PspID = &psp
 	}
 	brand, last4, month, year := m.Card.Columns()
-	held, err := r.db.Gen(ctx).CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
-		ID:              m.ID,
-		MerchantID:      tid.UUID(),
-		CustomerID:      m.CustomerID,
-		Rail:            string(m.Rail),
-		PspID:           m.PspID,
-		RailCustomerRef: m.RailCustomerRef,
-		RailMethodRef:   m.RailMethodRef,
+	return db.Atomic(ctx, r.db.Gen(ctx), func(q *gen.Queries) error {
+		if err := db.EnsureCustomerRowQ(ctx, q, tid.UUID(), m.CustomerID); err != nil {
+			return err
+		}
+		held, err := q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
+			ID:              m.ID,
+			MerchantID:      tid.UUID(),
+			CustomerID:      m.CustomerID,
+			Rail:            string(m.Rail),
+			PspID:           m.PspID,
+			RailCustomerRef: m.RailCustomerRef,
+			RailMethodRef:   m.RailMethodRef,
 
-		CardBrand:          brand,
-		CardLast4:          last4,
-		CardExpMonth:       month,
-		CardExpYear:        year,
-		BillingDetails:     details,
-		CreatedAt:          m.CreatedAt,
-		UpdatedAt:          m.UpdatedAt,
-		CustodianID:        vault,
-		Fingerprint:        m.Fingerprint,
-		NetworkTokenID:     m.NetworkTokenID,
-		NetworkTokenStatus: m.NetworkTokenStatus,
-		NetworkTokenPar:    m.NetworkTokenPAR,
-		ChargeVia:          m.ChargeVia, // "" -> 'pan_proxy'
-		SetupRef:           normalize.OptionalString(m.SetupRef),
+			CardBrand:          brand,
+			CardLast4:          last4,
+			CardExpMonth:       month,
+			CardExpYear:        year,
+			BillingDetails:     details,
+			CreatedAt:          m.CreatedAt,
+			UpdatedAt:          m.UpdatedAt,
+			CustodianID:        vault,
+			Fingerprint:        m.Fingerprint,
+			NetworkTokenID:     m.NetworkTokenID,
+			NetworkTokenStatus: m.NetworkTokenStatus,
+			NetworkTokenPar:    m.NetworkTokenPAR,
+			ChargeVia:          m.ChargeVia, // "" -> 'pan_proxy'
+			SetupRef:           normalize.OptionalString(m.SetupRef),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("create payment method: the merchant has no such vault: %w", ErrPSPUnavailable)
+		}
+		if err != nil {
+			return err
+		}
+		m.Custodian, m.CustodianID = held.Custodian, held.CustodianID
+		// The status the row was stored with: active, or requires_action while
+		// its setup awaits the customer.
+		m.Status = CardStatusActive
+		if m.SetupRef != "" {
+			m.Status = CardStatusRequiresAction
+			return nil
+		}
+		return hostevents.RecordPaymentMethod(ctx, q, tid.UUID(), billing.HostEventPaymentMethodAttached, billing.PaymentMethodHostEvent{
+			PaymentMethodID: billing.PaymentMethodID(m.ID),
+			CustomerID:      billing.CustomerID(m.CustomerID),
+			Rail:            billing.Rail(m.Rail),
+			Status:          m.Status,
+			CardBrand:       models.DerefStr(brand),
+			CardLast4:       models.DerefStr(last4),
+			CardExpMonth:    month,
+			CardExpYear:     year,
+		}, held.CreatedAt, "payment_method.attached:"+m.ID.String())
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("create payment method: the merchant has no such vault: %w", ErrPSPUnavailable)
-	}
-	if err != nil {
-		return err
-	}
-	m.Custodian, m.CustodianID = held.Custodian, held.CustodianID
-	// The status the row was stored with: active, or requires_action while
-	// its setup awaits the customer.
-	m.Status = CardStatusActive
-	if m.SetupRef != "" {
-		m.Status = CardStatusRequiresAction
-	}
-	return nil
 }
 
 // attachPaymentMethodSubscriptions loads the subscriptions, with their

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,9 +12,11 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -329,6 +332,26 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 	}
 	next.UpdatedAt, next.Version = at, m.Version+1
 	out.Method = next
+	pmEv := billing.PaymentMethodHostEvent{
+		PaymentMethodID: billing.PaymentMethodID(next.ID),
+		CustomerID:      billing.CustomerID(next.CustomerID),
+		Rail:            billing.Rail(next.Rail),
+		Status:          next.Status,
+		CardBrand:       models.DerefStr(next.CardBrand),
+		CardLast4:       models.DerefStr(next.CardLast4),
+		CardExpMonth:    next.CardExpMonth,
+		CardExpYear:     next.CardExpYear,
+		Change:          string(out.Change),
+	}
+	if out.Change == CardGone {
+		if err := hostevents.RecordPaymentMethod(ctx, q, ev.MerchantID, billing.HostEventPaymentMethodDetached, pmEv, at, "payment_method.detached:"+next.ID.String()); err != nil {
+			return out, err
+		}
+	} else {
+		if err := hostevents.RecordPaymentMethod(ctx, q, ev.MerchantID, billing.HostEventPaymentMethodUpdated, pmEv, at, "payment_method.updated:"+next.ID.String()+":"+strconv.FormatInt(int64(next.Version), 10)); err != nil {
+			return out, err
+		}
+	}
 	return out, nil
 }
 

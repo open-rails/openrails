@@ -632,13 +632,24 @@ pkg openrails/billing, const HostEventBalanceDepleted HostEventType = "balance.d
 pkg openrails/billing, const HostEventBalanceLow HostEventType = "balance.low"
 pkg openrails/billing, const HostEventCheckoutSessionCompleted HostEventType = "checkout.session.completed"
 pkg openrails/billing, const HostEventCheckoutSessionExpired HostEventType = "checkout.session.expired"
+pkg openrails/billing, const HostEventCreditGrantCreated HostEventType = "credit_grant.created"
+pkg openrails/billing, const HostEventCreditGrantExpired HostEventType = "credit_grant.expired"
+pkg openrails/billing, const HostEventCreditGrantRevoked HostEventType = "credit_grant.revoked"
+pkg openrails/billing, const HostEventCustomerCreated HostEventType = "customer.created"
 pkg openrails/billing, const HostEventCustomerErased HostEventType = "customer.erased"
+pkg openrails/billing, const HostEventCustomerUpdated HostEventType = "customer.updated"
 pkg openrails/billing, const HostEventDelinquencyCleared HostEventType = "delinquency.cleared"
 pkg openrails/billing, const HostEventDelinquencyEntered HostEventType = "delinquency.entered"
 pkg openrails/billing, const HostEventDelinquencyGrace HostEventType = "delinquency.grace"
+pkg openrails/billing, const HostEventDisputeClosed HostEventType = "dispute.closed"
+pkg openrails/billing, const HostEventDisputeCreated HostEventType = "dispute.created"
+pkg openrails/billing, const HostEventDisputeUpdated HostEventType = "dispute.updated"
 pkg openrails/billing, const HostEventIncidentOpened HostEventType = "incident.opened"
 pkg openrails/billing, const HostEventIncidentResolved HostEventType = "incident.resolved"
 pkg openrails/billing, const HostEventIncidentUpdated HostEventType = "incident.updated"
+pkg openrails/billing, const HostEventInvoiceCreated HostEventType = "invoice.created"
+pkg openrails/billing, const HostEventInvoiceFinalized HostEventType = "invoice.finalized"
+pkg openrails/billing, const HostEventInvoiceMarkedUncollectible HostEventType = "invoice.marked_uncollectible"
 pkg openrails/billing, const HostEventInvoicePaid HostEventType = "invoice.paid"
 pkg openrails/billing, const HostEventInvoicePaymentFailed HostEventType = "invoice.payment_failed"
 pkg openrails/billing, const HostEventInvoiceRequiresAction HostEventType = "invoice.requires_action"
@@ -646,9 +657,21 @@ pkg openrails/billing, const HostEventInvoiceVoided HostEventType = "invoice.voi
 pkg openrails/billing, const HostEventMandateRevoked HostEventType = "mandate.revoked"
 pkg openrails/billing, const HostEventPSPRecovered HostEventType = "psp.recovered"
 pkg openrails/billing, const HostEventPSPStale HostEventType = "psp.stale"
+pkg openrails/billing, const HostEventPaymentFailed HostEventType = "payment.failed"
+pkg openrails/billing, const HostEventPaymentMethodAttached HostEventType = "payment_method.attached"
+pkg openrails/billing, const HostEventPaymentMethodDetached HostEventType = "payment_method.detached"
+pkg openrails/billing, const HostEventPaymentMethodUpdated HostEventType = "payment_method.updated"
+pkg openrails/billing, const HostEventPaymentRefunded HostEventType = "payment.refunded"
 pkg openrails/billing, const HostEventPaymentSettled HostEventType = "payment.settled"
 pkg openrails/billing, const HostEventProductEntitlementsChanged HostEventType = "product.entitlements_changed"
 pkg openrails/billing, const HostEventReceivableHigh HostEventType = "receivable.high"
+pkg openrails/billing, const HostEventSubscriptionCanceled HostEventType = "subscription.canceled"
+pkg openrails/billing, const HostEventSubscriptionCreated HostEventType = "subscription.created"
+pkg openrails/billing, const HostEventSubscriptionEnded HostEventType = "subscription.ended"
+pkg openrails/billing, const HostEventSubscriptionPastDue HostEventType = "subscription.past_due"
+pkg openrails/billing, const HostEventSubscriptionRenewed HostEventType = "subscription.renewed"
+pkg openrails/billing, const HostEventSubscriptionResumed HostEventType = "subscription.resumed"
+pkg openrails/billing, const HostEventSubscriptionUpdated HostEventType = "subscription.updated"
 pkg openrails/billing, const ImportReasonDeleting ImportReason = "deleting"
 pkg openrails/billing, const ImportReasonForeignCustomer ImportReason = "foreign_customer"
 pkg openrails/billing, const ImportReasonInvalid ImportReason = "invalid"
@@ -1713,6 +1736,16 @@ pkg openrails/billing, type CreateWalletGrantParams struct, Invoker string `json
 pkg openrails/billing, type CreateWalletGrantParams struct, Priority *int `json:"priority,omitempty"`
 pkg openrails/billing, type CreateWalletGrantParams struct, Source string `json:"source"`
 pkg openrails/billing, type CreateWalletGrantParams struct, SourceID string `json:"source_id"`
+pkg openrails/billing, type CreditGrantHostEvent struct
+pkg openrails/billing, type CreditGrantHostEvent struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type CreditGrantHostEvent struct, CreditGrantID WalletGrantID `json:"credit_grant_id"`
+pkg openrails/billing, type CreditGrantHostEvent struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type CreditGrantHostEvent struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type CreditGrantHostEvent struct, EffectiveAt *time.Time `json:"effective_at,omitempty"`
+pkg openrails/billing, type CreditGrantHostEvent struct, ExpiresAt *time.Time `json:"expires_at,omitempty"`
+pkg openrails/billing, type CreditGrantHostEvent struct, FundingSource WalletFundingSource `json:"funding_source"`
+pkg openrails/billing, type CreditGrantHostEvent struct, PaymentID *PaymentID `json:"payment_id,omitempty"`
+pkg openrails/billing, type CreditGrantHostEvent struct, ProductID *ProductID `json:"product_id,omitempty"`
 pkg openrails/billing, type CreditLimit struct
 pkg openrails/billing, type CreditLimit struct, Amount catalog.Decimal `json:"amount"`
 pkg openrails/billing, type CreditLimit struct, Currency catalog.Currency `json:"currency"`
@@ -1780,6 +1813,10 @@ pkg openrails/billing, type CustomerEntitlement struct, Quantity *int `json:"qua
 pkg openrails/billing, type CustomerErasedHostEvent struct
 pkg openrails/billing, type CustomerErasedHostEvent struct, AccountIssuer string `json:"account_issuer"`
 pkg openrails/billing, type CustomerErasedHostEvent struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type CustomerHostEvent struct
+pkg openrails/billing, type CustomerHostEvent struct, AccountIssuer string `json:"account_issuer"`
+pkg openrails/billing, type CustomerHostEvent struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type CustomerHostEvent struct, UpdatedFields []string `json:"updated_fields,omitempty"`
 pkg openrails/billing, type CustomerID [16]byte
 pkg openrails/billing, type CustomerLimit struct
 pkg openrails/billing, type CustomerLimit struct, Amount catalog.AllowanceAmount `json:"amount"`
@@ -1955,6 +1992,17 @@ pkg openrails/billing, type Dispute struct, RecoveryPaymentID *PaymentID `json:"
 pkg openrails/billing, type Dispute struct, Response *DisputeResponse `json:"response"`
 pkg openrails/billing, type Dispute struct, ReversalPaymentID *PaymentID `json:"reversal_payment_id"`
 pkg openrails/billing, type Dispute struct, Status DisputeStatus `json:"status"`
+pkg openrails/billing, type DisputeHostEvent struct
+pkg openrails/billing, type DisputeHostEvent struct, Amount *catalog.Decimal `json:"amount,omitempty"`
+pkg openrails/billing, type DisputeHostEvent struct, ClosedAt *time.Time `json:"closed_at,omitempty"`
+pkg openrails/billing, type DisputeHostEvent struct, Currency catalog.Currency `json:"currency,omitempty"`
+pkg openrails/billing, type DisputeHostEvent struct, CustomerID *CustomerID `json:"customer_id,omitempty"`
+pkg openrails/billing, type DisputeHostEvent struct, DisputeID DisputeID `json:"dispute_id"`
+pkg openrails/billing, type DisputeHostEvent struct, Kind DisputeKind `json:"kind"`
+pkg openrails/billing, type DisputeHostEvent struct, Network CardNetwork `json:"network"`
+pkg openrails/billing, type DisputeHostEvent struct, PaymentID *PaymentID `json:"payment_id,omitempty"`
+pkg openrails/billing, type DisputeHostEvent struct, Reason DisputeReason `json:"reason"`
+pkg openrails/billing, type DisputeHostEvent struct, Status DisputeStatus `json:"status"`
 pkg openrails/billing, type DisputeID [16]byte
 pkg openrails/billing, type DisputeKind string
 pkg openrails/billing, type DisputeLevel string
@@ -3101,6 +3149,16 @@ pkg openrails/billing, type PaymentConfig struct
 pkg openrails/billing, type PaymentConfig struct, BillingFields BillingFieldSettings `json:"billing_fields"`
 pkg openrails/billing, type PaymentConfig struct, PSPs []PSPPaymentConfig `json:"psps"`
 pkg openrails/billing, type PaymentConfig struct, Solana *SolanaPaymentConfig `json:"solana"`
+pkg openrails/billing, type PaymentFailedEvent struct
+pkg openrails/billing, type PaymentFailedEvent struct, Amount *catalog.Decimal `json:"amount,omitempty"`
+pkg openrails/billing, type PaymentFailedEvent struct, CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
+pkg openrails/billing, type PaymentFailedEvent struct, Currency catalog.Currency `json:"currency,omitempty"`
+pkg openrails/billing, type PaymentFailedEvent struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type PaymentFailedEvent struct, DeclineCause DeclineCause `json:"decline_cause,omitempty"`
+pkg openrails/billing, type PaymentFailedEvent struct, InvoiceID *InvoiceID `json:"invoice_id,omitempty"`
+pkg openrails/billing, type PaymentFailedEvent struct, PaymentAttemptID PaymentAttemptID `json:"payment_attempt_id"`
+pkg openrails/billing, type PaymentFailedEvent struct, Reason DeclineReason `json:"reason,omitempty"`
+pkg openrails/billing, type PaymentFailedEvent struct, SubscriptionID *SubscriptionID `json:"subscription_id,omitempty"`
 pkg openrails/billing, type PaymentFailure struct
 pkg openrails/billing, type PaymentFailure struct, Field CardField `json:"field,omitempty"`
 pkg openrails/billing, type PaymentFailure struct, Message string `json:"message"`
@@ -3141,6 +3199,16 @@ pkg openrails/billing, type PaymentMethodHealth struct, Active bool `json:"activ
 pkg openrails/billing, type PaymentMethodHealth struct, ExpiryStatus *CardExpiryStatus `json:"expiry_status"`
 pkg openrails/billing, type PaymentMethodHealth struct, LastChargeOutcome *ChargeOutcome `json:"last_charge_outcome"`
 pkg openrails/billing, type PaymentMethodHealth struct, LastChargedAt *time.Time `json:"last_charged_at"`
+pkg openrails/billing, type PaymentMethodHostEvent struct
+pkg openrails/billing, type PaymentMethodHostEvent struct, CardBrand string `json:"card_brand,omitempty"`
+pkg openrails/billing, type PaymentMethodHostEvent struct, CardExpMonth *int16 `json:"card_exp_month,omitempty"`
+pkg openrails/billing, type PaymentMethodHostEvent struct, CardExpYear *int16 `json:"card_exp_year,omitempty"`
+pkg openrails/billing, type PaymentMethodHostEvent struct, CardLast4 string `json:"card_last4,omitempty"`
+pkg openrails/billing, type PaymentMethodHostEvent struct, Change string `json:"change,omitempty"`
+pkg openrails/billing, type PaymentMethodHostEvent struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type PaymentMethodHostEvent struct, PaymentMethodID PaymentMethodID `json:"payment_method_id"`
+pkg openrails/billing, type PaymentMethodHostEvent struct, Rail Rail `json:"rail,omitempty"`
+pkg openrails/billing, type PaymentMethodHostEvent struct, Status string `json:"status,omitempty"`
 pkg openrails/billing, type PaymentMethodID [16]byte
 pkg openrails/billing, type PaymentMethodListParams struct
 pkg openrails/billing, type PaymentMethodListParams struct, IDs []PaymentMethodID `form:"ids,comma"`
@@ -3173,6 +3241,16 @@ pkg openrails/billing, type PaymentRecovery struct, BlockedReason string `json:"
 pkg openrails/billing, type PaymentRecovery struct, InvoiceID *InvoiceID `json:"invoice_id,omitempty"`
 pkg openrails/billing, type PaymentRecovery struct, LastFailureReason DeclineReason `json:"last_failure_reason,omitempty"`
 pkg openrails/billing, type PaymentRecovery struct, Retryable bool `json:"retryable"`
+pkg openrails/billing, type PaymentRefundedEvent struct
+pkg openrails/billing, type PaymentRefundedEvent struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type PaymentRefundedEvent struct, CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
+pkg openrails/billing, type PaymentRefundedEvent struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type PaymentRefundedEvent struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type PaymentRefundedEvent struct, InvoiceID *InvoiceID `json:"invoice_id,omitempty"`
+pkg openrails/billing, type PaymentRefundedEvent struct, PaymentID PaymentID `json:"payment_id"`
+pkg openrails/billing, type PaymentRefundedEvent struct, Reason RefundReason `json:"reason,omitempty"`
+pkg openrails/billing, type PaymentRefundedEvent struct, RefundedPaymentID *PaymentID `json:"refunded_payment_id,omitempty"`
+pkg openrails/billing, type PaymentRefundedEvent struct, SubscriptionID *SubscriptionID `json:"subscription_id,omitempty"`
 pkg openrails/billing, type PaymentSettledEvent struct
 pkg openrails/billing, type PaymentSettledEvent struct, Amount catalog.Decimal `json:"amount"`
 pkg openrails/billing, type PaymentSettledEvent struct, CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
@@ -3852,6 +3930,18 @@ pkg openrails/billing, type SubscriptionHistoryTransition struct, FromPeriodEnd 
 pkg openrails/billing, type SubscriptionHistoryTransition struct, FromStatus *SubscriptionStatus `json:"from_status"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, ToPeriodEnd *time.Time `json:"to_period_end"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, ToStatus SubscriptionStatus `json:"to_status"`
+pkg openrails/billing, type SubscriptionHostEvent struct
+pkg openrails/billing, type SubscriptionHostEvent struct, CancelType CancelType `json:"cancel_type,omitempty"`
+pkg openrails/billing, type SubscriptionHostEvent struct, CanceledAt *time.Time `json:"canceled_at,omitempty"`
+pkg openrails/billing, type SubscriptionHostEvent struct, CurrentPeriodEndsAt *time.Time `json:"current_period_ends_at,omitempty"`
+pkg openrails/billing, type SubscriptionHostEvent struct, CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at,omitempty"`
+pkg openrails/billing, type SubscriptionHostEvent struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type SubscriptionHostEvent struct, EndedAt *time.Time `json:"ended_at,omitempty"`
+pkg openrails/billing, type SubscriptionHostEvent struct, PreviousStatus SubscriptionStatus `json:"previous_status,omitempty"`
+pkg openrails/billing, type SubscriptionHostEvent struct, ProductID ProductID `json:"product_id"`
+pkg openrails/billing, type SubscriptionHostEvent struct, Quantity *int32 `json:"quantity,omitempty"`
+pkg openrails/billing, type SubscriptionHostEvent struct, Status SubscriptionStatus `json:"status"`
+pkg openrails/billing, type SubscriptionHostEvent struct, SubscriptionID SubscriptionID `json:"subscription_id"`
 pkg openrails/billing, type SubscriptionID [16]byte
 pkg openrails/billing, type SubscriptionListParams struct
 pkg openrails/billing, type SubscriptionListParams struct, AtRisk bool `form:"at_risk"`

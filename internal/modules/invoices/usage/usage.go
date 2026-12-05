@@ -72,7 +72,14 @@ func createDraft(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID
 		PeriodStartsAt: start.UTC(), PeriodEndsAt: end.UTC(), CollectionMethod: method, ReopensPaymentID: reopens, Now: now}); err != nil {
 		return gen.BillingInvoice{}, err
 	}
-	return q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: merchantID, ID: id})
+	draft, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: merchantID, ID: id})
+	if err != nil {
+		return draft, err
+	}
+	if err := invoiceevent.Enqueue(ctx, q, &draft, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
+		return draft, err
+	}
+	return draft, nil
 }
 
 // AddDraftAmounts adds a posting's or a reopened debt's lines' total to the
@@ -153,6 +160,9 @@ func Issue(ctx context.Context, d *db.DB, draft gen.BillingInvoice, t Terms, now
 		PeriodEndsAt: t.PeriodEnd.UTC(), DueAt: t.DueAt.UTC(), CollectionMethod: t.CollectionMethod, PoNumber: t.PONumber, Memo: t.Memo,
 		Tax: tax, BillingContacts: contacts, Now: now})
 	if err != nil {
+		return invoice, err
+	}
+	if err := invoiceevent.Enqueue(ctx, q, &invoice, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{Number: number}); err != nil {
 		return invoice, err
 	}
 	if number == nil {
@@ -281,6 +291,11 @@ func DeclineCollection(ctx context.Context, d *db.DB, merchantID, invoiceID, ope
 	if err := invoiceevent.Enqueue(ctx, q, &invoice, "invoice.payment_failed", now, hostevents.Invoice{Reason: failure.Reason}); err != nil {
 		return err
 	}
+	if invoice.Status == string(billing.InvoiceUncollectible) {
+		if err := invoiceevent.Enqueue(ctx, q, &invoice, string(billing.HostEventInvoiceMarkedUncollectible), now, hostevents.Invoice{}); err != nil {
+			return err
+		}
+	}
 	return changed(ctx, d, inCollection(invoice), invoice, now)
 }
 
@@ -387,6 +402,9 @@ func MarkUncollectible(ctx context.Context, d *db.DB, invoice gen.BillingInvoice
 	}
 	before := invoice
 	invoice.Status = string(billing.InvoiceUncollectible)
+	if err := invoiceevent.Enqueue(ctx, d.Gen(ctx), &invoice, string(billing.HostEventInvoiceMarkedUncollectible), now, hostevents.Invoice{}); err != nil {
+		return false, err
+	}
 	return true, changed(ctx, d, before, invoice, now)
 }
 

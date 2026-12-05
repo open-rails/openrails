@@ -14,8 +14,10 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -54,20 +56,28 @@ func noticeJobs(t *testing.T, fleet *river.Client[pgx.Tx], id billing.PriceMigra
 	return out
 }
 
-// scheduledNotices are the customer's price-change notices of one type.
+// scheduledNotices are the customer's internal notification facts of one type.
 func scheduledNotices(t *testing.T, client *openrails.Client, eventType string, customer billing.CustomerID) []billing.NotificationData {
 	t.Helper()
-	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{eventType}, Limit: 100})
+	rawWorld, ok := worldsByMerchant.Load(client.MerchantID())
+	require.True(t, ok, "merchant world registered")
+	w := rawWorld.(*world)
+	rows, err := w.pool.Query(t.Context(), "SELECT data FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE merchant_id = $1 AND source = 'notification' AND event_type = $2 AND subject_id = $3 AND erased_at IS NULL ORDER BY position",
+		client.MerchantID().UUID(), eventType, customer.String())
 	require.NoError(t, err)
+	defer rows.Close()
 	var out []billing.NotificationData
-	for _, e := range page.Events {
-		if e.Subject.ID != customer.String() {
-			continue
-		}
+	for rows.Next() {
+		var raw []byte
+		require.NoError(t, rows.Scan(&raw))
+		wire, err := eventlog.WireData(currency.Registry{}, raw)
+		require.NoError(t, err)
 		var data billing.NotificationData
-		require.NoError(t, json.Unmarshal(e.Data, &data))
+		require.NoError(t, json.Unmarshal(wire, &data))
 		out = append(out, data)
 	}
+	require.NoError(t, rows.Err())
 	return out
 }
 

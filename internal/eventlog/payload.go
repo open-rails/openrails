@@ -18,16 +18,19 @@ var moneyKeys = []string{"amount", "total", "overdue_amount", "amount_floor", "a
 
 // Id fields holding a bare UUID are published with their object's prefix.
 var idPrefixes = map[string]string{
-	"payment_id": "pay_", "product_id": "prod_", "subscription_id": "sub_", "invoice_id": "in_",
-	"mandate_id": "mdt_", "price_migration_id": "pmig_", "from_product_id": "prod_", "to_product_id": "prod_",
+	"payment_id": "pay_", "refunded_payment_id": "pay_", "payment_attempt_id": "att_",
+	"payment_method_id": "pm_", "product_id": "prod_", "subscription_id": "sub_", "invoice_id": "in_",
+	"mandate_id": "mdt_", "dispute_id": "dsp_", "credit_grant_id": "wgr_",
+	"price_migration_id": "pmig_", "from_product_id": "prod_", "to_product_id": "prod_",
 }
 
 var bareUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // subjectPrefixes prefix an event's subject id by its type; other types are bare.
 var subjectPrefixes = map[string]string{
-	"payment": "pay_", "product": "prod_", "subscription": "sub_", "invoice": "in_", "checkout_session": "cs_",
-	"mandate": "mdt_", "psp": "psp_", "incident": "inc_",
+	"payment": "pay_", "payment_attempt": "att_", "payment_method": "pm_",
+	"product": "prod_", "subscription": "sub_", "invoice": "in_", "checkout_session": "cs_",
+	"mandate": "mdt_", "dispute": "dsp_", "credit_grant": "wgr_", "psp": "psp_", "incident": "inc_",
 }
 
 // SubjectID is the public id of an event's subject.

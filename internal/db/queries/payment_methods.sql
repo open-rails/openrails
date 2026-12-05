@@ -28,7 +28,7 @@ FROM billing.custodians c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (c.id = sqlc.narg(custodian_id)::uuid
        OR (sqlc.narg(custodian_id)::uuid IS NULL AND c.psp_id = sqlc.narg(psp_id)::uuid))
-RETURNING custodian, custodian_id;
+RETURNING custodian, custodian_id, created_at;
 
 -- name: GetPSPVault :one
 -- The custodian a PSP's own vault is.

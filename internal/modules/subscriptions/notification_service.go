@@ -2,6 +2,7 @@ package subscriptions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -62,24 +64,73 @@ func CreateNotificationIfAbsent(ctx context.Context, database *db.DB, notificati
 	})
 }
 
-// RecordAccessEnded records the customer's access-ended notice once per product and close.
+// RecordAccessEnded records the customer's access-ended notice once per product and close,
+// and emits subscription.ended for the ended subscription when named.
 func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, source string) error {
 	if closedAt.Before(now.Add(-AccessEndedLookback)) {
 		return nil
 	}
-	return CreateNotificationIfAbsent(ctx, database, &models.NotificationEvent{
-		ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+product.String()+":"+closedAt.Format(time.RFC3339Nano)),
-		CustomerID: customer,
-		EventType:  models.NotificationSubscriptionEnded,
-		CreatedAt:  now,
-		Data: models.NotificationData{
-			Reason:         string(SubscriptionEndReasonAccessEnded),
-			EndedAt:        &closedAt,
-			AccessEnded:    true,
-			ProductID:      product,
-			Source:         source,
-			SubscriptionID: subscription,
-		},
+	return database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
+			ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+product.String()+":"+closedAt.Format(time.RFC3339Nano)),
+			CustomerID: customer,
+			EventType:  models.NotificationSubscriptionEnded,
+			CreatedAt:  now,
+			Data: models.NotificationData{
+				Reason:         string(SubscriptionEndReasonAccessEnded),
+				EndedAt:        &closedAt,
+				AccessEnded:    true,
+				ProductID:      product,
+				Source:         source,
+				SubscriptionID: subscription,
+			},
+		}); err != nil {
+			return err
+		}
+		if subscription.IsZero() {
+			return nil
+		}
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return err
+		}
+		q := txdb.Gen(ctx)
+		sub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: subscription.UUID()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ended := closedAt.UTC()
+		ev := billing.SubscriptionHostEvent{
+			SubscriptionID:        subscription,
+			CustomerID:            billing.CustomerID(sub.CustomerID),
+			ProductID:             billing.ProductID(sub.ProductID),
+			Status:                billing.SubscriptionStatus(sub.Status),
+			Quantity:              sub.Quantity,
+			CurrentPeriodStartsAt: sub.CurrentPeriodStartsAt,
+			CurrentPeriodEndsAt:   sub.CurrentPeriodEndsAt,
+			CanceledAt:            sub.CanceledAt,
+			EndedAt:               &ended,
+		}
+		if sub.CancelType != nil {
+			ev.CancelType = billing.CancelType(*sub.CancelType)
+		}
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		return hostevents.Record(ctx, q, hostevents.Fact{
+			MerchantID:  sub.MerchantID,
+			EventType:   string(billing.HostEventSubscriptionEnded),
+			SubjectType: "subscription",
+			SubjectID:   sub.ID,
+			OccurredAt:  ended,
+			Data:        raw,
+			DedupeKey:   "subscription.ended:" + sub.ID.String(),
+		})
 	})
 }
 

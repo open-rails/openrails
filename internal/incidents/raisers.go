@@ -208,7 +208,7 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 // refused (Notices).
 type NoticeRefused struct {
 	CustomerID uuid.UUID
-	// EventID is the fact's (ntf_<id>), or the erasure's (hev_<id>).
+	// EventID is the fact's (ntf_<id>), or the erasure's (evt_<id>).
 	EventID, EventType string
 	// Notices are the refused withdrawals' notice ids, an erasure's.
 	Notices []string

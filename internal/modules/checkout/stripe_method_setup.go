@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -236,6 +237,19 @@ func (s *Collector) ConfirmStripeCard(ctx context.Context, methodID uuid.UUID, u
 			q := gen.New(tx)
 			n, err := q.CompletePaymentMethodSetup(ctx, gen.CompletePaymentMethodSetupParams{MerchantID: mid.UUID(), ID: row.ID, Now: now})
 			if err != nil || n == 0 {
+				return err
+			}
+			brand, last4, month, year := method.Card.Columns()
+			if err := hostevents.RecordPaymentMethod(ctx, q, mid.UUID(), billing.HostEventPaymentMethodAttached, billing.PaymentMethodHostEvent{
+				PaymentMethodID: billing.PaymentMethodID(row.ID),
+				CustomerID:      billing.CustomerID(method.CustomerID),
+				Rail:            billing.Rail(method.Rail),
+				Status:          payments.CardStatusActive,
+				CardBrand:       models.DerefStr(brand),
+				CardLast4:       models.DerefStr(last4),
+				CardExpMonth:    month,
+				CardExpYear:     year,
+			}, now, "payment_method.attached:"+row.ID.String()); err != nil {
 				return err
 			}
 			return recordStripeCardStored(ctx, q, method, setup.ID, now)

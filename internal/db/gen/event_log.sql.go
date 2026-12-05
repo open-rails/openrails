@@ -244,7 +244,8 @@ func (q *Queries) ListCustomerNotificationFacts(ctx context.Context, arg ListCus
 const listEventLog = `-- name: ListEventLog :many
 SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
-WHERE merchant_id=$1::uuid AND position>$2::bigint AND erased_at IS NULL
+WHERE merchant_id=$1::uuid AND position>$2::bigint
+  AND source='host' AND erased_at IS NULL
 ORDER BY position LIMIT $3::int
 `
 
@@ -302,7 +303,7 @@ const listEventLogByTypes = `-- name: ListEventLogByTypes :many
 SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
 WHERE merchant_id=$1::uuid AND position>$2::bigint
-AND event_type=ANY($3::text[]) AND erased_at IS NULL
+  AND source='host' AND event_type=ANY($3::text[]) AND erased_at IS NULL
 ORDER BY position LIMIT $4::int
 `
 

@@ -63,22 +63,29 @@ func TestEventLog(t *testing.T) {
 				return subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &fact)
 			}))
 		}
+		events := pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()
+		var positions []int64
+		var ids []string
+		require.NoError(t, w.pool.QueryRow(ctx, "SELECT array_agg(position ORDER BY position), array_agg(id ORDER BY position) FROM "+events+" WHERE merchant_id = $1 AND source = 'notification'", mid.UUID()).Scan(&positions, &ids))
+		require.Len(t, positions, 2)
+		// External ListEvents returns host facts only; once caught up its cursor
+		// rests on the stream head, which is the trailing notification fact.
+		page, err := eventlog.List(ctx, database, mid, currency.Registry{}, billing.EventListParams{Limit: 10}, time.Now())
+		require.NoError(t, err)
+		for _, e := range page.Events {
+			require.Equal(t, "host", e.Source, "internal notification facts are excluded from external ListEvents")
+		}
+		require.False(t, page.HasMore)
+		head, err := database.GenDirectory().GetEventLogStream(ctx, mid.UUID())
+		require.NoError(t, err)
+		require.Equal(t, ids[1], head.HeadID, "the cursor rests on the trailing notification fact")
+
 		require.NoError(t, database.DataPool().MerchantTx(ctx, mid, func(ctx context.Context, tx pgx.Tx) error {
 			return hostevents.Record(ctx, gen.New(tx), hostevents.Fact{
 				MerchantID: mid.UUID(), EventType: string(billing.HostEventMandateRevoked), SubjectType: "mandate",
 				SubjectID: uuid.New(), OccurredAt: time.Now(), Data: []byte(`{}`), DedupeKey: "after-notifications",
 			})
 		}))
-		events := pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()
-		var positions []int64
-		var ids []string
-		require.NoError(t, w.pool.QueryRow(ctx, "SELECT array_agg(position ORDER BY position), array_agg(id ORDER BY position) FROM "+events+" WHERE merchant_id = $1 AND source = 'notification'", mid.UUID()).Scan(&positions, &ids))
-		require.Len(t, positions, 2)
-		page, err := eventlog.List(ctx, database, mid, currency.Registry{}, billing.EventListParams{Limit: 1}, time.Now())
-		require.NoError(t, err)
-		require.Len(t, page.Events, 1)
-		require.Equal(t, ids[0], page.Events[0].ID)
-		require.True(t, page.HasMore, "the cursor rests on the first notification fact")
 
 		setControl(t, w, "destructive_armed", true, mid)
 		purge := func(out any, args ...string) {
@@ -324,10 +331,34 @@ func requireTypedHostFacts(t *testing.T, events []billing.Event) {
 	t.Helper()
 	types := map[billing.HostEventType]func() any{
 		billing.HostEventPaymentSettled:             func() any { return new(billing.PaymentSettledEvent) },
+		billing.HostEventPaymentRefunded:            func() any { return new(billing.PaymentRefundedEvent) },
+		billing.HostEventPaymentFailed:              func() any { return new(billing.PaymentFailedEvent) },
+		billing.HostEventInvoiceCreated:             func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoiceFinalized:           func() any { return new(billing.InvoiceHostEvent) },
 		billing.HostEventInvoicePaid:                func() any { return new(billing.InvoiceHostEvent) },
 		billing.HostEventInvoiceRequiresAction:      func() any { return new(billing.InvoiceHostEvent) },
 		billing.HostEventInvoicePaymentFailed:       func() any { return new(billing.InvoiceHostEvent) },
 		billing.HostEventInvoiceVoided:              func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventInvoiceMarkedUncollectible: func() any { return new(billing.InvoiceHostEvent) },
+		billing.HostEventSubscriptionCreated:        func() any { return new(billing.SubscriptionHostEvent) },
+		billing.HostEventSubscriptionUpdated:        func() any { return new(billing.SubscriptionHostEvent) },
+		billing.HostEventSubscriptionRenewed:        func() any { return new(billing.SubscriptionHostEvent) },
+		billing.HostEventSubscriptionCanceled:       func() any { return new(billing.SubscriptionHostEvent) },
+		billing.HostEventSubscriptionPastDue:        func() any { return new(billing.SubscriptionHostEvent) },
+		billing.HostEventSubscriptionResumed:        func() any { return new(billing.SubscriptionHostEvent) },
+		billing.HostEventSubscriptionEnded:          func() any { return new(billing.SubscriptionHostEvent) },
+		billing.HostEventDisputeCreated:             func() any { return new(billing.DisputeHostEvent) },
+		billing.HostEventDisputeUpdated:             func() any { return new(billing.DisputeHostEvent) },
+		billing.HostEventDisputeClosed:              func() any { return new(billing.DisputeHostEvent) },
+		billing.HostEventCustomerCreated:            func() any { return new(billing.CustomerHostEvent) },
+		billing.HostEventCustomerUpdated:            func() any { return new(billing.CustomerHostEvent) },
+		billing.HostEventCustomerErased:             func() any { return new(billing.CustomerErasedHostEvent) },
+		billing.HostEventPaymentMethodAttached:      func() any { return new(billing.PaymentMethodHostEvent) },
+		billing.HostEventPaymentMethodDetached:      func() any { return new(billing.PaymentMethodHostEvent) },
+		billing.HostEventPaymentMethodUpdated:       func() any { return new(billing.PaymentMethodHostEvent) },
+		billing.HostEventCreditGrantCreated:         func() any { return new(billing.CreditGrantHostEvent) },
+		billing.HostEventCreditGrantRevoked:         func() any { return new(billing.CreditGrantHostEvent) },
+		billing.HostEventCreditGrantExpired:         func() any { return new(billing.CreditGrantHostEvent) },
 		billing.HostEventCheckoutSessionCompleted:   func() any { return new(billing.CheckoutSessionHostEvent) },
 		billing.HostEventCheckoutSessionExpired:     func() any { return new(billing.CheckoutSessionHostEvent) },
 		billing.HostEventDelinquencyGrace:           func() any { return new(billing.DelinquencyHostEvent) },
@@ -335,6 +366,7 @@ func requireTypedHostFacts(t *testing.T, events []billing.Event) {
 		billing.HostEventDelinquencyCleared:         func() any { return new(billing.DelinquencyHostEvent) },
 		billing.HostEventBalanceLow:                 func() any { return new(billing.BalanceHostEvent) },
 		billing.HostEventBalanceDepleted:            func() any { return new(billing.BalanceHostEvent) },
+		billing.HostEventReceivableHigh:             func() any { return new(billing.ReceivableHostEvent) },
 		billing.HostEventProductEntitlementsChanged: func() any { return new(billing.ProductEntitlementsChangedEvent) },
 		billing.HostEventMandateRevoked:             func() any { return new(billing.MandateHostEvent) },
 		billing.HostEventPSPStale:                   func() any { return new(billing.PSPHostEvent) },
@@ -342,12 +374,10 @@ func requireTypedHostFacts(t *testing.T, events []billing.Event) {
 		billing.HostEventIncidentOpened:             func() any { return new(billing.IncidentHostEvent) },
 		billing.HostEventIncidentUpdated:            func() any { return new(billing.IncidentHostEvent) },
 		billing.HostEventIncidentResolved:           func() any { return new(billing.IncidentHostEvent) },
-		billing.HostEventCustomerErased:             func() any { return new(billing.CustomerErasedHostEvent) },
 	}
 	for _, event := range events {
-		if event.Source != "host" {
-			continue
-		}
+		require.Equal(t, "host", event.Source, "external event log exposes host facts only: %s", event.Type)
+		require.True(t, strings.HasPrefix(event.ID, "evt_"), "new host event id prefix: %s", event.ID)
 		t.Logf("fact %s %s", event.Type, event.Data)
 		constructor, ok := types[billing.HostEventType(event.Type)]
 		require.True(t, ok, "unknown host type %s", event.Type)
@@ -358,8 +388,9 @@ func requireTypedHostFacts(t *testing.T, events []billing.Event) {
 		var original, encoded map[string]any
 		require.NoError(t, json.Unmarshal(event.Data, &original))
 		require.NoError(t, json.Unmarshal(raw, &encoded))
+		require.NotContains(t, original, "account_id", "duplicate account_id dropped from host events: %s", event.Type)
 		for key, value := range original {
-			if key == "account_id" || key == "account_issuer" {
+			if key == "account_issuer" {
 				continue
 			}
 			require.Contains(t, encoded, key, "%s", event.Type)
@@ -804,10 +835,12 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		require.Equal(t, 1, mail.refusals(), "the job retried the send the sender refused")
 		jobs := messageJobsSettled(t, a.world, 1)
 		require.Equal(t, 2, jobs[0].Attempt, "one job, retried once")
-		events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{receiptEvent}, Limit: 100})
+		events := loggedFacts(t, a.world, receiptEvent)
+		require.Len(t, events, 1)
+		require.Equal(t, events[0].ID, receipt.ID, "the message names its fact")
+		external, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{receiptEvent}, Limit: 100})
 		require.NoError(t, err)
-		require.Len(t, events.Events, 1)
-		require.Equal(t, events.Events[0].ID, receipt.ID, "the message names its fact")
+		require.Empty(t, external.Events, "internal notification facts are excluded from external ListEvents")
 		require.Equal(t, "openrails."+receiptEvent, receipt.Category)
 		require.Equal(t, message.Recipient{UserID: alice.String(), Email: a.alice.Email}, receipt.To)
 		require.Equal(t, &message.Address{Name: "Alpha", Email: "billing@alpha.example"}, receipt.From)
@@ -1064,32 +1097,46 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		})
 		erased, alice := keptCustomer(t, a, "erased-facts"), customerOf(a.alice)
 		paidExternally(t, a, erased, messageSale(t, a), "erased-facts")
-		paidExternally(t, a, alice, messageSale(t, a), "kept-facts")
-		receipts := billing.EventListParams{Types: []string{receiptEvent}, Limit: 1}
-		page, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", receipts)
+		database := embedded.Graph(a.engine).Runtime.DB
+		// Append a trailing notification fact for erased so the stream head is
+		// guaranteed to be an internal ntf_ row owned by erased when we capture
+		// the reader's cursor.
+		trailing := models.NotificationEvent{ID: uuid.New(), CustomerID: erased.UUID(), EventType: receiptEvent}
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+			return subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &trailing)
+		}))
+		head, err := database.GenDirectory().GetEventLogStream(t.Context(), a.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		require.Equal(t, billingfact.EventID(trailing.ID), head.HeadID, "the reader's cursor rests on erased's trailing notification fact")
+		paidFilter := billing.EventListParams{Types: []string{string(billing.HostEventInvoicePaid)}, Limit: 100}
+		page, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", paidFilter)
 		require.NoError(t, err)
 		require.Len(t, page.Events, 1)
-		require.Equal(t, erased.String(), page.Events[0].Subject.ID)
-		require.True(t, page.HasMore, "the reader's cursor rests on the erased customer's fact")
+		require.False(t, page.HasMore)
+		paidExternally(t, a, alice, messageSale(t, a), "kept-facts")
 		require.True(t, invoiceCompletedFor(t, a.alpha, erased))
 		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), erased))
 		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "erasure clears the customer's notification facts from the log")
 		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice), "another customer's facts stay")
 		require.True(t, invoiceCompletedFor(t, a.alpha, erased), "its billing facts stay")
-		receipts.After = page.NextCursor
-		next, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", receipts)
+		paidFilter.After = page.NextCursor
+		next, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", paidFilter)
 		require.NoError(t, err, "a cursor resting on an erased fact reads on")
 		require.Len(t, next.Events, 1)
-		require.Equal(t, alice.String(), next.Events[0].Subject.ID)
-		database := embedded.Graph(a.engine).Runtime.DB
-		factID := uuid.MustParse(strings.TrimPrefix(page.Events[0].ID, "ntf_"))
+		var paidData struct {
+			CustomerID string `json:"customer_id"`
+		}
+		require.NoError(t, json.Unmarshal(next.Events[0].Data, &paidData))
+		require.Equal(t, alice.String(), paidData.CustomerID)
+		jobsBeforeReplay := len(messageArgs(t, a.world))
+		factID := trailing.ID
 		replay := models.NotificationEvent{ID: factID, CustomerID: erased.UUID(), EventType: receiptEvent}
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
 			return subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &replay)
 		}))
 		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "a replay of an erased fact publishes nothing")
 		// The erased fact's job, queued before the erasure, sends nothing.
-		require.Len(t, messageArgs(t, a.world), 2, "and queues no notice")
+		require.Len(t, messageArgs(t, a.world), jobsBeforeReplay, "and queues no notice")
 		service := embedded.Graph(a.engine).Runtime.Messages
 		require.NoError(t, service.Deliver(t.Context(), notice.Args{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(factID)}))
 		require.Empty(t, mail.to("erased-facts@directory.invalid"))
@@ -1341,17 +1388,18 @@ func messagesSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	}, 30*time.Second, 20*time.Millisecond, "every customer message job settles")
 }
 
-// factEmitted reports whether the event log holds the customer's fact.
+// factEmitted reports whether the merchant's internal event log holds the
+// customer's non-erased notification fact.
 func factEmitted(t *testing.T, client *openrails.Client, eventType string, customer billing.CustomerID) bool {
 	t.Helper()
-	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{eventType}, Limit: 100})
-	require.NoError(t, err)
-	for _, e := range page.Events {
-		if e.Subject.ID == customer.String() {
-			return true
-		}
-	}
-	return false
+	rawWorld, ok := worldsByMerchant.Load(client.MerchantID())
+	require.True(t, ok, "merchant world registered")
+	w := rawWorld.(*world)
+	var exists bool
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT EXISTS(SELECT 1 FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE merchant_id = $1 AND source = 'notification' AND event_type = $2 AND subject_id = $3 AND erased_at IS NULL)",
+		client.MerchantID().UUID(), eventType, customer.String()).Scan(&exists))
+	return exists
 }
 
 // invoiceCompletedFor is whether client's log holds an invoice.paid

@@ -167,9 +167,7 @@ func (v *vaultCards) card(t *testing.T, method billing.PaymentMethod) billing.Pa
 
 func noticeCount(t *testing.T, a *authorityWorld, kind string) int {
 	t.Helper()
-	facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{kind}, Limit: 100})
-	require.NoError(t, err)
-	return len(facts.Events)
+	return len(loggedFacts(t, a.world, kind))
 }
 
 // refreshJobs counts the refresh jobs queued ahead of renewals.

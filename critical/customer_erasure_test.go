@@ -151,11 +151,11 @@ func TestCustomerErasure(t *testing.T) {
 		facts := erasureFacts(t, a)
 		require.Len(t, facts, 1, "one fact of the one erasure")
 		f := facts[0]
-		require.True(t, strings.HasPrefix(f.ID, "hev_"), f.ID)
+		require.True(t, strings.HasPrefix(f.ID, "evt_"), f.ID)
 		require.Equal(t, "host", f.Source)
 		require.Equal(t, "customer", f.SubjectType)
 		require.Equal(t, erased.String(), f.SubjectID)
-		require.Equal(t, map[string]any{"customer_id": erased.String(), "account_id": erased.String(), "account_issuer": ""}, f.Data,
+		require.Equal(t, map[string]any{"customer_id": erased.String(), "account_issuer": ""}, f.Data,
 			"it names the customer and nothing of its person")
 
 		// An erasure that waits for the budget has erased nothing, so it says
@@ -203,7 +203,7 @@ func TestCustomerErasure(t *testing.T) {
 			require.Equal(t, eventlog.Subject{Type: "customer", ID: erased.String()}, e.Subject, name)
 			var data map[string]any
 			require.NoError(t, json.Unmarshal(e.Data, &data), name)
-			require.Equal(t, map[string]any{"customer_id": erased.String(), "account_id": erased.String(), "account_issuer": issuer}, data,
+			require.Equal(t, map[string]any{"customer_id": erased.String(), "account_issuer": issuer}, data,
 				"%s: the customer as the issuer whose subject it is", name)
 			next, err := reader.ListEvents(t.Context(), eventlog.Query{After: page.NextCursor, Types: erasures})
 			require.NoError(t, err, name)

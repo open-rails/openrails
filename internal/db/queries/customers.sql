@@ -2,12 +2,13 @@
 -- issuer's stable UUID subject, issuer NULL for the host's own users. The same
 -- person can have independent billing relationships with merchants.
 
--- name: CreateCustomer :exec
+-- name: CreateCustomer :many
 -- A customer's first authenticated request makes its row with the issuer of
 -- its subject (NULL: the host's own users). An existing row is unchanged.
 INSERT INTO billing.customers (id, merchant_id, issuer)
 VALUES (sqlc.arg(id), sqlc.arg(merchant_id), sqlc.narg(issuer))
-ON CONFLICT (merchant_id, id) DO NOTHING;
+ON CONFLICT (merchant_id, id) DO NOTHING
+RETURNING id, created_at;
 
 -- name: RecordCustomerSignIn :exec
 -- The customer's first sign-in here with its own credential; a later one
@@ -15,19 +16,21 @@ ON CONFLICT (merchant_id, id) DO NOTHING;
 UPDATE billing.customers SET signed_in_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(id) AND signed_in_at IS NULL;
 
--- name: EnsureCustomerRow :exec
+-- name: EnsureCustomerRow :many
 -- FK-target materialization before commerce writes. The scoped primary key
 -- resolves concurrent first touches without a read or cross-merchant claim.
 INSERT INTO billing.customers (id, merchant_id)
 VALUES (sqlc.arg(id), sqlc.arg(merchant_id))
-ON CONFLICT (merchant_id, id) DO NOTHING;
+ON CONFLICT (merchant_id, id) DO NOTHING
+RETURNING id, created_at;
 
--- name: EnsureCustomerRows :exec
+-- name: EnsureCustomerRows :many
 -- EnsureCustomerRow for many customers, in id order.
 INSERT INTO billing.customers (id, merchant_id)
 SELECT c.id, sqlc.arg(merchant_id)::uuid FROM unnest(sqlc.arg(ids)::uuid[]) AS c(id)
 ORDER BY c.id
-ON CONFLICT (merchant_id, id) DO NOTHING;
+ON CONFLICT (merchant_id, id) DO NOTHING
+RETURNING id, created_at;
 
 -- name: GetCustomer :one
 SELECT * FROM billing.customers

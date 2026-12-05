@@ -13,9 +13,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -172,11 +174,27 @@ func RemoveDetachedStripePaymentMethod(ctx context.Context, database *db.DB, pay
 		return nil, fmt.Errorf("load detached stripe payment method: %w", err)
 	}
 	q := database.Gen(ctx)
-	if _, err := q.RemoveStripePaymentMethodByRef(ctx, gen.RemoveStripePaymentMethodByRefParams{MerchantID: queryMerchant.UUID(),
+	_, removeErr := q.RemoveStripePaymentMethodByRef(ctx, gen.RemoveStripePaymentMethodByRefParams{MerchantID: queryMerchant.UUID(),
 		PspID:         pspID,
 		RailMethodRef: paymentMethodID,
-	}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("remove detached stripe payment method: %w", err)
+	})
+	if removeErr != nil && !errors.Is(removeErr, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("remove detached stripe payment method: %w", removeErr)
+	}
+	if removeErr == nil {
+		brand, last4, month, year := method.Card.Columns()
+		if err := hostevents.RecordPaymentMethod(ctx, q, queryMerchant.UUID(), billing.HostEventPaymentMethodDetached, billing.PaymentMethodHostEvent{
+			PaymentMethodID: billing.PaymentMethodID(method.ID),
+			CustomerID:      billing.CustomerID(method.CustomerID),
+			Rail:            billing.Rail(method.Rail),
+			Status:          CardStatusRemoved,
+			CardBrand:       models.DerefStr(brand),
+			CardLast4:       models.DerefStr(last4),
+			CardExpMonth:    month,
+			CardExpYear:     year,
+		}, now, "payment_method.detached:"+method.ID.String()); err != nil {
+			return nil, err
+		}
 	}
 	if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, queryMerchant.UUID(), method.ID); err != nil {
 		return nil, err

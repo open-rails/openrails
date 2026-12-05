@@ -68,8 +68,10 @@ func Append(ctx context.Context, q *gen.Queries, e Event) error {
 	if len(e.Data) == 0 {
 		e.Data = []byte("{}")
 	}
-	// Looked up now, not at commit, where the stream is held.
-	e.notice = eventnotice.Wanted(ctx, q, e.MerchantID)
+	// Looked up now, not at commit, where the stream is held. Only host facts
+	// are visible on the external event log, so internal notification facts
+	// trigger no event_log.updated webhook notice.
+	e.notice = e.Source == "host" && eventnotice.Wanted(ctx, q, e.MerchantID)
 	if w, ok := db.CommitWork(q, db.StageEventLog, func() *pending { return &pending{} }); ok {
 		w.events = append(w.events, e)
 		return nil
@@ -97,9 +99,13 @@ func (p *pending) Settle(ctx context.Context, tx pgx.Tx) error {
 // told merchant's event notice.
 func write(ctx context.Context, q *gen.Queries, events []Event) error {
 	merchants := make([]uuid.UUID, 0, len(events))
+	hostMerchants := map[uuid.UUID]bool{}
 	told := map[uuid.UUID]bool{}
 	for _, e := range events {
 		merchants = append(merchants, e.MerchantID)
+		if e.Source == "host" {
+			hostMerchants[e.MerchantID] = true
+		}
 		told[e.MerchantID] = told[e.MerchantID] || e.notice
 	}
 	slices.SortFunc(merchants, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
@@ -111,8 +117,10 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 		if err := q.LockEventLogStream(ctx, m); err != nil {
 			return fmt.Errorf("event log: lock stream of %s: %w", m, err)
 		}
-		if err := q.Notify(ctx, gen.NotifyParams{Channel: db.SchemaOf(q) + NotifyChannelSuffix, Payload: "openrails " + m.String()}); err != nil {
-			return fmt.Errorf("event log: notify stream of %s: %w", m, err)
+		if hostMerchants[m] {
+			if err := q.Notify(ctx, gen.NotifyParams{Channel: db.SchemaOf(q) + NotifyChannelSuffix, Payload: "openrails " + m.String()}); err != nil {
+				return fmt.Errorf("event log: notify stream of %s: %w", m, err)
+			}
 		}
 	}
 	for _, e := range events {
