@@ -114,3 +114,90 @@ func TestIntervalWords(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, hours)
 }
+
+func TestAllowanceISO8601UsagePeriods(t *testing.T) {
+	app, err := ParseApplicationYAML([]byte(`schema_version: 1
+meters:
+  api-calls: {event_type: call, aggregation: count}
+allowances:
+  per-minute: {meter: api-calls, amount: "5", usage_period: {interval: "PT60S", kind: rolling}}
+  per-15m: {meter: api-calls, amount: "100", usage_period: {interval: "PT15M", kind: rate}}
+  per-hour: {meter: api-calls, amount: "500", usage_period: {interval: "PT1H"}}
+  per-week: {meter: api-calls, amount: "5000", usage_period: {interval: "P1W"}}
+  per-7d: {meter: api-calls, amount: "5000", usage_period: {interval: "P7D"}}
+  per-30d: {meter: api-calls, amount: "20000", usage_period: {interval: "P30D"}}
+  per-month: {meter: api-calls, amount: "25000", usage_period: {interval: "P1M"}}
+  per-quarter: {meter: api-calls, amount: "75000", usage_period: {interval: "P3M"}}
+  per-year: {meter: api-calls, amount: "300000", usage_period: {interval: "P1Y"}}
+`))
+	require.NoError(t, err)
+
+	expected := map[string]struct {
+		interval string
+		seconds  int
+		months   int
+	}{
+		"per-minute":  {"1 minute", 60, 0},
+		"per-15m":     {"15 minutes", 900, 0},
+		"per-hour":    {"1 hour", 3600, 0},
+		"per-week":    {"1 week", 7 * 24 * 3600, 0},
+		"per-7d":      {"1 week", 7 * 24 * 3600, 0},
+		"per-30d":     {"30 days", 30 * 24 * 3600, 0},
+		"per-month":   {"1 month", 0, 1},
+		"per-quarter": {"3 months", 0, 3},
+		"per-year":    {"12 months", 0, 12},
+	}
+	for key, want := range expected {
+		period, err := app.Allowances[key].UsagePeriod.Value.Normalized()
+		require.NoError(t, err, key)
+		require.Equal(t, want.interval, period.Interval, key)
+		require.Equal(t, want.seconds, period.Seconds(), key)
+		require.Equal(t, want.months, period.Months(), key)
+		// Normalized form round-trips through ParseInterval cleanly.
+		again, err := period.Normalized()
+		require.NoError(t, err, key)
+		require.Equal(t, period, again, key)
+	}
+
+	// ISO 8601 and legacy usage_period.interval spellings produce identical CanonicalDigest values.
+	for _, pair := range [][2]string{
+		{"P1M", "1 month"},
+		{"P1Y", "12 months"},
+		{"P7D", "1 week"},
+		{"PT1H", "1 hour"},
+		{"PT15M", "15 minutes"},
+		{"PT60S", "1 minute"},
+	} {
+		doc := func(interval string) *Application {
+			a, err := ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  api-calls: {event_type: call, aggregation: count}\nallowances:\n  quota: {meter: api-calls, amount: \"100\", usage_period: {interval: \"" + interval + "\"}}\n"))
+			require.NoError(t, err, interval)
+			return a
+		}
+		isoDoc, legacyDoc := doc(pair[0]), doc(pair[1])
+		dISO, err := isoDoc.CanonicalDigest()
+		require.NoError(t, err, pair[0])
+		dLegacy, err := legacyDoc.CanonicalDigest()
+		require.NoError(t, err, pair[1])
+		require.Equal(t, dLegacy, dISO, "%s vs %s", pair[0], pair[1])
+		require.Equal(t, pair[0], isoDoc.Allowances["quota"].UsagePeriod.Value.Interval, "CanonicalDigest must not mutate caller map")
+	}
+
+	for _, bad := range []string{
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"P\"}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"PT\"}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"P0D\"}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"PT0S\"}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"PT30S\"}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"PT90S\"}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"PT1M30S\"}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"30 seconds\"}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"-P1M\"}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"P1.5M\"}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"P1M2D\"}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"P1M\", kind: rolling}}\n",
+		"allowances:\n  a: {meter: api-calls, amount: \"1\", usage_period: {interval: \"P2Y\"}}\n",
+	} {
+		_, err := ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  api-calls: {event_type: call, aggregation: count}\n" + bad))
+		require.Error(t, err, bad)
+	}
+}

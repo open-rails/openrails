@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
@@ -166,7 +167,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 	rangeResolved := false
 	if q.Range == nil || (q.Range.Last == "" && q.Range.Next == "" && (q.Range.From == "" || q.Range.To == "")) {
 		add(FieldError{Code: "missing_range", Param: "range",
-			Message: `range is required: {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} (dates are inclusive days in the accounting timezone), RFC3339 timestamps [from,to), or a relative window {"last":"7d"} (Nh ending now; Nd|Nw|Nm|Ny ending today) or {"next":"12w"} (starting today)`})
+			Message: `range is required: {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} (dates are inclusive days in the accounting timezone), RFC3339 timestamps [from,to), or a relative window {"last":"7d"} / {"last":"P7D"} (Nh or PT… ending now; Nd|Nw|Nm|Ny or P…D|W|M|Y ending today) or {"next":"12w"} / {"next":"P12W"} (starting today)`})
 	} else if q.Range.Last != "" || q.Range.Next != "" {
 		param, window := "range.last", q.Range.Last
 		if q.Range.Next != "" {
@@ -185,7 +186,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 			rangeResolved = ok
 			if !ok {
 				add(FieldError{Code: "invalid_range", Param: param,
-					Message: fmt.Sprintf(`could not parse %q: use "<N>d", "<N>w", "<N>m" or "<N>y" (e.g. "7d" = the past 7 days incl. today; as next, today and the 6 days after)`, window)})
+					Message: fmt.Sprintf(`could not parse %q: use "<N>h", "<N>d", "<N>w", "<N>m", "<N>y" or an ISO 8601 duration such as "PT24H", "P7D", "P1W", "P1M", "P1Y" (e.g. "7d"/"P7D" = the past 7 days incl. today; as next, today and the 6 days after)`, window)})
 			}
 		}
 	} else {
@@ -395,30 +396,89 @@ var lastRangeRe = regexp.MustCompile(`^([0-9]+)([hdwmy])$`)
 // wrapping back into them.
 const maxWindow = 10_000 * 366 * 24
 
-// resolveLast turns a relative window ("24h", "7d", "12w", "6m", "1y") into
-// a range ending now: hours the instants before now, any other an inclusive
-// day range in zone ending today: "7d" = the past 7 calendar days including
-// today. Day bounds match date-form from/to semantics (from = day start, to =
-// day end exclusive), as UTC instants.
+// parseRelativeWindow parses a relative window in legacy form ("24h", "7d",
+// "12w", "6m", "1y") or strict ISO 8601 duration form ("PT24H", "PT15M",
+// "PT30S", "P7D", "P12W", "P6M", "P1Y", "P1Y6M"). Time-only durations return
+// unit "s" with exact seconds; date/calendar durations return "d", "w", "m",
+// or "y" with count n. Mixing date and time parts is refused because date
+// windows align to midnight in the merchant's timezone while time windows
+// offset directly from now.
+func parseRelativeWindow(input string) (unit string, n int, seconds int64, ok bool) {
+	if m := lastRangeRe.FindStringSubmatch(input); m != nil {
+		v, err := strconv.Atoi(m[1])
+		if err != nil || v < 1 {
+			return "", 0, 0, false
+		}
+		v = min(v, maxWindow)
+		if m[2] == "h" {
+			return "s", 0, int64(v) * 3600, true
+		}
+		return m[2], v, 0, true
+	}
+	if !strings.HasPrefix(input, "P") {
+		return "", 0, 0, false
+	}
+	d, err := syntax.ParseISO8601Duration(input)
+	if err != nil || (d.HasDate && d.HasTime) {
+		return "", 0, 0, false
+	}
+	switch {
+	case d.Years > 0 && d.Months == 0:
+		return "y", int(min(d.Years, int64(maxWindow))), 0, true
+	case d.Years > 0 || d.Months > 0:
+		var months int64
+		if d.Years > int64(maxWindow)/12 {
+			months = int64(maxWindow)
+		} else {
+			months = min(d.Years*12+min(d.Months, int64(maxWindow)), int64(maxWindow))
+		}
+		return "m", int(months), 0, true
+	case d.Weeks > 0:
+		return "w", int(min(d.Weeks, int64(maxWindow))), 0, true
+	case d.Days > 0:
+		return "d", int(min(d.Days, int64(maxWindow))), 0, true
+	default:
+		const maxSeconds = int64(maxWindow) * 3600
+		var total int64
+		addClamped := func(v, factor int64) {
+			if v <= 0 {
+				return
+			}
+			if v >= (maxSeconds-total)/factor {
+				total = maxSeconds
+				return
+			}
+			total += v * factor
+		}
+		addClamped(d.Hours, 3600)
+		addClamped(d.Minutes, 60)
+		addClamped(d.Seconds, 1)
+		return "s", 0, total, true
+	}
+}
+
+// resolveLast turns a relative window ("24h"/"PT24H", "PT15M", "7d"/"P7D",
+// "12w"/"P12W", "6m"/"P6M", "1y"/"P1Y") into a range ending now: time windows
+// the instants before now, any other an inclusive day range in zone ending
+// today: "7d"/"P7D" = the past 7 calendar days including today. Day bounds
+// match date-form from/to semantics (from = day start, to = day end
+// exclusive), as UTC instants.
 func resolveLast(last string, now time.Time, zone *time.Location) (from, to time.Time, ok bool) {
-	m := lastRangeRe.FindStringSubmatch(last)
-	if m == nil {
+	unit, n, seconds, ok := parseRelativeWindow(last)
+	if !ok {
 		return time.Time{}, time.Time{}, false
 	}
-	n, err := strconv.Atoi(m[1])
-	if err != nil || n < 1 {
-		return time.Time{}, time.Time{}, false
-	}
-	n = min(n, maxWindow)
-	if m[2] == "h" {
-		// Days, then hours: a time.Duration of N hours overflows.
-		return now.UTC().AddDate(0, 0, -n/24).Add(-time.Duration(n%24) * time.Hour), now.UTC(), true
+	if unit == "s" {
+		// Days, then sub-day remainder: a time.Duration of many hours overflows.
+		days := int(seconds / 86400)
+		rem := time.Duration(seconds%86400) * time.Second
+		return now.UTC().AddDate(0, 0, -days).Add(-rem), now.UTC(), true
 	}
 	// Dates, not wall clocks: a day that starts at a transition stays whole.
 	y, mo, d := now.In(zone).Date()
 	d++ // inclusive of today
 	to = calendarutil.DayStart(y, mo, d, zone)
-	switch m[2] {
+	switch unit {
 	case "d":
 		from = calendarutil.DayStart(y, mo, d-n, zone)
 	case "w":
@@ -431,24 +491,21 @@ func resolveLast(last string, now time.Time, zone *time.Location) (from, to time
 	return from.UTC(), to.UTC(), true
 }
 
-// resolveNext is resolveLast forward: N hours from now, or N days, weeks,
+// resolveNext is resolveLast forward: a time window from now, or N days, weeks,
 // months or years from the start of today in zone.
 func resolveNext(next string, now time.Time, zone *time.Location) (from, to time.Time, ok bool) {
-	m := lastRangeRe.FindStringSubmatch(next)
-	if m == nil {
+	unit, n, seconds, ok := parseRelativeWindow(next)
+	if !ok {
 		return time.Time{}, time.Time{}, false
 	}
-	n, err := strconv.Atoi(m[1])
-	if err != nil || n < 1 {
-		return time.Time{}, time.Time{}, false
-	}
-	n = min(n, maxWindow)
-	if m[2] == "h" {
-		return now.UTC(), now.UTC().AddDate(0, 0, n/24).Add(time.Duration(n%24) * time.Hour), true
+	if unit == "s" {
+		days := int(seconds / 86400)
+		rem := time.Duration(seconds%86400) * time.Second
+		return now.UTC(), now.UTC().AddDate(0, 0, days).Add(rem), true
 	}
 	y, mo, d := now.In(zone).Date()
 	from = calendarutil.DayStart(y, mo, d, zone)
-	switch m[2] {
+	switch unit {
 	case "d":
 		to = calendarutil.DayStart(y, mo, d+n, zone)
 	case "w":

@@ -34,10 +34,10 @@ func Schema() SchemaDoc {
 		Caveats:  Caveats,
 		Limits:   SchemaLimits{MaxBuckets: MaxBuckets, MaxLimit: MaxLimit},
 		QueryShape: `POST body: {"measures":[...], "by":[dims incl "time"], "grain":"auto|day|week|month|quarter|year", ` +
-			`"range":{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} or {"last":"7d"}, "filters":{dim:[values]}, ` +
+			`"range":{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} or {"last":"7d"} / {"last":"P7D"}, "filters":{dim:[values]}, ` +
 			`"order":[{"measure"|"dimension":name,"dir":"asc|desc"}], "limit":N, "compare":"previous_period|previous_year"}. ` +
 			`Dates are inclusive days in the merchant's accounting timezone (RFC3339 accepted, [from,to)); "last" is a relative trailing window ending today ` +
-			`(Nh|Nd|Nw|Nm|Ny, e.g. "24h" = the 24 hours ending now, "7d" = past 7 days incl. today — prefer it for recurring/saved queries so they stay current). ` +
+			`(Nh|Nd|Nw|Nm|Ny or ISO 8601 such as "PT24H", "PT15M", "P7D", "P1W", "P1M", "P1Y", e.g. "24h"/"PT24H" = the 24 hours ending now, "7d"/"P7D" = past 7 days incl. today — prefer it for recurring/saved queries so they stay current). ` +
 			`grain "auto" is day up to 45 days, week up to 26 weeks, then month. ` +
 			`A funnel measure (attempts, purchases, rebills, payments) splits by its outcome or kind dimension; its rates are ratio measures over it. ` +
 			`Unknown keys/names are 400s with corrective errors. ` +
