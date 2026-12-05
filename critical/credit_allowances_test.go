@@ -1135,4 +1135,48 @@ func TestCreditAllowanceLateUsage(t *testing.T) {
 		require.EqualValues(t, 60*credit, issuedCredits(t, w, customer)[0].expired)
 		booksAudited(t, w)
 	})
+
+	t.Run("OR-J23-S168/calls-synced-while-a-bill-waits-on-the-customers-lock-draw-their-weeks-credit", func(t *testing.T) {
+		w, week := creditsWorld(t, apiCredits)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		fleet := quietFleet(t, w)
+		pack := paidPack(t, w, customer, "s161-pack")
+		settleUsage(t, w.alpha, newStream(), callUse(customer, "s161-first", 10))
+		second := week.AddDate(0, 0, 7)
+		w.clock.advanceTo(second.Add(10 * time.Minute))
+		require.False(t, runPass(t, fleet))
+		w.clock.advanceTo(second.Add(time.Hour))
+
+		// Another transaction holds the customer's spend lock, as a posting
+		// does, while the usage is billed at once: the bill waits for it.
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		_, err = tx.Exec(t.Context(), "SELECT id FROM "+booksTable(w, "customers")+" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE",
+			w.alpha.MerchantID().UUID(), customer.UUID())
+		require.NoError(t, err)
+		billed := make(chan error, 1)
+		go func() {
+			_, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), walletUnit, w.clock.Now())
+			billed <- err
+		}()
+		eventually(t, func() bool {
+			var waiting int
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND strpos(query, $1) > 0", w.schema).Scan(&waiting))
+			return waiting > 0
+		}, 10*time.Second, 20*time.Millisecond, "the bill waits on the customer's lock")
+
+		// The second week's first calls sync meanwhile (intake takes no
+		// customer's lock); the bill then issues their week and they draw it.
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), callUse(customer, "s161-second", 20))
+		require.NoError(t, tx.Rollback(t.Context()))
+		require.NoError(t, <-billed)
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 2)
+		requireWeek(t, issued[1], second, 100*credit)
+		require.EqualValues(t, 20*credit, issued[1].spent, "the second week's credit pays its calls")
+		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack), "the pack is untouched")
+		booksAudited(t, w)
+	})
 }

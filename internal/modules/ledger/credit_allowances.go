@@ -193,7 +193,8 @@ func (b *creditBook) level(c uuid.UUID, d allowances.Definition, w allowances.Wi
 // draws only what was live in it, never a later window's grant; every
 // posting issues first, so none takes that usage at a later instant. It
 // takes the units lock when a unit's first grant may follow, then the
-// customer's; the event store's stamps are read before either.
+// customer's and its usage account's (Service.lockUsage), and reads the
+// event store's stamps under them.
 func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, unit string, now time.Time, current bool) error {
 	if !IsMerchantUnit(unit) {
 		return nil
@@ -210,17 +211,26 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	if len(defs) == 0 {
 		return nil
 	}
-	// Stamped usage not yet posted queues its account: every posting issues
-	// its windows first, so an account not queued has none left to issue.
-	due, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: unit})
-	queued := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	svc := s.WithDatabase(s.db.InTx(q)).at(now)
+	book := NewBook(q, merchantID, func() time.Time { return now })
+	if _, err := book.UnitScale(ctx, unit); err != nil {
 		return err
 	}
+	// The account's stamps are read under its lock, as a posting reads its
+	// usage: every sync that stored usage of it has committed, and later ones
+	// wait. Stamped usage not yet posted queues the account, and every
+	// posting issues first, so an account not queued has no window left to
+	// issue. A customer with no row holds nothing yet.
+	a, err := svc.lockUsage(ctx, q, merchantID, customer, unit)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	queued, due := a.queued, a.due
 	if !queued && !current {
 		return nil
 	}
-	svc := s.WithDatabase(s.db.InTx(q)).at(now)
 	kept := now.Add(-creditLookback)
 	stamps := map[string][]time.Time{}
 	if store := svc.eventStore(q); store != nil && queued {
@@ -236,16 +246,6 @@ func (s *Service) IssueAllowanceCredit(ctx context.Context, q *gen.Queries, merc
 	}
 	if !current && len(stamps) == 0 {
 		return nil
-	}
-	book := NewBook(q, merchantID, func() time.Time { return now })
-	if _, err := book.UnitScale(ctx, unit); err != nil {
-		return err
-	}
-	// A customer with no row holds nothing yet.
-	if err := book.LockCustomer(ctx, customer); errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	} else if err != nil {
-		return err
 	}
 	b, err := svc.readCredit(ctx, q, merchantID, defs, []uuid.UUID{customer}, unit, now, map[uuid.UUID]map[string][]time.Time{customer: stamps}, false)
 	if err != nil {

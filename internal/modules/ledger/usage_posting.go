@@ -133,6 +133,8 @@ type usageAccount struct {
 	currency           string
 	now                time.Time
 	queued             bool
+	// due is when the queued account's posting is due.
+	due time.Time
 	// checked is when a posting last found nothing to post, the account
 	// still queued.
 	checked *time.Time
@@ -150,7 +152,7 @@ func (s *Service) lockUsage(ctx context.Context, q *gen.Queries, merchantID, cus
 	key := gen.LockUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}
 	switch row, err := q.LockUsagePosting(ctx, key); {
 	case err == nil:
-		a.queued, a.checked = true, row.PostCheckedAt
+		a.queued, a.due, a.checked = true, row.DueAt.UTC(), row.PostCheckedAt
 	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, err
 	}
