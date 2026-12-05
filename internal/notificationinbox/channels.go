@@ -195,7 +195,7 @@ func (c *Channels) endpoint(merchant billing.MerchantID, e endpointEntry, operat
 // Operators is where incident notices go: the destination merchant's own
 // users would take (Channel with no issuer: the document's default endpoint
 // and its operators, else the host's channel and its), or with merchant nil
-// the deployment's (incidents.Audience).
+// the deployment's (incidents.NoticeAudience).
 func (c *Channels) Operators(ctx context.Context, merchant *billing.MerchantID) (incidents.Inbox, []string, error) {
 	ch := c.deploymentChannel()
 	if merchant != nil {

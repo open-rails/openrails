@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 func TestRegistry(t *testing.T) {
@@ -197,6 +199,30 @@ func TestEveryMeasureCompiles(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+func TestOpenIncidentsExcludesOpsAudience(t *testing.T) {
+	now := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.UTC)
+	plan, verr := ValidateAt(&Query{Measures: []string{"open_incidents"}, By: []string{"incident_group"}, Range: &QueryRange{Last: "1d"}}, now)
+	if verr != nil {
+		t.Fatal(verr)
+	}
+	stmts, err := Statements(plan, uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stmts) != 1 {
+		t.Fatalf("got %d statements, want 1", len(stmts))
+	}
+	sql := stmts[0].SQL
+	if !strings.Contains(sql, "f.type NOT IN (") {
+		t.Fatalf("open_incidents SQL does not exclude ops types:\n%s", sql)
+	}
+	for _, opsType := range incidents.OpsTypes() {
+		if !strings.Contains(sql, "'"+opsType+"'") {
+			t.Errorf("open_incidents SQL missing excluded ops type %q:\n%s", opsType, sql)
 		}
 	}
 }
