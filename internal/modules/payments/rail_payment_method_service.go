@@ -199,6 +199,14 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 		Declared:    scope.Declared,
 		Settings:    scope.Settings,
 	}
+	// A PSP that cannot write refuses the card before it is sent.
+	if checker, ok := rails.As[rails.WriteReadinessChecker](s.Rails, target.Rail); !ok {
+		return nil, fmt.Errorf("PSP %s is not configured: its rail reports no write readiness", req.PSPID)
+	} else if err := checker.CheckWritable(ctx, target); errors.Is(err, rails.ErrProviderReadOnly) {
+		return nil, rails.ErrProviderReadOnly
+	} else if err != nil {
+		return nil, fmt.Errorf("PSP %s is not configured: %w", req.PSPID, err)
+	}
 
 	if req.Card != nil {
 		if strings.TrimSpace(req.PaymentToken) != "" {
