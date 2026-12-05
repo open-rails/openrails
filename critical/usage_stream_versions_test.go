@@ -180,7 +180,7 @@ func storedBalancesOf(t *testing.T, w *world, merchant billing.MerchantID, custo
 // level may name it; only assignment reaches it.
 func goldTrust(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.TrustTiers = []billing.TrustTier{usdTier("gold", 1_000_000_000_000_000, 0)}
+	m.TrustTiers = []billing.TrustTier{usdTier("gold", amount("1000000000 USD"), 0)}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 

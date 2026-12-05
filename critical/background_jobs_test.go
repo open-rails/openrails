@@ -211,7 +211,7 @@ func TestBackgroundJobs(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		w := a.world
 		fleet := quietFleet(t, w)
-		_, price := publicSale(t, a, "retained-invoice", 9_990_000, nil)
+		_, price := publicSale(t, a, "retained-invoice", amount("9.99 USD"), nil)
 		unpaid := openPurchase(t, a, price.ID, 1)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+unpaid.ID.String()+"/expire", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))

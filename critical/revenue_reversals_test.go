@@ -35,7 +35,7 @@ func TestRevenueReversals(t *testing.T) {
 		y := start.Year()
 		end := start.AddDate(0, 1, 0)
 		a, provider := newPaymentWorld(t, atClock(start))
-		price := calendarPrice(t, a, "monthly", 10_000_000, 1)
+		price := calendarPrice(t, a, "monthly", amount("10 USD"), 1)
 		invoice := buy(t, a, provider, "monthly-plan", []billing.LineParams{{PriceID: price}}, 10_000_000)
 		payment := *invoice.Payment.PaymentID
 
@@ -64,7 +64,7 @@ func TestRevenueReversals(t *testing.T) {
 		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
 		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
-		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
+		pass := oneOffPrice(t, a, "pass", amount("9 USD"), ptr(720))
 		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
 		line := invoice.Lines[0].ID.UUID()
 
@@ -177,7 +177,7 @@ func TestRevenueReversals(t *testing.T) {
 		y := start.Year()
 		end := start.AddDate(0, 1, 0)
 		a, provider := newPaymentWorld(t, atClock(start))
-		price := calendarPrice(t, a, "monthly", 10_000_000, 1)
+		price := calendarPrice(t, a, "monthly", amount("10 USD"), 1)
 		invoice := buy(t, a, provider, "monthly-plan", []billing.LineParams{{PriceID: price}}, 10_000_000)
 		payment := *invoice.Payment.PaymentID
 		refund := func(key string, at time.Time, amount int64) {
@@ -205,8 +205,8 @@ func TestRevenueReversals(t *testing.T) {
 		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
 		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
-		plan := calendarPrice(t, a, "monthly", 10_000_000, 1)
-		kit := oneOffPrice(t, a, "kit", 20_000_000, nil)
+		plan := calendarPrice(t, a, "monthly", amount("10 USD"), 1)
+		kit := oneOffPrice(t, a, "kit", amount("20 USD"), nil)
 		invoice := buy(t, a, provider, "two-lines", []billing.LineParams{{PriceID: plan}, {PriceID: kit}}, 30_000_000)
 
 		// 6.00 of 30.00: 2.00 from the plan, a price reduction six and a half
@@ -261,7 +261,7 @@ func TestRevenueReversals(t *testing.T) {
 		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
 		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
-		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
+		pass := oneOffPrice(t, a, "pass", amount("9 USD"), ptr(720))
 		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
 		access := *invoice.Lines[0].ProductAccessID
 
@@ -434,7 +434,7 @@ func TestRevenueReversals(t *testing.T) {
 		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
 		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
-		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
+		pass := oneOffPrice(t, a, "pass", amount("9 USD"), ptr(720))
 		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
 		line, access := invoice.Lines[0].ID.UUID(), *invoice.Lines[0].ProductAccessID
 

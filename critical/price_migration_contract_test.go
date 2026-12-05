@@ -72,7 +72,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 	t.Run("OR-J19-S01/an-engine-renewal-moves-on-or-after-the-date", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "bob-membership")
-		target := migrationPrice(t, a, alice, "migration-thirty", 30_000_000)
+		target := migrationPrice(t, a, alice, "migration-thirty", amount("30 USD"))
 		reserved := upgradePrice(t, a, alice)
 		_, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "bob-reserved-change", bob.ID, billing.ChangeSubscriptionParams{PriceID: &reserved.ID, Reason: "Already accepted customer change"})
 		require.NoError(t, err)
@@ -199,7 +199,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 			t.Run(profile, func(t *testing.T) {
 				a, p, alice := purchasedMembership(t)
 				bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "cancelable-bob")
-				target := migrationPrice(t, a, alice, "cancelable-migration", 30_000_000)
+				target := migrationPrice(t, a, alice, "cancelable-migration", amount("30 USD"))
 				migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 				require.NoError(t, err)
 				require.Equal(t, 2, migration.Scheduled)
@@ -238,7 +238,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 	})
 	t.Run("OR-J19-S04/active-renewal-keeps-its-admitted-price", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
-		target := migrationPrice(t, a, sub, "after-accepted-renewal", 30_000_000)
+		target := migrationPrice(t, a, sub, "after-accepted-renewal", amount("30 USD"))
 		due := *sub.CurrentPeriodEndsAt
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 		p.mu.Lock()
@@ -305,7 +305,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 					m.RepriceNoticeWindowDays = ptr(1)
 					setCfgMerchant(&w.cfg, "alpha", m)
 				})
-				target := migrationPrice(t, a, sub, "thirty-day", 30_000_000)
+				target := migrationPrice(t, a, sub, "thirty-day", amount("30 USD"))
 				// An hour into the period: the window ends an hour past its renewal.
 				a.clock.Advance(time.Hour)
 				migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: c.acknowledged})

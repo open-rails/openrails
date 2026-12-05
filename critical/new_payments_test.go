@@ -122,7 +122,7 @@ func TestTakesNewPayments(t *testing.T) {
 
 	t.Run("OR-J06-S160/a-psp-keyed-like-its-rail-yields-the-rail-while-it-takes-no-new-payments", func(t *testing.T) {
 		a, journal := vaultNMIWorld(t)
-		price := oneTimePrice(t, a, "rail-keyed-pass", 10_000_000)
+		price := oneTimePrice(t, a, "rail-keyed-pass", amount("10 USD"))
 		first, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiAccount("nmi", "critical-first"))
 		require.NoError(t, err)
 		setNewPayments(t, a, first.ID, true)

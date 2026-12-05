@@ -113,7 +113,7 @@ func endingBalancesRun(t *testing.T, w *world, customer billing.CustomerID, curr
 func balanceIsGrantsAndTransactions(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
-	_, first := s.buy(t, s.pack(t, "s64-pack", 11_000_000, 10_000_000, 1), 10_000_000, "s64-pack")
+	_, first := s.buy(t, s.pack(t, "s64-pack", 11_000_000, amount("10 USD"), 1), 10_000_000, "s64-pack")
 	gifts, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "s64-gift"}})
 	require.NoError(t, err)
 	require.Len(t, gifts, 1)
@@ -137,7 +137,7 @@ func balanceIsGrantsAndTransactions(t *testing.T) {
 	require.Equal(t, billing.WalletGrantExpired, read.State)
 	require.EqualValues(t, 4_000_000, read.ExpiredAmount)
 
-	payment, second := s.buy(t, s.pack(t, "s64-second", 10_000_000, 10_000_000, 30), 10_000_000, "s64-second")
+	payment, second := s.buy(t, s.pack(t, "s64-second", 10_000_000, amount("10 USD"), 30), 10_000_000, "s64-second")
 	_, err = a.alpha.Payments().Refund(t.Context(), "s64-refund", payment, billing.RefundPaymentParams{Amount: 4_000_000, Reason: "Partial refund"})
 	require.NoError(t, err)
 	require.EqualValues(t, 6_000_000, balanceAgrees(t, w, s.customer, walletUnit), "the refund withdrew what its cash bought")
@@ -175,7 +175,7 @@ func concurrentBalanceMoves(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	mid := w.alpha.MerchantID().UUID()
-	payment, _ := s.buy(t, s.pack(t, "s65-pack", 10_000_000, 10_000_000, 30), 10_000_000, "s65-pack")
+	payment, _ := s.buy(t, s.pack(t, "s65-pack", 10_000_000, amount("10 USD"), 30), 10_000_000, "s65-pack")
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "s65-gift",
 		ExpiresAt: ptr(a.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)

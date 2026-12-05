@@ -372,7 +372,7 @@ func TestBillingPass(t *testing.T) {
 	t.Run("OR-J04-S46/an-invoice-past-its-expiry-is-tidied-by-the-next-pass", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "tidied-invoice", 9_990_000, nil)
+		_, price := publicSale(t, a, "tidied-invoice", amount("9.99 USD"), nil)
 		invoice := openPurchase(t, a, price.ID, 1)
 		expires := invoice.ExpiresAt
 		a.clock.advanceTo(expires.Add(time.Minute))
@@ -390,7 +390,7 @@ func TestBillingPass(t *testing.T) {
 		// One customer makes the backlog: its purchases are not rate limited.
 		a, p := newPaymentWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
 		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "backlog-invoice", 9_990_000, nil)
+		_, price := publicSale(t, a, "backlog-invoice", amount("9.99 USD"), nil)
 		// More than one batch of the expiry's reads: purchases of distinct
 		// quantities, each its own checkout.
 		var expires time.Time
@@ -405,7 +405,7 @@ func TestBillingPass(t *testing.T) {
 	t.Run("OR-J04-S38/a-pass-queued-while-one-runs-is-that-one", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "overlapped-invoice", 9_990_000, nil)
+		_, price := publicSale(t, a, "overlapped-invoice", amount("9.99 USD"), nil)
 		invoice := openPurchase(t, a, price.ID, 1)
 		a.clock.advanceTo(nextHour(invoice.ExpiresAt))
 		// The first pass reaches the invoice and waits on it.
@@ -429,7 +429,7 @@ func TestBillingPass(t *testing.T) {
 	t.Run("OR-J04-S80/two-passes-queued-together-are-one-that-holds-no-session", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, withTaggedSessions)
 		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "raced-invoice", 9_990_000, nil)
+		_, price := publicSale(t, a, "raced-invoice", amount("9.99 USD"), nil)
 		invoice := openPurchase(t, a, price.ID, 1)
 		a.clock.advanceTo(nextHour(invoice.ExpiresAt))
 		holder, unlock := holdRow(t, a.world, "checkout_sessions", invoice.ID.UUID(), "FOR UPDATE")
@@ -525,7 +525,7 @@ func TestBillingPass(t *testing.T) {
 	t.Run("OR-J04-S81/a-pass-whose-process-died-is-rescued-at-its-timeout-and-the-next-pass-runs", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "after-a-crash", 9_990_000, nil)
+		_, price := publicSale(t, a, "after-a-crash", amount("9.99 USD"), nil)
 		purchase := openPurchase(t, a, price.ID, 1)
 		a.clock.advanceTo(nextHour(purchase.ExpiresAt))
 		// A pass whose process was killed stays running in River.
@@ -554,7 +554,7 @@ func TestBillingPass(t *testing.T) {
 		lapse := due.Add(-30 * time.Minute)
 		grants, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
 		require.NoError(t, err)
-		_, price := publicSale(t, a, "expires-before-the-renewal", 9_990_000, nil)
+		_, price := publicSale(t, a, "expires-before-the-renewal", amount("9.99 USD"), nil)
 		require.Equal(t, billing.CustomerID(uuid.MustParse(a.alice.ID)), sub.CustomerID)
 		invoice := openPurchase(t, a, price.ID, 1)
 		require.True(t, invoice.ExpiresAt.Before(nextHour(due)), "it expires by the pass after the renewal")

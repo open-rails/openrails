@@ -259,7 +259,7 @@ func usageInvoiceRoundingStays(t *testing.T) {
 func expiredGrantReversalView(t *testing.T) {
 	s := newCreditShop(t)
 	w := s.a.world
-	payment, grant := s.buy(t, s.pack(t, "expiring-pack", 55_000_000, 50_000_000, 1), 50_000_000, "expiring-pack")
+	payment, grant := s.buy(t, s.pack(t, "expiring-pack", 55_000_000, amount("50 USD"), 1), 50_000_000, "expiring-pack")
 	w.clock.Advance(26 * time.Hour)
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
 		_, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), walletUnit)

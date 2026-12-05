@@ -402,7 +402,7 @@ func TestOperationsHistory(t *testing.T) {
 
 	t.Run("OR-J43-S12/a-price-migrations-source-archive-waits-for-the-catalog-lock", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
-		target := migrationPrice(t, a, sub, "held-target", 30_000_000)
+		target := migrationPrice(t, a, sub, "held-target", amount("30 USD"))
 		// Another catalog writer holds the catalog lock.
 		holder, err := a.pool.Begin(t.Context())
 		require.NoError(t, err)

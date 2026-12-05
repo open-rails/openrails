@@ -32,7 +32,7 @@ func TestBillingPolicyLevels(t *testing.T) {
 // and an enterprise customer $100,000 with 30 days' grace.
 func levelsPolicy(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.TrustTiers = []billing.TrustTier{usdTier("tier-1", 5_000_000, 0), usdTier("tier-2", 50_000_000, 0)}
+	m.TrustTiers = []billing.TrustTier{usdTier("tier-1", amount("5 USD"), 0), usdTier("tier-2", amount("50 USD"), 0)}
 	m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(0))},
 		Levels: []billing.BillingPolicyLevel{
 			{Tier: "tier-1", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("50 USD")), CollectionThresholdAmount: ptr(amount("20 USD"))}},

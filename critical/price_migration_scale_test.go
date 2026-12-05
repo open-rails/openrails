@@ -268,8 +268,8 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S23/the-same-create-answers-the-live-migration-and-an-overlapping-one-is-refused", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "repeated-bob")
-		target := migrationPrice(t, a, alice, "repeated-target", 30_000_000)
-		other := migrationPrice(t, a, alice, "other-target", 40_000_000)
+		target := migrationPrice(t, a, alice, "repeated-target", amount("30 USD"))
+		other := migrationPrice(t, a, alice, "other-target", amount("40 USD"))
 		params := billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, EffectiveAt: *alice.CurrentPeriodEndsAt, AcknowledgeShortNotice: true}
 		first, err := a.alpha.Catalog().Migrate(t.Context(), params)
 		require.NoError(t, err)
@@ -333,7 +333,7 @@ func TestPriceMigrationScale(t *testing.T) {
 	t.Run("OR-J19-S25/notices-are-a-job-committed-with-the-migration-not-the-request", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "told-bob")
-		target := migrationPrice(t, a, alice, "told-target", 30_000_000)
+		target := migrationPrice(t, a, alice, "told-target", amount("30 USD"))
 		// The request's context ends the moment it answers: nothing after
 		// the commit tells anyone.
 		ctx, cancel := context.WithCancel(t.Context())

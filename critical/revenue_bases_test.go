@@ -41,8 +41,8 @@ func subscriptionsOnBothBases(t *testing.T) {
 	y := start.Year()
 	m := newDisputedMembership(t, atClock(start), inZone("America/New_York"))
 	a, w := m.a, m.a.world
-	buy(t, a, m.p, "bases-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "bases-monthly", 10_000_000, 1)}}, 10_000_000)
-	lifetime := buy(t, a, m.p, "bases-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "bases-lifetime", 5_000_000, nil)}}, 5_000_000)
+	buy(t, a, m.p, "bases-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "bases-monthly", amount("10 USD"), 1)}}, 10_000_000)
+	lifetime := buy(t, a, m.p, "bases-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "bases-lifetime", amount("5 USD"), nil)}}, 5_000_000)
 	fleet := quietFleet(t, w)
 	require.False(t, runPass(t, fleet))
 
@@ -124,7 +124,7 @@ func creditsAndUsageOnBothBases(t *testing.T) {
 		s := newCreditShop(t)
 		a, w := s.a, s.a.world
 		bought := a.clock.Now()
-		s.buy(t, s.pack(t, "bases-pack", 11_000_000, 10_000_000, 1), 10_000_000, "bases-pack")
+		s.buy(t, s.pack(t, "bases-pack", 11_000_000, amount("10 USD"), 1), 10_000_000, "bases-pack")
 		s.spend(t, 1_000_000, "bases-one")
 		// A grant's money is dated when its movements happened.
 		heldAt := a.clock.Now().Add(time.Hour)
@@ -304,9 +304,9 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	y := start.Year()
 	s := newCreditShop(t, atClock(start))
 	a, w := s.a, s.a.world
-	buy(t, a, s.p, "s19-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "s19-monthly", 10_000_000, 1)}}, 10_000_000)
-	buy(t, a, s.p, "s19-pass", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s19-pass", 6_000_000, ptr(240))}}, 6_000_000)
-	s.buy(t, s.pack(t, "s19-pack", 11_000_000, 10_000_000, 30), 10_000_000, "s19-pack")
+	buy(t, a, s.p, "s19-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "s19-monthly", amount("10 USD"), 1)}}, 10_000_000)
+	buy(t, a, s.p, "s19-pass", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s19-pass", amount("6 USD"), ptr(240))}}, 6_000_000)
+	s.buy(t, s.pack(t, "s19-pack", 11_000_000, amount("10 USD"), 30), 10_000_000, "s19-pack")
 	s.spend(t, 2_000_000, "s19-spend")
 	fleet := quietFleet(t, w)
 	require.False(t, runPass(t, fleet))
@@ -379,7 +379,7 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	require.False(t, runPass(t, fleet))
 	before, soldBefore := read(june), read(sold)
 	require.NotZero(t, keyed(t, before, "recognized_revenue", "account")["subscription_revenue"], "June's share of the plan, recognised as June ended")
-	s.buy(t, s.pack(t, "s19-later", 11_000_000, 10_000_000, 30), 10_000_000, "s19-later")
+	s.buy(t, s.pack(t, "s19-later", 11_000_000, amount("10 USD"), 30), 10_000_000, "s19-later")
 	s.spend(t, 1_000_000, "s19-later-spend")
 	require.ElementsMatch(t, before, read(june), "a past month reads what it read then")
 	require.ElementsMatch(t, soldBefore, read(sold), "a past month's credits sold read what they read then")

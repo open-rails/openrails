@@ -21,7 +21,7 @@ import (
 func TestPaymentPageMismatch(t *testing.T) {
 	t.Run("OR-J08-S102/a-stripe-page-asks-exactly-the-bills-currency-and-amount-and-no-local-price", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		_, price := publicSale(t, a, "page-terms", 9_990_000, nil)
+		_, price := publicSale(t, a, "page-terms", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "page-terms", price.ID)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
 			billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "page-terms"})
@@ -37,7 +37,7 @@ func TestPaymentPageMismatch(t *testing.T) {
 	})
 	t.Run("OR-J08-S114/a-stripe-page-names-the-customers-stripe-customer-minted-once-and-reused", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		_, price := publicSale(t, a, "page-customer", 9_990_000, nil)
+		_, price := publicSale(t, a, "page-customer", amount("9.99 USD"), nil)
 		// page opens a bill's Stripe page and answers the session it asked for.
 		page := func(key string) stripemock.Call {
 			t.Helper()
@@ -70,7 +70,7 @@ func TestPaymentPageMismatch(t *testing.T) {
 	t.Run("OR-J08-S100/a-stripe-page-paid-another-amount-or-currency-is-recorded-unpaid-and-refunded-on-approval", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		quietFleet(t, a.world)
-		_, price := publicSale(t, a, "page-mismatch", 9_990_000, nil)
+		_, price := publicSale(t, a, "page-mismatch", amount("9.99 USD"), nil)
 		// took opens a bill's page and sends Stripe's completion of it as
 		// having taken amount minor units of currency.
 		took := func(key string, amount int64, currency string) (billing.InvoiceID, stripemock.Object, int, string) {

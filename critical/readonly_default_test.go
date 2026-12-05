@@ -309,7 +309,7 @@ func TestReadonlyGates(t *testing.T) {
 	t.Run("OR-J37-S76/a-readonly-merchants-tier-change-is-refused-and-no-cranker-signs-for-it", func(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
-		gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+		gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
 		setWritePosture(t, s.world, "readonly", s.alpha.MerchantID())
 		status, raw := s.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", s.aliceToken, map[string]any{"price_id": gold.ID})
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))

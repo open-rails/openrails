@@ -40,7 +40,7 @@ products:
 // trustedTiers declares the merchant's trust tiers, trusted below partner.
 func trustedTiers(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.TrustTiers = []billing.TrustTier{usdTier("trusted", 100_000_000, 0), usdTier("partner", 1_000_000_000, 0)}
+	m.TrustTiers = []billing.TrustTier{usdTier("trusted", amount("100 USD"), 0), usdTier("partner", amount("1000 USD"), 0)}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -252,7 +252,7 @@ func TestAllowanceLevels(t *testing.T) {
 // vipTiers declares the merchant's trust tiers, trusted below vip.
 func vipTiers(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.TrustTiers = []billing.TrustTier{usdTier("trusted", 100_000_000, 0), usdTier("vip", 1_000_000_000, 0)}
+	m.TrustTiers = []billing.TrustTier{usdTier("trusted", amount("100 USD"), 0), usdTier("vip", amount("1000 USD"), 0)}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -313,7 +313,7 @@ allowances:
 	})
 
 	t.Run("OR-J23-S104/a-spend-caps-tier-level-reads-the-tier-in-its-own-currency", func(t *testing.T) {
-		s := tieredSales(t, usdTier("gold", 1_000_000_000_000_000, 0))
+		s := tieredSales(t, usdTier("gold", amount("1000000000 USD"), 0))
 		customer := alice(s)
 		setCustomerTier(t, s.a.world, customer, "EUR", "gold")
 		requireGraduated(t, s, customer, "eur-gold", false)
@@ -342,11 +342,11 @@ allowances:
 	})
 
 	t.Run("OR-J23-S106/a-spend-cap-of-0-refuses-spend-below-its-level", func(t *testing.T) {
-		s := spendCapSales(t, "0 USD", usdTier("gold", 1_000_000_000_000_000, 0))
-		refused := requireDenied(t, admitOne(t, s.a.alpha, reservation(alice(s), "below-the-level", 1_000_000)), billing.DenyAllowanceNotGranted)
+		s := spendCapSales(t, "0 USD", usdTier("gold", amount("1000000000 USD"), 0))
+		refused := requireDenied(t, admitOne(t, s.a.alpha, reservation(alice(s), "below-the-level", amount("1 USD"))), billing.DenyAllowanceNotGranted)
 		require.Equal(t, ptr("quota"), refused.Allowance)
 		setCustomerTier(t, s.a.world, bob(s), "USD", "gold")
-		d := admitOne(t, s.a.alpha, reservation(bob(s), "at-the-level", 1_000_000))
+		d := admitOne(t, s.a.alpha, reservation(bob(s), "at-the-level", amount("1 USD")))
 		require.True(t, d.Allowed(), "the gold level's fifty dollars admit it")
 		d.release(t)
 	})
@@ -454,7 +454,7 @@ allowances:
 	})
 
 	t.Run("OR-J23-S111/an-undeclared-assigned-tier-never-lowers-the-declared-tier-earned", func(t *testing.T) {
-		s := tieredSales(t, usdTier("builder", 10_000_000, 0))
+		s := tieredSales(t, usdTier("builder", amount("10 USD"), 0))
 		s.buy(t, "earned")
 		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 10_000_000)
 		requireGraduated(t, s, alice(s), "earned", true)
@@ -469,7 +469,7 @@ allowances:
 			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{TrustTiers: tiers}})
 			return err
 		}
-		require.NoError(t, settings([]billing.TrustTier{usdTier("trusted", 100_000_000, 0)}))
+		require.NoError(t, settings([]billing.TrustTier{usdTier("trusted", amount("100 USD"), 0)}))
 		applyAllowances(t, a.alpha, "schema_version: 1\nmeters:\n  calls: {event_type: call, aggregation: count}\n")
 		_, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "SetAllowance", "calls", billing.SetAllowanceParams{Meter: "calls", Amount: "10",
 			Levels: []catalog.AllowanceLevel{{Tier: ptr("trusted"), Amount: "100"}}, UsagePeriod: &catalog.UsagePeriod{Interval: "1 minute"}})
@@ -557,7 +557,7 @@ allowances:
 	})
 
 	t.Run("OR-J23-S116/an-undeclared-assigned-tier-keeps-the-earned-tiers-entitlements", func(t *testing.T) {
-		s := tieredSales(t, usdTier("builder", 10_000_000, 0))
+		s := tieredSales(t, usdTier("builder", amount("10 USD"), 0))
 		applyAllowances(t, s.a.alpha, "schema_version: 1\ntier_entitlements: {builder: ['site:builder']}\n")
 		holds := func() bool {
 			t.Helper()

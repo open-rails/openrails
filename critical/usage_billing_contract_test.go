@@ -1118,12 +1118,12 @@ func TestUsageBillingContracts(t *testing.T) {
 		}
 		require.Equal(t, billing.BillingModeArrears, mode("USD"))
 		require.Equal(t, billing.BillingModePrepaid, mode("USDC"))
-		over := reservation(customer, "usdc-over", 5_000_000)
+		over := reservation(customer, "usdc-over", amount("5 USD"))
 		over.Currency = "USDC"
 		refused := admitOne(t, a.alpha, over)
 		require.False(t, refused.Allowed(), "no line and no wallet in USDC")
 		require.Contains(t, []billing.DenyCode{billing.DenyInsufficientBalance, billing.DenyInsufficientCredit}, refused.Refusal().DenyCode)
-		require.True(t, admitOne(t, a.alpha, reservation(customer, "usd-over", 5_000_000)).Allowed(), "the dollar line takes it")
+		require.True(t, admitOne(t, a.alpha, reservation(customer, "usd-over", amount("5 USD"))).Allowed(), "the dollar line takes it")
 		p.money(t, 0, 0)
 		for _, sale := range p.core.Sales() {
 			require.NotEqual(t, "USDC", sale.Currency, "no card is charged in USDC")

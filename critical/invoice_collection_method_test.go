@@ -71,7 +71,7 @@ func TestInvoiceCollectionMethod(t *testing.T) {
 		_, err = a.alpha.Invoices().Create(t.Context(), "auto-recurring", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: monthly.ID}},
 			CollectionMethod: billing.CollectChargeAutomatically})
 		require.ErrorContains(t, err, "recurring")
-		report := oneOffPrice(t, a, "report", 25_000_000, nil)
+		report := oneOffPrice(t, a, "report", amount("25 USD"), nil)
 		sent := len(p.core.Attempts())
 		p.core.SetDecline("4242", "202")
 		invoice, err := a.alpha.Invoices().Create(t.Context(), "auto-report", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: report}},

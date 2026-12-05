@@ -55,8 +55,8 @@ func publicAccess(t *testing.T, a *authorityWorld, at time.Time, expected bool) 
 func TestPublicEntitlements(t *testing.T) {
 	t.Run("OR-J38-S96/consumable-purchases-do-not-report-duplicate-ownership", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
-		consumable, price := publicSale(t, a, "repeat-consumable", 5_000_000, nil)
-		unique, uniquePrice := publicSale(t, a, "duplicate-unique", 5_000_000, nil)
+		consumable, price := publicSale(t, a, "repeat-consumable", amount("5 USD"), nil)
+		unique, uniquePrice := publicSale(t, a, "duplicate-unique", amount("5 USD"), nil)
 		buy := func(price billing.PriceID, key string) billing.Invoice {
 			t.Helper()
 			input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(5_000_000)), Reusable: ptr(false),
@@ -96,7 +96,7 @@ func TestPublicEntitlements(t *testing.T) {
 
 	t.Run("OR-J27-S01/purchase-and-grant-overlap-counts-once", func(t *testing.T) {
 		a, p := newPaymentWorld(t, atMicrosecond)
-		_, price := publicSale(t, a, "purchased-day", 9_990_000, ptr(24))
+		_, price := publicSale(t, a, "purchased-day", amount("9.99 USD"), ptr(24))
 		invoice := publicPurchase(t, a, p, price.ID, 1, 9_990_000, "overlap-purchase")
 		start := a.clock.Now()
 		a.clock.Advance(12 * time.Hour)
@@ -173,7 +173,7 @@ func TestPublicEntitlements(t *testing.T) {
 	})
 	t.Run("OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke", func(t *testing.T) {
 		a, p := newPaymentWorld(t, atMicrosecond)
-		product, price := publicSale(t, a, "comp-and-pass", 9_990_000, ptr(24))
+		product, price := publicSale(t, a, "comp-and-pass", amount("9.99 USD"), ptr(24))
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		granted, err := a.alphaRemote.Access().Grant(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
@@ -220,7 +220,7 @@ func TestPublicEntitlements(t *testing.T) {
 		t.Run("a-started-comp-resumes-after-the-pass", func(t *testing.T) {
 			const day = 24 * time.Hour
 			a, p := newPaymentWorld(t, atMicrosecond)
-			product, price := publicSale(t, a, "month-comp-then-pass", 9_990_000, ptr(30*24))
+			product, price := publicSale(t, a, "month-comp-then-pass", amount("9.99 USD"), ptr(30*24))
 			customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 			compAt := a.clock.Now()
 			comp, err := a.alphaRemote.Access().Grant(t.Context(), "month-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp, Note: ptr("Welcome month")}})
@@ -254,7 +254,7 @@ func TestPublicEntitlements(t *testing.T) {
 		})
 		t.Run("a-comp-queued-behind-a-pass-moves-whole-after-the-next-pass", func(t *testing.T) {
 			a, p := newPaymentWorld(t, atMicrosecond)
-			product, price := publicSale(t, a, "pass-comp-pass", 9_990_000, ptr(24))
+			product, price := publicSale(t, a, "pass-comp-pass", amount("9.99 USD"), ptr(24))
 			customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 			firstAt := a.clock.Now()
 			publicPurchase(t, a, p, price.ID, 1, 9_990_000, "first-pass")
@@ -282,7 +282,7 @@ func TestPublicEntitlements(t *testing.T) {
 	// window a paid pass has moved since: the end it named, or its length.
 	compReplay := func(t *testing.T, key string) (a *authorityWorld, grant func(ends *time.Time, hours *int) ([]billing.ProductAccessGrant, error), pass func(), windowOf func(billing.ProductAccessID) billing.ProductAccessGrant, count func() int) {
 		a, p := newPaymentWorld(t, atMicrosecond)
-		product, price := publicSale(t, a, key, 9_990_000, ptr(24))
+		product, price := publicSale(t, a, key, amount("9.99 USD"), ptr(24))
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		grant = func(ends *time.Time, hours *int) ([]billing.ProductAccessGrant, error) {
 			return a.alphaRemote.Access().Grant(t.Context(), key+"-comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, EndsAt: ends, Hours: hours, Reason: billing.GrantReasonComp}})
@@ -517,7 +517,7 @@ func TestPublicEntitlements(t *testing.T) {
 		for _, revoke := range []bool{false, true} {
 			t.Run(map[bool]string{false: "keep-access", true: "revoke-purchased-access"}[revoke], func(t *testing.T) {
 				a, p := newPaymentWorld(t)
-				product, price := publicSale(t, a, "refund-policy", 9_990_000, nil)
+				product, price := publicSale(t, a, "refund-policy", amount("9.99 USD"), nil)
 				invoice := publicPurchase(t, a, p, price.ID, 1, 9_990_000, "refund-policy-purchase")
 				_, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
 				require.NoError(t, err)

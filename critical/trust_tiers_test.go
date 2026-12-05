@@ -89,7 +89,7 @@ func requireTrust(t *testing.T, s *sales, customer billing.CustomerID, level str
 // requireGraduated checks a $20 request against the tier's monthly quota.
 func requireGraduated(t *testing.T, s *sales, customer billing.CustomerID, id string, graduated bool) {
 	t.Helper()
-	d := admitOne(t, s.a.alpha, reservation(customer, id, 20_000_000))
+	d := admitOne(t, s.a.alpha, reservation(customer, id, amount("20 USD")))
 	if graduated {
 		require.True(t, d.Allowed(), "the graduated tier's window admits it")
 		d.release(t)
@@ -130,7 +130,7 @@ func requireTierView(t *testing.T, out *billing.SyncUsageResult, i int, customer
 
 func TestTrustTiers(t *testing.T) {
 	t.Run("OR-J23-S43/a-customer-graduates-once-its-net-amount-paid-reaches-a-tier", func(t *testing.T) {
-		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
+		s := tieredSales(t, usdTier("builder", amount("15 USD"), 0))
 		first := s.buy(t, "amount-1")
 		paid := requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
 		require.NotNil(t, paid.FirstPaidAt)
@@ -162,7 +162,7 @@ func TestTrustTiers(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S45/a-tier-asking-an-amount-and-days-needs-both", func(t *testing.T) {
-		s := tieredSales(t, usdTier("veteran", 15_000_000, 7))
+		s := tieredSales(t, usdTier("veteran", amount("15 USD"), 7))
 		s.buy(t, "both-alice-1")
 		s.buyAs(t, s.a.bobToken, "both-bob-1")
 		s.buyAs(t, s.a.bobToken, "both-bob-2")
@@ -179,7 +179,7 @@ func TestTrustTiers(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S46/a-chargeback-or-refund-lowers-the-net-amount-paid-and-the-tier-drops", func(t *testing.T) {
-		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
+		s := tieredSales(t, usdTier("builder", amount("15 USD"), 0))
 		charged := s.buy(t, "drop-alice-1")
 		s.buy(t, "drop-alice-2")
 		refunded := s.buyAs(t, s.a.bobToken, "drop-bob-1")
@@ -199,7 +199,7 @@ func TestTrustTiers(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S47/an-assigned-tier-is-a-floor-under-the-earned-tier", func(t *testing.T) {
-		s := tieredSales(t, usdTier("builder", 15_000_000, 0), usdTier("pro", 25_000_000, 0), usdTier("elite", 35_000_000, 0))
+		s := tieredSales(t, usdTier("builder", amount("15 USD"), 0), usdTier("pro", amount("25 USD"), 0), usdTier("elite", amount("35 USD"), 0))
 		assign := func(tier string) {
 			t.Helper()
 			_, err := s.a.alpha.Customers().Update(t.Context(), alice(s), billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: tier}}})
@@ -238,7 +238,7 @@ func TestTrustTiers(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S48/a-gates-view-carries-the-computed-tier-and-its-policy", func(t *testing.T) {
-		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
+		s := tieredSales(t, usdTier("builder", amount("15 USD"), 0))
 		s.buy(t, "view-1")
 		s.buy(t, "view-2")
 		out := trustViews(t, s, alice(s), bob(s))
@@ -256,7 +256,7 @@ func TestTrustTiers(t *testing.T) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("10 USD"))},
 				Levels: []billing.BillingPolicyLevel{{Tier: "builder", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(amount("25 USD")), DelinquencyGraceDays: ptr(30)}}}}
-			m.TrustTiers = []billing.TrustTier{usdTier("builder", 5_000_000, 0)}
+			m.TrustTiers = []billing.TrustTier{usdTier("builder", amount("5 USD"), 0)}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		view := func() *billing.AllowanceSet {
@@ -306,14 +306,14 @@ func TestTrustTiers(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S54/a-tier-awaiting-refresh-serves-the-last-tier-and-refuses-no-batch", func(t *testing.T) {
-		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
+		s := tieredSales(t, usdTier("builder", amount("15 USD"), 0))
 		meterForCaptureIn(t, s.a.world, "USD")
 		s.buy(t, "last-1")
 		s.buy(t, "last-2")
 		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 20_000_000)
 
 		// Another replica publishes a $5 builder; this one still serves $15.
-		replica := tierReplica(t, s.a.world, usdTier("builder", 5_000_000, 0))
+		replica := tierReplica(t, s.a.world, usdTier("builder", amount("5 USD"), 0))
 		s.buy(t, "last-3")
 		s.buyAs(t, s.a.bobToken, "first-bob")
 		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 30_000_000)
@@ -347,7 +347,7 @@ func TestTrustTiers(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S55/publishing-trust-rules-locks-no-tier-and-a-refresh-recomputes-them", func(t *testing.T) {
-		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
+		s := tieredSales(t, usdTier("builder", amount("15 USD"), 0))
 		s.buy(t, "rules-alice")
 		s.buyAs(t, s.a.bobToken, "rules-bob")
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
@@ -367,7 +367,7 @@ func TestTrustTiers(t *testing.T) {
 		}
 		done := make(chan started, 1)
 		go func() {
-			engine, err := openrails.New(t.Context(), tierConfig(s.a.world, usdTier("builder", 5_000_000, 0)), s.a.deps)
+			engine, err := openrails.New(t.Context(), tierConfig(s.a.world, usdTier("builder", amount("5 USD"), 0)), s.a.deps)
 			done <- started{engine, err}
 		}()
 		var replica *openrails.Engine
@@ -410,10 +410,10 @@ func TestTrustTiers(t *testing.T) {
 			m    billing.MerchantDeclaration
 			want string
 		}{
-			"twice":    {bound(usdTier("builder", 5_000_000, 0), usdTier("builder", 15_000_000, 0)), `trust_tiers names "builder" twice`},
-			"default":  {bound(usdTier(freeTier, 5_000_000, 0)), `trust_tiers[0].name "free" is the default tier`},
-			"lower":    {bound(usdTier("builder", 15_000_000, 0), usdTier("veteran", 5_000_000, 7)), `trust_tiers[1] (veteran) asks no more than builder in USD`},
-			"same":     {bound(usdTier("builder", 15_000_000, 7), usdTier("veteran", 15_000_000, 7)), `trust_tiers[1] (veteran) asks no more than builder in USD`},
+			"twice":    {bound(usdTier("builder", amount("5 USD"), 0), usdTier("builder", amount("15 USD"), 0)), `trust_tiers names "builder" twice`},
+			"default":  {bound(usdTier(freeTier, amount("5 USD"), 0)), `trust_tiers[0].name "free" is the default tier`},
+			"lower":    {bound(usdTier("builder", amount("15 USD"), 0), usdTier("veteran", amount("5 USD"), 7)), `trust_tiers[1] (veteran) asks no more than builder in USD`},
+			"same":     {bound(usdTier("builder", amount("15 USD"), 7), usdTier("veteran", amount("15 USD"), 7)), `trust_tiers[1] (veteran) asks no more than builder in USD`},
 			"scale":    {bound(usdTier("builder", 50, 0)), `trust_tiers[0].requirements[0].net_paid_amount 50 is not whole minor units of USD`},
 			"nothing":  {bound(usdTier("builder", 0, 0)), `trust_tiers[0].requirements[0] asks nothing`},
 			"negative": {bound(usdTier("builder", -10_000, 0)), `trust_tiers[0].requirements[0]: net_paid_amount must be >= 0`},
@@ -421,7 +421,7 @@ func TestTrustTiers(t *testing.T) {
 			"empty":    {bound(billing.TrustTier{Name: "builder"}), `trust_tiers[0] (builder) has no requirements`},
 		}
 		w := newWorld(t, func(w *world) {
-			setCfgMerchant(&w.cfg, "alpha", bound(usdTier("builder", 5_000_000, 0), usdTier("veteran", 5_000_000, 7)))
+			setCfgMerchant(&w.cfg, "alpha", bound(usdTier("builder", amount("5 USD"), 0), usdTier("veteran", amount("5 USD"), 7)))
 			for slug, c := range refused {
 				setCfgMerchant(&w.cfg, slug, c.m)
 			}
@@ -436,10 +436,10 @@ func TestTrustTiers(t *testing.T) {
 		require.Len(t, served.TrustTiers, 2)
 
 		a, _ := newPSPWorld(t)
-		valid := bound(usdTier("builder", 5_000_000, 0)).MerchantSettings
+		valid := bound(usdTier("builder", amount("5 USD"), 0)).MerchantSettings
 		edited, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &valid})
 		require.NoError(t, err)
-		require.Equal(t, []billing.TrustTier{usdTier("builder", 5_000_000, 0)}, edited.TrustTiers)
+		require.Equal(t, []billing.TrustTier{usdTier("builder", amount("5 USD"), 0)}, edited.TrustTiers)
 		for slug, c := range refused {
 			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &c.m.MerchantSettings})
 			refusal := requireCode(t, err, billing.CodeInvalidParam)
@@ -460,7 +460,7 @@ func TestTrustTiers(t *testing.T) {
 		s := &sales{a: a}
 		requireTrust(t, s, customer, "builder", billing.TrustLevelRule, 5_000_000)
 		startFleet(t, a.world)
-		stricter := bound(usdTier("builder", 6_000_000, 0)).MerchantSettings
+		stricter := bound(usdTier("builder", amount("6 USD"), 0)).MerchantSettings
 		_, err = a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &stricter})
 		require.NoError(t, err)
 		awaitTrust(t, s, customer, freeTier)

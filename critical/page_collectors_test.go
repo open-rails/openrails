@@ -55,7 +55,7 @@ func pagedNMIAccount(t *testing.T) (*authorityWorld, *nmiJournal, *providerLedge
 func TestPageCollectors(t *testing.T) {
 	t.Run("OR-J16-S217/a-bank-debit-on-an-invoices-stripe-page-holds-it-past-its-deadline-and-its-scheduled-charge-sends-nothing", func(t *testing.T) {
 		a, gateway, pages, customer := pagedNMIAccount(t)
-		report := oneOffPrice(t, a, "debit-report", 25_000_000, nil)
+		report := oneOffPrice(t, a, "debit-report", amount("25 USD"), nil)
 		invoice, err := a.alpha.Invoices().Create(t.Context(), "debit-report", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: report}},
 			CollectionMethod: billing.CollectChargeAutomatically})
 		require.NoError(t, err)

@@ -40,7 +40,7 @@ func TestPriceMigrationOutcomes(t *testing.T) {
 	t.Run("OR-J19-S26", func(t *testing.T) {
 		t.Run("an-engine-renewal-past-an-archived-target-records-its-blocked-move-once", func(t *testing.T) {
 			a, _, alice := purchasedMembership(t)
-			target := migrationPrice(t, a, alice, "outcome-withdrawn", 30_000_000)
+			target := migrationPrice(t, a, alice, "outcome-withdrawn", amount("30 USD"))
 			migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 			require.NoError(t, err)
 			require.Equal(t, 1, migration.Scheduled)

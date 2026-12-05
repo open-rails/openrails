@@ -674,7 +674,7 @@ products:
 	})
 	t.Run("OR-J05-S01/exact-price-quantity-and-provider-settlement", func(t *testing.T) {
 		a, provider := newPaymentWorld(t)
-		product, price := publicSale(t, a, "exact-usd", 9_990_000, nil)
+		product, price := publicSale(t, a, "exact-usd", amount("9.99 USD"), nil)
 		read, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", price.ID)
 		require.NoError(t, err)
 		require.Equal(t, product.ID, read.ProductID)
@@ -759,7 +759,7 @@ products:
 			})
 		}
 		a, provider := newPaymentWorld(t)
-		product, price := publicSale(t, a, "input-boundaries", 9_990_000, nil)
+		product, price := publicSale(t, a, "input-boundaries", amount("9.99 USD"), nil)
 		for _, invalid := range []billing.CreatePriceParams{
 			{ProductID: product.ID, Key: "wrong-currency", Currency: "UNKNOWN", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 1}},
 			{ProductID: product.ID, Key: "negative", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: -1}},
@@ -845,7 +845,7 @@ products:
 	})
 	t.Run("OR-J05-S04/archive-keeps-purchased-access-and-money-history", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		product, price := publicSale(t, a, "archive", 9_990_000, nil)
+		product, price := publicSale(t, a, "archive", amount("9.99 USD"), nil)
 		invoice := publicPurchase(t, a, p, price.ID, 1, 9_990_000, "before-archive")
 		archived, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
@@ -867,7 +867,7 @@ products:
 	})
 	t.Run("OR-J05-S05/accepted-invoice-terms-survive-price-and-PSP-edits", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
-		product, price := publicSale(t, a, "immutable", 9_990_000, ptr(24))
+		product, price := publicSale(t, a, "immutable", amount("9.99 USD"), ptr(24))
 		invoice, err := a.alphaRemote.Invoices().Create(t.Context(), "accepted-terms", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID, Quantity: ptr(3)}}})
 		require.NoError(t, err)
 		next, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: price.Key, Currency: "USD", ExpectedRevision: &price.Revision, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount("14.99 USD"), AccessDurationHours: ptr(48)}})

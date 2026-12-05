@@ -63,7 +63,7 @@ func TestWallets(t *testing.T) {
 func freeBeforePaid(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
-	_, pack := s.buy(t, s.pack(t, "s303-pack", 10_000_000, 10_000_000, 5), 10_000_000, "s303-pack")
+	_, pack := s.buy(t, s.pack(t, "s303-pack", 10_000_000, amount("10 USD"), 5), 10_000_000, "s303-pack")
 	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000,
 		Source: "critical", SourceID: "s303-gift", ExpiresAt: ptr(a.clock.Now().Add(300 * 24 * time.Hour))}})
 	require.NoError(t, err)
@@ -204,7 +204,7 @@ func remittanceOverpaidForStaff(t *testing.T) {
 func creditsBelowFace(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
-	payment, grant := s.buy(t, s.pack(t, "s71-api-credits", 100_000_000, 80_000_000, 365), 80_000_000, "s71-api-credits")
+	payment, grant := s.buy(t, s.pack(t, "s71-api-credits", 100_000_000, amount("80 USD"), 365), 80_000_000, "s71-api-credits")
 	read, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", grant)
 	require.NoError(t, err)
 	require.Equal(t, [2]int64{100_000_000, 80_000_000}, [2]int64{read.Amount, read.PaidAmount}, "face $100, paid $80")
