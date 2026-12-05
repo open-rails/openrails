@@ -215,10 +215,28 @@ type failedFamily struct {
 // failedFamilies are its grace windows' families that began within the read
 // range: an older one may have windows that ended before it, unread, and
 // would read as charging less inside, more in the windows holding them.
-func (u *customerUsage) failedFamilies() []failedFamily {
+func (u *customerUsage) failedFamilies() []failedFamily { return u.readFamilies(false) }
+
+// finalFamilies are its grace windows' families that began before the read
+// range with a charge no posting took: none takes it any more
+// (usage.failed_usage_final).
+func (u *customerUsage) finalFamilies() []failedFamily {
+	var out []failedFamily
+	for _, f := range u.readFamilies(true) {
+		if f.unposted > 0 {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// readFamilies are its grace windows' families that began within the read
+// range, or with final those that began before it, and what postings charged
+// of each.
+func (u *customerUsage) readFamilies(final bool) []failedFamily {
 	var out []failedFamily
 	for _, f := range u.failed.families() {
-		if f.start.Before(u.failedSince) {
+		if f.start.Before(u.failedSince) != final {
 			continue
 		}
 		var posted, straddled int64
@@ -460,13 +478,12 @@ func (s *Service) PendingUsage(ctx context.Context, q *gen.Queries, merchantID, 
 
 // QueueUsage queues, in the transaction of the sync that stores events, the
 // posting of each account their priced usage or grace windows count in
-// (postsUsage), due an hour's grace after the end of the usage's earliest
-// period, holding the accounts already
-// queued by key share: a posting, which locks its account for update, either
-// finished before the store took the usage or waits for the sync to commit
-// (its insert is the sync's last step before) and then sees it. Those
-// balances (alerts, the collection threshold) are checked once it has
-// committed.
+// (postsUsage), due when the earliest of them is (postingDue), holding the
+// accounts already queued by key share: a posting, which locks its account
+// for update, either finished before the store took the usage or waits for
+// the sync to commit (its insert is the sync's last step before) and then
+// sees it. Those balances (alerts, the collection threshold) are checked
+// once it has committed.
 func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, events []eventstore.UsageEvent) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
 	due := map[account]time.Time{}
@@ -476,7 +493,7 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 			continue
 		}
 		a := account{e.CustomerID.UUID(), e.Currency}
-		d := e.PeriodEndsAt.UTC().Add(UsageInvoiceGrace)
+		d := postingDue(e)
 		if have, ok := due[a]; !ok {
 			accounts = append(accounts, a)
 			due[a] = d
@@ -498,6 +515,25 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 		return nil
 	}
 	return checkAfterCommit(ctx, q, UsageBalancesArgs{MerchantID: merchantID, Accounts: changed, Usage: true})
+}
+
+// postingDue is when an event's posting falls due: an hour's grace after its
+// pricing period ends, or after the last of its grace windows ends if that
+// is sooner. A family of grace windows then posts while postings read it
+// whole (failedFamilies): its windows run at most a pricing period's longest,
+// and a failure arrives at most UsageIngestWindow late.
+func postingDue(e eventstore.UsageEvent) time.Time {
+	due := e.PeriodEndsAt.UTC()
+	var last time.Time
+	for _, l := range e.Limits {
+		if strings.HasPrefix(l.Key, eventstore.GracePrefix) && l.WindowEndsAt != nil && l.WindowEndsAt.After(last) {
+			last = l.WindowEndsAt.UTC()
+		}
+	}
+	if !last.IsZero() && last.Before(due) {
+		due = last
+	}
+	return due.Add(UsageInvoiceGrace)
 }
 
 // postsUsage reports an event a posting takes: priced, or counted in a grace

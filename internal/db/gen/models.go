@@ -1571,7 +1571,7 @@ type BillingUsageAccount struct {
 	UpdatedAt     time.Time
 }
 
-// What each write added to a usage invoice line (a posting, a failed charge, a reopened chargeback), at its instant: the line's amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.
+// What each write added to a usage invoice line (a posting, failed usage's included, a reopened chargeback), at its instant: the line's amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.
 type BillingUsageLinePosting struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID

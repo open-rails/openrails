@@ -309,26 +309,34 @@ func (s *Service) draftPeriod(ctx context.Context, q *gen.Queries, a *usageAccou
 // at that end (a grant lapsing later pays for it), then issues the draft (or
 // carries one below the minimum into the next period).
 func (s *Service) closeEndedPeriods(ctx context.Context, q *gen.Queries, a *usageAccount, upTo time.Time) (bool, error) {
+	moved, _, err := s.closeEnded(ctx, q, a, upTo)
+	return moved, err
+}
+
+// closeEnded is closeEndedPeriods, and what the account has that no posting
+// took as its last read found it when nothing moved since: nil usage when
+// it must be read again.
+func (s *Service) closeEnded(ctx context.Context, q *gen.Queries, a *usageAccount, upTo time.Time) (bool, pendingUsage, error) {
 	moved := false
 	var last time.Time
 	for {
 		p, err := s.pending(ctx, q, a)
 		if err != nil {
-			return moved, err
+			return moved, pendingUsage{}, err
 		}
 		_, end, ok, err := s.draftPeriod(ctx, q, a, p, time.Time{})
 		if err != nil || !ok || end.After(upTo) {
-			return moved, err
+			return moved, p, err
 		}
 		// Each turn takes everything before end: a turn that billed nothing
 		// leaves the next one later, or the same one empty.
 		if a.draft == nil && end.Equal(last) {
-			return moved, nil
+			return moved, p, nil
 		}
 		last = end
 		took, err := s.takePeriod(ctx, q, a, p, end)
 		if err != nil {
-			return moved, err
+			return moved, pendingUsage{}, err
 		}
 		moved = moved || took
 		if a.draft == nil {
@@ -336,7 +344,7 @@ func (s *Service) closeEndedPeriods(ctx context.Context, q *gen.Queries, a *usag
 		}
 		issued, err := s.issueDraft(ctx, q, a, end, billPeriodEnd)
 		if err != nil || !issued {
-			return moved, err
+			return moved, pendingUsage{}, err
 		}
 	}
 }
@@ -595,6 +603,31 @@ func (s *Service) reportStraddles(ctx context.Context, q *gen.Queries, a *usageA
 	return err
 }
 
+// reportFinal raises usage.failed_usage_final about each family of the
+// account's grace windows that went final with a charge no posting took:
+// its span and what it charges beyond what postings charged of it.
+func (s *Service) reportFinal(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage) error {
+	if u == nil {
+		return nil
+	}
+	customer := billing.CustomerID(a.customer).String()
+	for _, f := range u.finalFamilies() {
+		starts, ends := f.start.Format(time.RFC3339Nano), f.root.end.Format(time.RFC3339Nano)
+		raw, err := json.Marshal(map[string]any{"customer_id": customer, "currency": a.currency, "starts_at": starts, "ends_at": ends,
+			"uncharged_amount": strconv.FormatInt(f.unposted, 10), "posted_amount": strconv.FormatInt(f.posted, 10)})
+		if err != nil {
+			return err
+		}
+		action := fmt.Sprintf("Customer %s's failed usage in %s, in grace windows from %s to %s, holds %s micros beyond its grace that no posting charged before postings stopped reading the windows whole: "+
+			"it is not charged. Find why the account did not post in time, and decide whether to bill it another way.", customer, a.currency, starts, ends, strconv.FormatInt(f.unposted, 10))
+		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: a.merchant, Type: incidents.UsageFailedFinal, Subject: customer + ":" + a.currency + ":" + starts,
+			Action: action, Evidence: raw}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // reportOverbilled raises usage.overbilled for each period with a charged
 // line usage that reached its buckets after a posting left owed less than
 // posted: what posted, what is owed and what stays overbilled, per line.
@@ -692,7 +725,9 @@ func (s *Service) recordPositions(ctx context.Context, q *gen.Queries, a *usageA
 }
 
 // reschedule leaves a queued account due an hour's grace after the end of its
-// draft's period, or of the period a new draft would take. With neither it
+// draft's period, or of the period a new draft would take, or of the first
+// family of grace windows still open with a charge not posted if that is
+// sooner (postingDue). With neither it
 // is dequeued only when a check UsageReadLag after the first that found
 // nothing finds nothing either: until then it stays queued, marked checked,
 // because a store read can miss an insert it acknowledged for a while, and a
@@ -712,6 +747,9 @@ func (s *Service) reschedule(ctx context.Context, q *gen.Queries, a *usageAccoun
 	if err := s.reportStraddles(ctx, q, a, p.usage); err != nil {
 		return err
 	}
+	if err := s.reportFinal(ctx, q, a, p.usage); err != nil {
+		return err
+	}
 	_, end, ok, err := s.draftPeriod(ctx, q, a, p, time.Time{})
 	if err != nil {
 		return err
@@ -719,6 +757,13 @@ func (s *Service) reschedule(ctx context.Context, q *gen.Queries, a *usageAccoun
 	arg := gen.SetUsagePostingDueParams{Now: a.now, MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency}
 	switch {
 	case ok:
+		if p.usage != nil {
+			for _, f := range p.usage.failedFamilies() {
+				if f.unposted > 0 && f.root.end.Before(end) && f.root.end.Add(UsageInvoiceGrace).After(a.now) {
+					end = f.root.end
+				}
+			}
+		}
 		arg.DueAt = ptr(end.Add(UsageInvoiceGrace))
 	case a.checked == nil || a.now.Sub(*a.checked) < UsageReadLag:
 		checked := a.now
@@ -1206,6 +1251,8 @@ func postingDelta(target, posted map[lineKey]*postingLine) ([]postingLine, int64
 // late usage dated in them still makes their invoice: grants that lapsed
 // expire first, each once what came before its lapse posted; then each
 // ended period's usage and running charges post and its invoice is issued.
+// Then the families of grace windows that ended an hour's grace before now
+// post into the draft (postEndedFamilies).
 func (s *Service) PostDueUsage(ctx context.Context, customer uuid.UUID, currency string, now time.Time) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -1221,12 +1268,59 @@ func (s *Service) PostDueUsage(ctx context.Context, customer uuid.UUID, currency
 		if err != nil || !a.queued {
 			return err
 		}
-		if posted, err = svc.closeEndedPeriods(ctx, q, a, a.now.Add(-UsageInvoiceGrace)); err != nil {
+		var p pendingUsage
+		if posted, p, err = svc.closeEnded(ctx, q, a, a.now.Add(-UsageInvoiceGrace)); err != nil {
 			return err
 		}
+		took, err := svc.postEndedFamilies(ctx, q, a, p)
+		if err != nil {
+			return err
+		}
+		posted = posted || took
 		return svc.reschedule(ctx, q, a)
 	})
 	return posted, s.reportOverflow(ctx, err)
+}
+
+// postEndedFamilies posts into the draft, as of now, what each family of
+// grace windows whose windows all ended an hour's grace before now charges
+// that postings have not: its failures are in, and it must post before the
+// read range passes its start, however long its period runs. The account's
+// other usage waits for its period's end. p is what the account has that no
+// posting took, read again when its usage is nil.
+func (s *Service) postEndedFamilies(ctx context.Context, q *gen.Queries, a *usageAccount, p pendingUsage) (bool, error) {
+	var err error
+	if p.usage == nil {
+		if p, err = s.pending(ctx, q, a); err != nil {
+			return false, err
+		}
+	}
+	ended := a.now.Add(-UsageInvoiceGrace)
+	var due []failedFamily
+	for _, f := range p.usage.failedFamilies() {
+		if f.unposted > 0 && !f.root.end.After(ended) {
+			due = append(due, f)
+		}
+	}
+	if len(due) == 0 {
+		return false, nil
+	}
+	r := &posting{cut: instant(a.now), liveAt: a.now}
+	if r.start, r.end, _, err = s.draftPeriod(ctx, q, a, p, a.now); err != nil {
+		return false, err
+	}
+	for _, f := range due {
+		if f.start.Before(r.end) {
+			r.failed = append(r.failed, postedFailure{id: f.root, amount: f.unposted})
+		}
+	}
+	if len(r.failed) == 0 {
+		return false, nil
+	}
+	if err := s.bill(ctx, q, a, r); err != nil {
+		return false, err
+	}
+	return true, s.recordFailed(ctx, q, a, p.usage, r)
 }
 
 // How a draft is issued: at its period's end (carried into the next period

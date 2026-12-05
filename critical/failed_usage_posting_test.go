@@ -449,4 +449,62 @@ func TestFailedUsagePosting(t *testing.T) {
 		dollars(t, w.alpha, customer, 0, 1101)
 		require.EqualValues(t, 1101, failedCharged(t, w, customer))
 	})
+
+	t.Run("OR-J24-S236/a-family-of-grace-windows-posts-an-hour-after-its-last-window-ends", func(t *testing.T) {
+		w := newWorld(t, calendarMonths, hourAndDayGrace)
+		earlyInMonth(w)
+		usageMeter(t, w.alpha, 1)
+		customer := billing.CustomerID(uuid.New())
+		// S213's day: 150 past the hours' grace and its own.
+		noon := w.clock.Now()
+		first, second := failure(customer, "nine-thirty", 200), failure(customer, "ten-thirty", 100)
+		first.Timestamp, second.Timestamp = noon.Add(-150*time.Minute), noon.Add(-90*time.Minute)
+		settleUsage(t, w.alpha, newStream(), first, second)
+		dollars(t, w.alpha, customer, 150, 0)
+
+		// An hour after the day ends, not at its period's: a family posts while
+		// postings still read it whole, however long its period runs. The next
+		// day's 200 at 00:30, 100 past its hour's grace, waits for its own.
+		fleet := startFleet(t, w)
+		w.clock.advanceTo(noon.Add(13*time.Hour + time.Minute))
+		next := failure(customer, "next-day", 200)
+		next.Timestamp = noon.Add(12*time.Hour + 30*time.Minute)
+		settleUsage(t, w.alpha, newStream(), next)
+		postDays(t, fleet)
+		dollars(t, w.alpha, customer, 100, 150)
+		require.Equal(t, map[string]int64{"daily": 150}, failedPositions(t, w, customer))
+		w.clock.Advance(24 * time.Hour)
+		postDays(t, fleet)
+		dollars(t, w.alpha, customer, 0, 250)
+		require.Equal(t, map[string]int64{"daily": 250}, failedPositions(t, w, customer))
+		// The month's close issues it, and charges nothing again.
+		nextMonth(w)
+		postDays(t, fleet)
+		dollars(t, w.alpha, customer, 0, 250)
+		require.EqualValues(t, 250, failedCharged(t, w, customer))
+	})
+
+	t.Run("OR-J24-S237/a-family-that-goes-final-before-a-posting-charged-it-raises-an-incident", func(t *testing.T) {
+		w := newWorld(t, calendarMonths, meteredPolicy)
+		earlyInMonth(w)
+		usageMeter(t, w.alpha, 1)
+		customer := billing.CustomerID(uuid.New())
+		// 400 at 11:15: 300 past the hour's grace.
+		failed := failure(customer, "eleven-fifteen", 400)
+		failed.Timestamp = w.clock.Now().Add(-45 * time.Minute)
+		settleUsage(t, w.alpha, newStream(), failed)
+		dollars(t, w.alpha, customer, 300, 0)
+
+		// No posting runs until the read range has passed the hour's start:
+		// its charge is final and nothing takes it, so a person is told.
+		hour := failed.Timestamp.UTC().Truncate(time.Hour)
+		w.clock.advanceTo(hour.Add(retention.UsageReadWindow + 30*time.Minute))
+		postDays(t, startFleet(t, w))
+		dollars(t, w.alpha, customer, 0, 0)
+		require.Zero(t, failedCharged(t, w, customer))
+		raised := incidentsOf(t, w.alpha, incidents.UsageFailedFinal, customer.String()+":USD:", "")
+		require.Len(t, raised, 1)
+		require.Equal(t, "300", raised[0].Evidence["uncharged_amount"], "what the hour charges")
+		require.Equal(t, hour.Format(time.RFC3339Nano), raised[0].Evidence["starts_at"])
+	})
 }

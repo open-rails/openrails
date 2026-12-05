@@ -67,7 +67,9 @@ func TestGraceWindowStraddlingAnEdit(t *testing.T) {
 // family's charge only grows, and only its growth is charged.
 func TestGraceFamilies(t *testing.T) {
 	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
-	hour := func(h int) graceID { return graceID{"hourly", day.Add(time.Duration(h) * time.Hour), day.Add(time.Duration(h+1) * time.Hour)} }
+	hour := func(h int) graceID {
+		return graceID{"hourly", day.Add(time.Duration(h) * time.Hour), day.Add(time.Duration(h+1) * time.Hour)}
+	}
 	daily := graceID{"daily", day, day.Add(24 * time.Hour)}
 	family := func(u *customerUsage) failedFamily {
 		t.Helper()
@@ -149,6 +151,39 @@ func TestGraceFamilies(t *testing.T) {
 		require.EqualValues(t, 300, g.leftOut(daily, []graceID{quarter, ninety}))
 		require.EqualValues(t, 100, g.leftOut(hour(10), []graceID{quarter, ninety}))
 	})
+}
+
+// A grace window's failure posts an hour after the last of its windows
+// ends, or its period's if sooner; other usage at its period's end.
+func TestPostingDue(t *testing.T) {
+	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	month := day.AddDate(0, 1, -1)
+	hourEnd, dayEnd := day.Add(10*time.Hour), day.Add(24*time.Hour)
+	failed := eventstore.UsageEvent{PeriodEndsAt: month, Limits: []eventstore.UsageLimit{
+		{Key: eventstore.GraceKey("USD", 100, time.Hour, "hourly"), WindowEndsAt: &hourEnd},
+		{Key: eventstore.GraceKey("USD", 150, 24*time.Hour, "daily"), WindowEndsAt: &dayEnd},
+		{Key: eventstore.CutoffKey("USD", "hourly", "agent"), WindowEndsAt: &hourEnd}}}
+	require.True(t, postingDue(failed).Equal(dayEnd.Add(UsageInvoiceGrace)))
+	failed.PeriodEndsAt = day.Add(12 * time.Hour)
+	require.True(t, postingDue(failed).Equal(day.Add(13*time.Hour)), "the period ends first")
+	priced := eventstore.UsageEvent{PeriodEndsAt: month}
+	require.True(t, postingDue(priced).Equal(month.Add(UsageInvoiceGrace)))
+}
+
+// A family that began before the read range with a charge no posting took
+// is final: nothing posts it, and it is reported.
+func TestFinalFamilies(t *testing.T) {
+	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	hour := graceID{"hourly", day.Add(11 * time.Hour), day.Add(12 * time.Hour)}
+	u := newCustomerUsage()
+	u.failed.add(hour, 100, 400)
+	u.failedSince = day.Add(11*time.Hour + 30*time.Minute)
+	require.Empty(t, u.failedFamilies())
+	final := u.finalFamilies()
+	require.Len(t, final, 1)
+	require.EqualValues(t, 300, final[0].unposted)
+	u.failedPosted[hour] = 300
+	require.Empty(t, u.finalFamilies(), "posted in time")
 }
 
 func TestGraceKeys(t *testing.T) {

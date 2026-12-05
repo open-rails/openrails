@@ -139,6 +139,12 @@ const (
 	// out of the charge rather than risk charging a failure twice. Subject:
 	// <customer>:<currency>.
 	UsageFailedWindowStraddles = "usage.failed_window_straddles"
+	// UsageFailedFinal: a family of a customer's grace windows went final
+	// (postings no longer read it whole, retention.UsageReadWindow after it
+	// began) with a charge no posting took, so it is never charged: postings
+	// were down, or a policy edit chained windows past their longest. Subject:
+	// <customer>:<currency>:<family start>.
+	UsageFailedFinal = "usage.failed_usage_final"
 )
 
 // What a PSP read found that it could not apply itself: the pull engine's
@@ -257,6 +263,8 @@ var registry = []Type{
 		Fix: operator + "find why the host's gate did not settle its usage for that long (an outage, a stopped process kept with its outbox); the refused items are kept in the event store with their code."},
 	{Name: UsageFailedWindowStraddles, Label: "Failed usage left uncharged", Severity: Low, Resolver: ByPerson,
 		Fix: operator + "decide whether to bill the failed usage the evidence names another way: a billing policy edit changed a grace window's length, so a window straddling one of another length is left out of the charge; dismiss it once decided."},
+	{Name: UsageFailedFinal, Label: "Failed usage past its posting", Severity: Low, Resolver: ByPerson,
+		Fix: operator + "find why the customer's usage did not post in time (the billing pass's health, `openrails_job_progress`), and decide whether to bill the failed usage the evidence names another way; postings no longer charge it. Dismiss it once decided."},
 
 	{Name: PullBillUnresolved, Label: "Provider receipt on no schedule", Severity: High, Resolver: ByCondition,
 		Fix: operator + "find the schedule the provider receipt paid at the provider; it resolves when a read places it, or dismiss it saying why."},

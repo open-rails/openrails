@@ -24,7 +24,8 @@ const (
 
 // UsagePostingWorker is the period-end posting: each customer whose usage
 // period ended (its draft usage invoice's, or its oldest pending usage's)
-// posts it and is billed, on the money service's clock. An idle pass reads no
+// posts it and is billed, and one whose failed usage's grace windows ended
+// posts their charge into its draft, on the money service's clock. An idle pass reads no
 // row. A customer whose posting failed stays due and fails the pass once the
 // others are done.
 type UsagePostingWorker struct {
