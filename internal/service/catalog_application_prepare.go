@@ -180,9 +180,6 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		if err := scoped.refuseUsageCatalog(params); err != nil {
 			return nil, err
 		}
-		if err := scoped.checkCatalogUnits(ctx, params); err != nil {
-			return nil, err
-		}
 		params = out.plan.document
 		if accounts, err = merchants.Of(scoped.catalogDatabase()).PSPScopes(ctx, mid); err != nil {
 			return nil, err

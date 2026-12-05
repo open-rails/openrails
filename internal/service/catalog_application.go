@@ -61,6 +61,10 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 		return nil, apperr.Invalidf("%s", err)
 	}
 	params = *normalized
+	// Refused at its own path in the document, before any terms are read.
+	if err := s.checkCatalogUnits(ctx, params); err != nil {
+		return nil, err
+	}
 	reg, err := s.merchantUnits(ctx)
 	if err != nil {
 		return nil, err
