@@ -69,10 +69,6 @@ export { authenticateChange } from "./authenticate"
 export {
   canAuthenticatePayment,
   canSavePaymentMethod,
-  cardSetupDriver,
-  routedPsps,
-  pspConfigSchema,
-  type CardSetupDriver,
   type PspConfig,
 } from "./psp"
 export {
@@ -133,11 +129,6 @@ export {
   type BillingVariables,
 } from "./appearance"
 export type { SavedPaymentMethod } from "./types"
-export {
-  TokenizedCardForm,
-  type TokenizedCardFormProps,
-  type TokenizedCardData,
-} from "./tokenized-card-form"
 
 export { BillingNotification } from "./components/billing-notification"
 export {

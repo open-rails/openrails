@@ -545,8 +545,178 @@ try {
     }
   }
 
+  // Verify PCI hardening on the packed root @openrails/billing-ui entry:
+  // 1) Gateway internals must not be exported from root entry or its declarations.
+  const forbiddenRootExports = [
+    "cardSetupDriver",
+    "pspConfigSchema",
+    "routedPsps",
+    "TokenizedCardForm",
+  ]
+  for (const name of forbiddenRootExports) {
+    assert.equal(
+      name in mainEntry,
+      false,
+      `root entry must not export internal gateway symbol ${name}`
+    )
+    assert.equal(
+      mainEntry[name],
+      undefined,
+      `root entry must not expose internal gateway symbol ${name}`
+    )
+  }
+  const rootDts = fs.readFileSync(path.join(packed, "dist/index.d.ts"), "utf8")
+  for (const name of [
+    ...forbiddenRootExports,
+    "CardSetupDriver",
+    "TokenizedCardFormProps",
+    "TokenizedCardData",
+  ]) {
+    assert.equal(
+      new RegExp(`\\b${name}\\b`).test(rootDts),
+      false,
+      `dist/index.d.ts must not re-export internal gateway symbol ${name}`
+    )
+  }
+
+  // 2) canSavePaymentMethod and SavePaymentMethod default to SAQ A safe (serverCardEntry = false).
+  const serverCardPsp = {
+    psp_id: "psp_nmi_server",
+    key: "nmi-server",
+    rail: "nmi",
+    custodian: "nmi",
+    display_name: "NMI Server",
+    flow: "card",
+  }
+  const collectJsPsp = {
+    psp_id: "psp_nmi_collect",
+    key: "nmi-collect",
+    rail: "nmi",
+    custodian: "nmi",
+    display_name: "NMI Collect",
+    flow: "tokenize",
+    config: {
+      tokenization_key: "tok_test_key",
+      tokenization_url: "https://secure.nmi.test/token/Collect.js",
+    },
+  }
+  const platformPsp = {
+    psp_id: "psp_platform",
+    key: "platform-nmi",
+    rail: "nmi",
+    custodian: "platform",
+    display_name: "Platform Card",
+    flow: "tokenize",
+    config: {
+      public_api_key: "key_test_platform",
+    },
+  }
+  const stripePsp = {
+    psp_id: "psp_stripe",
+    key: "stripe",
+    rail: "stripe",
+    custodian: "stripe",
+    display_name: "Stripe",
+    flow: "elements",
+    config: {
+      publishable_key: "pk_test_123",
+    },
+  }
+  assert.equal(mainEntry.canSavePaymentMethod(serverCardPsp), false)
+  assert.equal(mainEntry.canSavePaymentMethod(collectJsPsp), true)
+  assert.equal(mainEntry.canSavePaymentMethod(platformPsp), true)
+  assert.equal(mainEntry.canSavePaymentMethod(stripePsp), true)
+
+  const React = await import("react")
+  const { renderToStaticMarkup } = await import("react-dom/server")
+  const noopClient = client.createBillingClient({
+    baseUrl: "https://example.test/v1",
+    fetch: async () =>
+      new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+  })
+  const renderInProvider = (element) =>
+    renderToStaticMarkup(
+      React.createElement(
+        mainEntry.BillingProvider,
+        {
+          client: noopClient,
+          config: { capabilities: { route_groups: {}, features: {} }, currencies: [] },
+          customerConfig: {
+            merchant: {
+              display_name: "Test Merchant",
+              embed_origins: [],
+            },
+            payment: {
+              psps: [serverCardPsp, collectJsPsp, platformPsp, stripePsp],
+            },
+          },
+        },
+        element
+      )
+    )
+
+  // Raw-PAN server card entry is refused by default and when serverCardEntry is false.
+  for (const extraProps of [{}, { serverCardEntry: false }]) {
+    const html = renderInProvider(
+      React.createElement(mainEntry.SavePaymentMethod, {
+        psp: serverCardPsp,
+        onSaved: () => {},
+        ...extraProps,
+      })
+    )
+    assert.ok(
+      html.includes('role="alert"'),
+      "SavePaymentMethod must show unavailable alert for server card entry by default"
+    )
+    assert.equal(
+      html.includes("<form"),
+      false,
+      "SavePaymentMethod must not render raw-PAN form without explicit serverCardEntry opt-in"
+    )
+  }
+
+  // Explicit serverCardEntry={true} opts in to rendering native raw-PAN card fields.
+  const optedInHtml = renderInProvider(
+    React.createElement(mainEntry.SavePaymentMethod, {
+      psp: serverCardPsp,
+      serverCardEntry: true,
+      onSaved: () => {},
+    })
+  )
+  assert.ok(
+    optedInHtml.includes("<form"),
+    "SavePaymentMethod with serverCardEntry={true} must render native card form"
+  )
+  assert.ok(
+    optedInHtml.includes('autoComplete="cc-number"') ||
+      optedInHtml.includes('autocomplete="cc-number"'),
+    "SavePaymentMethod with serverCardEntry={true} must render raw card number input"
+  )
+
+  // Tokenized / Basis Theory / Stripe Elements flows continue working with serverCardEntry default (false).
+  for (const tokenizedPsp of [collectJsPsp, platformPsp, stripePsp]) {
+    const html = renderInProvider(
+      React.createElement(mainEntry.SavePaymentMethod, {
+        psp: tokenizedPsp,
+        onSaved: () => {},
+      })
+    )
+    assert.equal(
+      html.includes('role="alert"'),
+      false,
+      `SavePaymentMethod must render tokenized flow for ${tokenizedPsp.key} without serverCardEntry`
+    )
+    assert.ok(
+      html.includes("<form"),
+      `SavePaymentMethod must render a setup form for ${tokenizedPsp.key}`
+    )
+  }
+
   console.log(
-    "Packed SDK exports, declarations, assets, i18n, CSP nonce, per-resource invalidation and client routes passed."
+    "Packed SDK exports, declarations, assets, i18n, CSP nonce, per-resource invalidation, PCI defaults and client routes passed."
   )
 } finally {
   fs.rmSync(temp, { recursive: true, force: true })

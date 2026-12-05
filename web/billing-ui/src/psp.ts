@@ -32,19 +32,24 @@ export const routedPsps = (psps: readonly PspConfig[]): PspConfig[] =>
   psps.filter((psp) => psp.routed !== false)
 
 const cardFlows = new Set(["tokenize", "card", "elements"])
+const tokenizedCardFlows = new Set(["tokenize", "elements"])
 
 /**
  * Seconds until a card PSP listed as temporarily unavailable is worth asking
  * for again; null when none is.
  */
-export function cardRetryAfter(psps: readonly PspConfig[]): number | null {
+export function cardRetryAfter(
+  psps: readonly PspConfig[],
+  options?: { serverCardEntry?: boolean }
+): number | null {
+  const flows = options?.serverCardEntry ? cardFlows : tokenizedCardFlows
   const waits = psps
     .filter(
       (psp) =>
         !!psp.status &&
         (psp.custodian === psp.rail ||
           (psp.custodian === "platform" && psp.rail === "nmi")) &&
-        cardFlows.has(psp.flow)
+        flows.has(psp.flow)
     )
     .map((psp) => psp.retry_after ?? 30)
   return waits.length > 0 ? Math.min(...waits) : null
@@ -80,8 +85,14 @@ export function cardSetupDriver(psp: PspConfig): CardSetupDriver | null {
   return null
 }
 
-export const canSavePaymentMethod = (psp: PspConfig): boolean =>
-  cardSetupDriver(psp) !== null
+/**
+ * Whether a card can be saved with this PSP in the page under the SAQ A
+ * default (tokenized and hosted flows only; excludes `card_entry: server`).
+ */
+export const canSavePaymentMethod = (psp: PspConfig): boolean => {
+  const driver = cardSetupDriver(psp)
+  return driver !== null && driver !== "card"
+}
 
 /** Whether a pending payment on this PSP can be authenticated in the page. */
 export const canAuthenticatePayment = (psp: PspConfig): boolean =>
