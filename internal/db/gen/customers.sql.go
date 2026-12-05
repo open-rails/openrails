@@ -512,6 +512,46 @@ func (q *Queries) ListCustomersDefaultPaymentMethods(ctx context.Context, arg Li
 	return items, nil
 }
 
+const listCustomersUsageSuspension = `-- name: ListCustomersUsageSuspension :many
+SELECT id AS customer_id, usage_suspended_at::timestamptz AS suspended_at, usage_suspension_reason::text AS reason
+FROM billing.customers
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+  AND usage_suspended_at IS NOT NULL
+ORDER BY id
+`
+
+type ListCustomersUsageSuspensionParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomersUsageSuspensionRow struct {
+	CustomerID  uuid.UUID
+	SuspendedAt time.Time
+	Reason      string
+}
+
+// The named customers whose usage is suspended.
+func (q *Queries) ListCustomersUsageSuspension(ctx context.Context, arg ListCustomersUsageSuspensionParams) ([]ListCustomersUsageSuspensionRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersUsageSuspension, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomersUsageSuspensionRow
+	for rows.Next() {
+		var i ListCustomersUsageSuspensionRow
+		if err := rows.Scan(&i.CustomerID, &i.SuspendedAt, &i.Reason); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMemberCustomerIDs = `-- name: ListMemberCustomerIDs :many
 SELECT c.id::uuid AS id FROM unnest($1::uuid[]) AS c(id)
 WHERE EXISTS (
@@ -771,46 +811,6 @@ type SetCustomerKeyParams struct {
 func (q *Queries) SetCustomerKey(ctx context.Context, arg SetCustomerKeyParams) error {
 	_, err := q.db.Exec(ctx, setCustomerKey, arg.Key, arg.MerchantID, arg.CustomerID)
 	return err
-}
-
-const listCustomersUsageSuspension = `-- name: ListCustomersUsageSuspension :many
-SELECT id AS customer_id, usage_suspended_at::timestamptz AS suspended_at, usage_suspension_reason::text AS reason
-FROM billing.customers
-WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
-  AND usage_suspended_at IS NOT NULL
-ORDER BY id
-`
-
-type ListCustomersUsageSuspensionParams struct {
-	MerchantID  uuid.UUID
-	CustomerIds []uuid.UUID
-}
-
-type ListCustomersUsageSuspensionRow struct {
-	CustomerID  uuid.UUID
-	SuspendedAt time.Time
-	Reason      string
-}
-
-// The named customers whose usage is suspended.
-func (q *Queries) ListCustomersUsageSuspension(ctx context.Context, arg ListCustomersUsageSuspensionParams) ([]ListCustomersUsageSuspensionRow, error) {
-	rows, err := q.db.Query(ctx, listCustomersUsageSuspension, arg.MerchantID, arg.CustomerIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCustomersUsageSuspensionRow
-	for rows.Next() {
-		var i ListCustomersUsageSuspensionRow
-		if err := rows.Scan(&i.CustomerID, &i.SuspendedAt, &i.Reason); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const setCustomerUsageSuspension = `-- name: SetCustomerUsageSuspension :one

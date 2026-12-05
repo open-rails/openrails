@@ -105,6 +105,17 @@ func (q *Queries) CountMerchantRowsCustomerKeys(ctx context.Context, merchantID 
 	return count, err
 }
 
+const countMerchantRowsCustomerLimits = `-- name: CountMerchantRowsCustomerLimits :one
+SELECT count(*) FROM billing.customer_limits WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsCustomerLimits(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCustomerLimits, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsDisputes = `-- name: CountMerchantRowsDisputes :one
 SELECT count(*) FROM billing.disputes WHERE merchant_id = $1
 `
@@ -381,6 +392,15 @@ func (q *Queries) PurgeMerchantRowsCustomerKeys(ctx context.Context, merchantID 
 	return err
 }
 
+const purgeMerchantRowsCustomerLimits = `-- name: PurgeMerchantRowsCustomerLimits :exec
+DELETE FROM billing.customer_limits WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsCustomerLimits(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerLimits, merchantID)
+	return err
+}
+
 const purgeMerchantRowsDisputes = `-- name: PurgeMerchantRowsDisputes :exec
 DELETE FROM billing.disputes WHERE merchant_id = $1
 `
@@ -549,24 +569,4 @@ func (q *Queries) ScrubMerchantCheckoutSessions(ctx context.Context, merchantID 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const countMerchantRowsCustomerLimits = `-- name: CountMerchantRowsCustomerLimits :one
-SELECT count(*) FROM billing.customer_limits WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsCustomerLimits(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsCustomerLimits, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const purgeMerchantRowsCustomerLimits = `-- name: PurgeMerchantRowsCustomerLimits :exec
-DELETE FROM billing.customer_limits WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsCustomerLimits(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerLimits, merchantID)
-	return err
 }
