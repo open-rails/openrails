@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -81,10 +82,20 @@ func TestCustomerBindingContracts(t *testing.T) {
 		}}
 		routes, err := a.engine.CustomerRoutes(selection)
 		require.NoError(t, err)
+		declared := map[string]httproutes.Route{}
+		for _, route := range httproutes.Catalog() {
+			declared[route.Key()] = route
+		}
 		mux := http.NewServeMux()
 		for _, route := range routes {
 			require.NotContains(t, route.Path, "network-link")
-			require.NotContains(t, route.Path, "/admin/")
+			// Each is a customer route of the catalog, mapped under the prefix.
+			rest, ok := strings.CutPrefix(route.Path, selection.Prefix)
+			require.True(t, ok, "%s %s is not under the prefix", route.Method, route.Path)
+			catalog, ok := declared[route.Method+" /v1/me"+rest]
+			require.True(t, ok, "%s %s maps no catalog route", route.Method, route.Path)
+			require.Equal(t, httproutes.Customer, catalog.Group, catalog.Key())
+			require.Equal(t, httproutes.AuthCustomer, catalog.Auth, catalog.Key())
 			mux.Handle(route.Method+" "+route.Path, route.Handler)
 		}
 		request := httptest.NewRequest(http.MethodGet, "/account/links/"+link+"/me/invoices/"+invoice.ID.String(), nil)
