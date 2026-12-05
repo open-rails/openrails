@@ -68,10 +68,11 @@ func callUse(customer billing.CustomerID, id string, n int64) billing.UsageEvent
 }
 
 // creditsLineOf is the customer's CREDITS balance line as a gate's view of
-// its API calls reads it.
+// its API calls reads it, on a stream the gate mints at the world's clock:
+// a scenario months ahead of the wall still mints a current one.
 func creditsLineOf(t *testing.T, w *world, customer billing.CustomerID) billing.ViewAllowance {
 	t.Helper()
-	return balanceLineOf(t, w, newStream(), billing.ViewParams{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit, EventType: ptr("api")})
+	return balanceLineOf(t, w, streamMintedAt(w.clock.Now()), billing.ViewParams{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit, EventType: ptr("api")})
 }
 
 // ownRead is the customer's own read of its account, as GET /v1/me runs it:
