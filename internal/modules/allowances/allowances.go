@@ -26,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -203,9 +202,9 @@ type Customer struct {
 	// Entitled is what the customer's levels read, when already read
 	// (LoadEntitled).
 	Entitled *Entitled
-	// MerchantLimits are the merchant's limits, which List reads beside
-	// the catalog's allowances.
-	MerchantLimits []merchantconfig.Limit
+	// MerchantLimits are the merchant's limits (LimitDefinition), which
+	// List reads beside the catalog's allowances.
+	MerchantLimits []Definition
 	// OwnLimits are the customer's own amounts on the merchant's limits,
 	// when already read (LoadOwnLimits).
 	OwnLimits map[string]int64
@@ -475,7 +474,7 @@ func (c Customer) List(ctx context.Context) ([]billing.CustomerAllowance, error)
 	if err != nil {
 		return nil, err
 	}
-	return c.Lines(ctx, WithLimits(defs, c.MerchantLimits))
+	return c.Lines(ctx, slices.Concat(defs, c.MerchantLimits))
 }
 
 // Lines is the customer's standing on each of its lines among defs.

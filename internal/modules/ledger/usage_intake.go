@@ -149,7 +149,7 @@ type UsageIntake struct {
 	// ownLimits are the batch's customers' own amounts on the merchant's
 	// limits, read at once.
 	ownLimits map[uuid.UUID]map[string]int64
-	now    time.Time
+	now       time.Time
 	// anchors are the batch's accounts' period anchors, read once.
 	anchors map[account]periodAnchor
 	// subscriptions are the batch's customers' subscriptions anchoring
@@ -240,7 +240,7 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	if err != nil {
 		return nil, err
 	}
-	defs = allowances.WithLimits(defs, limits)
+	defs = slices.Concat(defs, limits)
 	var meters map[string]allowances.Meter
 	if len(defs) > 0 {
 		if meters, err = allowances.Meters(ctx, q, merchantID); err != nil {

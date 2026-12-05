@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -283,12 +284,12 @@ func (r *lineReads) settingsOf(ctx context.Context, s *Service) (merchantconfig.
 
 // MerchantLimits are the limits of the merchant in context; none without
 // settings.
-func (s *Service) MerchantLimits(ctx context.Context) ([]merchantconfig.Limit, error) {
+func (s *Service) MerchantLimits(ctx context.Context) ([]allowances.Definition, error) {
 	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
 	if errors.Is(err, merchantconfig.ErrNoSettings) {
 		return nil, nil
 	}
-	return settings.Limits, err
+	return settings.LimitDefinitions(), err
 }
 
 // named reports a customer the reads batch; another is read alone.

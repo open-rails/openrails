@@ -137,7 +137,7 @@ func (v *viewing) answer() error {
 	if err != nil {
 		return err
 	}
-	v.defs = allowances.WithLimits(v.defs, limits)
+	v.defs = slices.Concat(v.defs, limits)
 	if len(v.defs) > 0 {
 		if v.meters, err = allowances.Meters(ctx, v.q, r.merchant); err != nil {
 			return err

@@ -31,7 +31,7 @@ func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Q
 	if err != nil {
 		return allowances.Customer{}, err
 	}
-	reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID, MerchantLimits: settings.Limits,
+	reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID, MerchantLimits: settings.LimitDefinitions(),
 		Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return l.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
@@ -159,7 +159,7 @@ func (s *Service) RefillCustomerAllowance(ctx context.Context, customer billing.
 		if err != nil {
 			return err
 		}
-		defs = allowances.WithLimits(defs, reader.MerchantLimits)
+		defs = slices.Concat(defs, reader.MerchantLimits)
 		// A retry answers the current standing without refilling again.
 		prior, err := q.GetAllowanceRefill(ctx, gen.GetAllowanceRefillParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), SourceID: sourceID})
 		switch {
@@ -261,7 +261,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 		if err != nil {
 			return err
 		}
-		defs = allowances.WithLimits(defs, settings.Limits)
+		defs = slices.Concat(defs, settings.LimitDefinitions())
 		counted := map[string]bool{}
 		for _, def := range defs {
 			if !def.Restriction() {
@@ -398,7 +398,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		if err != nil {
 			return err
 		}
-		defs = allowances.WithLimits(defs, reader.MerchantLimits)
+		defs = slices.Concat(defs, reader.MerchantLimits)
 		var taken []allowances.Taken
 		for _, r := range rows {
 			taken = append(taken, allowances.Taken{Key: r.AllowanceKey, Meter: r.MeterKey, Units: -r.Units, At: r.CreatedAt.UTC()})
@@ -432,7 +432,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		if err != nil {
 			return err
 		}
-		defs = allowances.WithLimits(defs, reader.MerchantLimits)
+		defs = slices.Concat(defs, reader.MerchantLimits)
 		lines, err := meterLines(ctx, reader, defs, units)
 		if err == nil {
 			out.Allowances = lines

@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 )
 
 // Limit is a merchant's limit as readers use it (billing.Limit validated):
@@ -25,10 +26,6 @@ type Limit struct {
 
 // MaxLimits bounds a merchant's limits.
 const MaxLimits = 32
-
-// maxCounterSeconds is the longest fixed window a limit on a meter counts:
-// a day, as the admission store counts it.
-const maxCounterSeconds = 24 * 60 * 60
 
 // NormalizeLimits validates a merchant's limits, by key. A limit on a meter
 // counts it per window of at most a day, rolling or at a rate; one on
@@ -72,21 +69,36 @@ func NormalizeLimits(in map[string]billing.Limit) ([]Limit, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s.%w", at, err)
 		}
-		counter := period.Rolling() || period.Rate() ||
-			period.Kind == catalog.PeriodFixed && period.Anchor == catalog.AnchorCalendar && period.Seconds() > 0 && period.Seconds() <= maxCounterSeconds
-		switch {
-		case spends == catalog.SpendsMeter && !counter:
-			return nil, fmt.Errorf("%s.usage_period: a limit on a meter counts per window of at most a day, on the clock, rolling or at a rate", at)
-		case period.FirstUse():
-			return nil, fmt.Errorf("%s.usage_period: a limit resets by the clock or subscription, not at first use", at)
-		}
 		lim := Limit{Key: key, Meter: meter, Amount: amount, UsagePeriod: period}
 		if spends == catalog.SpendsRatedSpend {
 			lim.Currency = code
 		}
+		// A limit's windows are an allowance's: the engine classifies them.
+		def := lim.Definition()
+		switch {
+		case spends == catalog.SpendsMeter && !def.Throttle():
+			return nil, fmt.Errorf("%s.usage_period: a limit on a meter counts per window of at most a day, on the clock, rolling or at a rate", at)
+		case period.FirstUse():
+			return nil, fmt.Errorf("%s.usage_period: a limit resets by the clock or subscription, not at first use", at)
+		}
 		out = append(out, lim)
 	}
 	return out, nil
+}
+
+// Definition is the limit as the allowance engine reads it.
+func (l Limit) Definition() allowances.Definition {
+	return allowances.LimitDefinition(l.Key, l.Meter, l.Currency, l.Amount, l.UsagePeriod)
+}
+
+// LimitDefinitions are the merchant's limits as the allowance engine reads
+// them.
+func (s Settings) LimitDefinitions() []allowances.Definition {
+	out := make([]allowances.Definition, 0, len(s.Limits))
+	for _, l := range s.Limits {
+		out = append(out, l.Definition())
+	}
+	return out
 }
 
 // LimitAmount is a customer's own amount on limit, written as the limit's
