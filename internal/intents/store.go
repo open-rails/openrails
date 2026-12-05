@@ -417,6 +417,9 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 		if !reflect.DeepEqual(row.DestructiveActionID, p.DestructiveActionID) {
 			return errors.New("provider operation belongs to another destructive command")
 		}
+		if err := incidents.Queued(ctx, s.db.NewWithPgxTx(tx).Gen(ctx), p.MerchantID, row.ID); err != nil {
+			return fmt.Errorf("intents: record the approval that queued %s: %w", p.IntentType, err)
+		}
 		if OperationTerminal(row.Status) || ManualPaymentMethodDelete(row) {
 			return nil
 		}
