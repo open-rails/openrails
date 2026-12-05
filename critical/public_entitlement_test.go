@@ -509,20 +509,26 @@ func TestPublicEntitlements(t *testing.T) {
 		require.Equal(t, map[string]bool{"library:read": false, "library:extra": false, "library:moved": true}, held(start))
 		require.Equal(t, map[string]int64{"library:read": 0, "library:extra": 0, "library:moved": 7200}, tenure())
 	})
-	t.Run("OR-J27-S04/archive-and-refund-obey-explicit-access-policy", func(t *testing.T) {
-		for _, revoke := range []bool{false, true} {
-			t.Run(map[bool]string{false: "keep-access", true: "revoke-purchased-access"}[revoke], func(t *testing.T) {
+	t.Run("OR-J27-S04/a-staff-refund-of-all-a-purchase-took-ends-its-access-unless-kept-and-a-partial-one-keeps-it", func(t *testing.T) {
+		// The product is archived first: its access stands until a refund
+		// ends it.
+		for _, keep := range []bool{false, true} {
+			t.Run(map[bool]string{false: "revoke-purchased-access", true: "keep-access"}[keep], func(t *testing.T) {
 				a, p := newPaymentWorld(t)
 				product, price := publicSale(t, a, "refund-policy", amount("9.99 USD"), nil)
 				invoice := publicPurchase(t, a, p, price.ID, 1, 9_990_000, "refund-policy-purchase")
 				_, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
 				require.NoError(t, err)
 				publicAccess(t, a, time.Time{}, true)
-				refund, err := a.alphaRemote.Payments().Refund(t.Context(), "policy-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, RevokeAccess: revoke, Reason: "Explicit customer refund policy"})
+				partial, err := a.alphaRemote.Payments().Refund(t.Context(), "policy-partial", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: amount("1 USD"), Reason: "Goodwill"})
+				require.NoError(t, err)
+				require.Equal(t, billing.PaymentSucceeded, partial.Status)
+				publicAccess(t, a, time.Time{}, true)
+				refund, err := a.alphaRemote.Payments().Refund(t.Context(), "policy-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, KeepAccess: keep, Reason: "Customer refund policy"})
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentSucceeded, refund.Status)
-				publicAccess(t, a, time.Time{}, !revoke)
-				if revoke {
+				publicAccess(t, a, time.Time{}, keep)
+				if !keep {
 					var requester *string
 					var revoker, reason string
 					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.subject, d.actor_id, pa.revoke_reason FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" i JOIN "+
@@ -541,7 +547,7 @@ func TestPublicEntitlements(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentRefunded, payment.Status)
 				require.EqualValues(t, 9_990_000, payment.AmountRefunded)
-				require.Len(t, p.effects(t), 2)
+				require.Len(t, p.effects(t), 3, "the charge and two refunds")
 			})
 		}
 		membershipPayment := func(t *testing.T, a *authorityWorld, sub *billing.Subscription) billing.PaymentID {
@@ -560,9 +566,9 @@ func TestPublicEntitlements(t *testing.T) {
 		t.Run("membership-renews-after-a-partial-or-kept-access-refund", func(t *testing.T) {
 			a, _, sub := purchasedMembership(t)
 			payment := membershipPayment(t, a, sub)
-			_, err := a.alpha.Payments().Refund(t.Context(), "membership-partial", payment, billing.RefundPaymentParams{Amount: 4_000_000, RevokeAccess: true, Reason: "Partial goodwill"})
+			_, err := a.alpha.Payments().Refund(t.Context(), "membership-partial", payment, billing.RefundPaymentParams{Amount: 4_000_000, Reason: "Partial goodwill"})
 			require.NoError(t, err)
-			_, err = a.alpha.Payments().Refund(t.Context(), "membership-rest", payment, billing.RefundPaymentParams{Full: true, Reason: "Rest, access kept"})
+			_, err = a.alpha.Payments().Refund(t.Context(), "membership-rest", payment, billing.RefundPaymentParams{Full: true, KeepAccess: true, Reason: "Rest, access kept"})
 			require.NoError(t, err)
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
@@ -573,7 +579,7 @@ func TestPublicEntitlements(t *testing.T) {
 			a, _, sub := purchasedMembership(t)
 			due := *sub.CurrentPeriodEndsAt
 			a.clock.Advance(time.Hour)
-			_, err := a.alpha.Payments().Refund(t.Context(), "membership-full", membershipPayment(t, a, sub), billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund, not a cancel"})
+			_, err := a.alpha.Payments().Refund(t.Context(), "membership-full", membershipPayment(t, a, sub), billing.RefundPaymentParams{Full: true, Reason: "Refund, not a cancel"})
 			require.NoError(t, err)
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
@@ -598,7 +604,7 @@ func TestPublicEntitlements(t *testing.T) {
 			a.clock.advanceTo(due)
 			runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
 			renewalSettled(t, a, p, sub, due)
-			_, err := a.alpha.Payments().Refund(t.Context(), "membership-first", first, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Refund the first period"})
+			_, err := a.alpha.Payments().Refund(t.Context(), "membership-first", first, billing.RefundPaymentParams{Full: true, Reason: "Refund the first period"})
 			require.NoError(t, err)
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)

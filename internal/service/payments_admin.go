@@ -249,15 +249,18 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	} else if !db.IsNotFound(err) {
 		return nil, fmt.Errorf("load existing refund request: %w", err)
 	}
+	refunded, err := paymentService.GetRefundTotalByPaymentID(ctx, paymentID)
+	if err != nil {
+		return nil, fmt.Errorf("load refunded total: %w", err)
+	}
 	if req.Full {
-		refunded, err := paymentService.GetRefundTotalByPaymentID(ctx, paymentID)
-		if err != nil {
-			return nil, fmt.Errorf("load refunded total: %w", err)
-		}
 		if req.Amount = payment.Amount - refunded; req.Amount <= 0 {
 			return nil, api.Coded(billing.CodePaymentNotRefundable, "payment has no remaining refundable amount")
 		}
 	}
+	// The refund that returns all the payment took ends what it funded,
+	// as a provider refund does by default; a partial one keeps it.
+	revoke := !req.KeepAccess && payment.Amount > 0 && refunded+req.Amount >= payment.Amount
 	if err := paymentService.ValidateRefund(ctx, payment, req.Amount); err != nil {
 		return nil, api.Coded(billing.CodePaymentNotRefundable, err.Error())
 	}
@@ -268,10 +271,6 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 
 	var ccbillTarget string
 	if payment.Rail == models.RailCCBill {
-		refunded, err := paymentService.GetRefundTotalByPaymentID(ctx, paymentID)
-		if err != nil {
-			return nil, fmt.Errorf("load refunded total: %w", err)
-		}
 		if ccbillTarget, err = intents.CCBillRefundTarget(ctx, txDB.Gen(ctx), payment, req.Amount, refunded); err != nil {
 			return nil, ccbillRefundRefusal(err)
 		}
@@ -308,7 +307,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		MerchantID: mid.UUID(), Provider: provider, IntentType: intentType,
 		SubscriptionID: payment.SubscriptionID, PaymentID: &payment.ID, PspID: *payment.PspID,
 		Payload: intents.RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID,
-			AmountCents: amountCents, Currency: payment.Currency, Reason: strings.TrimSpace(req.Reason), RevokeAccess: req.RevokeAccess,
+			AmountCents: amountCents, Currency: payment.Currency, Reason: strings.TrimSpace(req.Reason), RevokeAccess: revoke,
 			ProviderTarget: providerTarget, ProviderTransactionID: providerTransaction},
 		IdempotencyKey: intentKey, NextAttemptAt: s.rt.Clock.Now(),
 		Origin: intents.OriginAdmin, OriginReason: "admin refund request", Inline: true,
@@ -421,12 +420,12 @@ func adminRefundMatchesRequest(existing *models.Payment, req billing.RefundPayme
 	if !req.Full && amount != req.Amount {
 		return false
 	}
-	revoke, _ := existing.Metadata["admin_refund_revoke_access"].(bool)
+	keep, _ := existing.Metadata["admin_refund_keep_access"].(bool)
 	// A refund booked before reasons were recorded is unknown: a replay that
 	// names no reason is the same request.
 	sameReason := existing.RefundReason != nil && (*existing.RefundReason == string(adminRefundReason(req)) ||
 		req.RefundReason == "" && *existing.RefundReason == string(billing.RefundUnknown))
-	return revoke == req.RevokeAccess && sameReason && strings.TrimSpace(adminRefundMetadataString(existing.Metadata, "admin_refund_reason")) == strings.TrimSpace(req.Reason)
+	return keep == req.KeepAccess && sameReason && strings.TrimSpace(adminRefundMetadataString(existing.Metadata, "admin_refund_reason")) == strings.TrimSpace(req.Reason)
 }
 
 // adminRefundReason is a staff refund's reason: requested_by_customer unless
@@ -511,7 +510,9 @@ func adminRefundMetadata(idempotencyKey string, req billing.RefundPaymentParams,
 		"admin_refund_idempotency_key": strings.TrimSpace(idempotencyKey),
 		"admin_refund_status":          status,
 		"admin_refund_amount":          req.Amount,
-		"admin_refund_revoke_access":   req.RevokeAccess,
+	}
+	if req.KeepAccess {
+		metadata["admin_refund_keep_access"] = true
 	}
 	if req.Full {
 		metadata["admin_refund_full"] = true

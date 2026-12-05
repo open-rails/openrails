@@ -73,7 +73,7 @@ func TestRevenueReversals(t *testing.T) {
 		// the 7.50 still deferred and reverses the 1.50 earned.
 		refundedAt := start.Add(120 * time.Hour)
 		a.clock.advanceTo(refundedAt)
-		refund, err := a.alpha.Payments().Refund(t.Context(), "full-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Full refund"})
+		refund, err := a.alpha.Payments().Refund(t.Context(), "full-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Full refund"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &refundedAt}, serviceOf(t, a.world, line))

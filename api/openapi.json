@@ -27541,7 +27541,7 @@
               "unknown"
             ]
           },
-          "revoke_access": {
+          "keep_access": {
             "type": "boolean"
           }
         }

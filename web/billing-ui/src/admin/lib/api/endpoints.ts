@@ -423,13 +423,13 @@ export function createEndpoints(client: AdminClient) {
     id: string,
     amount: string,
     reason: string,
-    revokeAccess: boolean,
+    keepAccess: boolean,
     idempotencyKey: string
   ) => {
     const body: RefundPaymentParams = {
       amount,
       reason: reason || undefined,
-      revoke_access: revokeAccess,
+      keep_access: keepAccess,
     }
     return api<Payment>(`/admin/payments/${id}/refunds`, {
       method: "POST",

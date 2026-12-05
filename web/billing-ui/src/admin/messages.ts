@@ -151,7 +151,6 @@ export const billingAdminMessages = {
   "All reasons": "All reasons",
   "All statuses": "All statuses",
   "Also revoke access immediately": "Also revoke access immediately",
-  "Also revoke granted access": "Also revoke granted access",
   Amount: "Amount",
   "Amount (": "Amount (",
   Applied: "Applied",
@@ -442,6 +441,7 @@ export const billingAdminMessages = {
   "Invoice profile": "Invoice profile",
   "Invoice profile saved. Billed invoices were not changed.":
     "Invoice profile saved. Billed invoices were not changed.",
+  "Keep granted access": "Keep granted access",
   "Keep it": "Keep it",
   "Keep its own range": "Keep its own range",
   "Kept with the scheduled change.": "Kept with the scheduled change.",

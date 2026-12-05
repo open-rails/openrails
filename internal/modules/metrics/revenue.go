@@ -138,20 +138,15 @@ WHERE (b.source_kind IS NOT NULL OR (b.psp_id IS NOT NULL AND b.collection_owner
 
 	// revenueMovesSQL: the wallet movements that happened in [$2, $3), with
 	// the grant each names, whether it pays a bill (an invoice not of usage),
-	// the usage invoice it pays and whether a posting drew it there, and, for
-	// a reversal's withdrawal, whether the grant is the reversed purchase's
-	// own (its cash returns the money).
+	// and the usage invoice it pays and whether a posting drew it there.
 	revenueMovesSQL = `SELECT x.type, x.currency, x.amount, x.occurred_at, COALESCE(xi.origin <> 'usage', false),
        COALESCE(xi.origin = 'usage', false), x.operation = 'usage_posting',
        g.paid_amount, COALESCE(g.paid_currency, g.currency), g.amount, g.source, COALESCE('prod_' || g.product_id::text, ''),
        COALESCE((SELECT sum(y.amount) FROM billing.wallet_transactions y
-        WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id)), 0)::bigint,
-       COALESCE(r.refunded_payment_id = g.payment_id AND ri.origin <> 'usage', false)
+        WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id)), 0)::bigint
 FROM billing.wallet_transactions x
 LEFT JOIN billing.invoices xi ON xi.merchant_id = x.merchant_id AND xi.id = x.invoice_id
 JOIN billing.wallet_grants g ON g.merchant_id = x.merchant_id AND g.id = x.grant_id
-LEFT JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payment_id AND x.type = 'refund'
-LEFT JOIN billing.invoices ri ON ri.merchant_id = r.merchant_id AND ri.id = r.invoice_id
 WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 
 	// usageLineAt is when what a write added to a usage invoice line (p, a
@@ -533,10 +528,10 @@ func grantMoney(paid, amount int64, source, currency string, before, after int64
 // usage revenue; one a posting drew for a usage invoice adjusts that
 // invoice's face to the grant's money as usage revenue; one that paid what a
 // usage invoice had due is a discount when the grant is worth less than its
-// face, usage revenue when worth more. A lapse or a withdrawal from a grant
-// other than the reversed purchase's own is breakage, and usage given back
-// is in its invoice's falling lines. A usage payment's refund is contra (but
-// an overpayment's, which returns cash no invoice billed), its
+// face, usage revenue when worth more. A lapse is breakage; a reversal
+// withdraws only its purchase's grant, whose money its cash returns. Usage
+// given back is in its invoice's falling lines. A usage payment's refund is
+// contra (but an overpayment's, which returns cash no invoice billed), its
 // chargeback's loss beyond the debt it reopened too, given back when its
 // dispute is won.
 func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[string]*group) error {
@@ -555,12 +550,11 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 		face                int64
 		source, product     string
 		before              int64
-		ownRefund           bool
 	}
 	var moves []move
 	for rows.Next() {
 		var m move
-		if err := rows.Scan(&m.typ, &m.currency, &m.amount, &m.at, &m.paysBill, &m.paysUsage, &m.posted, &m.paid, &m.grantCurrency, &m.face, &m.source, &m.product, &m.before, &m.ownRefund); err != nil {
+		if err := rows.Scan(&m.typ, &m.currency, &m.amount, &m.at, &m.paysBill, &m.paysUsage, &m.posted, &m.paid, &m.grantCurrency, &m.face, &m.source, &m.product, &m.before); err != nil {
 			rows.Close()
 			return err
 		}
@@ -598,7 +592,7 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 			}
 		case m.typ == "spend" && !m.paysBill:
 			post(currency, m.product, m.at, ledger.UsageRevenue, money)
-		case m.typ == "expire", m.typ == "refund" && !m.ownRefund:
+		case m.typ == "expire":
 			post(currency, m.product, m.at, ledger.BreakageRevenue, money)
 		}
 	}

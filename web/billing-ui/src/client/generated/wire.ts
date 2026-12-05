@@ -2325,7 +2325,7 @@ export type RefundPaymentParams = {
   full?: boolean
   reason?: string
   refund_reason?: "charged_after_cancel" | "dispute_prevention" | "duplicate" | "fraud_warning" | "fraudulent" | "other" | "overpayment" | "requested_by_customer" | "unknown"
-  revoke_access?: boolean
+  keep_access?: boolean
 }
 
 export type Refusal = {

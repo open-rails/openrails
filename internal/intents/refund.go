@@ -66,7 +66,9 @@ type RefundPayload struct {
 	Reason      string          `json:"reason,omitempty"`
 	// RefundReason is why OpenRails refunds; it names the provider's reason.
 	RefundReason billing.RefundReason `json:"refund_reason,omitempty"`
-	RevokeAccess bool                 `json:"revoke_access"`
+	// RevokeAccess is the access effect decided when the refund was asked
+	// for: a refund returning all the payment took, unless staff kept it.
+	RevokeAccess bool `json:"revoke_access"`
 	// ProviderTarget is what the provider refunds against: the Stripe charge /
 	// payment-intent id (ch_/pi_), the NMI transaction id of the original
 	// payment, the CCBill subscription whose one charge it is.

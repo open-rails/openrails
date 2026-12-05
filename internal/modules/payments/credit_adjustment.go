@@ -16,8 +16,10 @@ import (
 
 // adjustPurchasedUnits is the credit effect of a settled payment debit, in
 // the transaction that settled it (syncReversals runs once per reversal):
-// the units withdrawn are the balance log's refund rows naming the
-// reversal. The refund already holds the customer's lock.
+// its share of the units the payment bought, withdrawn from the grant it
+// bought as far as that grant still holds them, the refund row naming the
+// reversal. A payment that bought no grant withdraws nothing. The refund
+// already holds the customer's lock.
 func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original, reversalID uuid.UUID) error {
 	q := s.db.Gen(ctx)
 	reversal, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid, ID: reversalID})
@@ -49,8 +51,7 @@ func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original
 	}
 	now := s.now()
 	book := ledger.NewBook(q, mid, func() time.Time { return now })
-	_, err = book.AdjustDown(ctx, grant.CustomerID, grant.Currency, units(after)-units(before), grant.ID, creditAdjustment(reversal.ID), &reversal.ID)
-	return err
+	return book.RefundGrant(ctx, grant.ID, units(after)-units(before), creditAdjustment(reversal.ID), &reversal.ID)
 }
 
 // creditAdjustment is the balance log key of the units a reversal withdrew.
@@ -59,7 +60,8 @@ func creditAdjustment(reversal uuid.UUID) ledger.Coord {
 }
 
 // UnitsWithdrawn reports whether a reversal withdrew units of the credit
-// grant its charge bought.
+// grant its charge bought: its withdrawal from that grant, the only one it
+// draws (adjustPurchasedUnits).
 func (s *PaymentService) UnitsWithdrawn(ctx context.Context, mid, original, reversal uuid.UUID) (bool, error) {
 	q := s.db.Gen(ctx)
 	grant, err := q.GetPurchasedWalletGrant(ctx, gen.GetPurchasedWalletGrantParams{MerchantID: mid, PaymentID: original})
@@ -70,7 +72,10 @@ func (s *PaymentService) UnitsWithdrawn(ctx context.Context, mid, original, reve
 		return false, err
 	}
 	key := creditAdjustment(reversal)
-	rows, err := q.ListWalletTransactionsAtKey(ctx, gen.ListWalletTransactionsAtKeyParams{MerchantID: mid, CustomerID: grant.CustomerID, Currency: grant.Currency,
-		Type: string(ledger.Refund), Operation: string(key.Operation), Source: key.Source, SourceID: key.SourceID})
-	return len(rows) > 0, err
+	_, err = q.GetWalletTransactionAtKey(ctx, gen.GetWalletTransactionAtKeyParams{MerchantID: mid, CustomerID: grant.CustomerID, Currency: grant.Currency,
+		Operation: string(key.Operation), Source: key.Source, SourceID: key.SourceID, Type: string(ledger.Refund), GrantID: grant.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
