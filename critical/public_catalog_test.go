@@ -750,7 +750,9 @@ products:
 				require.Error(t, json.Unmarshal([]byte(invalid), &payment), invalid)
 			}
 		})
-		for _, amount := range []string{"9.9900001 USD", "9223372036854.775808 USD", "9.99 UNKNOWN", "-1 USD"} {
+		// XYZ is three letters outside the registry: never a merchant's unit,
+		// which a document names and its apply checks against the declared.
+		for _, amount := range []string{"9.9900001 USD", "9223372036854.775808 USD", "9.99 XYZ", "-1 USD"} {
 			t.Run(amount, func(t *testing.T) {
 				_, err := catalog.ParseApplicationJSON([]byte(fmt.Sprintf(`{"schema_version":1,"products":{"bad":{"display_name":"Bad","prices":{"bad":{"kind":"fixed","fixed":{"amount":%q}}}}}}`, amount)))
 				require.Error(t, err, "a public catalog document must refuse rounding, overflow, unknown currencies and negative prices")

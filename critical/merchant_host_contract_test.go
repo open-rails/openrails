@@ -809,15 +809,16 @@ products:
 		}
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
-		// The store refuses the deletion from limit_usage, the last table it
-		// deletes from and one the purge's posting does not read.
+		// The store refuses the deletion from usage_history, the one table
+		// the purge's posting does not read (usage_events, usage_periods and
+		// limit_usage it does), and keeps it and limit_usage after it.
 		store := "`" + a.schema + "`"
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage TO "+store+".limit_usage_away"))
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_history TO "+store+".usage_history_away"))
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)),
 			"the purge commits; the store's deletion is its job's")
-		require.NotZero(t, rows("limit_usage_away"), "the store kept the merchant's limit usage")
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage_away TO "+store+".limit_usage"))
+		require.NotZero(t, rows("usage_history_away", "limit_usage"), "the store kept the merchant's history and limit usage")
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_history_away TO "+store+".usage_history"))
 
 		fleet := hostFleet(t, a.world)
 		require.NoError(t, a.engine.Start(t.Context()))
