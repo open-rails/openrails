@@ -2,20 +2,17 @@ package stripe
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 )
@@ -61,13 +58,13 @@ func (s *StripeWebhookService) raiseStripeRefundReturned(ctx context.Context, re
 	if err != nil || recorded {
 		return err
 	}
-	if err := s.recordRefundReturned(ctx, key, refundID, strings.ToLower(strings.TrimSpace(refund.Status)), reversal); err != nil {
+	if err := s.recordRefundReturned(ctx, mid.UUID(), key, refundID, strings.ToLower(strings.TrimSpace(refund.Status)), reversal); err != nil {
 		return fmt.Errorf("raise the repair of returned stripe refund %s: %w", refundID, err)
 	}
 	return nil
 }
 
-func (s *StripeWebhookService) recordRefundReturned(ctx context.Context, key, refundID, status string, reversal *models.Payment) error {
+func (s *StripeWebhookService) recordRefundReturned(ctx context.Context, mid uuid.UUID, key, refundID, status string, reversal *models.Payment) error {
 	original, err := s.PaymentService.GetByID(ctx, *reversal.RefundedPaymentID)
 	if err != nil {
 		return err
@@ -75,7 +72,7 @@ func (s *StripeWebhookService) recordRefundReturned(ctx context.Context, key, re
 	// Set once the payment's refunds, together, revoked its access: not
 	// necessarily by this refund.
 	revoked, _ := original.Metadata["refund_access_revoked"].(bool)
-	withdrew, err := s.refundWithdrewUnits(ctx, original.ID, reversal.ID)
+	withdrew, err := s.PaymentService.UnitsWithdrawn(ctx, mid, original.ID, reversal.ID)
 	if err != nil {
 		return err
 	}
@@ -91,24 +88,4 @@ func (s *StripeWebhookService) recordRefundReturned(ctx context.Context, key, re
 			"OpenRails changed nothing: the payment still counts as refunded, any access the payment's refunds revoked stays revoked, and any units this refund withdrew stay withdrawn. " +
 			"Correct the book by hand (reverse the refund's booking, and restore that access and those units if the customer keeps them), then resolve this item.",
 	})
-}
-
-// refundWithdrewUnits reports whether the refund took units of the credit
-// grant its charge bought (the credit adjustment its settlement made).
-func (s *StripeWebhookService) refundWithdrewUnits(ctx context.Context, original, reversal uuid.UUID) (bool, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return false, err
-	}
-	q := s.DB.Gen(ctx)
-	grant, err := q.GetPurchasedWalletGrant(ctx, gen.GetPurchasedWalletGrantParams{MerchantID: mid.UUID(), PaymentID: original})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	rows, err := q.ListWalletTransactionsAtKey(ctx, gen.ListWalletTransactionsAtKeyParams{MerchantID: mid.UUID(), CustomerID: grant.CustomerID, Currency: grant.Currency,
-		Type: string(ledger.Refund), Operation: string(ledger.OpCreditAdjustment), Source: "credit", SourceID: reversal.String()})
-	return len(rows) > 0, err
 }

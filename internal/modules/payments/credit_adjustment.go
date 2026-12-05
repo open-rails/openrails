@@ -49,7 +49,28 @@ func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original
 	}
 	now := s.now()
 	book := ledger.NewBook(q, mid, func() time.Time { return now })
-	coord := ledger.Coord{Operation: ledger.OpCreditAdjustment, Source: "credit", SourceID: reversal.ID.String()}
-	_, err = book.AdjustDown(ctx, grant.CustomerID, grant.Currency, units(after)-units(before), grant.ID, coord, &reversal.ID)
+	_, err = book.AdjustDown(ctx, grant.CustomerID, grant.Currency, units(after)-units(before), grant.ID, creditAdjustment(reversal.ID), &reversal.ID)
 	return err
+}
+
+// creditAdjustment is the balance log key of the units a reversal withdrew.
+func creditAdjustment(reversal uuid.UUID) ledger.Coord {
+	return ledger.Coord{Operation: ledger.OpCreditAdjustment, Source: "credit", SourceID: reversal.String()}
+}
+
+// UnitsWithdrawn reports whether a reversal withdrew units of the credit
+// grant its charge bought.
+func (s *PaymentService) UnitsWithdrawn(ctx context.Context, mid, original, reversal uuid.UUID) (bool, error) {
+	q := s.db.Gen(ctx)
+	grant, err := q.GetPurchasedWalletGrant(ctx, gen.GetPurchasedWalletGrantParams{MerchantID: mid, PaymentID: original})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	key := creditAdjustment(reversal)
+	rows, err := q.ListWalletTransactionsAtKey(ctx, gen.ListWalletTransactionsAtKeyParams{MerchantID: mid, CustomerID: grant.CustomerID, Currency: grant.Currency,
+		Type: string(ledger.Refund), Operation: string(key.Operation), Source: key.Source, SourceID: key.SourceID})
+	return len(rows) > 0, err
 }
