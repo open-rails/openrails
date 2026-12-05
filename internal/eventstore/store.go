@@ -55,22 +55,35 @@ type Migration struct {
 
 var migrationName = regexp.MustCompile(`^(\d{4})_[a-z0-9_]+\.sql$`)
 
-// Migrations are the embedded migrations in order.
+// Chain is this build's migration files.
+func Chain() fs.FS {
+	chain, _ := fs.Sub(migrationFiles, "migrations") // a valid directory name never fails
+	return chain
+}
+
+// Migrations are this build's migrations in order.
 func Migrations() ([]Migration, error) {
-	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	return loadMigrations(Chain())
+}
+
+// loadMigrations reads chain's NNNN_name.sql files in order, one per version.
+func loadMigrations(chain fs.FS) ([]Migration, error) {
+	names, err := fs.Glob(chain, "*.sql")
 	if err != nil {
 		return nil, err
 	}
 	slices.Sort(names)
 	out := make([]Migration, 0, len(names))
-	for _, path := range names {
-		name := strings.TrimPrefix(path, "migrations/")
+	for _, name := range names {
 		m := migrationName.FindStringSubmatch(name)
 		if m == nil {
 			return nil, fmt.Errorf("eventstore: migration %s is not NNNN_name.sql", name)
 		}
 		version, _ := strconv.ParseUint(m[1], 10, 32)
-		body, err := migrationFiles.ReadFile(path)
+		if n := len(out); n > 0 && out[n-1].Version == uint32(version) {
+			return nil, fmt.Errorf("eventstore: migrations %s and %s share version %d", out[n-1].Name, name, version)
+		}
+		body, err := fs.ReadFile(chain, name)
 		if err != nil {
 			return nil, err
 		}
@@ -169,6 +182,8 @@ type Options struct {
 	// Serialize runs the migration holding a lock every process migrating
 	// the database takes (migrate.ClickHouseLock); nil runs it unlocked.
 	Serialize func(ctx context.Context, migrate func() error) error
+	// Chain is the migration files; nil is this build's (Chain).
+	Chain fs.FS
 	// EventsKeptDays is how long raw usage events are kept after ingestion;
 	// 0 is DefaultEventsKeptDays. Migrating sets usage_events' TTL to it.
 	EventsKeptDays int
@@ -188,14 +203,18 @@ func Open(ctx context.Context, conn driver.Conn, database string, opts Options) 
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	chain := opts.Chain
+	if chain == nil {
+		chain = Chain()
+	}
 	var err error
 	switch {
 	case opts.Validate:
-		err = s.validate(ctx)
+		err = s.validate(ctx, chain)
 	case opts.Serialize != nil:
-		err = opts.Serialize(ctx, func() error { return s.migrate(ctx, logger) })
+		err = opts.Serialize(ctx, func() error { return s.migrate(ctx, logger, chain) })
 	default:
-		err = s.migrate(ctx, logger)
+		err = s.migrate(ctx, logger, chain)
 	}
 	if err != nil {
 		return nil, err
@@ -392,8 +411,8 @@ func (s *Store) applied(ctx context.Context) (map[uint32]string, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) migrate(ctx context.Context, logger *slog.Logger) error {
-	migrations, err := Migrations()
+func (s *Store) migrate(ctx context.Context, logger *slog.Logger, chain fs.FS) error {
+	migrations, err := loadMigrations(chain)
 	if err != nil {
 		return err
 	}
@@ -432,9 +451,9 @@ func (s *Store) migrate(ctx context.Context, logger *slog.Logger) error {
 	return s.exec(ctx, fmt.Sprintf("CREATE VIEW IF NOT EXISTS %s.store AS SELECT toUUID('%s') AS id", databaseToken, uuidutil.NewV7()))
 }
 
-// validate refuses a database Migrate has not prepared for this build.
-func (s *Store) validate(ctx context.Context) error {
-	migrations, err := Migrations()
+// validate refuses a database Migrate has not prepared with chain.
+func (s *Store) validate(ctx context.Context, chain fs.FS) error {
+	migrations, err := loadMigrations(chain)
 	if err != nil {
 		return err
 	}

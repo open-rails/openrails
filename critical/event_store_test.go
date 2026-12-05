@@ -252,12 +252,14 @@ func storeMigrationsAndIdentity(t *testing.T) {
 	require.Equal(t, installed, tables())
 	var applied uint64
 	require.NoError(t, conn.QueryRow(ctx, "SELECT count() FROM `"+w.schema+"`.schema_migrations FINAL").Scan(&applied))
-	require.EqualValues(t, 1, applied)
+	migrations, err := eventstore.Migrations()
+	require.NoError(t, err)
+	require.EqualValues(t, len(migrations), applied)
 
 	// An emptied ClickHouse is not the store this database's usage is in:
 	// once migrated it is another store.
 	require.NoError(t, conn.Exec(ctx, "DROP DATABASE `"+w.schema+"` SYNC"))
-	err := openrailsNewErr(ctx, w.cfg, w.deps)
+	err = openrailsNewErr(ctx, w.cfg, w.deps)
 	require.ErrorContains(t, err, "empty or different ClickHouse")
 
 	// Without ClickHouse the database starts: usage is off.
