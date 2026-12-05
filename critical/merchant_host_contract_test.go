@@ -809,6 +809,12 @@ products:
 		}
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
+		// The purge's own ledger posts the usage, which changes the rows
+		// counted: it refuses until a fresh inventory counts them (OR-J32-S25).
+		var refused billing.MerchantPurge
+		require.ErrorContains(t, purge(&refused, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)),
+			"Take a fresh purge inventory")
+		require.NoError(t, purge(&inventory))
 		// The store refuses the deletion from usage_history, the one table
 		// the purge's posting does not read (usage_events, usage_periods and
 		// limit_usage it does), and keeps it and limit_usage after it.
