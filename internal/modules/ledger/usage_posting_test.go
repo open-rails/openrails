@@ -34,7 +34,7 @@ func TestAPostingPricesThePeriodsTotalLessWhatPosted(t *testing.T) {
 }
 
 // One posting holds both signs, and nets its falls against its rises and
-// running charges without forgiving anything.
+// running charges.
 func TestAPostingNetsFallsAndRises(t *testing.T) {
 	oct, nov := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	line := func(period time.Time, meter string, amount int64) postedLine {
