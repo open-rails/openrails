@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -99,7 +98,7 @@ func (a *railCollectionAdapter) Prepare(ctx context.Context, method gen.BillingP
 		IdempotencyKey:      req.IdempotencyKey,
 		Description:         req.Description,
 		Mandate:             req.Instrument.Mandate,
-		CustomerInitiated:   req.Initiator == charge.InitiatorCustomer,
+		Initiator:           req.Initiator,
 	})
 	if err != nil {
 		return nil, err

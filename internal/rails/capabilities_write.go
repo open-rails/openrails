@@ -176,7 +176,8 @@ type CollectionChargeRequest struct {
 	Description         string
 	IdempotencyKey      string
 	Mandate             *charge.Mandate
-	CustomerInitiated   bool
+	// Initiator is who initiates the collection, frozen by its admission.
+	Initiator charge.Initiator
 }
 
 // CollectionChargeResult is the outcome of one prepared invoice collection.

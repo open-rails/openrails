@@ -1194,6 +1194,52 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.Nil(t, current.Payment.PaymentID)
 		p.money(t, 1, 3000)
 	})
+	t.Run("OR-J26-S87/a-customer-paying-in-person-with-a-card-that-has-no-agreement-stores-it-with-that-payment", func(t *testing.T) {
+		a, p, customer := usageBillingWorld(t, true)
+		oneUsage(t, a.alpha, usageInput(customer, "in-person", 3))
+		fleet := quietFleet(t, a.world)
+		postUsageMonth(t, a.world, fleet)
+		runUsageDue(t, fleet)
+		invoice := oneUsageInvoice(t, a, customer)
+		require.Equal(t, billing.InvoiceOpen, invoice.Status)
+
+		// A card imported from the gateway's vault carries no agreement.
+		vault := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		imported, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: psps.Items[0].Key},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + vault, Customer: customer, Rail: "nmi", RailCustomerRef: vault, RailMethodRef: p.core.Vault(vault).BillingID}}})
+		require.NoError(t, err)
+		require.Empty(t, imported.Blocked, "%v", imported.Reasons)
+		var card uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(a.world, "payment_methods")+" WHERE merchant_id = $1 AND rail_customer_ref = $2",
+			a.alpha.MerchantID().UUID(), vault).Scan(&card))
+		mandates := func() []string {
+			rows, err := a.pool.Query(t.Context(), "SELECT kind || ':' || status || ':' || COALESCE(initial_transaction_id, '') FROM "+booksTable(a.world, "mandates")+
+				" WHERE merchant_id = $1 AND payment_method_id = $2", a.alpha.MerchantID().UUID(), card)
+			require.NoError(t, err)
+			out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			require.NoError(t, err)
+			return out
+		}
+		require.Empty(t, mandates(), "the imported card has no agreement")
+
+		// The customer, present, pays with it: the payment stores the card.
+		status, raw := payMyRenewal(t, a, invoice, billing.PaymentMethodID(card), "in-person")
+		require.Equal(t, http.StatusOK, status, string(raw))
+		eventually(t, func() bool {
+			current, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
+			return err == nil && current.Status == billing.InvoicePaid
+		}, 15*time.Second, 20*time.Millisecond, "the payment pays the invoice")
+		p.money(t, 1, 3000)
+		sale := lastSale(t, p, "1111")
+		require.Equal(t, vault, sale.Vault)
+		require.Equal(t, "customer", sale.InitiatedBy, "the customer initiates it")
+		require.Equal(t, "stored", sale.Indicator, "as the card's storing transaction")
+		require.Empty(t, sale.Initial, "citing no earlier one")
+		require.Equal(t, []string{"card_on_file:active:" + sale.TransactionID}, mandates(), "the payment is the card's agreement")
+	})
 	t.Run("OR-J26-S65/customer-balances-show-the-admitted-mode-prepaid-without-a-card-and-arrears-with-one", func(t *testing.T) {
 		a, _, alice := usageBillingAccount(t, false)
 		bob := billing.CustomerID(uuid.MustParse(a.bob.ID))
