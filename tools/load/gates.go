@@ -445,7 +445,7 @@ func embeddedConfig(schema, chdb string, slugs []string) openrails.Config {
 	cfg := openrails.Config{Database: billing.DatabaseConfig{Schema: schema}, ClickHouse: billing.ClickHouseConfig{Database: chdb},
 		RateLimits: billing.RateLimitsConfig{}}
 	for _, s := range slugs {
-		cfg.Merchants = append(cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{Slug: s, DisplayName: strings.ToUpper(s)}})
+		cfg.Merchants = append(cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: merchantDocument(s)})
 	}
 	return cfg
 }
@@ -539,7 +539,7 @@ func (w *worker) request(m *mrun, customer billing.CustomerID, drain bool) {
 	defer w.inflight.Add(-1)
 	units := w.spec.Units[0] + rand.Int64N(w.spec.Units[1]-w.spec.Units[0]+1)
 	id := fmt.Sprintf("%s-%d", w.spec.Prefix, w.seq.Add(1))
-	p := billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
+	p := billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: loadUnit.Code,
 		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": units}}}
 	pr := &probe{}
 	ctx := context.WithValue(w.ctx, probeKey{}, pr)

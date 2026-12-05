@@ -170,8 +170,8 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 		// any copy for good (checkRollups).
 		unsent := w.Counters["unsent_at_close|"+slug]
 		w.check("stored-once/"+slug, missing == 0 && extra == 0 && raw[slug] == kept && amountGap == 0,
-			"captured %d, stored %d under FINAL (%d rows as stored); missing %d, extra %d, amount difference %d micros; gates closed with %d unsent, %d missing beyond them",
-			captured, kept, raw[slug], missing, extra, amountGap, unsent, max(0, missing-unsent))
+			"captured %d, stored %d under FINAL (%d rows as stored); missing %d, extra %d, amount difference %s; gates closed with %d unsent, %d missing beyond them",
+			captured, kept, raw[slug], missing, extra, credits(amountGap), unsent, max(0, missing-unsent))
 	}
 	e.checkRollups(ctx, w, schema, bySlug, final)
 	e.checkDrains(ctx, w, seeds, admin)
@@ -241,7 +241,7 @@ func (e *env) checkDrains(ctx context.Context, w *WorldResult, seeds map[string]
 	for _, slug := range sortedKeys(seeds) {
 		s := seeds[slug]
 		for _, c := range s.drains {
-			b, err := usdBalance(ctx, admin[slug], c)
+			b, err := wallet(ctx, admin[slug], c)
 			if err != nil {
 				w.fail("balance of %s: %v", c, err)
 				continue
@@ -288,8 +288,8 @@ func (e *env) checkDrains(ctx context.Context, w *WorldResult, seeds map[string]
 		o.ServerShare = float64(server) / float64(admitted)
 	}
 	w.Overshoot = o
-	w.check("overshoot-within-bound", o.Violations == 0, "%d of %d draining customers drained; max overshoot %d micros, max bound %d, max ratio %.2f, %d over the bound",
-		o.Drained, o.Customers, o.Max, o.MaxBound, o.MaxRatio, o.Violations)
+	w.check("overshoot-within-bound", o.Violations == 0, "%d of %d draining customers drained; max overshoot %s, max bound %s, max ratio %.2f, %d over the bound",
+		o.Drained, o.Customers, credits(o.Max), credits(o.MaxBound), o.MaxRatio, o.Violations)
 	w.check("drain-balances-settled-once", o.Settled == o.Customers, "%d of %d balances equal funding less the captured usage", o.Settled, o.Customers)
 }
 
@@ -580,8 +580,8 @@ func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, 
 			worst = max(worst, abs(got.SpentAmount-want))
 		}
 	}
-	w.check("grant-expiry-charges-usage-before-lapse", ok == len(grants), "%d grants, %d lapsed, %d spent exactly the usage before the lapse, %d did not (worst by %d micros)",
-		len(grants), lapsed, ok, mismatched, worst)
+	w.check("grant-expiry-charges-usage-before-lapse", ok == len(grants), "%d grants, %d lapsed, %d spent exactly the usage before the lapse, %d did not (worst by %s)",
+		len(grants), lapsed, ok, mismatched, credits(worst))
 }
 
 // uuidLit and timeLit are ClickHouse literals, so no bind depends on the
