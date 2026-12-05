@@ -449,8 +449,12 @@ func lineGrowthByMonth(t *testing.T) {
 	require.Equal(t, closedDue, held(t, a.alpha, "usage_receivable", "USD", month), "and so does what was owed at its end")
 	next := revenueIn(t, a.alpha, instants(monthEnd, monthEnd.AddDate(0, 1, 0)), "USD")["usage_revenue"]
 	require.Positive(t, next, "what accrued after the month's end is the next month's")
+	// Below the minimum invoice, the period's end carries the draft into
+	// the next period: the line grew there.
+	rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
+	require.NoError(t, err)
 	lines := 0
-	for _, row := range usageInvoices(t, a.alpha, customer) {
+	for _, row := range rows.Items {
 		invoice, err := a.alpha.Invoices().Get(t.Context(), row.ID)
 		require.NoError(t, err)
 		for _, l := range invoice.Lines {
