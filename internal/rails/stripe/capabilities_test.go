@@ -122,9 +122,9 @@ func TestStripeCheckoutSessionOpEscapesPathID(t *testing.T) {
 
 	var seenEscapedPath string
 	mock.Intercept(func(req *http.Request) bool {
-		seenEscapedPath = req.URL.EscapedPath()
-		return true
+		return strings.HasPrefix(req.URL.Path, "/v1/checkout/sessions/")
 	}, func(req *http.Request, _ func() *http.Response) (*http.Response, error) {
+		seenEscapedPath = req.URL.EscapedPath()
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
