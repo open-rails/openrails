@@ -9,11 +9,11 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// A credit allowance's windows are its usage period's on the calendar; a
+// A credit allowance's windows are the customer's of its usage period; a
 // window's amount is the most the customer's levels gave it at any instant
 // of it so far.
 func TestCreditWindowsAndLevels(t *testing.T) {
-	week := catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}
+	week := catalog.UsagePeriod{Interval: "1 week", Kind: catalog.PeriodFixed}
 	credits := Definition{Key: "api-credits", Currency: "CREDITS", Amount: 0, UsagePeriod: week, Levels: []Level{
 		{Entitlement: "pro", Amount: 100},
 		{Entitlement: "max", Amount: 300},
@@ -21,7 +21,7 @@ func TestCreditWindowsAndLevels(t *testing.T) {
 	monday := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 	day := func(n int) time.Time { return monday.AddDate(0, 0, n) }
 
-	w, err := CreditWindow(credits, Anchors{}, day(2).Add(5*time.Hour))
+	w, err := CreditWindow(credits, Anchors{Customer: calendar}, day(2).Add(5*time.Hour))
 	require.NoError(t, err)
 	require.True(t, w.StartsAt.Equal(monday))
 	require.True(t, w.EndsAt.Equal(day(7)))
@@ -29,7 +29,7 @@ func TestCreditWindowsAndLevels(t *testing.T) {
 	require.Equal(t, "allowance:api-credits:2026-11-30T00:00:00Z:300", CreditSourceID("api-credits", w.StartsAt, 300))
 
 	// Stamps fall in their weeks, each week once, in order.
-	used, err := CreditUsed(credits, Anchors{}, []time.Time{day(9), day(1), day(3), day(8)})
+	used, err := CreditUsed(credits, Anchors{Customer: calendar}, []time.Time{day(9), day(1), day(3), day(8)})
 	require.NoError(t, err)
 	require.Len(t, used, 2)
 	require.True(t, used[0].StartsAt.Equal(monday))
@@ -41,8 +41,8 @@ func TestCreditWindowsAndLevels(t *testing.T) {
 	at := func(def Definition, h History, w Window, now time.Time) Definition {
 		return reader.CreditLevel(def, nil, h, w, now)
 	}
-	week1 := Window{StartsAt: monday, EndsAt: ptr(day(7)), Open: true}
-	week2 := Window{StartsAt: day(7), EndsAt: ptr(day(14)), Open: true}
+	week1 := Window{StartsAt: monday, EndsAt: ptr(day(7))}
+	week2 := Window{StartsAt: day(7), EndsAt: ptr(day(14))}
 	require.Zero(t, at(credits, History{}, week1, day(3)).Amount)
 	pro := History{Held: []Held{{Entitlement: "pro", From: day(1)}}}
 	require.EqualValues(t, 100, at(credits, pro, week1, day(3)).Amount)

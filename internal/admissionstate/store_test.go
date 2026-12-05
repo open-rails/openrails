@@ -119,6 +119,17 @@ func takeCase(t *testing.T, s *Store) {
 	if gave := must(s.Releasable(ctx, m, c, t0.Add(24*time.Hour), "f", true)); len(gave) != 0 {
 		t.Fatalf("a turned window would give back to %v", gave)
 	}
+	// A phased window gives back until its own end, not the hour's.
+	hourly := Throttle{Meter: "hourly", Fixed: true, WindowSeconds: 3600, PhaseSeconds: 30 * 60}
+	if got := must(s.Take(ctx, m, c, t0.Add(20*time.Minute), "p", []Take{{Throttle: hourly, Allowance: "hourly", Capacity: 5, Units: 1}})); got != -1 {
+		t.Fatalf("take p refused at %d", got)
+	}
+	if gave := must(s.Releasable(ctx, m, c, t0.Add(29*time.Minute), "p", true)); len(gave) != 1 {
+		t.Fatalf("a phased window before its end would give back to %v", gave)
+	}
+	if gave := must(s.Releasable(ctx, m, c, t0.Add(31*time.Minute), "p", true)); len(gave) != 0 {
+		t.Fatalf("a phased window past its end would give back to %v", gave)
+	}
 	// A reversal gives a rate counter nothing back: it drains by itself.
 	pace := Throttle{Meter: "pace", Rate: true, WindowSeconds: 60}
 	if got := must(s.Take(ctx, m, c, t0, "g", []Take{{Throttle: pace, Allowance: "pace", Capacity: 10, Units: 10}})); got != -1 {
@@ -190,7 +201,7 @@ func throttleCase(t *testing.T, s *Store) {
 	if got := level(t0.Add(126*time.Second), rolling, 10); got.Used != 0 || got.Oldest != nil {
 		t.Fatalf("rolling past its window = %+v", got)
 	}
-	// A fixed minute counts only the calendar minute now falls in.
+	// A fixed minute without a phase counts only the minute now falls in.
 	fixed := Throttle{Meter: "calls", Fixed: true, WindowSeconds: 60}
 	if err := s.Count(ctx, m, c, t0.Add(59*time.Second), []Count{{Throttle: fixed, Capacity: 10, At: t0.Add(59 * time.Second), Units: 4}}); err != nil {
 		t.Fatal(err)
@@ -200,6 +211,28 @@ func throttleCase(t *testing.T, s *Store) {
 	}
 	if got := level(t0.Add(60*time.Second), fixed, 10); got.Used != 0 {
 		t.Fatalf("fixed in the next minute = %+v", got)
+	}
+	// A phased hour starts at its phase past the hour, not on it.
+	phased := Throttle{Meter: "phased", Fixed: true, WindowSeconds: 3600, PhaseSeconds: 17 * 60}
+	at := t0.Add(16 * time.Minute)
+	if err := s.Count(ctx, m, c, at, []Count{{Throttle: phased, Capacity: 10, At: at, Units: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := level(at, phased, 10); got.Used != 2 {
+		t.Fatalf("phased before its turn = %+v", got)
+	}
+	at = t0.Add(17 * time.Minute)
+	if err := s.Count(ctx, m, c, at, []Count{{Throttle: phased, Capacity: 10, At: at, Units: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := level(at, phased, 10); got.Used != 3 {
+		t.Fatalf("phased at its turn = %+v", got)
+	}
+	if got := level(t0.Add(76*time.Minute+59*time.Second), phased, 10); got.Used != 3 {
+		t.Fatalf("phased to its end = %+v", got)
+	}
+	if got := level(t0.Add(77*time.Minute), phased, 10); got.Used != 0 {
+		t.Fatalf("phased past its end = %+v", got)
 	}
 	// Usage counted after its bucket left the window counts nowhere.
 	if err := s.Count(ctx, m, c, t0.Add(10*time.Minute), []Count{{Throttle: rolling, Capacity: 10, At: t0, Units: 7}}); err != nil {

@@ -13,11 +13,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// An allowance's usage is the limit_usage rows of its key: each window of
-// its usage period, or each bucket of a window its first use opens or that
-// follows the customer's anchors. Its
-// balance is read from them until a fold burns a closed window into the
-// customer's grant in PostgreSQL.
+// An allowance's usage is the limit_usage rows of its key: each of the
+// customer's windows of its usage period, or each grid bucket of a window
+// that follows the pricing periods. Its balance is read from them until a
+// fold burns a closed window into the customer's grant in PostgreSQL.
 
 // AllowancePrefix leads an allowance's limit_usage key.
 const AllowancePrefix = "allowance:"
@@ -64,9 +63,9 @@ func (s *Store) AllowanceUsage(ctx context.Context, floors map[billing.CustomerI
 }
 
 // AllowanceWindowsEnded are the customers with an allowance window that
-// ended in (from, to]: those whose grants a fold may move. A bucket of a
-// window its first use opens ends where that window would, from the
-// bucket's start. The rollup's granules holding no window that ended then
+// ended in (from, to]: those whose grants a fold may move. A grid bucket
+// ends where its longest window would, from the bucket's start. The
+// rollup's granules holding no window that ended then
 // are skipped (limit_usage's by_window_end), so the read grows with the
 // windows that ended, not with the windows the merchant keeps.
 func (s *Store) AllowanceWindowsEnded(ctx context.Context, from, to time.Time) ([]billing.CustomerID, error) {

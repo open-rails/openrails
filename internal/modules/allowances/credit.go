@@ -11,8 +11,8 @@ import (
 // A credit allowance (an amount in a declared unit, no meter) issues a
 // customer a wallet grant for each window of its usage period the customer
 // uses: its own read or a spend of the unit's wallet, or usage priced in the
-// unit (stamped in its window, CreditKey). Its windows lie on the calendar;
-// it neither opens at a first use nor rolls over. The grant is free,
+// unit (stamped in its window, CreditKey). Its windows are the customer's
+// own fixed windows (Locate); it never rolls over. The grant is free,
 // effective at the window's start and expiring at its end, and holds the
 // largest amount the customer's levels gave it at any instant of the window
 // so far (CreditLevel). A raise inside the window issues the difference as a
@@ -37,7 +37,7 @@ func CreditSourceID(key string, start time.Time, level int64) string {
 }
 
 // CreditWindow is the window of credit allowance d at falls in, as anchors
-// place it on the calendar.
+// place it.
 func CreditWindow(d Definition, anchors Anchors, at time.Time) (Window, error) {
 	return Locate(d.UsagePeriod, anchors, at.UTC())
 }

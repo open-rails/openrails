@@ -27,7 +27,7 @@ type BillingAllowanceBalance struct {
 	PreserveOverageAtReset bool
 	// The start of the window remaining is held in: every window before it is folded, and usage the event store places before it is not counted.
 	WindowStartsAt time.Time
-	// The window's end, when it refreshes; NULL for a lifetime allowance, equal to window_starts_at when a session or first-use window closed and none is open.
+	// The window's end, when it refreshes; NULL for a lifetime allowance.
 	WindowEndsAt *time.Time
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
@@ -83,9 +83,8 @@ type BillingCatalogAllowance struct {
 	Amount int64
 	// In order, each {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in the amount's units: the last one a customer qualifies for gives its amount, else the base.
 	Levels []byte
-	// How often it resets, in words (1 minute, 5 hours, 1 month) or billing_period; NULL never resets.
+	// How often it resets, in words (1 minute, 5 hours, 1 month) or billing_period; NULL never resets. A fixed window is the customer's own: the interval's grid shifted by a phase derived from the customer's id.
 	UsagePeriodInterval *string
-	UsagePeriodAnchor   *string
 	UsagePeriodKind     *string
 	// What happens once it is used up: refuse refuses; charge includes the usage that fits it, judged at each use's instant, and usage beyond it continues, priced by the meter's metered price.
 	Overage string

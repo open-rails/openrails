@@ -67,9 +67,10 @@ type CustomerAllowanceListParams struct {
 // wallet, each real currency the customer has an account in, and each unit
 // it uses or can buy on account. Unit is a currency allowance's currency, else its meter's
 // name. Held is what live gates' usage holds claim. Remaining is Capacity -
-// Used - Held and may be negative. A first-use window before its first use,
-// a rate allowance and one that never resets have no WindowStartsAt;
-// ResetsAt is null when nothing will refill.
+// Used - Held and may be negative. A rate allowance and one that never
+// resets have no WindowStartsAt; ResetsAt is null when nothing will refill.
+// A fixed window is the customer's own: the calendar's grid shifted by a
+// phase derived from the customer's id.
 type CustomerAllowance struct {
 	CustomerID     CustomerID `json:"customer_id"`
 	Allowance      string     `json:"allowance"`
@@ -83,9 +84,9 @@ type CustomerAllowance struct {
 	ResetsAt       *time.Time `json:"resets_at"`
 }
 
-// RefillCustomerAllowanceParams refills the customer's allowance now: to
-// its amount, or with rollover by one refill; a first-use window, or one
-// that never resets, restarts now. SourceID makes a retry
+// RefillCustomerAllowanceParams refills the customer's allowance now, in
+// its current window: to its amount, or with rollover by one refill.
+// SourceID makes a retry
 // replay the refill; Reason (1 to 500 characters) is why, kept in the staff
 // action audit with who asked.
 type RefillCustomerAllowanceParams struct {

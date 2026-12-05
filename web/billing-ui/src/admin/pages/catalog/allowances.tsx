@@ -27,7 +27,6 @@ interface AllowanceDraft {
   levels: LevelDraft[]
   resets: boolean
   interval: string
-  anchor: NonNullable<UsagePeriod["anchor"]>
   kind: NonNullable<UsagePeriod["kind"]>
   overage: NonNullable<SetAllowanceParams["overage"]>
   overrun: NonNullable<SetAllowanceParams["overrun"]>
@@ -45,7 +44,6 @@ const newAllowance: AllowanceDraft = {
   levels: [],
   resets: true,
   interval: "1 week",
-  anchor: "calendar",
   kind: "fixed",
   overage: "refuse",
   overrun: "require_estimate",
@@ -95,7 +93,6 @@ function levelParams(level: LevelDraft): AllowanceLevel {
 function describePeriod(period: UsagePeriod | null, text: (message: string) => string): string {
   if (!period) return text("never resets")
   let out = period.interval
-  if (period.anchor && period.anchor !== "calendar") out += ` ${text("from")} ${period.anchor}`
   if (period.kind && period.kind !== "fixed") out += ` ${period.kind}`
   return out
 }
@@ -118,7 +115,7 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
         meter: value.spends === "credit" ? undefined : value.spends === "rated-spend" ? ratedSpendMeter : value.meter,
         amount: value.amount,
         levels: value.levels.map(levelParams),
-        usage_period: value.resets ? { interval: value.interval, anchor: value.anchor, kind: value.kind } : undefined,
+        usage_period: value.resets ? { interval: value.interval, kind: value.kind } : undefined,
         overage: value.overage,
         overrun: value.overrun,
         max_rollover_amount: value.maxRollover || undefined,
@@ -143,7 +140,6 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
       levels: allowance.levels.map(levelDraft),
       resets: allowance.usage_period !== null,
       interval: allowance.usage_period?.interval ?? newAllowance.interval,
-      anchor: allowance.usage_period?.anchor ?? "calendar",
       kind: allowance.usage_period?.kind ?? "fixed",
       overage: allowance.overage,
       overrun: allowance.overrun,
@@ -228,14 +224,6 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
                 {text("Interval")}
                 <Input required list="allowance-intervals" placeholder="1 week" value={draft.interval} onChange={(e) => setDraft({ ...draft, interval: e.target.value })} />
                 <datalist id="allowance-intervals">{intervals.map((i) => <option key={i} value={i} />)}</datalist>
-              </label>
-              <label className="grid gap-1 text-sm">
-                {text("Windows start")}
-                <select className={selectClass} value={draft.anchor} onChange={(e) => setDraft({ ...draft, anchor: e.target.value as AllowanceDraft["anchor"] })}>
-                  <option value="calendar">{text("On the UTC calendar")}</option>
-                  <option value="subscription">{text("From the subscription's start")}</option>
-                  <option value="first_use">{text("At the first use")}</option>
-                </select>
               </label>
               <label className="grid gap-1 text-sm">
                 {text("Window shape")}

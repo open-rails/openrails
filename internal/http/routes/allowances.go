@@ -22,8 +22,8 @@ var allowancesRoutes = []Route{
 		Responses: []Reply{{200, billing.Allowance{}}}, Errors: codes(billing.CodeAllowanceNotFound), Handler: h(handlers.GetAllowance)},
 	{Method: PUT, Path: "/v1/catalog/allowances/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetAllowance", Level: LevelUpdate,
 		Doc: "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances " +
-			"on one meter each bind at their own bound; one with balances keeps its meter, usage period and overage, " +
-			"a refuse allowance's first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. " +
+			"on one meter each bind at their own bound; one with balances keeps its meter, usage period and overage " +
+			"(resource_conflict), and its balances settle under a new amount at their next read or spend. " +
 			"A credit allowance names a unit the merchant declares (currency_unsupported).",
 		Request: billing.SetAllowanceParams{}, Responses: []Reply{{200, billing.Allowance{}}}, Errors: codes(allowanceErrors...), Handler: h(handlers.SetAllowance)},
 
@@ -65,6 +65,6 @@ var allowancesRoutes = []Route{
 		Request: billing.SyncUsageParams{}, Responses: []Reply{{200, billing.SyncUsageResult{}}},
 		Errors: codes("currency_unsupported", "customer_not_found", "invalid_param", "resource_conflict", billing.CodeUsageStreamNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing, billing.CodeUsageExpired), Handler: h(handlers.SyncUsage)},
 	{Method: POST, Path: "/v1/admin/customers/{customer_id}/allowance-refills", Group: Admin, Auth: AuthMerchant, Name: "RefillCustomerAllowance", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
-		Doc:     "RefillCustomerAllowance refills the customer's metered entitlement on the allowance's meter now: to its amount, or with rollover by one refill; a first-use window, or one that never resets, restarts now. It answers the line of the allowance that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
+		Doc:     "RefillCustomerAllowance refills the customer's metered entitlement on the allowance's meter now, in its current window: to its amount, or with rollover by one refill. It answers the line of the allowance that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
 		Request: billing.RefillCustomerAllowanceParams{}, Responses: []Reply{{200, billing.CustomerAllowance{}}}, Errors: withCustomer("idempotency_key_reused", "invalid_param", billing.CodeAllowanceNotFound, billing.CodeAllowanceNotGranted), Handler: h(handlers.RefillCustomerAllowance)},
 }

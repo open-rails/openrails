@@ -47,12 +47,13 @@ func New(rdb redis.UniversalClient) *Store {
 // meter with one usage period count alike.
 type Throttle struct {
 	Meter string
-	// Rate refills continuously over the window; Fixed counts each window
-	// tiled from the Unix epoch, a UTC calendar window of a day or less;
-	// otherwise the window rolls over buckets of BucketSeconds.
+	// Rate refills continuously over the window; Fixed counts each window of
+	// a day or less, tiled from the Unix epoch shifted by PhaseSeconds (the
+	// customer's); otherwise the window rolls over buckets of BucketSeconds.
 	Rate          bool
 	Fixed         bool
 	WindowSeconds int
+	PhaseSeconds  int64
 }
 
 // BucketSeconds is a rolling window's bucket: a sixtieth of it, at least a
@@ -316,14 +317,15 @@ func addSat(a, b int64) int64 {
 	return a + b
 }
 
-// bucketOf is the start (Unix seconds) of the rolling bucket at falls in.
+// bucketOf is the start (Unix seconds) of the bucket at falls in: tiled
+// from the epoch, a fixed window's shifted by its phase.
 func bucketOf(t Throttle, at time.Time) int64 {
-	b, sec := t.BucketSeconds(), at.Unix()
+	b, sec := t.BucketSeconds(), at.Unix()-t.PhaseSeconds
 	start := sec / b * b
 	if sec < 0 && sec%b != 0 {
 		start -= b
 	}
-	return start
+	return start + t.PhaseSeconds
 }
 
 // fromOf is the start of the oldest bucket a window counts at now: a fixed
