@@ -24,7 +24,16 @@ import {
 } from "../i18n/messages"
 import { UiContext, type Navigate } from "../scope-context"
 import { createConfigStore, suppliedConfig } from "./config"
-import { BillingContext, type BillingChange } from "./context"
+import {
+  BILLING_RESOURCES,
+  BillingContext,
+  bumpBillingVersions,
+  initialBillingVersions,
+  resourcesForChange,
+  type BillingChange,
+  type BillingResource,
+  type BillingVersions,
+} from "./context"
 
 export interface BillingProviderProps {
   /**
@@ -56,6 +65,8 @@ export interface BillingProviderProps {
   locale?: string
   /** Host router for in-app links (e.g. the plans page). */
   navigate?: Navigate
+  /** CSP nonce applied to injected `<style>` elements. */
+  nonce?: string
   children?: ReactNode
 }
 
@@ -74,6 +85,7 @@ export function BillingProvider({
   t,
   locale,
   navigate,
+  nonce,
   children,
 }: BillingProviderProps) {
   const translator = useMemo(
@@ -81,8 +93,8 @@ export function BillingProvider({
     [messages, t, locale]
   )
   const ui = useMemo(
-    () => ({ appearance, locale, navigate }),
-    [appearance, locale, navigate]
+    () => ({ appearance, locale, navigate, nonce }),
+    [appearance, locale, navigate, nonce]
   )
   // The language its components show is the language its requests ask
   // for, from the first request on (child effects run before parent effects).
@@ -124,16 +136,32 @@ function ClientProvider({
   onChange?: (change: BillingChange) => void
   children?: ReactNode
 }) {
-  const [version, setVersion] = useState(0)
+  const [state, setState] = useState<{
+    version: number
+    versions: BillingVersions
+  }>(() => ({
+    version: 0,
+    versions: initialBillingVersions(),
+  }))
   const onChangeRef = useRef(onChange)
   useEffect(() => {
     onChangeRef.current = onChange
   })
-  const notify = useCallback((change: BillingChange) => {
-    setVersion((v) => v + 1)
-    onChangeRef.current?.(change)
+  const refresh = useCallback((resources?: readonly BillingResource[]) => {
+    const targets = resources ?? BILLING_RESOURCES
+    if (targets.length === 0) return
+    setState((prev) => ({
+      version: prev.version + 1,
+      versions: bumpBillingVersions(prev.versions, targets),
+    }))
   }, [])
-  const refresh = useCallback(() => setVersion((v) => v + 1), [])
+  const notify = useCallback(
+    (change: BillingChange) => {
+      refresh(resourcesForChange(change))
+      onChangeRef.current?.(change)
+    },
+    [refresh]
+  )
   const config = useMemo(
     () =>
       createConfigStore(
@@ -156,8 +184,16 @@ function ClientProvider({
     [client, hostCustomerConfig]
   )
   const value = useMemo(
-    () => ({ client, version, notify, refresh, config, customerConfig }),
-    [client, version, notify, refresh, config, customerConfig]
+    () => ({
+      client,
+      version: state.version,
+      versions: state.versions,
+      notify,
+      refresh,
+      config,
+      customerConfig,
+    }),
+    [client, state, notify, refresh, config, customerConfig]
   )
   return (
     <BillingContext.Provider value={value}>{children}</BillingContext.Provider>

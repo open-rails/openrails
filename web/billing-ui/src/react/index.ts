@@ -1,11 +1,18 @@
 // Headless React layer: provider plus state hooks. No styling or strings.
 export { BillingProvider, type BillingProviderProps } from "./provider"
 export {
+  BILLING_RESOURCES,
+  bumpBillingVersions,
+  initialBillingVersions,
+  resourcesForChange,
   useBillingClient,
   useBillingRefresh,
   useOptionalBillingContext,
   type BillingChange,
   type BillingContextValue,
+  type BillingRefresh,
+  type BillingResource,
+  type BillingVersions,
 } from "./context"
 export {
   useBillingFields,

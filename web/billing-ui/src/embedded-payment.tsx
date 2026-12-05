@@ -8,6 +8,7 @@
 import * as React from "react"
 
 import { withPaymentFallbacks, type PaymentFallbacks } from "./fallbacks"
+import { useMessages } from "./i18n/context"
 
 /** The framed page's message when a payment has been accepted. */
 export const PAYMENT_COMPLETE_MESSAGE = "openrails.payment.complete"
@@ -46,9 +47,11 @@ function PaymentFrame({
   onComplete,
   fallbacks,
   onLoadFailure,
-  title = "Payment",
+  title,
   className,
 }: EmbeddedPaymentProps) {
+  const { t } = useMessages()
+  const resolvedTitle = title ?? t("embeddedPayment.title")
   const frame = React.useRef<HTMLIFrameElement>(null)
   const [height, setHeight] = React.useState<number>()
   const [attempt, setAttempt] = React.useState(0)
@@ -141,10 +144,10 @@ function PaymentFrame({
     return (
       <div role="alert" className="grid gap-3 p-6 text-center">
         <p className="text-sm font-medium text-foreground">
-          The secure payment page didn&apos;t load.
+          {t("embeddedPayment.loadErrorTitle")}
         </p>
         <p className="text-sm text-muted-foreground">
-          Please try again in a moment.
+          {t("embeddedPayment.loadErrorDescription")}
         </p>
         <button
           type="button"
@@ -154,7 +157,7 @@ function PaymentFrame({
             setAttempt((n) => n + 1)
           }}
         >
-          Try again
+          {t("common.retry")}
         </button>
       </div>
     )
@@ -162,14 +165,14 @@ function PaymentFrame({
     <>
       {loaded ? null : (
         <p className="p-6 text-center text-sm text-muted-foreground">
-          Loading secure payment page…
+          {t("embeddedPayment.loading")}
         </p>
       )}
       <iframe
         key={attempt}
         ref={frame}
         src={withPaymentFallbacks(url, fallbacks)}
-        title={title}
+        title={resolvedTitle}
         className={className}
         scrolling="no"
         allow="payment *; publickey-credentials-get *; publickey-credentials-create *"

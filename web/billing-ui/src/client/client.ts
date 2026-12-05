@@ -12,7 +12,10 @@ import { OPENRAILS_CURRENCY_SCALES } from "./generated/currencies"
 import type * as wire from "./generated/wire"
 import { isTokenSource } from "./token-source"
 import {
+  accessTenureSchema,
   accountSchema,
+  agreementRevocationSchema,
+  agreementSchema,
   customerConfigSchema,
   customerEntitlementSchema,
   customerAllowanceSchema,
@@ -25,13 +28,19 @@ import {
   collectionSchema,
   paymentMethodSchema,
   paymentSchema,
+  stripePortalSessionSchema,
+  subscriptionRetryNowResultSchema,
   subscriptionSchema,
   subscriptionChangeOptionSchema,
   subscriptionChangePreviewSchema,
   subscriptionChangeSchema,
   usageSchema,
   usageSeriesSchema,
+  walletTransactionSchema,
+  type AccessTenure,
   type Account,
+  type Agreement,
+  type AgreementRevocation,
   type CustomerConfig,
   type CustomerEntitlement,
   type CustomerAllowance,
@@ -49,12 +58,15 @@ import {
   type PaymentInput,
   type Payment,
   type PaymentMethod,
+  type StripePortalSession,
   type Subscription,
   type SubscriptionChange,
   type SubscriptionChangeOption,
   type SubscriptionChangePreview,
+  type SubscriptionRetryNowResult,
   type Usage,
   type UsageSeries,
+  type WalletTransaction,
 } from "./types"
 
 export interface BillingClientOptions {
@@ -86,13 +98,14 @@ export interface BillingClientOptions {
   currencies?: CurrencyScales
 }
 
-export interface ListOptions {
+export interface CursorOptions {
   limit?: number
-  offset?: number
   /** A cursor list's next page: the previous page's `next_cursor`. */
-  cursor?: string
+  cursor?: string | null
   signal?: AbortSignal
 }
+
+export type ListOptions = CursorOptions
 
 /**
  * A subscription change: another price of its tier group, other seats of a
@@ -102,12 +115,6 @@ export interface ListOptions {
 export interface SubscriptionChangeInput {
   priceId?: string
   quantity?: number
-}
-
-export interface CursorOptions {
-  limit?: number
-  cursor?: string | null
-  signal?: AbortSignal
 }
 
 /**
@@ -406,40 +413,69 @@ function buildBillingClient(
   const entitlementPage = listPageSchema(customerEntitlementSchema)
   const allowancePage = listPageSchema(customerAllowanceSchema)
   const changeOptionPage = listPageSchema(subscriptionChangeOptionSchema)
+  const agreementPage = listPageSchema(agreementSchema)
+  const walletTransactionPage = listPageSchema(walletTransactionSchema)
   const cursorQuery = (opts: CursorOptions, limit: number) => ({
     limit: opts.limit ?? limit,
     cursor: opts.cursor ?? undefined,
   })
 
-  // An invoice answer: the invoice, or a failed payment's 402 with it.
-  async function invoiceResult(
+  // A payable answer: the resource, or a failed payment's 402 carrying it.
+  async function payableResult<
+    S extends z.ZodType,
+    K extends "invoice" | "session",
+  >(
+    schema: S,
+    key: K,
+    extract: (error: BillingError) => unknown,
     path: string,
     opts: RequestOptions
-  ): Promise<InvoiceResult> {
+  ): Promise<Record<K, z.output<S>> & { error?: BillingError }> {
     try {
-      return { invoice: await json(invoiceSchema, path, opts) }
+      return { [key]: await json(schema, path, opts) } as Record<
+        K,
+        z.output<S>
+      > & { error?: BillingError }
     } catch (cause) {
-      if (isBillingError(cause) && cause.status === 402 && cause.invoice) {
-        const invoice = invoiceSchema.safeParse(cause.invoice)
-        if (invoice.success) return { invoice: invoice.data, error: cause }
+      if (isBillingError(cause) && cause.status === 402) {
+        const embedded = extract(cause)
+        if (embedded !== undefined) {
+          const parsed = schema.safeParse(embedded)
+          if (parsed.success)
+            return { [key]: parsed.data, error: cause } as Record<
+              K,
+              z.output<S>
+            > & { error?: BillingError }
+        }
       }
       throw cause
     }
   }
 
-  async function checkoutSessionResult(
+  function invoiceResult(
+    path: string,
+    opts: RequestOptions
+  ): Promise<InvoiceResult> {
+    return payableResult(
+      invoiceSchema,
+      "invoice",
+      (err) => err.invoice,
+      path,
+      opts
+    )
+  }
+
+  function checkoutSessionResult(
     path: string,
     opts: RequestOptions
   ): Promise<CheckoutSessionResult> {
-    try {
-      return { session: await json(checkoutSessionSchema, path, opts) }
-    } catch (cause) {
-      if (isBillingError(cause) && cause.status === 402 && cause.checkoutSession) {
-        const session = checkoutSessionSchema.safeParse(cause.checkoutSession)
-        if (session.success) return { session: session.data, error: cause }
-      }
-      throw cause
-    }
+    return payableResult(
+      checkoutSessionSchema,
+      "session",
+      (err) => err.checkoutSession,
+      path,
+      opts
+    )
   }
 
   // The BillingProvider's locale, when the client names no language.
@@ -607,6 +643,32 @@ function buildBillingClient(
         subscriptionSchema,
         `/me/subscriptions/${id(subscriptionId)}/resume`,
         { method: "POST", body: {} }
+      )
+    },
+
+    /**
+     * Retries collection for a past-due or awaiting-method subscription now.
+     * `idempotencyKey` is required and reused across retries of the same attempt.
+     */
+    retrySubscriptionNow(
+      subscriptionId: string,
+      input: {
+        paymentMethodId?: string
+        idempotencyKey: string
+        signal?: AbortSignal
+      }
+    ): Promise<SubscriptionRetryNowResult> {
+      return json(
+        subscriptionRetryNowResultSchema,
+        `/me/subscriptions/${id(subscriptionId)}/retry-now`,
+        {
+          method: "POST",
+          body: (input.paymentMethodId
+            ? { payment_method_id: input.paymentMethodId }
+            : {}) satisfies wire.RetrySubscriptionNowParams,
+          headers: { "Idempotency-Key": input.idempotencyKey },
+          signal: input.signal,
+        }
       )
     },
 
@@ -1003,6 +1065,68 @@ function buildBillingClient(
      */
     getAllowances(signal?: AbortSignal): Promise<ListPage<CustomerAllowance>> {
       return json(allowancePage, "/me/allowances", { signal })
+    },
+
+    /** One page of the customer's live charge agreements, newest first. */
+    listAgreements(opts: CursorOptions = {}): Promise<ListPage<Agreement>> {
+      return json(agreementPage, "/me/agreements", {
+        query: cursorQuery(opts, 100),
+        signal: opts.signal,
+      })
+    },
+
+    /** Revokes a customer charge agreement so the merchant charges its card no more. */
+    revokeAgreement(
+      agreementId: string,
+      signal?: AbortSignal
+    ): Promise<AgreementRevocation> {
+      return json(
+        agreementRevocationSchema,
+        `/me/agreements/${id(agreementId)}/revoke`,
+        { method: "POST", signal }
+      )
+    },
+
+    /** One page of the customer's wallet ledger in `currency`, newest first. */
+    listWalletTransactions(
+      opts: CursorOptions & { currency: string }
+    ): Promise<ListPage<WalletTransaction>> {
+      return json(walletTransactionPage, "/me/wallet/transactions", {
+        query: { ...cursorQuery(opts, 20), currency: opts.currency },
+        signal: opts.signal,
+      })
+    },
+
+    /**
+     * Elapsed access in whole seconds per requested entitlement key, as of `at`
+     * (RFC 3339; omitted uses the server's clock).
+     */
+    getAccessTenure(opts: {
+      entitlements: string[]
+      at?: string
+      signal?: AbortSignal
+    }): Promise<AccessTenure> {
+      return json(accessTenureSchema, "/me/access-tenure", {
+        query: {
+          entitlement: opts.entitlements,
+          at: opts.at,
+        },
+        signal: opts.signal,
+      })
+    },
+
+    /**
+     * Opens a Stripe Customer Portal session for the signed-in customer.
+     * Mounted only when the merchant has an armed Stripe PSP.
+     */
+    createStripeBillingPortalSession(
+      signal?: AbortSignal
+    ): Promise<StripePortalSession> {
+      return json(
+        stripePortalSessionSchema,
+        "/me/stripe/billing-portal-sessions",
+        { method: "POST", signal }
+      )
     },
 
     /**

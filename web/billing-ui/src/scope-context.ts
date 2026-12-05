@@ -8,6 +8,7 @@ export interface UiSettings {
   appearance?: BillingAppearance
   locale?: string
   navigate?: Navigate
+  nonce?: string
 }
 
 export const UiContext = createContext<UiSettings>({})

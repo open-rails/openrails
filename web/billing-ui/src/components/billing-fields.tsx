@@ -2,8 +2,9 @@ import type * as React from "react"
 
 import { Input } from "#orck/components/ui/input"
 import { Label } from "#orck/components/ui/label"
+import { useMessages } from "#orck/i18n/context"
 import {
-  COUNTRY_OPTIONS,
+  countryOptions,
   postalField,
   postalMode,
   type BillingFields,
@@ -74,17 +75,23 @@ export function CountryField({
   onChange,
   disabled,
   required = true,
+  locale,
 }: {
   id: string
   value: string
   onChange: (value: string) => void
   disabled?: boolean
   required?: boolean
+  locale?: string
 }) {
+  const m = useMessages()
+  const countries = countryOptions(locale ?? m.locale)
   return (
     <div className="grid gap-1.5">
       <Label htmlFor={id} className={LABEL}>
-        {required ? "Country or region" : "Country or region (optional)"}
+        {required
+          ? m.t("cardForm.countryLabel")
+          : m.t("cardForm.countryLabelOptional")}
       </Label>
       <select
         id={id}
@@ -96,8 +103,8 @@ export function CountryField({
         required={required}
         onChange={(event) => onChange(event.target.value)}
       >
-        <option value="">Select country</option>
-        {COUNTRY_OPTIONS.map((country) => (
+        <option value="">{m.t("cardForm.selectCountry")}</option>
+        {countries.map((country) => (
           <option key={country.code} value={country.code}>
             {country.name}
           </option>
@@ -124,7 +131,8 @@ export function PostalField({
   required: boolean
   error?: string
 }) {
-  const field = postalField(country, required)
+  const m = useMessages()
+  const field = postalField(country, required, m)
   return (
     <div className="grid gap-1.5">
       <BillingTextField
@@ -169,6 +177,7 @@ export function CardBillingFields({
   postalError?: string
   children?: React.ReactNode
 }) {
+  const m = useMessages()
   const set = (key: keyof NMIBilling) => (next: string) =>
     onChange({ ...value, [key]: next })
   const country = fields.country === "hidden" ? "" : value.country
@@ -180,7 +189,7 @@ export function CardBillingFields({
       <BillingTextField
         id={`${idPrefix}-name-on-card`}
         name="name_on_card"
-        label="Full name"
+        label={m.t("cardForm.fullNameLabel")}
         value={value.name_on_card}
         onChange={set("name_on_card")}
         autoComplete="cc-name"
