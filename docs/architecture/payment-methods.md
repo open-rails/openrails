@@ -184,7 +184,7 @@ Checks:
 ### 5. Contracts match the code
 
 Routes are declared in `internal/http/routes/payment_methods.go`,
-`agreements.go` and `psps.go`, and snapshotted in `api/openapi.json`; `Client`
+`mandates.go` and `psps.go`, and snapshotted in `api/openapi.json`; `Client`
 methods in `api/go.txt`; the custody keys and CHECKs (`custodians_binding_check`,
 `payment_methods_psp_vault_check`) in `api/schema.txt`.
 

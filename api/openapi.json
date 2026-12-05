@@ -32104,7 +32104,7 @@
     "idempotency_key_required": {
       "status": 400,
       "type": "invalid_request_error",
-      "meaning": "The operation needs an Idempotency-Key header."
+      "meaning": "The operation needs an idempotency key: the Idempotency-Key header, or the idempotency_key query parameter of a read that takes one."
     },
     "idempotency_key_reused": {
       "status": 422,

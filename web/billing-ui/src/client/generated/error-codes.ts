@@ -257,7 +257,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   expected_count_mismatch: { status: 409, type: "invalid_request_error", meaning: "A release or discard of every operation a hold holds found another number held than its expect; it acted on none. Read the incident again." },
   host_principal_invalid: { status: 401, type: "authentication_error", meaning: "The in-process host principal is bound to no merchant, or names an invalid invoker." },
   idempotency_key_in_use: { status: 409, type: "invalid_request_error", meaning: "The request first sent with this Idempotency-Key is still running; retry once it finishes." },
-  idempotency_key_required: { status: 400, type: "invalid_request_error", meaning: "The operation needs an Idempotency-Key header." },
+  idempotency_key_required: { status: 400, type: "invalid_request_error", meaning: "The operation needs an idempotency key: the Idempotency-Key header, or the idempotency_key query parameter of a read that takes one." },
   idempotency_key_reused: { status: 422, type: "invalid_request_error", meaning: "The idempotency key already committed with different terms." },
   incident_action_failed: { status: 502, type: "api_error", meaning: "Running the incident's action failed; the incident stays open with the error as its reason." },
   incident_facts_moved: { status: 409, type: "invalid_request_error", meaning: "Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it." },
