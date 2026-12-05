@@ -17,21 +17,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// TypeCardSale is the one-time card sale on a saved or newly entered card, on
-// every card rail that charges a card directly (NMI vault/token sale,
-// HyperSwitch/Basis Theory proxy sale, Stripe engine PaymentIntent).
-const TypeCardSale = "card_sale"
-
-// TypeNMISale is the 1-release legacy alias for TypeCardSale kept so
-// historical and in-flight rows continue to execute, verify, and validate
-// their qualified receipts without mutating stored intent_type values.
-const TypeNMISale = "nmi_sale"
-
-// IsCardSaleIntentType reports whether intentType is a card sale (canonical
-// "card_sale" or legacy "nmi_sale").
-func IsCardSaleIntentType(intentType string) bool {
-	return intentType == TypeCardSale || intentType == TypeNMISale
-}
+// TypeCardSale is the one-time card sale on every rail that charges a card
+// directly (NMI vault or token sale, a custodian proxy's sale, Stripe engine
+// PaymentIntent). Its stored value is a matched spelling: never renamed.
+const TypeCardSale = "nmi_sale"
 
 // saleRails are the rails whose one-time sale charges a saved PSP card.
 var saleRails = map[string]bool{"nmi": true, "stripe": true}
@@ -151,7 +140,7 @@ func boundTo(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID)
 
 // validateInvoiceSale checks an invoice sale: money, instrument and binding.
 func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID, parseErr error) error {
-	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || !IsCardSaleIntentType(in.IntentType) || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
+	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeCardSale || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
 		(p.InvoiceID == uuid.Nil) == (p.CheckoutSessionID == uuid.Nil) || !boundTo(in, p, customer) ||
 		p.PaymentID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Amount <= 0 || p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) || p.AcceptedAt.IsZero() || !p.AcceptedAt.Equal(p.AcceptedAt.Truncate(time.Microsecond)) {
 		return errors.New("card sale contradicts its payable")

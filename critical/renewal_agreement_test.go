@@ -55,7 +55,7 @@ func TestRenewalAgreements(t *testing.T) {
 			SELECT merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, 'critical:second-agreement', status,
 			attempts, next_attempt_at, origin, origin_reason, actor, result_evidence, executed_at, psp_id, custodian_id, subject, credential,
 			customer_id, invoice_id, checkout_session_id, amount, currency, bound_at
-			FROM `+intents+" WHERE merchant_id = $1 AND intent_type = 'card_sale' AND status = 'succeeded'", a.alpha.MerchantID().UUID())
+			FROM `+intents+" WHERE merchant_id = $1 AND intent_type = 'nmi_sale' AND status = 'succeeded'", a.alpha.MerchantID().UUID())
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
 		fleet := startFleet(t, a.world)

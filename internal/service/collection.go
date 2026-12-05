@@ -123,7 +123,7 @@ func collectionReceipt(op gen.BillingProviderIntent) (*billing.Collection, error
 	}
 	// A card sale names the method it charged; a new card's is kept only once
 	// it succeeded.
-	if payments.IsCardSaleIntentType(op.IntentType) && op.Status == intents.StatusSucceeded {
+	if op.IntentType == payments.TypeCardSale && op.Status == intents.StatusSucceeded {
 		accepted, err := payments.DecodeNMISalePayload(op)
 		if err != nil {
 			return nil, err

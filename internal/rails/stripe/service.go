@@ -249,9 +249,12 @@ func (s *StripeService) ListActiveSubscriptionsForCustomer(ctx context.Context, 
 
 // ScheduleSubscriptionPriceChange plants a schedule that keeps the current
 // price and seats until the current period ends, then bills newPriceID for
-// the same seats and releases. key (the move's id) makes both writes
-// idempotent: a retry after a lost answer replays them instead of finding the
-// schedule its first attempt attached.
+// the same seats and releases, tagged with key (the move's id). key makes both
+// writes idempotent: a retry after a lost answer replays them instead of
+// finding the schedule its first attempt attached. The tagged phases have
+// their own key, as Stripe may hold key:phases for an untagged form; sending
+// phases again is safe, as the create keeps its key and Stripe attaches one
+// schedule per subscription.
 func (s *StripeService) ScheduleSubscriptionPriceChange(ctx context.Context, key, subscriptionID, currentPriceID, newPriceID string, currentPeriodStart, currentPeriodEnd time.Time, billingCycleDays, billingIntervalMonths *int) error {
 	subscriptionID = strings.TrimSpace(subscriptionID)
 	currentPriceID = strings.TrimSpace(currentPriceID)
@@ -289,7 +292,7 @@ func (s *StripeService) ScheduleSubscriptionPriceChange(ctx context.Context, key
 	if strings.TrimSpace(key) != "" {
 		values.Set("metadata["+StripePriceMigrationKeyMetadata+"]", strings.TrimSpace(key))
 	}
-	if _, err := s.stripePostForm(ctx, "/v1/subscription_schedules/"+url.PathEscape(created.ID), values, key+":phases"); err != nil {
+	if _, err := s.stripePostForm(ctx, "/v1/subscription_schedules/"+url.PathEscape(created.ID), values, key+":tagged-phases"); err != nil {
 		return fmt.Errorf("stripe subscription schedule update failed: %w", err)
 	}
 	return nil

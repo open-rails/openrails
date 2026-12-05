@@ -235,9 +235,8 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	if invoice.Metadata == nil {
 		invoice.Metadata = map[string]string{}
 	}
-	if invoiceID := stripeMetadataInvoiceID(rec.Metadata); invoiceID != "" {
-		invoice.Metadata[StripeMetadataInvoiceID] = invoiceID
-		invoice.Metadata[StripeMetadataLegacyOrderID] = invoiceID
+	if order := rec.Metadata["order_id"]; order != "" {
+		invoice.Metadata["order_id"] = order
 	}
 	var sub *models.Subscription
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -337,12 +336,11 @@ func (s *StripeConvergeService) recordFetchedBills(ctx context.Context, sub *mod
 				return err
 			}
 		}
-		if invoiceID := stripeMetadataInvoiceID(rec.Metadata); invoice.Reason == "subscription_create" && invoiceID != "" {
+		if invoice.Reason == "subscription_create" && rec.Metadata["order_id"] != "" {
 			if invoice.Metadata == nil {
 				invoice.Metadata = map[string]string{}
 			}
-			invoice.Metadata[StripeMetadataInvoiceID] = invoiceID
-			invoice.Metadata[StripeMetadataLegacyOrderID] = invoiceID
+			invoice.Metadata["order_id"] = rec.Metadata["order_id"]
 		}
 		return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			d := s.DB.NewWithPgxTx(tx)
