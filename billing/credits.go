@@ -356,18 +356,16 @@ const PlatformCustodian = "platform"
 // made since (409 revision_mismatch); the whole document is validated first,
 // a refusal changes nothing, and every replica reloads on commit. YAML and
 // JSON share one strict contract of at most 1 MiB (no unknown or duplicate
-// fields, aliases, anchors, merge keys or tags). Policy references must
-// resolve, and removing a policy a customer is bound to is refused.
-// Per-customer overrides are CustomerSettings.
+// fields, aliases, anchors, merge keys or tags). Per-customer overrides are
+// CustomerSettings.
 //
 // Profile holds the public links (support_url, subscribe_url, billing_url,
 // terms and privacy) and sender details; notices pick a URL by purpose
 // (MerchantProfile.NotificationURL), else support_url. UsageBilling is the billing day of every
 // account without its own anchor (a change moves each from its next bill) and
-// per-currency credit limits, minimum invoices,
-// collection thresholds and delinquency floors; BillingPeriodBoundary and
-// ArrearsGraceDays govern when usage arrears are billed and become
-// delinquent. BillingPolicy sets what customers may owe, by entitlement level.
+// each currency's credit limit, minimum invoice, collection threshold,
+// delinquency grace and floor; BillingPeriodBoundary governs how usage
+// periods are cut. Limits are the abuse limits every customer is held to.
 // RepriceNoticeWindowDays is the notice before a price migration takes
 // effect. PSPRouting chooses the PSP for a new charge.
 type MerchantSettings struct {
@@ -387,8 +385,6 @@ type MerchantSettings struct {
 	// FraudWarningRefund decides what an actionable early fraud warning does:
 	// FraudWarningRefundCharge (default) or FraudWarningRecord.
 	FraudWarningRefund *FraudWarningRefund `json:"fraud_warning_refund,omitempty"`
-	// ArrearsGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
-	ArrearsGraceDays *int `json:"arrears_grace_days,omitempty"`
 	// PSPRouting are ordered rules that pick one PSP before a purchase is attempted.
 	PSPRouting *[]PSPRoutingRule `json:"psp_routing,omitempty"`
 	// DunningPolicy replaces the built-in dunning schedule. Nil keeps the
@@ -408,9 +404,6 @@ type MerchantSettings struct {
 	// Accounting is how the merchant's books are dated; a patch replaces it
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
-	// BillingPolicy sets arrears and collection terms, for
-	// every customer and by level; a patch replaces it whole.
-	BillingPolicy *BillingPolicy `json:"billing_policy,omitempty"`
 	// Currencies are the merchant's own units (MerchantCurrency), at most 32.
 	// They join the currency registry for this merchant alone: balances,
 	// wallet grants, prices and wallet grants may count them; the
@@ -444,49 +437,6 @@ const (
 	AccountingAccrual AccountingBasis = "accrual"
 	AccountingCash    AccountingBasis = "cash"
 )
-
-// BillingPolicy is what a customer may owe and how its arrears are
-// collected. Its terms apply to every customer, and each of its Levels a
-// customer qualifies for overrides the terms it names, in list order, a later
-// level winning. A customer's own credit limit (Customers.Update) wins over
-// any cap.
-type BillingPolicy struct {
-	BillingPolicyTerms `yaml:",inline"`
-	// Levels are the terms of customers holding an entitlement, applied in
-	// list order.
-	Levels []BillingPolicyLevel `json:"levels,omitempty"`
-	// PolicyCurrency is the currency of every amount of the policy, its
-	// levels' included, which a policy with amounts names (a document writes
-	// it with them, "20 USD"). The outstanding cap and collection threshold
-	// bind only money in it, in admission and usage billing.
-	PolicyCurrency catalog.Currency `json:"policy_currency,omitempty"`
-}
-
-// BillingPolicyTerms are a billing policy's terms; one left out defers, to
-// an earlier level or the merchant's usage terms.
-type BillingPolicyTerms struct {
-	// OutstandingCapAmount is the credit line on unpaid arrears of a customer
-	// without its own credit limit; what it owes is taken from it, and a
-	// request past it is refused with outstanding_cap_reached. Zero allows
-	// none.
-	OutstandingCapAmount *int64 `json:"outstanding_cap_amount,omitempty,string"`
-	// CollectionThresholdAmount invoices arrears once they reach it, before
-	// the credit line.
-	CollectionThresholdAmount *int64 `json:"collection_threshold_amount,omitempty,string"`
-	// DelinquencyGraceDays is how long an unpaid usage invoice may be overdue
-	// before the customer is delinquent: 0 to 3650 days.
-	DelinquencyGraceDays *int `json:"delinquency_grace_days,omitempty"`
-	// DelinquencyAmountFloor is the smallest overdue balance in the policy's
-	// currency that makes the customer delinquent.
-	DelinquencyAmountFloor *int64 `json:"delinquency_amount_floor,omitempty,string"`
-}
-
-// BillingPolicyLevel is the terms of the customers holding its entitlement.
-type BillingPolicyLevel struct {
-	// Entitlement is the entitlement a matched customer holds.
-	Entitlement        string `json:"entitlement,omitempty"`
-	BillingPolicyTerms `yaml:",inline"`
-}
 
 // DunningPolicy is a merchant's retry schedule for declined renewals. A
 // dunning case runs under the policy in force at its first decline; an edit

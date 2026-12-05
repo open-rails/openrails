@@ -72,6 +72,7 @@ var Tables = map[string]Table{
 	"imports":                {Class: State},
 	"import_records":         {Class: State},
 	"customers":              {Class: State},
+	"customer_limits":        {Class: State},
 	"notifier_contacts":      {Class: State},
 	"notice_circuits":        {Class: State},
 	"custodians":             {Class: State},

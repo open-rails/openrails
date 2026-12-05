@@ -34,51 +34,48 @@ type account struct {
 
 func (a account) at(t time.Time) Status { return Compute(a.policy, a.open, t) }
 
-// merchantPolicy is the merchant's policy for debt in a currency: its arrears
-// grace and that currency's floor.
+// merchantPolicy is the merchant's policy for debt in a currency: that
+// currency's grace and floor in usage_billing, else the defaults.
 func merchantPolicy(s merchantconfig.Settings, code string) Policy {
 	p := Policy{GraceDays: DefaultGraceDays, AmountFloor: DefaultAmountFloor(code)}
-	if s.Config.ArrearsGraceDays != nil {
-		p.GraceDays = *s.Config.ArrearsGraceDays
-	}
 	if s.Config.UsageBilling != nil {
 		for _, c := range s.Config.UsageBilling.Currencies {
-			if string(c.Currency) == code && c.DelinquencyFloor != nil {
-				p.AmountFloor = *c.DelinquencyFloor
+			if string(c.Currency) == code {
+				if c.DelinquencyGraceDays != nil {
+					p.GraceDays = *c.DelinquencyGraceDays
+				}
+				if c.DelinquencyFloor != nil {
+					p.AmountFloor = *c.DelinquencyFloor
+				}
 			}
 		}
 	}
 	return p
 }
 
-// policyOf is the merchant policy with the customer's billing policy's grace
-// and floor: its held entitlements' levels.
-func policyOf(s merchantconfig.Settings, currency string, holds func(string) bool) (Policy, error) {
-	p := merchantPolicy(s, currency)
-	bound := s.Policy.For(holds)
-	if bound.DelinquencyGraceDays != nil {
-		p.GraceDays = *bound.DelinquencyGraceDays
-	}
-	if bound.PolicyCurrency == currency && bound.DelinquencyAmountFloor != nil {
-		p.AmountFloor = *bound.DelinquencyAmountFloor
-	}
-	if err := p.Validate(); err != nil {
-		return Policy{}, fmt.Errorf("%w: %w", errPolicyUnavailable, err)
-	}
-	return p, nil
-}
-
 // errPolicyUnavailable is a merchant's policy that could not be read.
 var errPolicyUnavailable = errors.New("delinquency policy unavailable")
 
-// graces are every grace window the merchant's customers can be held to.
-func graces(s merchantconfig.Settings) []time.Duration {
-	out := []time.Duration{merchantPolicy(s, "").Grace()}
-	for _, days := range s.Policy.GraceDays() {
-		out = append(out, Policy{GraceDays: days}.Grace())
+// graces are every grace window the merchant's customers can be held to:
+// the default, each currency's, and each customer's own.
+func graces(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings) ([]time.Duration, error) {
+	out := []time.Duration{Policy{GraceDays: DefaultGraceDays}.Grace()}
+	if s.Config.UsageBilling != nil {
+		for _, c := range s.Config.UsageBilling.Currencies {
+			if c.DelinquencyGraceDays != nil {
+				out = append(out, Policy{GraceDays: *c.DelinquencyGraceDays}.Grace())
+			}
+		}
+	}
+	own, err := q.ListDelinquencyGraceDays(ctx, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	for _, days := range own {
+		out = append(out, Policy{GraceDays: int(days)}.Grace())
 	}
 	slices.Sort(out)
-	return slices.Compact(out)
+	return slices.Compact(out), nil
 }
 
 // settings are the settings of the merchant in context.
@@ -90,8 +87,9 @@ func settings(ctx context.Context, d *db.DB) (merchantconfig.Settings, error) {
 	return s, nil
 }
 
-// withPolicies binds each account's policy.
-func withPolicies(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, accounts []*account, at time.Time) ([]*account, error) {
+// withPolicies binds each account's policy: the customer's own grace and
+// floor, else the merchant's.
+func withPolicies(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, accounts []*account) ([]*account, error) {
 	if len(accounts) == 0 {
 		return nil, nil
 	}
@@ -99,14 +97,29 @@ func withPolicies(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s m
 	for i, a := range accounts {
 		customers[i] = a.CustomerID
 	}
-	held, err := s.HeldEntitlements(ctx, q, merchantID, slices.Compact(slices.SortedFunc(slices.Values(customers), func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })), at)
+	customers = slices.Compact(slices.SortedFunc(slices.Values(customers), func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) }))
+	rows, err := q.ListCustomerDelinquencyTerms(ctx, gen.ListCustomerDelinquencyTermsParams{MerchantID: merchantID, CustomerIds: customers})
 	if err != nil {
 		return nil, err
 	}
+	overrides := make(map[Key]gen.ListCustomerDelinquencyTermsRow, len(rows))
+	for _, r := range rows {
+		overrides[Key{r.CustomerID, r.Currency}] = r
+	}
 	for _, a := range accounts {
-		if a.policy, err = policyOf(s, a.Currency, merchantconfig.Holds(held, a.CustomerID)); err != nil {
-			return nil, err
+		p := merchantPolicy(s, a.Currency)
+		if ov, ok := overrides[a.Key]; ok {
+			if ov.DelinquencyGraceDays != nil {
+				p.GraceDays = int(*ov.DelinquencyGraceDays)
+			}
+			if ov.DelinquencyFloor != nil {
+				p.AmountFloor = *ov.DelinquencyFloor
+			}
 		}
+		if err := p.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: %w", errPolicyUnavailable, err)
+		}
+		a.policy = p
 	}
 	return accounts, nil
 }
@@ -133,7 +146,7 @@ func load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantc
 	if err != nil {
 		return account{}, err
 	}
-	if _, err := withPolicies(ctx, q, merchantID, s, []*account{&a}, at); err != nil {
+	if _, err := withPolicies(ctx, q, merchantID, s, []*account{&a}); err != nil {
 		return account{}, err
 	}
 	return a, nil
@@ -158,7 +171,7 @@ func loadAll(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s mercha
 		a := out[len(out)-1]
 		a.open = append(a.open, Invoice{ID: r.ID, DueAt: r.DueAt, Due: r.Due, Open: r.Status == string(billing.InvoiceOpen), CreatedAt: r.CreatedAt})
 	}
-	return withPolicies(ctx, q, merchantID, s, out, at)
+	return withPolicies(ctx, q, merchantID, s, out)
 }
 
 // Read is the delinquency at at of the merchant's customers owing an overdue

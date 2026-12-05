@@ -145,9 +145,6 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 			add(fmt.Sprintf("usage_billing.currencies[%d].currency", i), c.Currency)
 		}
 	}
-	if p := in.BillingPolicy; p != nil {
-		add("billing_policy.policy_currency", p.PolicyCurrency)
-	}
 	if in.PSPRouting != nil {
 		for i, rule := range *in.PSPRouting {
 			add(fmt.Sprintf("psp_routing[%d].match.currency", i), rule.Match.Currency)

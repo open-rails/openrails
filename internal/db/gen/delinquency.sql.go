@@ -203,3 +203,77 @@ func (q *Queries) ListOverdueUsageMerchants(ctx context.Context, now time.Time) 
 	}
 	return items, nil
 }
+
+const listCustomerDelinquencyTerms = `-- name: ListCustomerDelinquencyTerms :many
+SELECT customer_id, currency, delinquency_grace_days, delinquency_floor
+FROM billing.receivables
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+  AND (delinquency_grace_days IS NOT NULL OR delinquency_floor IS NOT NULL)
+ORDER BY customer_id, currency
+`
+
+type ListCustomerDelinquencyTermsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListCustomerDelinquencyTermsRow struct {
+	CustomerID           uuid.UUID
+	Currency             string
+	DelinquencyGraceDays *int32
+	DelinquencyFloor     *int64
+}
+
+// The named customers' own delinquency grace and floor, by currency.
+func (q *Queries) ListCustomerDelinquencyTerms(ctx context.Context, arg ListCustomerDelinquencyTermsParams) ([]ListCustomerDelinquencyTermsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerDelinquencyTerms, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerDelinquencyTermsRow
+	for rows.Next() {
+		var i ListCustomerDelinquencyTermsRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.DelinquencyGraceDays,
+			&i.DelinquencyFloor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDelinquencyGraceDays = `-- name: ListDelinquencyGraceDays :many
+SELECT DISTINCT delinquency_grace_days::int AS grace_days
+FROM billing.receivables
+WHERE merchant_id = $1::uuid AND delinquency_grace_days IS NOT NULL
+ORDER BY 1
+`
+
+// Every grace a customer of the merchant has of its own.
+func (q *Queries) ListDelinquencyGraceDays(ctx context.Context, merchantID uuid.UUID) ([]int32, error) {
+	rows, err := q.db.Query(ctx, listDelinquencyGraceDays, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int32
+	for rows.Next() {
+		var grace_days int32
+		if err := rows.Scan(&grace_days); err != nil {
+			return nil, err
+		}
+		items = append(items, grace_days)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

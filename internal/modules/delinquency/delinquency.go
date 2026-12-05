@@ -77,7 +77,7 @@ func (p Policy) Grace() time.Duration { return time.Duration(p.GraceDays) * 24 *
 // config error, not something to silently clamp.
 func (p Policy) Validate() error {
 	if p.GraceDays < 0 {
-		return fmt.Errorf("delinquency: arrears_grace_days must be >= 0, got %d", p.GraceDays)
+		return fmt.Errorf("delinquency: delinquency_grace_days must be >= 0, got %d", p.GraceDays)
 	}
 	if p.AmountFloor < 0 {
 		return fmt.Errorf("delinquency: delinquency_floor must be >= 0, got %d", p.AmountFloor)

@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"github.com/google/uuid"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,11 +10,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingimport"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -109,7 +110,7 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		}
 		defer unlock()
 	}
-	if params.MerchantSettings != nil && (params.MerchantSettings.UsageBilling != nil || params.MerchantSettings.BillingPolicy != nil) {
+	if params.MerchantSettings != nil && params.MerchantSettings.UsageBilling != nil {
 		unlock, err := s.rt.DB.LockUsagePolicy(ctx, mid)
 		if err != nil {
 			return nil, err
@@ -151,6 +152,9 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam("settings")
 		}
+		if err := s.refuseUndeclaredLimitMeters(ctx, mid, settings.Limits); err != nil {
+			return nil, err
+		}
 		if usage := settings.Config.UsageBilling; usage != nil {
 			for _, cur := range usage.Currencies {
 				err := s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -159,18 +163,11 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 					if err != nil {
 						return err
 					}
-					now := s.now()
-					customers := make([]uuid.UUID, 0, len(accounts))
 					for _, a := range accounts {
-						customers = append(customers, a.CustomerID)
-					}
-					held, err := settings.HeldEntitlements(ctx, q, mid.UUID(), customers, now)
-					if err != nil {
-						return err
-					}
-					for _, a := range accounts {
-						policy := settings.Policy.For(merchantconfig.Holds(held, a.CustomerID))
-						limit := merchantconfig.UsageCreditLimit(a.Currency, policy, a.CreditLimit, cur.CreditLimit)
+						limit := cur.CreditLimit
+						if a.CreditLimit != nil {
+							limit = *a.CreditLimit
+						}
 						minimum := cur.MinimumInvoiceAmount
 						if a.UsageMinimumInvoiceAmount != nil {
 							minimum = *a.UsageMinimumInvoiceAmount
@@ -210,6 +207,26 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		}
 		return s.configurationState(ctx, mid, set)
 	}
+}
+
+// refuseUndeclaredLimitMeters refuses a limit on a meter the catalog does
+// not declare: it would count nothing.
+func (s *Service) refuseUndeclaredLimitMeters(ctx context.Context, mid billing.MerchantID, limits []merchantconfig.Limit) error {
+	if len(limits) == 0 {
+		return nil
+	}
+	return s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+		meters, err := allowances.Meters(ctx, s.rt.DB.Gen(ctx), mid.UUID())
+		if err != nil {
+			return err
+		}
+		for _, l := range limits {
+			if _, ok := meters[l.Meter]; !ok && l.Meter != catalog.RatedSpendMeter {
+				return apperr.Invalidf("limit %q names meter %q, which the catalog does not declare", l.Key, l.Meter).WithParam("settings.limits." + l.Key + ".meter")
+			}
+		}
+		return nil
+	})
 }
 
 // putUnitChange writes settings that remove or rescale units under the
@@ -284,9 +301,6 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	if patch.FraudWarningRefund != nil {
 		current.FraudWarningRefund = patch.FraudWarningRefund
 	}
-	if patch.ArrearsGraceDays != nil {
-		current.ArrearsGraceDays = patch.ArrearsGraceDays
-	}
 	if patch.PSPRouting != nil {
 		current.PSPRouting = patch.PSPRouting
 	}
@@ -299,14 +313,14 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	if patch.Checkout != nil {
 		current.Checkout = patch.Checkout
 	}
+	if patch.Limits != nil {
+		current.Limits = patch.Limits
+	}
 	if patch.Accounting != nil {
 		current.Accounting = patch.Accounting
 	}
 	if patch.BalanceNotices != nil {
 		current.BalanceNotices = patch.BalanceNotices
-	}
-	if patch.BillingPolicy != nil {
-		current.BillingPolicy = patch.BillingPolicy
 	}
 	if patch.Currencies != nil {
 		current.Currencies = patch.Currencies

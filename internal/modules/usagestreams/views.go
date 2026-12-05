@@ -68,6 +68,10 @@ type viewing struct {
 	order  []viewKey
 	rates  map[viewKey]int64
 	spends map[uuid.UUID]allowances.SpendFunc
+	// ownLimits are the viewed customers' own amounts on the merchant's
+	// limits, and suspended those whose usage is suspended, each read once.
+	ownLimits map[uuid.UUID]map[string]int64
+	suspended map[uuid.UUID]bool
 }
 
 // spend is how a viewed customer's rated-spend allowances price its usage, one
@@ -129,6 +133,11 @@ func (v *viewing) answer() error {
 	if v.defs, err = allowances.Definitions(ctx, v.q, r.merchant); err != nil {
 		return err
 	}
+	limits, err := v.ledger.MerchantLimits(ctx)
+	if err != nil {
+		return err
+	}
+	v.defs = allowances.WithLimits(v.defs, limits)
 	if len(v.defs) > 0 {
 		if v.meters, err = allowances.Meters(ctx, v.q, r.merchant); err != nil {
 			return err
@@ -146,6 +155,9 @@ func (v *viewing) answer() error {
 		return err
 	}
 	if err := v.loadRates(keys); err != nil {
+		return err
+	}
+	if err := v.loadCustomers(keys, len(limits) > 0); err != nil {
 		return err
 	}
 	v.usage.readHolds(ctx, keys)
@@ -302,7 +314,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 		}
 		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
 			Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
-			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances, Uses: uses,
+			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances, Uses: uses, OwnLimits: v.ownLimits[k.customer],
 			Charges: func(ctx context.Context) (map[string]allowances.ChargeStanding, error) {
 				return v.usage.chargeStandings(ctx, k.customer)
 			},
@@ -343,11 +355,42 @@ func viewLine(l allowances.Line) billing.ViewAllowance {
 	return out
 }
 
+// loadCustomers reads, once for every viewed customer, whose usage is
+// suspended and, with limits, their own amounts on them.
+func (v *viewing) loadCustomers(keys []viewKey, limits bool) error {
+	var customers []uuid.UUID
+	for _, k := range keys {
+		if !slices.Contains(customers, k.customer) {
+			customers = append(customers, k.customer)
+		}
+	}
+	v.suspended = map[uuid.UUID]bool{}
+	if len(customers) == 0 {
+		return nil
+	}
+	rows, err := v.q.ListCustomersUsageSuspension(v.ctx, gen.ListCustomersUsageSuspensionParams{MerchantID: v.run.merchant, CustomerIds: customers})
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		v.suspended[r.CustomerID] = true
+	}
+	if limits {
+		v.ownLimits, err = allowances.LoadOwnLimits(v.ctx, v.q, v.run.merchant, customers)
+	}
+	return err
+}
+
 // allowanceSet selects the built view's allowances which measure this request.
 func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType string) (*billing.AllowanceSet, error) {
-	refusal, err := v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), b.key.currency)
-	if err != nil {
-		return nil, err
+	var refusal *billing.Refusal
+	if v.suspended[vp.CustomerID.UUID()] {
+		refusal = &billing.Refusal{DenyCode: billing.DenyUsageSuspended}
+	} else {
+		var err error
+		if refusal, err = v.run.Admitter.Check(v.ctx, billing.CustomerID(vp.CustomerID), b.key.currency); err != nil {
+			return nil, err
+		}
 	}
 	out := &billing.AllowanceSet{CustomerID: vp.CustomerID, Currency: catalog.Currency(b.key.currency),
 		Refusal: refusal, Allowances: []string{catalog.BalanceAllowance}, SpendRates: map[string]float64{}}

@@ -48,7 +48,11 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 			return nil, errDirectoryUnavailable
 		}
 	}
-	settings, err := customerSettings(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids)
+	merchantSettings, err := s.merchantSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := customerSettings(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids, merchantSettings)
 	if err != nil {
 		return nil, err
 	}
