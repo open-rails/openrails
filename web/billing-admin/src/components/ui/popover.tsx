@@ -37,7 +37,7 @@ function PopoverContent({
         <PopoverPrimitive.Popup
           data-slot="popover-content"
           className={cn(
-            "z-50 w-72 max-w-[calc(100vw-2rem)] origin-(--transform-origin) rounded-md border bg-popover p-3 text-xs text-popover-foreground shadow-md outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95",
+            "z-50 max-h-[min(20rem,var(--available-height,calc(100vh-2rem)))] w-72 max-w-[calc(100vw-2rem)] origin-(--transform-origin) overflow-y-auto rounded-md border bg-popover p-3 text-xs text-popover-foreground shadow-md outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95",
             className
           )}
           {...props}

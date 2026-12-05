@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from "#orba/components/ui/select"
 
+import { chartColor } from "./lib"
 import { useDashboardProducts } from "./use-range"
 
 const ALL = "all"
@@ -27,8 +28,9 @@ export function ProductPicker({
   const { text: adminText } = useAdminUI()
   const [picked, setPicked] = useDashboardProducts()
   if (!products || products.length === 0) return null
-  const onSale = products.filter((p) => !p.archived)
-  const archived = products.filter((p) => p.archived)
+  const colored = products.map((p, i) => ({ ...p, color: chartColor(i) }))
+  const onSale = colored.filter((p) => !p.archived)
+  const archived = colored.filter((p) => p.archived)
   const name = (id: string) => products.find((p) => p.id === id)?.name ?? id
   const value = picked.length ? picked : [ALL]
   const label = (ids: string[]) =>
@@ -76,7 +78,14 @@ export function ProductPicker({
         <SelectSeparator />
         {onSale.map((p) => (
           <SelectItem key={p.id} value={p.id} data-product={p.id}>
-            {p.name}
+            <span className="flex min-w-0 items-center gap-2">
+              <span
+                aria-hidden
+                className="size-2 shrink-0 rounded-full"
+                style={{ background: p.color }}
+              />
+              <span className="truncate">{p.name}</span>
+            </span>
           </SelectItem>
         ))}
         {archived.length ? (
@@ -86,7 +95,14 @@ export function ProductPicker({
             </SelectLabel>
             {archived.map((p) => (
               <SelectItem key={p.id} value={p.id} data-product={p.id}>
-                {p.name}
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    aria-hidden
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ background: p.color }}
+                  />
+                  <span className="truncate">{p.name}</span>
+                </span>
               </SelectItem>
             ))}
           </SelectGroup>

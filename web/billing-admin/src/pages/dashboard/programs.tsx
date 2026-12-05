@@ -73,13 +73,13 @@ export function ProgramsView({ at }: { at?: string }) {
   if (data.data.length === 0)
     return (
       <div className="flex h-full min-h-16 items-center justify-center text-sm text-muted-foreground">
-        {adminText("no card PSP")}
+        {adminText("No card PSP connected")}
       </div>
     )
   return (
-    <div className="h-full overflow-auto">
+    <div className="h-full overflow-auto [&>[data-slot=table-container]]:overflow-visible">
       <Table>
-        <TableHeader>
+        <TableHeader className="sticky top-0 z-10 bg-card [&_th]:bg-card">
           <TableRow className="hover:bg-transparent">
             <TableHead className="text-xs">{adminText("PSP")}</TableHead>
             <TableHead className="text-xs">{adminText("Program")}</TableHead>
