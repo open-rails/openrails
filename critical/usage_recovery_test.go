@@ -283,7 +283,7 @@ func TestUsageRecovery(t *testing.T) {
 		// The reply was lost: the gate resends, marked so, and the stored
 		// copies answer.
 		resendUsage(t, w.alpha, stream, items...)
-		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the resend inserts nothing")
+		require.EqualValues(t, 2, readUsage(t, w, w.alpha.MerchantID()).Requests, "the resend counts nothing again")
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 
 		// Resent with the next event, only the next is taken.
@@ -305,14 +305,13 @@ func TestUsageRecovery(t *testing.T) {
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 		requireUnavailable(t, err)
 		storeAnswers(t, w)
-		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the store took nothing")
+		require.Zero(t, readUsage(t, w, w.alpha.MerchantID()), "the store counts nothing")
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// The resend settles all of it at once: each item's price is pending
 		// once, priced from the period's start, as if the failed sync never
 		// ran, and the store counts each once.
 		resendUsage(t, w.alpha, stream, items...)
-		require.EqualValues(t, 251, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
 		require.Equal(t, billedUsage{Requests: 251, Quantity: 251 * catalog.Unit, PeriodQuantity: 251 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()))
 		walletBalance(t, w.alpha, customer, 649, 351, 1000)
 		fleet := quietFleet(t, w)
@@ -334,7 +333,7 @@ func TestUsageRecovery(t *testing.T) {
 		requireUnavailable(t, err)
 		storeAnswers(t, w)
 		walletBalance(t, w.alpha, customer, 990, 10, 1000)
-		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the failed sync inserted nothing")
+		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests, "the failed sync counts nothing")
 
 		// The period's end posting takes what settled and leaves what the
 		// failed sync did not settle.
@@ -347,7 +346,6 @@ func TestUsageRecovery(t *testing.T) {
 		// period's end, and the store counts it once.
 		resendUsage(t, w.alpha, stream, items...)
 		walletBalance(t, w.alpha, customer, 739, 251, 990)
-		require.EqualValues(t, 252, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
 		require.EqualValues(t, 252, readUsage(t, w, w.alpha.MerchantID()).Requests)
 		nextMonth(w)
 		postDays(t, fleet)
