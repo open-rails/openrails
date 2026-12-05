@@ -105,6 +105,19 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND origin = 'subscription' AND 
 ORDER BY period_starts_at DESC
 LIMIT 1;
 
+-- name: ListSubscriptionPaidPeriods :many
+-- Paid initial and renewal invoice lines of a subscription, newest first,
+-- for recovering the current calendar schedule's anchor after a cadence change.
+SELECT o.origin, o.subscription_bill_kind, o.period_starts_at, o.period_ends_at, l.billing_interval_months
+FROM billing.invoice_lines l
+JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
+WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND l.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND o.status = 'paid'
+  AND l.source IS NULL
+  AND (o.origin IN ('checkout', 'merchant') OR o.subscription_bill_kind IN ('initial', 'renewal'))
+ORDER BY COALESCE(o.period_starts_at, o.created_at) DESC, o.id DESC;
+
 -- name: CreateInvoiceLine :exec
 INSERT INTO billing.invoice_lines (
     merchant_id, id, invoice_id, customer_id, "position", price_id, product_id, description,

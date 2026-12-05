@@ -37,6 +37,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -416,6 +417,12 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 	switch {
 	case params.CurrentPeriodEndsAt != nil && !params.CurrentPeriodEndsAt.IsZero() && params.CurrentPeriodEndsAt.After(periodStartsAt):
 		periodEndsAt = params.CurrentPeriodEndsAt.UTC()
+	case price.BillingIntervalMonths != nil && *price.BillingIntervalMonths > 0:
+		var err error
+		periodEndsAt, err = calendarutil.NextBoundary(periodStartsAt, periodStartsAt, *price.BillingIntervalMonths)
+		if err != nil {
+			return nil, nil, fmt.Errorf("create membership on price %s: %w", price.ID, err)
+		}
 	case price.RecurringCycleHours() != nil:
 		periodEndsAt = periodStartsAt.Add(time.Duration(*price.BillingIntervalHours) * time.Hour)
 	default:
@@ -905,7 +912,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			if err != nil {
 				return err
 			}
-			price = &models.Price{ID: terms.PriceID, ProductID: terms.ProductID, Amount: terms.Amount, Currency: terms.Currency}
+			price = &models.Price{ID: terms.PriceID, ProductID: terms.ProductID, Amount: terms.Amount, Currency: terms.Currency, BillingIntervalMonths: terms.RecurringIntervalMonths}
 			newProduct = &models.Product{ID: terms.ProductID, DisplayName: terms.ProductName}
 			applyingDowngrade = terms.ScheduledChangeAt != nil && terms.PriceID != terms.FromPriceID
 		} else if bill := params.ProviderBill; bill != nil {

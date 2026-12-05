@@ -91,7 +91,7 @@ type ReplacedMembership struct {
 
 func (t InitialMembershipTerms) Validate() error {
 	if t.RecurringIntervalMonths != nil {
-		if t.RecurringIntervalHours != nil || t.CollectionPolicy != models.CollectionPolicyEngine || t.Rail == models.RailSolana || t.CalendarAnchor == nil || t.Replaces != nil || t.Adds != nil {
+		if t.RecurringIntervalHours != nil || t.CollectionPolicy != models.CollectionPolicyEngine || t.Rail == models.RailSolana || t.CalendarAnchor == nil || t.Adds != nil {
 			return errors.New("calendar enrollment requires its original engine schedule")
 		}
 		end, err := calendarutil.NextBoundary(*t.CalendarAnchor, t.PeriodStart, *t.RecurringIntervalMonths)

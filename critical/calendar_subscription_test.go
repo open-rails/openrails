@@ -114,8 +114,8 @@ products:
 		require.NoError(t, err)
 		preview, err := a.alpha.Catalog().PreviewMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: price.ID, ToPriceID: fixed.ID})
 		require.NoError(t, err)
-		require.Equal(t, 1, preview.Blocked)
-		require.Equal(t, 0, preview.Scheduled)
+		require.Equal(t, 0, preview.Blocked)
+		require.Equal(t, 1, preview.Scheduled)
 
 		status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+subID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))

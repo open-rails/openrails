@@ -57,9 +57,6 @@ var (
 // share it.
 func engineUpgradeQuote(sub *models.Subscription, charged *uuid.UUID, current, target *models.Price, product *models.Product, quantity *int, paid PeriodPaid, now time.Time) (subscriptions.InitialMembershipTerms, error) {
 	var terms subscriptions.InitialMembershipTerms
-	if current.BillingIntervalMonths != nil || target.BillingIntervalMonths != nil {
-		return terms, &TierChangeError{Code: billing.CodeSubscriptionChangeRefused, Message: "calendar subscription plan changes are not supported"}
-	}
 	if sub.Status != models.StatusActive || (sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(now)) {
 		return terms, errTierChangeRenewalDue
 	}
@@ -85,6 +82,16 @@ func engineUpgradeQuote(sub *models.Subscription, charged *uuid.UUID, current, t
 		AcceptedAt: quote.PeriodStart, PeriodStart: quote.PeriodStart, PeriodEnd: quote.PeriodEnd,
 		Replaces: &subscriptions.ReplacedMembership{SubscriptionID: sub.ID, PriceID: sub.PriceID, PeriodEnd: sub.CurrentPeriodEndsAt.UTC(), Credit: quote.Credit},
 	}
+	if target.BillingIntervalMonths != nil {
+		months := *target.BillingIntervalMonths
+		anchor := quote.PeriodStart.UTC()
+		terms.RecurringIntervalMonths = &months
+		terms.CalendarAnchor = &anchor
+		terms.CalendarAccessDefault = target.AccessDurationHours == nil
+		if terms.CalendarAccessDefault {
+			terms.AccessDurationHours = new(int(quote.PeriodEnd.Sub(quote.PeriodStart) / time.Hour))
+		}
+	}
 	return terms, terms.Validate()
 }
 
@@ -94,7 +101,7 @@ func engineUpgradeQuote(sub *models.Subscription, charged *uuid.UUID, current, t
 func seatIncreaseQuote(sub *models.Subscription, charged *uuid.UUID, current *models.Price, product *models.Product, quantity *int, now time.Time) (subscriptions.InitialMembershipTerms, error) {
 	var terms subscriptions.InitialMembershipTerms
 	if current.BillingIntervalMonths != nil {
-		return terms, &TierChangeError{Code: billing.CodeSubscriptionChangeRefused, Message: "calendar subscription plan changes are not supported"}
+		return terms, &TierChangeError{Code: billing.CodeSubscriptionChangeRefused, Message: "calendar subscription seat changes are not supported"}
 	}
 	if sub.Status != models.StatusActive || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.After(now) {
 		return terms, errTierChangeRenewalDue
@@ -367,9 +374,6 @@ func scheduleRefusal(err error) error {
 // honour, and a change to another tier while one is pending: a pending tier
 // change is canceled by changing back.
 func (s *Collector) engineScheduleAdmissible(c *changeTarget) error {
-	if c.currentPrice.BillingIntervalMonths != nil || c.price.BillingIntervalMonths != nil {
-		return &TierChangeError{Code: billing.CodeSubscriptionChangeRefused, Message: "calendar subscription plan changes are not supported"}
-	}
 	sub := c.sub
 	if sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.IsZero() {
 		return ErrTierChangePeriodUnknown
@@ -378,12 +382,30 @@ func (s *Collector) engineScheduleAdmissible(c *changeTarget) error {
 		return errTierChangeScheduled
 	}
 	if !c.tier {
+		if c.currentPrice.BillingIntervalMonths != nil {
+			return &TierChangeError{Code: billing.CodeSubscriptionChangeRefused, Message: "calendar subscription seat changes are not supported"}
+		}
 		return nil
 	}
-	if cycle := c.price.RecurringCycleHours(); cycle == nil || *cycle <= 0 {
+	if !hasValidRecurringCycle(c.price) {
 		return ErrTierChangeCycleUnknown
 	}
 	return nil
+}
+
+func hasValidRecurringCycle(p *models.Price) bool {
+	if p == nil {
+		return false
+	}
+	hasHours := p.BillingIntervalHours != nil
+	hasMonths := p.BillingIntervalMonths != nil
+	if hasHours == hasMonths {
+		return false
+	}
+	if hasMonths {
+		return *p.BillingIntervalMonths >= 1 && *p.BillingIntervalMonths <= 1200
+	}
+	return *p.BillingIntervalHours > 0
 }
 
 // renewalTarget is the price and seats the next renewal bills after a

@@ -156,13 +156,11 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 		return terms, fmt.Errorf("prepare renewal price: %w", err)
 	}
 	moved := terms.PriceID != sub.PriceID
-	if moved && engine {
-		current, err := prices.GetByID(ctx, sub.PriceID)
+	var current *models.Price
+	if moved && engine && price.BillingIntervalMonths != nil {
+		current, err = prices.GetByID(ctx, sub.PriceID)
 		if err != nil {
 			return terms, fmt.Errorf("prepare renewal current price: %w", err)
-		}
-		if current.BillingIntervalMonths != nil || price.BillingIntervalMonths != nil {
-			return terms, errors.New("calendar subscription plan changes are not supported")
 		}
 	}
 	terms.Quantity = renewalQuantity(sub, price, terms.Quantity)
@@ -171,8 +169,13 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 	}
 	terms.ProductID, terms.Currency = price.ProductID, price.Currency
 	terms.AccessDurationHours, terms.ProviderAccessDefault = price.AccessDurationHours, price.ProviderAccessDefault
-	if months := price.BillingIntervalMonths; engine && !moved && months != nil {
-		if err := calendarRenewal(&terms, sub, *months, price.AccessDurationHours == nil); err != nil {
+	if months := price.BillingIntervalMonths; engine && months != nil {
+		accessFollowsPeriod := price.AccessDurationHours == nil
+		if moved && (current == nil || current.BillingIntervalMonths == nil || *current.BillingIntervalMonths != *months) {
+			if err := calendarRenewalFromAnchor(&terms, terms.PeriodStart, *months, accessFollowsPeriod); err != nil {
+				return terms, err
+			}
+		} else if err := calendarRenewal(ctx, d, &terms, sub, *months, accessFollowsPeriod); err != nil {
 			return terms, err
 		}
 	} else {
@@ -199,18 +202,30 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 	return terms, terms.Validate()
 }
 
-// calendarRenewal dates an engine calendar renewal from the subscription's
-// start, its anchor (calendar plan changes are refused, so the start is the
-// one its first payment fixed). A current period off that calendar renews
+// calendarRenewal dates an engine calendar renewal from the start of the
+// subscription's current uninterrupted run on this calendar cadence (its
+// original start when it never changed cadence, or the renewal boundary where
+// this calendar cadence began). A current period off that calendar renews
 // nothing.
-func calendarRenewal(terms *RenewalTerms, sub *models.Subscription, months int, accessFollowsPeriod bool) error {
+func calendarRenewal(ctx context.Context, d *db.DB, terms *RenewalTerms, sub *models.Subscription, months int, accessFollowsPeriod bool) error {
 	if sub.StartedAt == nil || sub.CurrentPeriodStartsAt == nil {
 		return errors.New("calendar renewal has no anchor")
 	}
-	anchor := sub.StartedAt.UTC()
-	if end, err := calendarutil.NextBoundary(anchor, sub.CurrentPeriodStartsAt.UTC(), months); err != nil || !end.Equal(terms.PeriodStart) {
-		return errors.New("calendar renewal contradicts its original anchor")
+	rows, err := d.Gen(ctx).ListSubscriptionPaidPeriods(ctx, gen.ListSubscriptionPaidPeriodsParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	if err != nil {
+		return fmt.Errorf("calendar renewal periods: %w", err)
 	}
+	anchor, err := calendarAnchorFromPeriods(sub.StartedAt.UTC(), sub.CurrentPeriodStartsAt.UTC(), terms.PeriodStart.UTC(), months, rows)
+	if err != nil {
+		return err
+	}
+	return calendarRenewalFromAnchor(terms, anchor, months, accessFollowsPeriod)
+}
+
+// calendarRenewalFromAnchor dates a calendar renewal period starting at
+// terms.PeriodStart against anchor.
+func calendarRenewalFromAnchor(terms *RenewalTerms, anchor time.Time, months int, accessFollowsPeriod bool) error {
+	anchor = anchor.UTC()
 	end, err := calendarutil.NextBoundary(anchor, terms.PeriodStart, months)
 	if err != nil {
 		return err
@@ -220,6 +235,56 @@ func calendarRenewal(terms *RenewalTerms, sub *models.Subscription, months int, 
 		terms.AccessDurationHours = new(int(end.Sub(terms.PeriodStart) / time.Hour))
 	}
 	return nil
+}
+
+// calendarAnchorFromPeriods recovers the UTC anchor of a subscription's current
+// calendar cadence from its paid initial and renewal periods (newest first) and
+// verifies that [currentStart, periodStart) belongs to that calendar schedule.
+func calendarAnchorFromPeriods(startedAt, currentStart, periodStart time.Time, months int, rows []gen.ListSubscriptionPaidPeriodsRow) (time.Time, error) {
+	startedAt, currentStart, periodStart = startedAt.UTC(), currentStart.UTC(), periodStart.UTC()
+	var initialMonths *int
+	for _, row := range rows {
+		isInitial := row.Origin == "checkout" || row.Origin == "merchant" || (row.SubscriptionBillKind != nil && *row.SubscriptionBillKind == "initial")
+		if isInitial && initialMonths == nil && row.BillingIntervalMonths != nil {
+			m := int(*row.BillingIntervalMonths)
+			initialMonths = &m
+		}
+	}
+	cursor := periodStart
+	var anchor time.Time
+	matchedAny := false
+	stoppedAtOtherCadence := false
+	for _, row := range rows {
+		if row.PeriodStartsAt == nil || row.PeriodEndsAt == nil {
+			continue
+		}
+		rowStart, rowEnd := row.PeriodStartsAt.UTC(), row.PeriodEndsAt.UTC()
+		if rowEnd.After(cursor) {
+			continue
+		}
+		if !rowEnd.Equal(cursor) {
+			break
+		}
+		if row.BillingIntervalMonths == nil || int(*row.BillingIntervalMonths) != months {
+			stoppedAtOtherCadence = true
+			break
+		}
+		matchedAny = true
+		anchor = rowStart
+		cursor = rowStart
+	}
+	switch {
+	case !matchedAny:
+		anchor = startedAt
+	case !stoppedAtOtherCadence && cursor.After(startedAt):
+		if initialMonths != nil && *initialMonths == months {
+			anchor = startedAt
+		}
+	}
+	if end, err := calendarutil.NextBoundary(anchor, currentStart, months); err != nil || !end.Equal(periodStart) {
+		return time.Time{}, errors.New("calendar renewal contradicts its original anchor")
+	}
+	return anchor, nil
 }
 
 // acceptedRenewalLine takes the name of an engine renewal from the
