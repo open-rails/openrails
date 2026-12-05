@@ -63,7 +63,7 @@ type AddWalletOverdraftParams struct {
 
 // Adds to a unit's overdraft what its usage took beyond its grants, opening
 // the wallet at now when it had none. A real currency's never moves
-// (wallets_overdraft_unit_check): its excess is owed.
+// (spendBalanceThenOwedTx overdraws a unit only): its excess is owed.
 func (q *Queries) AddWalletOverdraft(ctx context.Context, arg AddWalletOverdraftParams) (int64, error) {
 	row := q.db.QueryRow(ctx, addWalletOverdraft,
 		arg.MerchantID,

@@ -42,8 +42,9 @@ func (f FundingSource) Valid() bool {
 	return false
 }
 
-// UsageReversal is the source of a grant of usage given back: it is worth its
-// amount at face.
+// UsageReversal is the source of a grant of usage given back: in a currency
+// it is worth what the grant its credit first came from was (its source_id
+// names it), at face when no draw explains it.
 const UsageReversal = "usage_reversal"
 
 // The default priorities: a free grant is spent before a paid one.
@@ -225,21 +226,11 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, err
 	// It pays first for usage the unit's earlier grants could not, revenue
 	// as it is spent.
 	if unit.IsUnitCode(grant.Currency) && !effective.After(b.now()) {
-		w, err := b.q.GetWallet(ctx, gen.GetWalletParams{MerchantID: b.merchant, CustomerID: grant.CustomerID, Currency: grant.Currency})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return grant, fmt.Errorf("balance: read the overdraft: %w", err)
+		settled, err := b.SettleOverdraft(ctx, grant.CustomerID, grant.Currency, grant.ID.String())
+		if err != nil {
+			return grant, err
 		}
-		if err == nil && w.Overdraft > 0 {
-			settle := min(w.Overdraft, grant.Amount)
-			if _, _, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Spend, Grant: grant.ID, Amount: -settle,
-				Coord: Coord{Operation: OpOverdraftSettle, Source: "overdraft", SourceID: grant.ID.String()}, Invoker: &grant.Invoker}); err != nil {
-				return grant, fmt.Errorf("balance: settle the overdraft from grant %s: %w", grant.ID, err)
-			}
-			if _, err := b.q.ReduceWalletOverdraft(ctx, gen.ReduceWalletOverdraftParams{
-				MerchantID: b.merchant, CustomerID: grant.CustomerID, Currency: grant.Currency, Amount: settle,
-			}); err != nil {
-				return grant, fmt.Errorf("balance: settle the overdraft: %w", err)
-			}
+		if settled > 0 {
 			if grant, err = b.Grant(ctx, grant.ID); err != nil {
 				return grant, fmt.Errorf("balance: reload grant %s: %w", grant.ID, err)
 			}
@@ -248,20 +239,84 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, err
 	return grant, nil
 }
 
+// SettleOverdraft pays what a unit's usage overdrew from the customer's
+// grants live now, in spending order: one overdraft_settle spend per grant
+// drawn, at sourceID (the new grant, or the posting that overdrew). An
+// overdraft never stands beside live credit, which admission would hold back
+// until it lapsed. It answers what it settled.
+func (b *Book) SettleOverdraft(ctx context.Context, customer uuid.UUID, currency, sourceID string) (int64, error) {
+	if !unit.IsUnitCode(currency) {
+		return 0, nil
+	}
+	if err := b.LockCustomer(ctx, customer); err != nil {
+		return 0, err
+	}
+	w, err := b.q.GetWallet(ctx, gen.GetWalletParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("balance: read the overdraft: %w", err)
+	}
+	if w.Overdraft == 0 {
+		return 0, nil
+	}
+	grants, err := b.q.LockSpendableWalletGrants(ctx, gen.LockSpendableWalletGrantsParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: b.now()})
+	if err != nil {
+		return 0, fmt.Errorf("balance: list grants: %w", err)
+	}
+	left := w.Overdraft
+	for _, g := range grants {
+		take := min(g.Available, left)
+		if take <= 0 {
+			continue
+		}
+		if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Grant: g.ID, Amount: -take,
+			Coord: Coord{Operation: OpOverdraftSettle, Source: "overdraft", SourceID: sourceID}}); err != nil {
+			return 0, fmt.Errorf("balance: settle the overdraft from grant %s: %w", g.ID, err)
+		}
+		if left -= take; left == 0 {
+			break
+		}
+	}
+	settled := w.Overdraft - left
+	if settled == 0 {
+		return 0, nil
+	}
+	if _, err := b.q.ReduceWalletOverdraft(ctx, gen.ReduceWalletOverdraftParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, Amount: settled}); err != nil {
+		return 0, fmt.Errorf("balance: settle the overdraft: %w", err)
+	}
+	return settled, nil
+}
+
 // Grant reads a grant.
 func (b *Book) Grant(ctx context.Context, id uuid.UUID) (gen.BillingWalletGrant, error) {
 	return b.q.GetWalletGrantByID(ctx, gen.GetWalletGrantByIDParams{MerchantID: b.merchant, ID: id})
 }
 
-// GiveBack returns to the customer, as a new grant worth its amount at face
-// lapsing at expiresAt (nil: never), what a usage period posted beyond its
-// price: a positive spend at the posting's source under the grant's own
-// source_id, apart from the posting's draws, which may draw the grant it
-// makes. sourceID is the grant's once-only key, the posting's own id (and
-// the grant the credit came from, after a colon): a replay finds the grant
-// already given.
+// GiveBack returns to the customer, as a new grant lapsing at expiresAt
+// (nil: never), credit a price fall gives back: a positive spend at the
+// posting's source under the grant's own source_id, apart from the posting's
+// draws. sourceID is the grant's once-only key: the posting's id, the grant
+// the credit came from and the grant it first came from, after colons
+// (usage given back of usage given back names its origin), or the posting's
+// id alone for what no draw explains. A replay finds the grant already given.
 func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, expiresAt *time.Time,
 	invoice *uuid.UUID) (gen.BillingWalletGrant, error) {
+	return b.giveBack(ctx, customer, currency, amount, coord, sourceID, b.now(), expiresAt, false, invoice)
+}
+
+// GiveBackLapsed records credit a fall takes of a grant that has lapsed: a
+// grant of usage given back over the lapsed grant's own window, given and
+// expired at once, so no later fall takes the same credit again and its
+// money is breakage as the lapsed grant's was.
+func (b *Book) GiveBackLapsed(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, effective, expired time.Time,
+	invoice *uuid.UUID) (gen.BillingWalletGrant, error) {
+	return b.giveBack(ctx, customer, currency, amount, coord, sourceID, effective, &expired, true, invoice)
+}
+
+func (b *Book) giveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, effective time.Time, expiresAt *time.Time,
+	lapsed bool, invoice *uuid.UUID) (gen.BillingWalletGrant, error) {
 	coord.SourceID = sourceID + "/given_back"
 	if err := coord.Validate(); err != nil {
 		return gen.BillingWalletGrant{}, err
@@ -283,13 +338,19 @@ func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string
 	}
 	grant, err = b.q.InsertWalletGrant(ctx, gen.InsertWalletGrantParams{
 		MerchantID: b.merchant, CustomerID: customer, Currency: currency, UnitScale: int16(scale), Amount: amount, // #nosec G115 -- a scale is at most 18
-		Priority: FreePriority, FundingSource: string(Grant), Source: UsageReversal, SourceID: &key, Invoker: "openrails", EffectiveAt: b.now(), ExpiresAt: expiresAt,
+		Priority: FreePriority, FundingSource: string(Grant), Source: UsageReversal, SourceID: &key, Invoker: "openrails", EffectiveAt: effective, ExpiresAt: expiresAt,
 	})
 	if err != nil {
 		return grant, fmt.Errorf("balance: record the usage given back: %w", err)
 	}
 	if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Grant: grant.ID, Amount: amount, Coord: coord, Invoice: invoice}); err != nil {
 		return grant, err
+	}
+	if lapsed {
+		if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Expire, Grant: grant.ID, Amount: -amount,
+			Coord: Coord{Operation: OpCreditExpire, Source: "credit_expiry", SourceID: grant.ID.String()}}); err != nil {
+			return grant, fmt.Errorf("balance: expire grant %s: %w", grant.ID, err)
+		}
 	}
 	return grant, nil
 }

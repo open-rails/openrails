@@ -15,13 +15,13 @@ import (
 const addUsageChargeLine = `-- name: AddUsageChargeLine :exec
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-      running_charge_id, period_starts_at, period_ends_at, created_at)
+      running_charge_id, period_starts_at, period_ends_at, credit, created_at)
   VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
       $7::text, $2::bigint, $2::bigint, 'running_charge',
-      $8::uuid, $9::timestamptz, $10::timestamptz, $3::timestamptz)
+      $8::uuid, $9::timestamptz, $10::timestamptz, $11::bigint, $3::timestamptz)
   ON CONFLICT (merchant_id, invoice_id, running_charge_id) WHERE running_charge_id IS NOT NULL DO UPDATE SET
-      unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
+      unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount, credit = l.credit + EXCLUDED.credit,
       period_ends_at = GREATEST(l.period_ends_at, EXCLUDED.period_ends_at)
   RETURNING l.id
 )
@@ -40,10 +40,12 @@ type AddUsageChargeLineParams struct {
 	RunningChargeID uuid.UUID
 	StartsAt        time.Time
 	EndsAt          time.Time
+	Credit          int64
 }
 
-// What a posting took of one running charge, added to the draft's line for it
-// (described by the charge's reference), which then runs through ends_at.
+// What a posting took of one running charge, and what credit paid of it,
+// added to the draft's line for it (described by the charge's reference),
+// which then runs through ends_at.
 func (q *Queries) AddUsageChargeLine(ctx context.Context, arg AddUsageChargeLineParams) error {
 	_, err := q.db.Exec(ctx, addUsageChargeLine,
 		arg.MerchantID,
@@ -56,6 +58,7 @@ func (q *Queries) AddUsageChargeLine(ctx context.Context, arg AddUsageChargeLine
 		arg.RunningChargeID,
 		arg.StartsAt,
 		arg.EndsAt,
+		arg.Credit,
 	)
 	return err
 }
@@ -184,15 +187,15 @@ func (q *Queries) AddUsageDraftAmounts(ctx context.Context, arg AddUsageDraftAmo
 const addUsageMeteredLine = `-- name: AddUsageMeteredLine :exec
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-      price_id, cell, period_starts_at, period_ends_at, metered_quantity, created_at)
+      price_id, cell, period_starts_at, period_ends_at, metered_quantity, credit, created_at)
   VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
       $7::text, $2::bigint, $2::bigint, $7::text,
       $8::uuid, $9::text, $10::timestamptz, $11::timestamptz,
-      $12::bigint, $3::timestamptz)
+      $12::bigint, $13::bigint, $3::timestamptz)
   ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
       unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
-      metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity
+      metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity, credit = l.credit + EXCLUDED.credit
   RETURNING l.id
 )
 INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
@@ -212,10 +215,12 @@ type AddUsageMeteredLineParams struct {
 	PeriodStartsAt time.Time
 	PeriodEndsAt   time.Time
 	Quantity       int64
+	Credit         int64
 }
 
 // What a posting took of one meter cell under one price version in a pricing
-// period, added to the draft's line for it.
+// period, and what credit paid of it (gave back of a fall), added to the
+// draft's line for it.
 func (q *Queries) AddUsageMeteredLine(ctx context.Context, arg AddUsageMeteredLineParams) error {
 	_, err := q.db.Exec(ctx, addUsageMeteredLine,
 		arg.MerchantID,
@@ -230,6 +235,7 @@ func (q *Queries) AddUsageMeteredLine(ctx context.Context, arg AddUsageMeteredLi
 		arg.PeriodStartsAt,
 		arg.PeriodEndsAt,
 		arg.Quantity,
+		arg.Credit,
 	)
 	return err
 }
@@ -1574,6 +1580,65 @@ func (q *Queries) ListUsagePaymentReversals(ctx context.Context, arg ListUsagePa
 			&i.ReceivableChange,
 			&i.ReceivableChangeAt,
 			&i.RecoveryHeld,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUsagePeriodPayers = `-- name: ListUsagePeriodPayers :many
+SELECT l.period_starts_at::timestamptz AS period_starts_at, sum(l.amount)::bigint AS billed, COALESCE(sum(l.credit), 0)::bigint AS credit,
+       array_agg(DISTINCT l.invoice_id)::uuid[] AS invoice_ids
+FROM billing.invoice_lines l
+JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id
+WHERE l.merchant_id = $1::uuid AND l.customer_id = $2::uuid
+  AND l.period_starts_at = ANY($3::timestamptz[]) AND l.metered_quantity IS NOT NULL
+  AND i.currency = $4::text AND i.origin = 'usage' AND i.status <> 'void'
+GROUP BY l.period_starts_at
+`
+
+type ListUsagePeriodPayersParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Periods    []time.Time
+	Currency   string
+}
+
+type ListUsagePeriodPayersRow struct {
+	PeriodStartsAt time.Time
+	Billed         int64
+	Credit         int64
+	InvoiceIds     []uuid.UUID
+}
+
+// What the customer's usage invoices in a currency billed of each pricing
+// period's metered usage, what credit paid of it (less what falls gave back
+// as credit), and the invoices carrying it: how a fall of the period splits
+// between credit and cash. A void invoice bills nothing.
+func (q *Queries) ListUsagePeriodPayers(ctx context.Context, arg ListUsagePeriodPayersParams) ([]ListUsagePeriodPayersRow, error) {
+	rows, err := q.db.Query(ctx, listUsagePeriodPayers,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Periods,
+		arg.Currency,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUsagePeriodPayersRow
+	for rows.Next() {
+		var i ListUsagePeriodPayersRow
+		if err := rows.Scan(
+			&i.PeriodStartsAt,
+			&i.Billed,
+			&i.Credit,
+			&i.InvoiceIds,
 		); err != nil {
 			return nil, err
 		}

@@ -898,27 +898,39 @@ func computeUse(customer billing.CustomerID, id string, n int64) billing.UsageEv
 		Properties: billing.UsageProperties{"units": n}, Source: "critical", ID: id}
 }
 
-// givenBack is a grant of usage given back, as the books hold it.
+// givenBack is a grant of usage given back, as the books hold it: what came
+// back of a lapsed grant is recorded already expired, nothing remaining.
 type givenBack struct {
-	amount    int64
-	expiresAt *time.Time
+	amount, remaining int64
+	expiresAt         *time.Time
 }
 
 // givenBackTo are the customer's grants of usage given back, oldest first.
 func givenBackTo(t *testing.T, w *world, customer billing.CustomerID) []givenBack {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT amount, expires_at FROM "+booksTable(w, "wallet_grants")+
+	rows, err := w.pool.Query(t.Context(), "SELECT amount, remaining, expires_at FROM "+booksTable(w, "wallet_grants")+
 		" WHERE merchant_id = $1 AND customer_id = $2 AND source = 'usage_reversal' ORDER BY created_at, id", w.alpha.MerchantID().UUID(), customer.UUID())
 	require.NoError(t, err)
 	defer rows.Close()
 	var out []givenBack
 	for rows.Next() {
 		var g givenBack
-		require.NoError(t, rows.Scan(&g.amount, &g.expiresAt))
+		require.NoError(t, rows.Scan(&g.amount, &g.remaining, &g.expiresAt))
 		out = append(out, g)
 	}
 	require.NoError(t, rows.Err())
 	return out
+}
+
+// lapsedBack asserts the customer's usage given back is one record of amount
+// taken of a grant that lapsed at expired: nothing of it came back.
+func lapsedBack(t *testing.T, w *world, customer billing.CustomerID, amount int64, expired time.Time) {
+	t.Helper()
+	back := givenBackTo(t, w, customer)
+	require.Len(t, back, 1)
+	require.Equal(t, [2]int64{amount, 0}, [2]int64{back[0].amount, back[0].remaining}, "recorded, none remaining")
+	require.NotNil(t, back[0].expiresAt)
+	require.True(t, back[0].expiresAt.Equal(expired), "lapsed with its grant: %s", back[0].expiresAt)
 }
 
 // Usage that posts lower than it did (a volume tier crossed late) gives back
@@ -974,8 +986,9 @@ func TestCreditAllowanceUsageFalls(t *testing.T) {
 			billNow(t, w, c, walletUnit)
 		}
 
-		// The week's credit had lapsed: none of it comes back.
-		require.Empty(t, givenBackTo(t, w, pro))
+		// The week's credit had lapsed: none of it comes back, and what the
+		// fall took of it is recorded lapsed, so no later fall takes it again.
+		lapsedBack(t, w, pro, 20*credit, end)
 		walletBalance(t, w.alpha, pro, 100*credit, 0, 100*credit)
 		// A grant that never lapses gives back as before.
 		back := givenBackTo(t, w, funded)
@@ -1021,7 +1034,7 @@ func TestCreditAllowanceUsageFalls(t *testing.T) {
 		late.Timestamp = start.Add(time.Hour)
 		settleUsage(t, w.alpha, newStream(), late)
 		billNow(t, w, gone, walletUnit)
-		require.Empty(t, givenBackTo(t, w, gone))
+		lapsedBack(t, w, gone, 20*credit, start.AddDate(0, 0, 1))
 		booksAudited(t, w)
 	})
 }
@@ -1254,6 +1267,53 @@ func TestCreditAllowanceLateUsage(t *testing.T) {
 		requireWeek(t, issued[1], second, 100*credit)
 		require.EqualValues(t, 20*credit, issued[1].spent, "the second week's credit pays its calls")
 		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack), "the pack is untouched")
+		booksAudited(t, w)
+	})
+
+	t.Run("OR-J23-S181/a-late-call-the-ended-weeks-credit-cannot-pay-is-paid-at-once-by-the-week-issued-before-it-posted", func(t *testing.T) {
+		w, week := creditsWorld(t, apiCredits)
+		customer := creditCustomer()
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		fleet := quietFleet(t, w)
+		ownRead(t, w, customer)
+		settleUsage(t, w.alpha, newStream(), callUse(customer, "s181-week", 95))
+
+		// The second week is issued a minute in; the first week's 95 calls
+		// post against the first week's grant.
+		second := week.AddDate(0, 0, 7)
+		w.clock.advanceTo(second.Add(time.Minute))
+		ownRead(t, w, customer)
+
+		// 25 calls of the first week sync late and post at its end: its
+		// grant pays 5, and the 20 beyond are an overdraft the second week's
+		// grant, live by then, pays at once. Admission never holds the 20
+		// back from it while it lapses unspent.
+		w.clock.advanceTo(second.Add(2 * time.Minute))
+		late := callUse(customer, "s181-late", 25)
+		late.Timestamp, late.AdmittedAt = second.Add(-time.Minute), ptr(second.Add(-time.Minute))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), late)
+		w.clock.advanceTo(second.Add(3 * time.Minute))
+		billNow(t, w, customer, walletUnit)
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 2)
+		require.EqualValues(t, 100*credit, issued[0].spent)
+		requireWeek(t, issued[1], second, 100*credit)
+		require.EqualValues(t, 20*credit, issued[1].spent, "the second week pays the overdraft at once")
+		require.Zero(t, overdraftIn(t, w.alpha, customer, walletUnit))
+		require.EqualValues(t, 80*credit, creditsLineOf(t, w, customer).Remaining)
+
+		// The second week lapses with the 80 it left; the third week owes
+		// nothing of the first's calls.
+		third := second.AddDate(0, 0, 7)
+		w.clock.advanceTo(third.Add(10 * time.Minute))
+		require.False(t, runPass(t, fleet))
+		ownRead(t, w, customer)
+		issued = issuedCredits(t, w, customer)
+		require.Len(t, issued, 3)
+		require.EqualValues(t, 80*credit, issued[1].expired)
+		requireWeek(t, issued[2], third, 100*credit)
+		require.Zero(t, issued[2].spent, "nothing is paid twice")
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
 		booksAudited(t, w)
 	})
 

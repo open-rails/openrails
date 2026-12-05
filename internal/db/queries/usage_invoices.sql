@@ -48,35 +48,37 @@ INSERT INTO billing.invoices (
 
 -- name: AddUsageMeteredLine :exec
 -- What a posting took of one meter cell under one price version in a pricing
--- period, added to the draft's line for it.
+-- period, and what credit paid of it (gave back of a fall), added to the
+-- draft's line for it.
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-      price_id, cell, period_starts_at, period_ends_at, metered_quantity, created_at)
+      price_id, cell, period_starts_at, period_ends_at, metered_quantity, credit, created_at)
   VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
       sqlc.arg(source)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(source)::text,
       sqlc.arg(price_id)::uuid, sqlc.narg(cell)::text, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
-      sqlc.arg(quantity)::bigint, sqlc.arg(now)::timestamptz)
+      sqlc.arg(quantity)::bigint, sqlc.arg(credit)::bigint, sqlc.arg(now)::timestamptz)
   ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
       unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
-      metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity
+      metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity, credit = l.credit + EXCLUDED.credit
   RETURNING l.id
 )
 INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
 SELECT sqlc.arg(merchant_id)::uuid, line.id, sqlc.arg(amount)::bigint, sqlc.arg(now)::timestamptz FROM line;
 
 -- name: AddUsageChargeLine :exec
--- What a posting took of one running charge, added to the draft's line for it
--- (described by the charge's reference), which then runs through ends_at.
+-- What a posting took of one running charge, and what credit paid of it,
+-- added to the draft's line for it (described by the charge's reference),
+-- which then runs through ends_at.
 WITH line AS (
   INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-      running_charge_id, period_starts_at, period_ends_at, created_at)
+      running_charge_id, period_starts_at, period_ends_at, credit, created_at)
   VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
       (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
       sqlc.arg(description)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, 'running_charge',
-      sqlc.arg(running_charge_id)::uuid, sqlc.arg(starts_at)::timestamptz, sqlc.arg(ends_at)::timestamptz, sqlc.arg(now)::timestamptz)
+      sqlc.arg(running_charge_id)::uuid, sqlc.arg(starts_at)::timestamptz, sqlc.arg(ends_at)::timestamptz, sqlc.arg(credit)::bigint, sqlc.arg(now)::timestamptz)
   ON CONFLICT (merchant_id, invoice_id, running_charge_id) WHERE running_charge_id IS NOT NULL DO UPDATE SET
-      unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
+      unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount, credit = l.credit + EXCLUDED.credit,
       period_ends_at = GREATEST(l.period_ends_at, EXCLUDED.period_ends_at)
   RETURNING l.id
 )
@@ -503,6 +505,20 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND amount_paid < total
 ORDER BY created_at DESC, id DESC
 FOR UPDATE;
+
+-- name: ListUsagePeriodPayers :many
+-- What the customer's usage invoices in a currency billed of each pricing
+-- period's metered usage, what credit paid of it (less what falls gave back
+-- as credit), and the invoices carrying it: how a fall of the period splits
+-- between credit and cash. A void invoice bills nothing.
+SELECT l.period_starts_at::timestamptz AS period_starts_at, sum(l.amount)::bigint AS billed, COALESCE(sum(l.credit), 0)::bigint AS credit,
+       array_agg(DISTINCT l.invoice_id)::uuid[] AS invoice_ids
+FROM billing.invoice_lines l
+JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id
+WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.customer_id = sqlc.arg(customer_id)::uuid
+  AND l.period_starts_at = ANY(sqlc.arg(periods)::timestamptz[]) AND l.metered_quantity IS NOT NULL
+  AND i.currency = sqlc.arg(currency)::text AND i.origin = 'usage' AND i.status <> 'void'
+GROUP BY l.period_starts_at;
 
 -- name: WriteDownUsageInvoice :one
 -- What a price drop takes off an issued usage invoice still due: its total
