@@ -48,8 +48,8 @@ func told(f gen.BillingIncident) bool {
 // changed tells of an incident's transition from before (zero when new) to
 // after, in the transaction that made it: a holding incident that closed
 // releases what it held; the notice job is queued, and a merchant's incident
-// records its incident.* host event. Opening, or growing graver, while it
-// needs a person publishes; closing withdraws.
+// of AudienceMerchant records its incident.* host event. Opening, or growing
+// graver, while it needs a person publishes; closing withdraws.
 func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncident) error {
 	if before.State == StateOpen && after.State != StateOpen {
 		if t, _ := Lookup(after.Type); t.Hold != "" {
@@ -76,7 +76,7 @@ func changed(ctx context.Context, q *gen.Queries, before, after gen.BillingIncid
 	if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
 		return fmt.Errorf("queue the notice of incident %s: %w", after.ID, err)
 	}
-	if after.MerchantID == nil {
+	if after.MerchantID == nil || IsOps(after.Type) {
 		return nil
 	}
 	data, err := json.Marshal(HostEvent(after))

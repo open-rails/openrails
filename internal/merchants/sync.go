@@ -244,7 +244,7 @@ func keyMoved(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billi
 		return err
 	}
 	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: id.UUID(), Type: incidents.ConfigPSPKeyMoved, Evidence: evidence,
-		Action: moved + ". Check that every process sharing this database declares it, then resolve this."},
+		Action: moved + ". Check that this is the account meant and that every process loading the configuration declares it, then resolve this."},
 		incidents.Item{Key: merchantdocs.PSPDoc(strings.ToLower(row.Key)), Body: evidence})
 	return err
 }

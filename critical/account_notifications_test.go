@@ -1453,6 +1453,65 @@ func TestIncidentNotices(t *testing.T) {
 		require.Equal(t, "/ops/incidents?type="+incidents.OrphanUnplaced+"#merchant="+a.alpha.MerchantID().String(), data["link"])
 	})
 
+	t.Run("OR-J06-S186/an-incident-only-the-deployment-can-fix-is-told-to-it-and-hidden-from-the-merchant", func(t *testing.T) {
+		var box *operatorInbox
+		deployment := uuid.NewString()
+		a := newAuthorityWorld(t, withOperatorInbox(t, &box), func(w *world) {
+			p, err := box.store.Publisher(uinotify.Producer{Origin: uinotify.OriginScope{System: "openrails", Scope: "deployment"}, Visibility: uinotify.VisibilityTenant})
+			require.NoError(t, err)
+			w.deps.DeploymentNotifications = &openrails.DeploymentNotifications{Publisher: p, Operators: []string{deployment}}
+		})
+		startFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		// told is the incident types of user's notices.
+		told := func(user string) []string {
+			var out []string
+			for _, item := range accountNotices(t, box.store, user) {
+				var data map[string]any
+				require.NoError(t, json.Unmarshal(item.Data, &data))
+				typ, _ := data["type"].(string)
+				out = append(out, typ)
+			}
+			return out
+		}
+
+		// A cranker low on SOL holds alpha's pulls, but only the deployment
+		// funds it; usage refused as expired is alpha's gate's to explain.
+		raise(t, a.world, database, incidents.Incident{Type: incidents.SolanaCranker, Subject: incidents.CrankerLowGas}, incidents.Item{Key: "psp:cranker"})
+		raise(t, a.world, database, incidents.Incident{Type: incidents.UsageBatchExpired, Subject: "stream:first..last"})
+		cranker := onlyIncident(t, a.world, incidents.SolanaCranker)
+		expired := onlyIncident(t, a.world, incidents.UsageBatchExpired)
+		eventually(t, func() bool {
+			return slices.Contains(told(deployment), incidents.SolanaCranker) && slices.Contains(told(box.operator), incidents.UsageBatchExpired)
+		}, 20*time.Second, 20*time.Millisecond, "each is told to the operators who can fix it")
+		incidentNoticesDelivered(t, a.world)
+		require.Equal(t, []string{incidents.UsageBatchExpired}, told(box.operator), "alpha's operators hear of no incident they cannot fix")
+		require.NotContains(t, told(deployment), incidents.UsageBatchExpired)
+		require.Zero(t, incidentEvents(t, a.alpha, billing.HostEventIncidentOpened, cranker.ID), "nor does alpha's event stream")
+		require.Equal(t, 1, incidentEvents(t, a.alpha, billing.HostEventIncidentOpened, expired.ID))
+
+		// Alpha's staff, holding no root: permission, never reach the
+		// cranker's, and resolve their own.
+		staff := consoleStaff(t, a, "incident-manager", billing.MerchantConfigRead, billing.MerchantConfigManage)
+		status, raw := a.request(t, http.MethodGet, "/v1/incidents?limit=100", staff, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Contains(t, string(raw), expired.ID.String())
+		require.NotContains(t, string(raw), cranker.ID.String())
+		for _, path := range []string{"/v1/incidents/" + cranker.ID.String(), "/v1/incidents/" + cranker.ID.String() + "/items"} {
+			status, raw = a.request(t, http.MethodGet, path, staff, nil)
+			require.Equal(t, http.StatusNotFound, status, "%s: %s", path, raw)
+		}
+		status, raw = a.request(t, http.MethodPost, "/v1/incidents/"+cranker.ID.String()+"/acknowledge", staff, nil)
+		require.Equal(t, http.StatusNotFound, status, string(raw))
+		status, raw = a.request(t, http.MethodPost, "/v1/incidents/"+expired.ID.String()+"/resolve", staff, billing.ResolveIncidentParams{Reason: "the gate's outage is over"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var resolved billing.Incident
+		require.NoError(t, json.Unmarshal(raw, &resolved))
+		require.Equal(t, billing.IncidentResolved, resolved.State)
+		eventually(t, func() bool { return len(told(box.operator)) == 0 }, 20*time.Second, 20*time.Millisecond, "resolved, its notice is withdrawn")
+		require.Contains(t, told(deployment), incidents.SolanaCranker, "the cranker's stays with the deployment")
+	})
+
 	t.Run("OR-J06-S175/a-standalone-servers-incident-notice-links-its-consoles-incident-page", func(t *testing.T) {
 		notices := filepath.Join(t.TempDir(), "notices.jsonl")
 		w := newStandaloneWorld(t, func(c map[string]any) { c["Console"], c["Notices"] = true, notices })

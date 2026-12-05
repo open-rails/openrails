@@ -11,10 +11,12 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
 	billingservice "github.com/open-rails/openrails/internal/service"
@@ -62,9 +64,20 @@ func incidentScope(r *httprequest.Request, root RootCan, deployment bool) (uuid.
 }
 
 // callerIsRoot reports whether the request's caller holds the route's root:
-// permission in the root scope.
-func callerIsRoot(r *httprequest.Request, root RootCan) bool {
-	return root != nil && root(r) == nil
+// permission in the root scope. A refusal is no; when authorization cannot
+// answer, it has answered 503 and ok is false.
+func callerIsRoot(r *httprequest.Request, root RootCan) (isRoot, ok bool) {
+	if root == nil {
+		return false, true
+	}
+	err := root(r)
+	var gate billingauth.GateError
+	if err == nil || errors.As(err, &gate) && gate.Code != "" {
+		return err == nil, true
+	}
+	r.Log.WarnContext(r.Request.Context(), "incidents: could not ask whether the caller holds root", logx.Err(err))
+	r.ErrorCode(billing.CodeAuthorizationUnavailable, "")
+	return false, false
 }
 
 // loadIncident reads the {id} incident: the merchant's, else the
@@ -79,20 +92,24 @@ func loadIncident(r *httprequest.Request, root RootCan) (gen.BillingIncident, uu
 	if !ok {
 		return gen.BillingIncident{}, uuid.Nil, false
 	}
-	var rootChecked, isRoot bool
-	checkRoot := func() bool {
-		if !rootChecked {
-			rootChecked = true
-			isRoot = callerIsRoot(r, root)
-		}
-		return isRoot
-	}
 	ctx := r.Request.Context()
 	q := r.State.DB.Gen(ctx)
 	row, err := q.GetIncident(ctx, gen.GetIncidentParams{ID: id.UUID(), MerchantID: &mid})
-	if errors.Is(err, pgx.ErrNoRows) && checkRoot() {
-		mid = uuid.Nil
-		row, err = q.GetIncident(ctx, gen.GetIncidentParams{ID: id.UUID()})
+	missing := errors.Is(err, pgx.ErrNoRows)
+	// Root decides what the merchant's own incidents leave: the
+	// deployment's, and an ops-audience one.
+	if missing || err == nil && incidents.IsOps(row.Type) {
+		isRoot, ok := callerIsRoot(r, root)
+		switch {
+		case !ok:
+			return gen.BillingIncident{}, uuid.Nil, false
+		case !isRoot:
+			r.ErrorCode(billing.CodeResourceNotFound, "")
+			return gen.BillingIncident{}, uuid.Nil, false
+		case missing:
+			mid = uuid.Nil
+			row, err = q.GetIncident(ctx, gen.GetIncidentParams{ID: id.UUID()})
+		}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		r.ErrorCode(billing.CodeResourceNotFound, "")
@@ -101,10 +118,6 @@ func loadIncident(r *httprequest.Request, root RootCan) (gen.BillingIncident, uu
 	if err != nil {
 		r.InternalError("load incident failed", err)
 		return row, mid, false
-	}
-	if incidents.IsOps(row.Type) && !checkRoot() {
-		r.ErrorCode(billing.CodeResourceNotFound, "")
-		return gen.BillingIncident{}, uuid.Nil, false
 	}
 	return row, mid, true
 }
@@ -153,8 +166,14 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 		ctx, now := r.Request.Context(), incidentNow(r)
 		q := r.State.DB.Gen(ctx)
 		var excludeTypes []string
-		if mid != uuid.Nil && !callerIsRoot(r, root) {
-			excludeTypes = incidents.OpsTypes()
+		if mid != uuid.Nil {
+			isRoot, ok := callerIsRoot(r, root)
+			if !ok {
+				return
+			}
+			if !isRoot {
+				excludeTypes = incidents.OpsTypes()
+			}
 		}
 		if ids != nil {
 			rows, err := q.ListIncidentsByIDs(ctx, gen.ListIncidentsByIDsParams{Ids: uuidutil.Of(ids), MerchantID: scopeOf(mid), ExcludeTypes: excludeTypes})

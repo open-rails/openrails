@@ -65,8 +65,10 @@ type notice struct {
 }
 
 // Deliver tells an incident's audience of it as it now stands: its notice
-// published while it is open and needs a person, else withdrawn. A grouped
-// type has one notice per type and PSP while any is open. Each change
+// published while it is open and needs a person, else withdrawn. A
+// merchant's AudienceOps incident is told to the deployment's operators,
+// never the merchant's. A grouped type has one notice per type and PSP while
+// any is open. Each change
 // carries the database's clock at the read, taken under the notice's lock,
 // so the latest read wins whatever order jobs run in. The inbox's refusal
 // cancels the job; any other failure is retried.
@@ -78,7 +80,7 @@ func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL 
 		ctx = merchant.WithID(ctx, m)
 	}
 	var n notice
-	found := true
+	found, ops := true, false
 	err := d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := d.NewWithPgxTx(tx).Gen(ctx)
 		get := func() (gen.BillingIncident, error) {
@@ -101,11 +103,15 @@ func Deliver(ctx context.Context, d *db.DB, audience NoticeAudience, consoleURL 
 		if row, err = get(); err != nil {
 			return err
 		}
+		ops = IsOps(row.Type)
 		n, err = read(ctx, q, row, args.Episode, key, consoleURL)
 		return err
 	})
 	if err != nil || !found {
 		return err
+	}
+	if ops {
+		scope = nil
 	}
 	inbox, operators, err := audience.Operators(ctx, scope)
 	if err != nil || inbox == nil || len(operators) == 0 {
