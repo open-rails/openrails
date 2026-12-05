@@ -159,7 +159,7 @@ func troubleNotices(t *testing.T, w *world, customers []billing.CustomerID) int 
 	}
 	var n int
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
-		` WHERE source = 'notification' AND subject_id = ANY($1) AND event_type IN ('premium_ended', 'subscription_canceled', 'payment_method_failed', 'payment_method_update_required', 'payment_authentication_required')`, ids).Scan(&n))
+		` WHERE source = 'notification' AND subject_id = ANY($1) AND event_type IN ('subscription_ended', 'subscription_canceled', 'payment_method_failed', 'payment_method_update_required', 'payment_authentication_required')`, ids).Scan(&n))
 	return n
 }
 

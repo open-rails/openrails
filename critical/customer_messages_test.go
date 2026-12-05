@@ -531,13 +531,13 @@ func TestCustomerMessages(t *testing.T) {
 		on := true
 		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) {
 			w.deps.Email = mail
-			declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"premium_renewed": {Enabled: &on}}})
+			declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"subscription_renewed": {Enabled: &on}}})
 		})
 		executeEngineRenewal(t, a, sub)
 		renewalSettled(t, a, p, sub, *sub.CurrentPeriodEndsAt)
 		liveMoney(t, a.world)
 		startFleet(t, a.world)
-		receipt := sentAbout(t, a, mail, "premium_renewed", "Your subscription to Alpha has renewed")
+		receipt := sentAbout(t, a, mail, "subscription_renewed", "Your subscription to Alpha has renewed")
 		same(t, []string{"amount=Amount"}, shownFields(receipt))
 		for key, want := range map[string]string{"amount": "10.00 USD", "currency": "USD", "product_name": "Membership", "subscription_id": sub.ID.String()} {
 			same(t, want, receipt.Value(key), key)
@@ -554,7 +554,7 @@ func TestCustomerMessages(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		nmiRenewalReadback(t, a, p, sub)
-		renewed := scheduledNotices(t, a.alpha, "premium_renewed", sub.CustomerID)
+		renewed := scheduledNotices(t, a.alpha, "subscription_renewed", sub.CustomerID)
 		require.Len(t, renewed, 1)
 		require.NotNil(t, renewed[0].Amount, "the renewal NMI's read found names what it charged")
 		require.EqualValues(t, 10_000_000, *renewed[0].Amount)
@@ -582,7 +582,7 @@ func TestCustomerMessages(t *testing.T) {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && *current.PriceID == price.ID && current.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond)
-		renewed := scheduledNotices(t, a.alpha, "premium_renewed", sub.CustomerID)
+		renewed := scheduledNotices(t, a.alpha, "subscription_renewed", sub.CustomerID)
 		require.Len(t, renewed, 1)
 		require.True(t, renewed[0].DowngradeApplied, "the renewal NMI's read found applied the scheduled downgrade")
 		same(t, "NMI lite", renewed[0].ToProductName)
@@ -808,7 +808,7 @@ func TestCustomerMessages(t *testing.T) {
 		subscriptionState(t, a, sub.ID, "canceled")
 		liveMoney(t, a.world)
 		held.send(t, fleet)
-		confirmation := sentAbout(t, a, mail, "premium_ended", "Your subscription to Alpha has ended")
+		confirmation := sentAbout(t, a, mail, "subscription_ended", "Your subscription to Alpha has ended")
 		text := mailText(confirmation)
 		require.Contains(t, text, "Your bank told us your card can no longer be charged, so your subscription to Membership has ended.")
 		require.Contains(t, text, "You won't be charged again.")
@@ -828,7 +828,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.NoError(t, err)
 		liveMoney(t, a.world)
 		startFleet(t, a.world)
-		confirmation := sentAbout(t, a, mail, "premium_ended", "Your subscription to Alpha was canceled")
+		confirmation := sentAbout(t, a, mail, "subscription_ended", "Your subscription to Alpha was canceled")
 		text := mailText(confirmation)
 		require.Contains(t, text, "Your subscription to Membership was canceled by Alpha.")
 		require.Contains(t, text, "Your access ended on ")
@@ -858,10 +858,10 @@ func TestCustomerMessages(t *testing.T) {
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
 		require.Contains(t, mailText(receipt), "We refunded 10.00 USD")
-		eventually(t, func() bool { return factEmitted(t, a.alpha, "premium_ended", alice) },
+		eventually(t, func() bool { return factEmitted(t, a.alpha, "subscription_ended", alice) },
 			20*time.Second, 50*time.Millisecond, "the refunded period's access end is recorded")
 		messageJobsSettled(t, a.world, -1)
-		require.Empty(t, ofCategory(mail.to(a.alice.Email), "premium_ended"), "a refund's access end confirms nothing by default")
+		require.Empty(t, ofCategory(mail.to(a.alice.Email), "subscription_ended"), "a refund's access end confirms nothing by default")
 		require.False(t, factEmitted(t, a.alpha, "subscription_canceled", alice))
 	})
 	t.Run("OR-J39-S19/a-refused-recipient-is-not-retried", func(t *testing.T) {
@@ -980,7 +980,7 @@ func TestCustomerMessages(t *testing.T) {
 		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
 		liveMoney(t, a.world)
 		startFleet(t, a.world)
-		receipt := sentAbout(t, a, mail, "premium_started", "Your subscription to Alpha has started")
+		receipt := sentAbout(t, a, mail, "subscription_started", "Your subscription to Alpha has started")
 		day := func(at *time.Time) string { return at.UTC().Format("January 2, 2006") }
 		require.Contains(t, mailText(receipt), "Thank you for subscribing to Membership.")
 		same(t, []string{"amount=Amount paid", "billing_period=Billing period", "occurred_at=Date"}, shownFields(receipt))

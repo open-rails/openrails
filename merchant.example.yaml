@@ -208,8 +208,6 @@ psp_routing:
       price: ""
       # one_off | subscription.
       mode: ""
-      # unsupported; nonempty values are rejected.
-      country: ""
     # Prefer are purchase selectors in preference order: PSP keys ("mobius"), or a rail kind, which resolves to that rail's one armed PSP.
     prefer: []
 # DunningPolicy replaces the built-in dunning schedule.

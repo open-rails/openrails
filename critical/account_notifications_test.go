@@ -803,7 +803,7 @@ func TestNoticesFollowState(t *testing.T) {
 		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
 		// Notices are delivered by their jobs: the fleet runs them.
 		quietFleet(t, a.world)
-		key := noticeOf(a.alpha, "subscription:"+canceled.ID.UUID().String()+":premium_ended")
+		key := noticeOf(a.alpha, "subscription:"+canceled.ID.UUID().String()+":subscription_ended")
 		eventually(t, func() bool { return slices.Equal(noticeIDs(t, inbox, erin.ID), []string{key}) }, 20*time.Second, 20*time.Millisecond,
 			"the member is told its access ended")
 
@@ -845,7 +845,7 @@ func TestNoticesFollowState(t *testing.T) {
 		id := sub.CustomerID.UUID()
 		_, err = converge.NewConvergeEngine(database, a.clock).Converge(merchant.WithID(t.Context(), a.alpha.MerchantID()), converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &id})
 		require.NoError(t, err)
-		key := noticeOf(a.alpha, "subscription:"+sub.ID.UUID().String()+":premium_ended")
+		key := noticeOf(a.alpha, "subscription:"+sub.ID.UUID().String()+":subscription_ended")
 		eventually(t, func() bool { return slices.Contains(noticeIDs(t, inbox, a.alice.ID), key) }, 20*time.Second, 20*time.Millisecond,
 			"the member is told its access ended")
 
@@ -1053,7 +1053,7 @@ func TestNoticesFollowState(t *testing.T) {
 			kinds = append(kinds, data.NoticeKind)
 		}
 		slices.Sort(kinds)
-		require.Equal(t, []string{"payment_method_failed", "payment_method_update_required", "premium_ended"}, kinds,
+		require.Equal(t, []string{"payment_method_failed", "payment_method_update_required", "subscription_ended"}, kinds,
 			"the paid renewal resolves its case's notices")
 		queued := map[string]bool{}
 		for _, args := range messageArgs(t, a.world) {

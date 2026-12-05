@@ -7,7 +7,7 @@ export const es: BillingUiMessageBundle = {
     collectionStoppedTitle: "Pagos automáticos detenidos",
 
     paymentFailed: "Error de pago",
-    membershipEnded: "La membresía premium ha terminado",
+    membershipEnded: "La suscripción ha terminado",
     membershipDowngraded: "Membresía reducida",
     retryScheduled:
       "Cuando se creó este aviso, había otro intento de pago programado para {date}.",
@@ -16,8 +16,8 @@ export const es: BillingUiMessageBundle = {
     retryStopped: "No había más intentos de pago automáticos programados.",
     retryUnknown:
       "No había una fecha de reintento disponible al crear este aviso.",
-    endedAt: "Tu acceso premium terminó el {date}.",
-    ended: "Tu acceso premium ha terminado.",
+    endedAt: "Tu acceso a la suscripción terminó el {date}.",
+    ended: "Tu acceso a la suscripción ha terminado.",
     downgradedTo: "Tu membresía cambió de {from} a {to}.",
     downgraded: "La reducción programada de tu membresía se ha aplicado.",
     instructions: {

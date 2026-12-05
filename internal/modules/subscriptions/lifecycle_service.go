@@ -599,9 +599,9 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			data.Amount, data.Currency = &amount, catalogwire.Currency(currency)
 		}
 		notification := &models.NotificationEvent{
-			ID:         uuidutil.ChildV7(subscription.ID, "premium_started"),
+			ID:         uuidutil.ChildV7(subscription.ID, "premium_started"), // a derived-id namespace keeps its word
 			CustomerID: subscription.CustomerID,
-			EventType:  models.NotificationPremiumStarted,
+			EventType:  models.NotificationSubscriptionStarted,
 			Data:       data,
 		}
 		if err := CreateNotificationIfAbsent(ctx, dbb, notification); err != nil {
@@ -1487,15 +1487,15 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	if reason == "" {
 		switch params.CancelType {
 		case models.CancelTypeUser:
-			reason = PremiumEndReasonUserCancel
+			reason = SubscriptionEndReasonUserCancel
 		case models.CancelTypeExpired:
-			reason = PremiumEndReasonExpired
+			reason = SubscriptionEndReasonExpired
 		case models.CancelTypeChargeback:
-			reason = PremiumEndReasonChargeback
+			reason = SubscriptionEndReasonChargeback
 		case models.CancelTypeMerchant:
-			reason = PremiumEndReasonRail
+			reason = SubscriptionEndReasonRail
 		default:
-			reason = PremiumEndReasonUnknown
+			reason = SubscriptionEndReasonUnknown
 		}
 	}
 	// The row version the decision wrote identifies this cancellation,
@@ -1504,7 +1504,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	notification := &models.NotificationEvent{
 		ID:         uuidutil.ChildV7(subscription.ID, fmt.Sprintf("canceled:%d", subscription.RowVersion)),
 		CustomerID: subscription.CustomerID,
-		EventType:  models.NotificationPremiumEnded,
+		EventType:  models.NotificationSubscriptionEnded,
 		Data:       billing.NotificationData{Reason: string(reason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 		CreatedAt:  now,
 	}
@@ -2064,9 +2064,9 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// the payment that failed. It is the customer's confirmation.
 		amountDue, currency := renewalAmountDue(ctx, priceService, subscription, params)
 		if subscription.Status == models.StatusCanceled {
-			reason := PremiumEndReasonExpired
+			reason := SubscriptionEndReasonExpired
 			if params.Decline == decline.NonRecoverable {
-				reason = PremiumEndReasonNonRecoverable
+				reason = SubscriptionEndReasonNonRecoverable
 			}
 			notice := billing.NotificationData{AmountDue: amountDue, Currency: currency, FailureCode: normalize.FromPtr(params.FailureCode), FailureReason: normalize.FromPtr(params.FailureReason)}
 			ended, err := s.queueNotice(ctx, db, subscription, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason, Notice: notice}, s.now())

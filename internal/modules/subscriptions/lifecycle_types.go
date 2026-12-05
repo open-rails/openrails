@@ -60,7 +60,7 @@ type CreateMembershipParams struct {
 	// ProviderOrderRef is the NMI order an enrollment sale carried.
 	ProviderOrderRef string
 	// Paid is what an invoice's charge took for this membership, for its
-	// premium_started receipt only: the invoice records the payment.
+	// subscription_started receipt only: the invoice records the payment.
 	Paid *Paid
 	// Succeeds is the membership this one replaces (a Solana tier change),
 	// whose checkout it keeps; an engine upgrade names it in
@@ -180,8 +180,8 @@ type CancelMembershipParams struct {
 	// Reason is a staff member's or the system's, kept on the cancel decision.
 	Reason       *string
 	RevokeAccess bool
-	// EndedReason is the premium_ended fact's reason; empty is CancelType's.
-	EndedReason PremiumEndReason
+	// EndedReason is the subscription_ended fact's reason; empty is CancelType's.
+	EndedReason SubscriptionEndReason
 	// RefuseOwnedRenewal refuses a customer or merchant cancel while a Solana
 	// renewal pull is submitted.
 	RefuseOwnedRenewal bool

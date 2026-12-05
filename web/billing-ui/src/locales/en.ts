@@ -6,7 +6,7 @@ export const en = {
     collectionStoppedTitle: "Automatic payments stopped",
 
     paymentFailed: "Payment failed",
-    membershipEnded: "Premium membership ended",
+    membershipEnded: "Subscription ended",
     membershipDowngraded: "Membership downgraded",
     retryScheduled:
       "When this notice was created, another payment attempt was scheduled for {date}.",
@@ -15,8 +15,8 @@ export const en = {
     retryStopped: "No further automatic payment attempt was scheduled.",
     retryUnknown:
       "No retry schedule was available when this notice was created.",
-    endedAt: "Your premium access ended on {date}.",
-    ended: "Your premium access has ended.",
+    endedAt: "Your subscription access ended on {date}.",
+    ended: "Your subscription access has ended.",
     downgradedTo: "Your membership changed from {from} to {to}.",
     downgraded: "Your queued membership downgrade has taken effect.",
     instructions: {

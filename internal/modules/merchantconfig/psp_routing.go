@@ -68,15 +68,11 @@ func normalizeRoutingMatch(i int, m models.PSPRoutingMatch) (models.PSPRoutingMa
 		Product:  strings.TrimSpace(m.Product),
 		Price:    strings.TrimSpace(m.Price),
 		Mode:     strings.ToLower(strings.TrimSpace(m.Mode)),
-		Country:  strings.ToUpper(strings.TrimSpace(m.Country)),
 	}
 	if out.Currency != "" {
 		if err := moneyutil.ValidateCurrency(string(out.Currency)); err != nil {
 			return out, fmt.Errorf("psp_routing[%d].match.currency: %w", i, err)
 		}
-	}
-	if out.Country != "" {
-		return out, fmt.Errorf("psp_routing[%d].match.country is not supported", i)
 	}
 	if out.Mode != "" {
 		if _, ok := validRoutingModes[out.Mode]; !ok {

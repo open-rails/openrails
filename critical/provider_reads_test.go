@@ -153,7 +153,7 @@ func TestPSPImportReads(t *testing.T) {
 		require.True(t, start.Equal(*subs[0].StartedAt), "Stripe's start, not its current period's: %s", subs[0].StartedAt)
 		require.True(t, tw.entitled(t, customerOf(tw.bob), "member:gold"))
 		var started int
-		require.NoError(t, tw.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+tw.table("eventlog_events")+" WHERE merchant_id = $1 AND source = 'notification' AND subject_id = $2 AND event_type = 'premium_started'",
+		require.NoError(t, tw.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+tw.table("eventlog_events")+" WHERE merchant_id = $1 AND source = 'notification' AND subject_id = $2 AND event_type = 'subscription_started'",
 			tw.alpha.MerchantID().UUID(), customerOf(tw.bob).UUID().String()).Scan(&started))
 		require.Zero(t, started, "a membership that began months ago is not announced as started")
 	})

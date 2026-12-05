@@ -206,7 +206,7 @@ _, err := shop.Access().Grant(ctx, key, []billing.CreateProductAccessParams{{
 return err
 ```
 
-Never infer access from subscription status. `subscription_canceled` means renewal stopped while paid access remains; `premium_ended` means access closed. A remote handle with an API key caches allowed keys ([caching](#caching)); a check for the present can ask for `IncludeValidity` (`ValidUntil`, the next scheduled change).
+Never infer access from subscription status. `subscription_canceled` means renewal stopped while paid access remains; `subscription_ended` means access closed. A remote handle with an API key caches allowed keys ([caching](#caching)); a check for the present can ask for `IncludeValidity` (`ValidUntil`, the next scheduled change).
 
 ## Customers
 
@@ -671,7 +671,7 @@ Process each page idempotently by event id and save the cursor in the same trans
 
 The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`, `recorded_at`, `subject` and `data`, money as decimal strings. Host events are the `billing.HostEventType` constants: `checkout.session.completed`, `checkout.session.expired`, `invoice.paid`, `invoice.voided`, `invoice.payment_failed`, `mandate.revoked`, `delinquency.*`, `balance.low`, `balance.depleted`, `receivable.high`, `product.entitlements_changed`, `incident.opened`, `incident.updated` and `incident.resolved`, and `customer.erased`, among others. Customer notices (`ntf_` ids) carry the recipient: match its `account_issuer` as well as the UUID. In `data`, `customer_id` and `account_id` are bare UUIDs while object ids carry their prefix (`in_`, `cs_`, `pay_`, `sub_`, `prod_`, `mdt_`); an invoice event names the invoice's number `number`, a customer notice `invoice_number`.
 
-- `subscription_canceled` is renewal stopped with access remaining; `premium_ended` with `data.access_ended: true` is access closed.
+- `subscription_canceled` is renewal stopped with access remaining; `subscription_ended` with `data.access_ended: true` is access closed.
 - `payment_method_failed`, `payment_method_update_required`, `payment_authentication_required` and `invoice_collection_stopped` carry the retry decision and a `recovery_action` you map to a page. Re-read before acting.
 - `MerchantProfile.NotificationURL(type)` picks the profile URL for a notice.
 - `notice_updated` and `notice_resolved` change a customer's ongoing notice: its new content (a declined retry's `retries_left`) and its resolution, naming it by `notice_kind` and its `subscription_id` or `invoice_id`. A publishing destination is sent the update or the withdrawal; neither is emailed direct.

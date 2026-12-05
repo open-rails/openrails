@@ -37,8 +37,6 @@ type RoutingInput struct {
 	Product *models.Product
 	// Mode is the purchase mode this price implies (one_off | subscription).
 	Mode models.PurchaseKind
-	// Country is the customer's country when the request carries one, else "".
-	Country string
 	// Selector is an EXPLICIT client preference (the wire payment.rail). When
 	// set it wins outright and no fallback applies: the browser has already
 	// committed to that rail's flow, so silently switching would break it.
@@ -271,8 +269,7 @@ func routingRuleMatches(m models.PSPRoutingMatch, in RoutingInput) bool {
 	return eq(string(m.Currency), currency) &&
 		eq(m.Product, productKey) &&
 		eq(m.Price, priceKey) &&
-		eq(m.Mode, string(in.Mode)) &&
-		eq(m.Country, in.Country)
+		eq(m.Mode, string(in.Mode))
 }
 
 // evaluateCandidate resolves one selector and reports whether it can serve this
@@ -321,7 +318,7 @@ func (s *CollectionService) evaluateCandidate(ctx context.Context, targets *Purc
 // creating anything. It resolves the price/product exactly as purchase does and
 // runs the SAME Route call, so the trace it returns is the decision a real
 // session would record — not a re-implementation that can drift.
-func (s *CollectionService) DryRunRouting(ctx context.Context, priceID, productKey, priceKey, country, selector string) (*RoutingDecision, models.PurchaseKind, error) {
+func (s *CollectionService) DryRunRouting(ctx context.Context, priceID, productKey, priceKey, selector string) (*RoutingDecision, models.PurchaseKind, error) {
 	if err := validatePriceSelector(priceID, productKey, priceKey); err != nil {
 		return nil, "", err
 	}
@@ -351,7 +348,6 @@ func (s *CollectionService) DryRunRouting(ctx context.Context, priceID, productK
 		Price:    price,
 		Product:  product,
 		Mode:     mode,
-		Country:  strings.TrimSpace(country),
 		Selector: strings.TrimSpace(selector),
 	})
 	if err != nil && !errors.Is(err, ErrNoRoutableProcessor) {

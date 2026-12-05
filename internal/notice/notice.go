@@ -99,11 +99,11 @@ const (
 	UpdateMethod         = "payment_method_update_required"
 	AuthenticationNeeded = "payment_authentication_required"
 	CollectionStopped    = "invoice_collection_stopped"
-	AccessEnded          = "premium_ended"
+	AccessEnded          = "subscription_ended"
 )
 
 const (
-	premiumRenewed        = "premium_renewed"
+	subscriptionRenewed   = "subscription_renewed"
 	checkoutSource        = "customer_checkout"
 	subscriptionChangeSrc = "customer_subscription_change"
 )
@@ -147,7 +147,7 @@ func Of(eventType string, data billing.NotificationData, eventID string) (Change
 		if !data.AccessEnded {
 			return Change{}, false
 		}
-	case kind == premiumRenewed && eventType != Updated:
+	case kind == subscriptionRenewed && eventType != Updated:
 		if !data.DowngradeApplied {
 			return Change{}, false
 		}
