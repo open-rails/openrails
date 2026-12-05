@@ -177,7 +177,8 @@ const (
 	// invoice had due (InvoiceID names it). Positive, it is usage given back.
 	WalletTransactionSpend  WalletTransactionType = "spend"
 	WalletTransactionExpire WalletTransactionType = "expire"
-	// Refund removes live amounts when a refund or chargeback settles.
+	// Refund withdraws from a grant when a refund or chargeback of the
+	// purchase that bought it settles.
 	WalletTransactionRefund WalletTransactionType = "refund"
 )
 

@@ -35,7 +35,8 @@ const (
 	Spend Type = "spend"
 	// Expire lapses a grant's rest.
 	Expire Type = "expire"
-	// Refund withdraws live amounts when a refund or chargeback settles.
+	// Refund withdraws from a grant when a refund or chargeback of the
+	// purchase that bought it settles.
 	Refund Type = "refund"
 )
 

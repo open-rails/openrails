@@ -454,51 +454,36 @@ func (b *Book) expireLapsedBy(ctx context.Context, customer uuid.UUID, currency 
 	return expired, nil
 }
 
-// AdjustDown withdraws up to amount from the customer's balance when a
-// refund or chargeback settles (refund): the reversed purchase's own grant
-// first, then every other live grant in spend order, never below zero. Credits
-// are one balance, so a reversed purchase's shortfall comes out of grants
-// bought otherwise. payment names the reversal. The caller owns the
-// transaction and the reversal's receipt.
-func (b *Book) AdjustDown(ctx context.Context, customer uuid.UUID, currency string, amount int64, preferred uuid.UUID, coord Coord, payment *uuid.UUID) ([]gen.BillingWalletTransaction, error) {
+// RefundGrant withdraws up to amount from a grant when a refund or chargeback
+// of the purchase that bought it settles, after the usage before now posts:
+// never more than the grant still holds. What was spent stays spent; no other
+// grant is drawn and nothing is owed. payment names the reversal. A replay at
+// coord withdraws nothing more (Post). The caller owns the transaction and
+// the reversal's receipt.
+func (b *Book) RefundGrant(ctx context.Context, id uuid.UUID, amount int64, coord Coord, payment *uuid.UUID) error {
 	if amount <= 0 {
-		return nil, nil
+		return nil
 	}
-	now := b.now()
-	if _, err := b.SettleRunningCharges(ctx, customer, currency, now); err != nil {
-		return nil, err
+	grant, err := b.Grant(ctx, id)
+	if err != nil {
+		return fmt.Errorf("balance: read grant %s: %w", id, err)
 	}
-	// A withdrawal committed at this key replays, whatever grants it drew.
-	if prior, err := b.atKey(ctx, customer, currency, Refund, coord); err != nil || len(prior) > 0 {
-		return prior, err
+	if err := b.LockCustomer(ctx, grant.CustomerID); err != nil {
+		return err
 	}
-	live, err := b.q.LockSpendableWalletGrants(ctx, gen.LockSpendableWalletGrantsParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: now})
-	if err != nil || len(live) == 0 {
-		return nil, err
+	if _, err := b.SettleRunningCharges(ctx, grant.CustomerID, grant.Currency, b.now()); err != nil {
+		return err
 	}
-	if i := slices.IndexFunc(live, func(row gen.LockSpendableWalletGrantsRow) bool { return row.ID == preferred }); i > 0 {
-		original := live[i]
-		copy(live[1:i+1], live[:i])
-		live[0] = original
+	// The posting may have drawn or lapsed it.
+	if grant, err = b.Grant(ctx, id); err != nil {
+		return fmt.Errorf("balance: reload grant %s: %w", id, err)
 	}
-	var out []gen.BillingWalletTransaction
-	for _, grant := range live {
-		take := min(amount, grant.Available)
-		if take <= 0 {
-			continue
-		}
-		id := grant.ID
-		tx, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Refund, Grant: id, Amount: -take, Coord: coord, Payment: payment})
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, tx)
-		amount -= take
-		if amount == 0 {
-			break
-		}
+	take := min(amount, grant.Remaining)
+	if take <= 0 {
+		return nil
 	}
-	return out, nil
+	_, _, err = b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Refund, Grant: id, Amount: -take, Coord: coord, Payment: payment})
+	return err
 }
 
 // atKey lists the customer's movements of typ at coord, one per grant drawn.
