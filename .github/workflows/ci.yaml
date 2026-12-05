@@ -549,6 +549,7 @@ jobs:
             web/billing-ui/pnpm-lock.yaml
             web/console/pnpm-lock.yaml
             web/pay/pnpm-lock.yaml
+            examples/*/web/pnpm-lock.yaml
       - uses: ./.github/actions/tool
         with:
           name: task
