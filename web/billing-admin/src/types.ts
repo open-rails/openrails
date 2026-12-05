@@ -44,6 +44,21 @@ export interface BillingAdminProps {
   auth: BillingAdminAuth
   basePath?: string
   navigation?: BillingAdminNavigation
+  /**
+   * Built-in navigation chrome rendered by `<BillingAdmin>` above the active
+   * billing page.
+   *
+   * - `"bar"` (default on `<BillingAdmin>`): renders a compact built-in
+   *   billing navigation bar (permission-filtered links and active section
+   *   sub-navigation from `useBillingNav()`, plus `<BillingNotifications />`)
+   *   above `<BillingAdminPages />` so drop-in hosts work out of the box
+   *   without mis-wiring a custom shell.
+   * - `"none"`: renders `<BillingAdminPages />` content-only. When composing
+   *   billing into a host shell (`<AdminShell>` or a custom sidebar), prefer
+   *   lifting `<BillingAdminProvider>` above your shell and mounting
+   *   `<BillingAdminPages />` directly.
+   */
+  navigationChrome?: "bar" | "none"
   merchant?: string | BillingAdminMerchant
   /** The standalone server's resource; each selected merchant supplies group. */
   exchange?: Omit<BillingAdminResource, "group">

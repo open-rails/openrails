@@ -209,10 +209,142 @@ try {
   assert.ok(
     accountsHtml.includes("Host Accounts (/admin/billing/customers/cus_1)")
   )
+  assert.equal(
+    accountsHtml.includes("data-billing-standalone-nav"),
+    false,
+    "AdminConsole must not render standalone nav chrome"
+  )
+
+  // Verify standalone BillingAdmin renders built-in navigation bar + incident
+  // bell by default (navigationChrome="bar"), respects navigationChrome="none",
+  // hides the bar when the caller has no billing access, and keeps
+  // BillingAdminPages strictly content-only.
+  const billingNav = {
+    pathname: "/admin/billing/customers",
+    search: "",
+    navigate: () => {},
+  }
+  const fullAccess = {
+    scope_id: "m_1",
+    admin: "update",
+    catalog: "update",
+    merchant_config: "update",
+    pending_actions: "update",
+    deployment_incidents: "none",
+    metrics: true,
+  }
+  const standaloneHtml = renderToStaticMarkup(
+    React.createElement(admin.BillingAdmin, {
+      baseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      basePath: "/admin/billing",
+      navigation: billingNav,
+      merchant: { id: "m_1", slug: "acme" },
+      access: fullAccess,
+      queryClient,
+    })
+  )
+  assert.ok(
+    standaloneHtml.includes("data-billing-standalone-nav"),
+    "standalone BillingAdmin must render built-in navigation bar by default"
+  )
+  assert.ok(
+    standaloneHtml.includes('href="/admin/billing/customers"'),
+    "standalone nav must link to basePath-prefixed sections"
+  )
+  assert.ok(
+    standaloneHtml.includes('href="/admin/billing/settings"'),
+    "standalone nav must include Settings when merchant_config is granted"
+  )
+  assert.equal(
+    standaloneHtml.includes("/admin/billing/admin/billing"),
+    false,
+    "standalone nav must not double-prefix basePath"
+  )
+  assert.ok(
+    standaloneHtml.includes("data-billing-standalone-subnav"),
+    "standalone nav must render active section sub-navigation"
+  )
+  assert.ok(
+    standaloneHtml.includes("Shared cards"),
+    "standalone nav sub-navigation must list active section child items"
+  )
+  assert.ok(
+    standaloneHtml.includes('aria-label="Notifications"'),
+    "standalone nav must mount BillingNotifications when permitted"
+  )
+
+  const chromeNoneHtml = renderToStaticMarkup(
+    React.createElement(admin.BillingAdmin, {
+      baseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      basePath: "/admin/billing",
+      navigation: billingNav,
+      merchant: { id: "m_1", slug: "acme" },
+      access: fullAccess,
+      navigationChrome: "none",
+      queryClient,
+    })
+  )
+  assert.equal(
+    chromeNoneHtml.includes("data-billing-standalone-nav"),
+    false,
+    'BillingAdmin with navigationChrome="none" must suppress standalone nav bar'
+  )
+
+  const noAccessQueryClient = new QueryClient({
+    defaultOptions: { queries: { gcTime: 0, retry: false } },
+  })
+  const noAccessHtml = renderToStaticMarkup(
+    React.createElement(admin.BillingAdmin, {
+      baseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      basePath: "/admin/billing",
+      navigation: billingNav,
+      merchant: { id: "m_1", slug: "acme" },
+      access: {
+        scope_id: "m_1",
+        admin: "none",
+        catalog: "none",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      queryClient: noAccessQueryClient,
+    })
+  )
+  assert.equal(
+    noAccessHtml.includes("data-billing-standalone-nav"),
+    false,
+    "standalone nav must not render when the caller has no billing access"
+  )
+  noAccessQueryClient.clear()
+
+  const pagesOnlyHtml = renderToStaticMarkup(
+    React.createElement(
+      admin.BillingAdminProvider,
+      {
+        baseUrl: "https://example.test/v1",
+        auth: stubAuth,
+        basePath: "/admin/billing",
+        navigation: billingNav,
+        merchant: { id: "m_1", slug: "acme" },
+        access: fullAccess,
+        queryClient,
+      },
+      React.createElement(admin.BillingAdminPages)
+    )
+  )
+  assert.equal(
+    pagesOnlyHtml.includes("data-billing-standalone-nav"),
+    false,
+    "BillingAdminPages must stay content-only without standalone nav chrome"
+  )
   queryClient.clear()
 
   console.log(
-    "Packed @openrails/billing-admin exports, declarations, scoped styles, auth-ui decoupling, and AdminConsole SSR passed."
+    "Packed @openrails/billing-admin exports, declarations, scoped styles, auth-ui decoupling, AdminConsole SSR, and BillingAdmin standalone nav SSR passed."
   )
 } finally {
   fs.rmSync(temp, { recursive: true, force: true })

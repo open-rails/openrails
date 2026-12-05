@@ -172,6 +172,7 @@ export const billingAdminMessages = {
   "Back to metering": "Back to metering",
   Balance: "Balance",
   Billing: "Billing",
+  "Billing navigation": "Billing navigation",
   "Below ": "Below ",
   "Billing contacts": "Billing contacts",
   "Billing interval": "Billing interval",
