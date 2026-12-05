@@ -118,7 +118,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 		Database: billing.DatabaseConfig{Schema: w.schema},
 		Merchants: []billing.MerchantDeclaration{
 			// Wallets hold a merchant's own units: every world's merchants
-			// declare CREDITS.
+			// declare walletUnit.
 			{MerchantDocument: billing.MerchantDocument{Slug: "alpha", DisplayName: "Alpha", MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{creditsUnit}}}},
 			{MerchantDocument: billing.MerchantDocument{Slug: "beta", DisplayName: "Beta", MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{creditsUnit}}}},
 		},
@@ -509,6 +509,9 @@ func balanceIn(t *testing.T, client *openrails.Client, customer billing.Customer
 	require.Equal(t, posted, b.Balance)
 }
 
-// walletUnit is the merchant's unit scenarios fund wallets in: no wallet
-// holds a real currency.
+// walletUnit is the unit every world's merchants declare by default, and
+// creditsUnit its declaration: no wallet holds a real currency, so scenarios
+// fund wallets in it.
 const walletUnit = "CREDITS"
+
+var creditsUnit = billing.MerchantCurrency{Code: walletUnit, Name: "Credits", Scale: 2}
