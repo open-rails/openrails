@@ -51,7 +51,8 @@ func exactlyOnceWorld(t *testing.T, configure ...func(*world)) (*world, *refusin
 	return w, conn
 }
 
-// quotaCapacity is computeQuota's: a million units.
+// quotaCapacity is computeQuota's, in micro-units: a million units, more
+// than any scenario uses and within billing.MaxUsageValue.
 const quotaCapacity = 1_000_000 * catalog.Unit
 
 // computeQuota gives every customer an allowance of compute units that
@@ -60,7 +61,7 @@ const quotaCapacity = 1_000_000 * catalog.Unit
 func computeQuota(t *testing.T, client *openrails.Client) {
 	t.Helper()
 	_, err := invoke[*billing.Allowance](t.Context(), client, "SetAllowance", "compute-quota", billing.SetAllowanceParams{Meter: "compute",
-		Amount: catalog.AllowanceAmount(fmt.Sprint(quotaCapacity))})
+		Amount: catalog.AllowanceAmount(catalog.FormatQuantity(quotaCapacity))})
 	require.NoError(t, err)
 }
 
