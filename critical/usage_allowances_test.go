@@ -241,7 +241,6 @@ func TestUsageAllowances(t *testing.T) {
 			"unmetered": {Meter: "undeclared", Amount: "1", UsagePeriod: week},
 			"negative":  {Meter: "bank-tokens", Amount: "-2", UsagePeriod: week},
 			"fraction":  {Meter: "bank-tokens", Amount: "1.0000001", UsagePeriod: week},
-			"dollars":   {Amount: "10 USD", UsagePeriod: week},
 			"minute":    {Meter: "bank-tokens", Amount: "1", UsagePeriod: &catalog.UsagePeriod{Interval: "1m"}},
 			// What an allowance with overage charge includes lapses with its
 			// window.

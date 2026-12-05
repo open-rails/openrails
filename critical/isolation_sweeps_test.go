@@ -680,7 +680,7 @@ func TestIsolationSweeps(t *testing.T) {
 				total += computed(bucket.Rows)
 			}
 			require.Equal(t, amount, total, "usage series")
-			require.Equal(t, amount, usageChargedOn(t, client, customer, w.clock.Now())["charged"], "usage_charged filtered to the customer")
+			require.Equal(t, amount, usageChargedOn(t, client, customer, w.clock.Now()), "usage_charged filtered to the customer")
 		}
 		// Entitlements.
 		for client, granted := range map[*openrails.Client]bool{w.alpha: true, w.beta: false} {
@@ -703,23 +703,23 @@ func computed(rows []billing.UsageRow) int64 {
 }
 
 // usageChargedOn is client's usage_charged in walletUnit for customer on
-// day's UTC day, by charge.
-func usageChargedOn(t *testing.T, client *openrails.Client, customer billing.CustomerID, day time.Time) map[string]int64 {
+// day's UTC day.
+func usageChargedOn(t *testing.T, client *openrails.Client, customer billing.CustomerID, day time.Time) int64 {
 	t.Helper()
 	date := day.UTC().Format(time.DateOnly)
-	result, err := invoke[*billing.MetricsResult](t.Context(), client, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"usage_charged"}, By: []string{"charge"},
+	result, err := invoke[*billing.MetricsResult](t.Context(), client, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"usage_charged"},
 		Filters: map[string][]string{"customer": {customer.String()}, "currency": {walletUnit}}, Range: &billing.MetricsRange{From: date, To: date}})
 	require.NoError(t, err)
 	columns := map[string]int{}
 	for i, c := range result.Columns {
 		columns[c.Name] = i
 	}
-	out := map[string]int64{}
+	var out int64
 	for _, row := range result.Rows {
 		var n int64
 		_, err := fmt.Sscan(fmt.Sprint(row[columns["usage_charged"]]), &n)
 		require.NoError(t, err)
-		out[fmt.Sprint(row[columns["charge"]])] += n
+		out += n
 	}
 	return out
 }
