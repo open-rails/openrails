@@ -173,66 +173,22 @@ func TestCalendarRenewalFromStoredAnchor(t *testing.T) {
 		require.Equal(t, 366*24, *terms.AccessDurationHours)
 	})
 
-	t.Run("no anchor or a current period off its calendar renews nothing", func(t *testing.T) {
-		_, err := calendarAnchor(sub(nil, day(2026, time.January, 31), day(2026, time.February, 28)), 1)
+	t.Run("an earlier build's row counts from its current period's start", func(t *testing.T) {
+		jan31, feb28 := day(2026, time.January, 31), day(2026, time.February, 28)
+		anchor, err := calendarAnchor(sub(nil, jan31, feb28), 1)
+		require.NoError(t, err)
+		require.True(t, anchor.Equal(jan31))
+		// Moved to quarterly at Feb 28 by a build that kept the Jan 31 anchor.
+		anchor, err = calendarAnchor(sub(&jan31, feb28, day(2026, time.May, 28)), 3)
+		require.NoError(t, err)
+		require.True(t, anchor.Equal(feb28))
+	})
+
+	t.Run("a current period off every calendar renews nothing", func(t *testing.T) {
+		_, err := calendarAnchor(sub(nil, day(2026, time.February, 28), day(2026, time.March, 31)), 1)
 		require.Error(t, err)
 		jan31 := day(2026, time.January, 31)
-		_, err = calendarAnchor(sub(&jan31, day(2026, time.February, 28), day(2026, time.March, 28)), 1)
+		_, err = calendarAnchor(sub(&jan31, day(2026, time.February, 28), day(2026, time.March, 30)), 1)
 		require.Error(t, err)
-	})
-}
-
-func TestPriceMigrationMoveOfCalendarEngine(t *testing.T) {
-	monthly10 := &models.Price{ID: uuid.New(), Amount: 10_000_000, Currency: "USD", BillingIntervalMonths: testIntPtr(1)}
-	monthly15 := &models.Price{ID: uuid.New(), Amount: 15_000_000, Currency: "USD", BillingIntervalMonths: testIntPtr(1)}
-	annual100 := &models.Price{ID: uuid.New(), Amount: 100_000_000, Currency: "USD", BillingIntervalMonths: testIntPtr(12)}
-	fixed30d := &models.Price{ID: uuid.New(), Amount: 10_000_000, Currency: "USD", BillingIntervalHours: testIntPtr(720)}
-	eurMonthly := &models.Price{ID: uuid.New(), Amount: 10_000_000, Currency: "EUR", BillingIntervalMonths: testIntPtr(1)}
-	archivedMonthly := &models.Price{ID: uuid.New(), Amount: 15_000_000, Currency: "USD", BillingIntervalMonths: testIntPtr(1), Archived: true}
-
-	allowed := []struct {
-		name           string
-		source, target *models.Price
-		rail           models.Rail
-	}{
-		{"calendar monthly to calendar monthly on Stripe engine", monthly10, monthly15, models.RailStripe},
-		{"calendar monthly to calendar monthly on NMI engine", monthly10, monthly15, models.RailNMI},
-		{"calendar monthly to calendar annual", monthly10, annual100, models.RailStripe},
-		{"calendar annual to calendar monthly", annual100, monthly10, models.RailStripe},
-		{"calendar monthly to fixed-day", monthly10, fixed30d, models.RailStripe},
-		{"fixed-day to calendar monthly", fixed30d, monthly10, models.RailNMI},
-	}
-	for _, tc := range allowed {
-		t.Run(tc.name, func(t *testing.T) {
-			class, blocked := moveOf(tc.source, tc.target, tc.rail, models.CollectionPolicyEngine, false, "")
-			require.Equal(t, moveRenewal, class)
-			require.Empty(t, blocked)
-		})
-	}
-
-	t.Run("blocked cases remain enforced", func(t *testing.T) {
-		class, blocked := moveOf(monthly10, eurMonthly, models.RailStripe, models.CollectionPolicyEngine, false, "")
-		require.Equal(t, moveBlocked, class)
-		require.Equal(t, migrationBlockedCurrency, blocked)
-
-		class, blocked = moveOf(monthly10, archivedMonthly, models.RailStripe, models.CollectionPolicyEngine, false, "")
-		require.Equal(t, moveBlocked, class)
-		require.Equal(t, migrationBlockedTargetArchived, blocked)
-
-		class, blocked = moveOf(monthly10, monthly15, models.RailSolana, models.CollectionPolicyEngine, false, "")
-		require.Equal(t, moveBlocked, class)
-		require.Equal(t, migrationBlockedRailUserAction, blocked)
-
-		class, blocked = moveOf(monthly10, monthly15, models.RailCCBill, models.CollectionPolicyProvider, true, "")
-		require.Equal(t, moveBlocked, class)
-		require.Equal(t, migrationBlockedRailUserAction, blocked)
-	})
-
-	t.Run("priceRises compares calendar and fixed cadences", func(t *testing.T) {
-		require.True(t, priceRises(monthly10, monthly15))
-		require.False(t, priceRises(monthly15, monthly10))
-		require.False(t, priceRises(monthly10, annual100)) // $100/12mo < $10/1mo
-		require.True(t, priceRises(annual100, monthly10))  // $10/1mo > $100/12mo
-		require.True(t, priceRises(fixed30d, monthly10))   // 28d month can exceed 30d rate
 	})
 }

@@ -205,18 +205,26 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 }
 
 // calendarAnchor is what sub's calendar cadence of months counts from: its
-// stored anchor, on whose calendar its current period must lie.
+// stored anchor, on whose calendar its current period must lie. A row an
+// earlier build wrote (no anchor, or its previous cadence's) counts from its
+// current period's start when that period is one cadence long; the renewal
+// stores it.
 func calendarAnchor(sub *models.Subscription, months int) (time.Time, error) {
-	if sub.CalendarAnchorAt == nil {
-		return time.Time{}, errors.New("calendar renewal has no anchor")
+	start, end := sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt
+	if start == nil || end == nil {
+		return time.Time{}, errors.New("calendar renewal has no current period")
 	}
-	anchor := sub.CalendarAnchorAt.UTC()
-	if start := sub.CurrentPeriodStartsAt; start != nil {
-		if end, err := calendarutil.NextBoundary(anchor, start.UTC(), months); err != nil || !end.Equal(sub.CurrentPeriodEndsAt.UTC()) {
-			return time.Time{}, errors.New("calendar renewal contradicts its anchor")
-		}
+	on := func(anchor time.Time) bool {
+		next, err := calendarutil.NextBoundary(anchor, start.UTC(), months)
+		return err == nil && next.Equal(end.UTC())
 	}
-	return anchor, nil
+	if a := sub.CalendarAnchorAt; a != nil && on(a.UTC()) {
+		return a.UTC(), nil
+	}
+	if on(start.UTC()) {
+		return start.UTC(), nil
+	}
+	return time.Time{}, errors.New("calendar renewal contradicts its anchor")
 }
 
 // calendarRenewal dates a calendar renewal period starting at
