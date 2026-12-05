@@ -212,12 +212,9 @@ through `host-four`; these are placeholders, not customer or repository names.
 - SQL is authored in `billing` (`sqlschema.Authored`) and runs there verbatim; any
   other schema is reached by one token-aware rewriter (`internal/sqlschema`) that moves
   schema references only.
-- One hand-written baseline, `internal/migrate/postgres/0001_schema.up.sql`: tables in
-  foreign-key order, each followed by its constraints, indexes and triggers.
-- Pre-launch (owner, 2026-12-01): there are no numbered migrations and no legacy support. A
-  schema change edits `0001` directly and every database is rebuilt (dropped, migrated fresh,
-  data re-imported); never write a data migration, backfill or compatibility shim. Numbered
-  migrations start at v1.0.0, when `0001` becomes immutable.
+- Two hand-written baselines, `internal/migrate/postgres/0001_schema.up.sql` (tables in foreign-key order, each followed by its constraints, indexes and triggers) and the event store's `internal/eventstore/migrations/0001_usage.sql`, are v0.290.0's and never change (owner, 2026-12-05); nor does any migration a release shipped (`contracts released`).
+- Databases are no longer rebuilt: every schema change is a new numbered migration, applied in place to tables holding data. PostgreSQL's is `NNNN_<what>.up.sql`, listed in `sqlc.yaml`, its name ending `_contract.up.sql` when it removes what the previous release uses; the event store's is `NNNN_<what>.sql`, each statement safe to run again. A migration converts the rows its change affects; Go still carries no shim or reader of an old shape.
+- `api/schema.txt` and `api/clickhouse.txt` come from CI's regenerated-contracts patch, never by hand. CI's `contracts upgrade` proves that the databases the latest release's migrations built, migrated by the branch's, equal a fresh build (pg_dump; the event store's ledger and table definitions); OR-J04-S138 upgrades the baselines holding data.
 - The database holds data and its invariants only: tables, CHECKs, foreign and tenant keys,
   non-negative balances and append-only guards. Business logic and derived state (MRR
   history, risk, rollups, totals) are written by Go in the domain transaction, never by
@@ -326,4 +323,4 @@ through `host-four`; these are placeholders, not customer or repository names.
   `task check:vet` (`go -C tools run ./lint`: go vet and OpenRails' analyzers, each module,
   every build tag) and `task check:unit` (each module's untagged tests).
 - CI also runs the shared injected-code scan, `open-rails/helpers`' `injection-scan.yml` pinned by commit; it has no local copy.
-- Static checks: `task check:guards`, `go -C tools run ./lint`, `sqlc vet` and `go -C tools run ./contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`, `testequal`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go -C tools run ./contracts lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails. `contracts docs` checks the documentation, `contracts released` that released migrations are unchanged, `contracts sqlc-db` makes the database `sqlc vet` prepares against and `contracts proof -ref REV` proves a migration squash. `go -C server test ./internal/hostconfig -run TestExamples -update` rewrites `.env.example` and `merchant.example.yaml`.
+- Static checks: `task check:guards`, `go -C tools run ./lint`, `sqlc vet` and `go -C tools run ./contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`, `testequal`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go -C tools run ./contracts lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails. `contracts docs` checks the documentation, `contracts released` that released migrations are unchanged, `contracts upgrade` that they upgrade in place to a fresh build, `contracts sqlc-db` makes the database `sqlc vet` prepares against and `contracts proof -ref REV` proves a migration squash. `go -C server test ./internal/hostconfig -run TestExamples -update` rewrites `.env.example` and `merchant.example.yaml`.

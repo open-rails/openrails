@@ -27,8 +27,12 @@ import (
 	"github.com/open-rails/openrails/tools/internal/schemasnapshot"
 )
 
-// migrations is the PostgreSQL migration chain's directory.
-const migrations = "internal/migrate/postgres"
+// migrations and storeMigrations are the PostgreSQL and event store migration
+// chains' directories.
+const (
+	migrations      = "internal/migrate/postgres"
+	storeMigrations = "internal/eventstore/migrations"
+)
 
 // otherSchema is where the rewriter relocates both chains.
 const otherSchema = "proof"
@@ -51,7 +55,7 @@ func proof(ctx context.Context, ref, dsn, keep string) error {
 	if dsn == "" {
 		return fmt.Errorf("proof: -dsn or %s must name a disposable PostgreSQL server", schemasnapshot.DSNEnv)
 	}
-	old, oldCount, err := chainAt(ctx, ref)
+	old, oldCount, err := chainAt(ctx, ref, migrations, ".up.sql")
 	if err != nil {
 		return err
 	}
@@ -60,15 +64,11 @@ func proof(ctx context.Context, ref, dsn, keep string) error {
 	if err != nil {
 		return err
 	}
-	out := keep
-	if out == "" {
-		if out, err = os.MkdirTemp("", "contracts-proof-"); err != nil {
-			return err
-		}
-		defer os.RemoveAll(out)
-	} else if err := os.MkdirAll(out, 0o755); err != nil {
+	out, done, err := dumpDir(keep)
+	if err != nil {
 		return err
 	}
+	defer done()
 	fmt.Printf("reference: %s at %s (%d files); candidate: %s in the working tree (%d files)\n", migrations, ref, oldCount, migrations, len(names))
 	for _, schema := range []string{sqlschema.Authored, otherSchema} {
 		want, err := dump(ctx, dsn, schema, old)
@@ -79,25 +79,44 @@ func proof(ctx context.Context, ref, dsn, keep string) error {
 		if err != nil {
 			return fmt.Errorf("working tree in %s: %w", schema, err)
 		}
-		wantFile, gotFile := filepath.Join(out, schema+".reference.sql"), filepath.Join(out, schema+".candidate.sql")
-		if err := os.WriteFile(wantFile, want, 0o644); err != nil { // #nosec G703 -- the operator's -keep directory
+		if err := same(ctx, out, "schema "+schema, want, got); err != nil {
 			return err
-		}
-		if err := os.WriteFile(gotFile, got, 0o644); err != nil { // #nosec G703 -- the operator's -keep directory
-			return err
-		}
-		if !bytes.Equal(want, got) {
-			diff, _ := exec.CommandContext(ctx, "diff", "-u", wantFile, gotFile).CombinedOutput()
-			os.Stdout.Write(diff)
-			return fmt.Errorf("schema %s: the dumps differ", schema)
 		}
 		if schema != sqlschema.Authored {
 			if left := defaultRefs(got); left > 0 {
 				return fmt.Errorf("schema %s: %d references to %s survive the rewriter", schema, left, sqlschema.Authored)
 			}
 		}
-		fmt.Printf("schema %s: identical, %d lines (%d bytes)\n", schema, bytes.Count(got, []byte("\n")), len(got))
 	}
+	return nil
+}
+
+// dumpDir is keep, made, or a temporary directory done removes.
+func dumpDir(keep string) (dir string, done func(), err error) {
+	if keep != "" {
+		return keep, func() {}, os.MkdirAll(keep, 0o755)
+	}
+	dir, err = os.MkdirTemp("", "contracts-proof-")
+	return dir, func() { _ = os.RemoveAll(dir) }, err
+}
+
+// same writes want and got to dir as label's reference and candidate, and
+// fails with their diff unless they are equal.
+func same(ctx context.Context, dir, label string, want, got []byte) error {
+	name := strings.ReplaceAll(label, " ", "-")
+	wantFile, gotFile := filepath.Join(dir, name+".reference"), filepath.Join(dir, name+".candidate")
+	if err := os.WriteFile(wantFile, want, 0o644); err != nil { // #nosec G703 -- the operator's -keep directory
+		return err
+	}
+	if err := os.WriteFile(gotFile, got, 0o644); err != nil { // #nosec G703 -- the operator's -keep directory
+		return err
+	}
+	if !bytes.Equal(want, got) {
+		diff, _ := exec.CommandContext(ctx, "diff", "-u", wantFile, gotFile).CombinedOutput()
+		os.Stdout.Write(diff)
+		return fmt.Errorf("%s: the dumps differ", label)
+	}
+	fmt.Printf("%s: identical, %d lines (%d bytes)\n", label, bytes.Count(got, []byte("\n")), len(got))
 	return nil
 }
 
@@ -142,15 +161,16 @@ func word(c byte) bool {
 	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
-// chainAt reads ref's migration files from git.
-func chainAt(ctx context.Context, ref string) (fs.FS, int, error) {
-	list, err := exec.CommandContext(ctx, "git", "ls-tree", "--name-only", ref, migrations+"/").Output()
+// chainAt reads ref's migration files in dir, the names ending in suffix,
+// from git.
+func chainAt(ctx context.Context, ref, dir, suffix string) (fs.FS, int, error) {
+	list, err := exec.CommandContext(ctx, "git", "ls-tree", "--name-only", ref, dir+"/").Output()
 	if err != nil {
-		return nil, 0, fmt.Errorf("list %s at %s: %w", migrations, ref, err)
+		return nil, 0, fmt.Errorf("list %s at %s: %w", dir, ref, err)
 	}
 	chain := fstest.MapFS{}
 	for _, name := range strings.Fields(string(list)) {
-		if !strings.HasSuffix(name, ".up.sql") {
+		if !strings.HasSuffix(name, suffix) {
 			continue
 		}
 		body, err := exec.CommandContext(ctx, "git", "show", ref+":"+name).Output()
@@ -160,14 +180,14 @@ func chainAt(ctx context.Context, ref string) (fs.FS, int, error) {
 		chain[path.Base(name)] = &fstest.MapFile{Data: body}
 	}
 	if len(chain) == 0 {
-		return nil, 0, fmt.Errorf("%s has no migrations at %s", migrations, ref)
+		return nil, 0, fmt.Errorf("%s has no migrations at %s", dir, ref)
 	}
 	return chain, len(chain), nil
 }
 
-// dump applies chain to a scratch database in schema and returns its
-// normalised pg_dump.
-func dump(ctx context.Context, dsn, schema string, chain fs.FS) ([]byte, error) {
+// dump applies each chain in turn to a scratch database in schema and
+// returns its normalised pg_dump.
+func dump(ctx context.Context, dsn, schema string, chains ...fs.FS) ([]byte, error) {
 	admin, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return nil, err
@@ -193,7 +213,11 @@ func dump(ctx context.Context, dsn, schema string, chain fs.FS) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	err = migrate.Apply(ctx, pool, migrate.Options{Schema: schema, Chain: chain, Logger: slog.Default()})
+	for _, chain := range chains {
+		if err = migrate.Apply(ctx, pool, migrate.Options{Schema: schema, Chain: chain, Logger: slog.Default()}); err != nil {
+			break
+		}
+	}
 	var oids [2]string
 	if err == nil {
 		err = pool.QueryRow(ctx, `SELECT d.oid::text, n.oid::text FROM pg_database d, pg_namespace n WHERE d.datname = current_database() AND n.nspname = $1`, schema).Scan(&oids[0], &oids[1])
