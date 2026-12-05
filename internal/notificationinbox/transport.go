@@ -117,11 +117,17 @@ func (e *AnswerError) Unwrap() []error {
 }
 
 // misconfigured reports an answer only a person's fix changes: a refusal of
-// OpenRails' credential (403, or 401 invalid_signature). Any other answer,
-// a User Intelligence receiver's stale_timestamp or malformed_batch among
-// them, may pass.
+// OpenRails' credential (403, or 401 invalid_signature), a wrong route or
+// method/media type (404, 405, 415), or a redirect (3xx, never followed). Any
+// other answer, a User Intelligence receiver's stale_timestamp or
+// malformed_batch among them, may pass.
 func misconfigured(a answer) bool {
-	return a.status == http.StatusForbidden || a.status == http.StatusUnauthorized && a.code == "invalid_signature"
+	return a.status == http.StatusForbidden ||
+		a.status == http.StatusUnauthorized && a.code == "invalid_signature" ||
+		a.status == http.StatusNotFound ||
+		a.status == http.StatusMethodNotAllowed ||
+		a.status == http.StatusUnsupportedMediaType ||
+		a.status >= 300 && a.status < 400
 }
 
 // FailureDetail is what a person may read of a call's failure: what the

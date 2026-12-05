@@ -285,7 +285,10 @@ function paymentRequest(input: PayInput): RequestOptions {
   }
 }
 
-export function createBillingClient(options: BillingClientOptions = {}) {
+function buildBillingClient(
+  options: BillingClientOptions,
+  fallbackLanguage?: string
+) {
   const base = (options.baseUrl ?? "/billing/v1").replace(/\/+$/, "")
   const doFetch =
     options.fetch ?? ((input: string, init: RequestInit) => fetch(input, init))
@@ -440,7 +443,7 @@ export function createBillingClient(options: BillingClientOptions = {}) {
   }
 
   // The BillingProvider's locale, when the client names no language.
-  let uiLanguage: string | undefined
+  let uiLanguage: string | undefined = fallbackLanguage
 
   const client = {
     baseUrl: base,
@@ -1035,7 +1038,39 @@ function normalizeScales(scales: CurrencyScales): CurrencyScales {
   )
 }
 
-export type BillingClient = ReturnType<typeof createBillingClient>
+export type BillingClient = ReturnType<typeof buildBillingClient> & {
+  /**
+   * Returns a client sharing this client's configuration with `locale` as its
+   * fallback `Accept-Language`, without mutating this client.
+   */
+  withLanguage(locale: string | undefined): BillingClient
+}
+
+function attachWithLanguage(
+  options: BillingClientOptions,
+  fallbackLanguage: string | undefined
+): BillingClient {
+  const core = buildBillingClient(options, fallbackLanguage)
+  let currentLanguage = fallbackLanguage
+  const client: BillingClient = {
+    ...core,
+    setLanguage(locale: string | undefined) {
+      currentLanguage = locale
+      core.setLanguage(locale)
+    },
+    withLanguage(locale: string | undefined): BillingClient {
+      if (options.language || locale === currentLanguage) return client
+      return attachWithLanguage(options, locale)
+    },
+  }
+  return client
+}
+
+export function createBillingClient(
+  options: BillingClientOptions = {}
+): BillingClient {
+  return attachWithLanguage(options, undefined)
+}
 
 export const isWalletRejection = (error: unknown): boolean =>
   error instanceof WalletRejectedError ||

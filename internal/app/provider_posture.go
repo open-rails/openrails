@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
@@ -74,10 +75,11 @@ func (r *Runtime) StartProviderPosture(declared ...billing.MerchantID) {
 const heldWatchEvery = time.Minute
 
 // watchHeldPSPs reads again, every heldWatchEvery of the runtime's clock,
-// the configuration of each merchant with a PSP this process holds
-// (psphold), so credentials added to Vault outside OpenRails wake what waited
-// for them (followPSPPosture) though nothing else reads the merchant. It
-// reads nothing while no PSP is held, and never a file.
+// the configuration of each merchant with a held PSP — noted locally in this
+// process (psphold) or recorded as an open hold.psp_credentials incident in
+// the database — so credentials added to Vault outside OpenRails wake what
+// waited for them (followPSPPosture) on every replica, even after a restart.
+// It reads nothing from Vault while no PSP is held, and never a file.
 func (r *Runtime) watchHeldPSPs() {
 	if r.MerchantConfig == nil || !r.MerchantConfig.Writable() || r.Clock == nil {
 		return
@@ -89,7 +91,15 @@ func (r *Runtime) watchHeldPSPs() {
 				return
 			case <-r.Clock.After(heldWatchEvery):
 			}
-			for _, id := range psphold.Merchants() {
+			var q *gen.Queries
+			if r.DB != nil {
+				q = r.DB.GenDirectory()
+			}
+			ids, err := psphold.OpenHeldMerchants(ctx, q)
+			if err != nil && ctx.Err() == nil {
+				r.Log.DebugContext(ctx, "held PSP watch: reading open PSP credential holds failed", logx.Err(err))
+			}
+			for _, id := range ids {
 				mid := billing.MerchantID(id)
 				if !r.MerchantConfig.Serves(mid) {
 					continue // another runtime's merchant

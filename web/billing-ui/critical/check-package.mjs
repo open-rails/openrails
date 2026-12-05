@@ -55,6 +55,36 @@ try {
   assert.equal(typeof client.tokenSource, "function")
   assert.equal(client.createBillingClient().currencies.USD, 6)
   assert.equal(client.decimalToAmount("9.99", 6), "9990000")
+  const seenLanguages = []
+  const baseClient = client.createBillingClient({
+    baseUrl: "https://example.test/v1",
+    fetch: async (_input, init) => {
+      seenLanguages.push(new Headers(init.headers).get("Accept-Language"))
+      return new Response(
+        JSON.stringify({
+          capabilities: { route_groups: {}, features: {} },
+          currencies: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    },
+  })
+  const frClient = baseClient.withLanguage("fr")
+  assert.notEqual(frClient, baseClient)
+  assert.equal(baseClient.withLanguage(undefined), baseClient)
+  await frClient.getConfig()
+  await baseClient.getConfig()
+  assert.deepEqual(seenLanguages, ["fr", null])
+  // setLanguage updates tracked language so withLanguage never short-circuits stale state.
+  baseClient.setLanguage("de")
+  const clearedClient = baseClient.withLanguage(undefined)
+  assert.notEqual(clearedClient, baseClient)
+  await clearedClient.getConfig()
+  frClient.setLanguage("es")
+  const restoredFr = frClient.withLanguage("fr")
+  assert.notEqual(restoredFr, frClient)
+  await restoredFr.getConfig()
+  assert.deepEqual(seenLanguages, ["fr", null, null, "fr"])
   console.log(
     "Packed SDK exports, declarations, assets and exact-money public import passed."
   )

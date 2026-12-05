@@ -63,9 +63,9 @@ const DefaultProducer = "openrails"
 const HostEndpoint = "host"
 
 // ErrMisconfigured is an endpoint a person must fix: its entry is invalid, it
-// resolves to an address an endpoint may not reach, or it answers 403 or 401
-// invalid_signature. Its notices wait like any failing endpoint's; only its
-// incident is raised at once.
+// resolves to an address an endpoint may not reach, or it answers 403, 401
+// invalid_signature, 404, 405, 415, or a 3xx redirect. Its notices wait like
+// any failing endpoint's; only its incident is raised at once.
 var ErrMisconfigured = errors.New("notice endpoint misconfigured")
 
 // Channel is the destination of merchant's customers of issuer ("" for the

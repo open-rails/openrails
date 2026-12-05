@@ -85,14 +85,18 @@ export function BillingProvider({
     [appearance, locale, navigate]
   )
   // The language its components show is the language its requests ask
-  // for, from the first request on (effects below run first).
-  useMemo(() => client?.setLanguage(locale), [client, locale])
+  // for, from the first request on (child effects run before parent effects).
+  // Bound via a pure view so render never mutates the caller's client.
+  const scopedClient = useMemo(
+    () => client?.withLanguage(locale),
+    [client, locale]
+  )
   return (
     <UiContext.Provider value={ui}>
       <MessagesContext.Provider value={translator}>
-        {client ? (
+        {scopedClient ? (
           <ClientProvider
-            client={client}
+            client={scopedClient}
             config={config}
             customerConfig={customerConfig}
             onChange={onChange}

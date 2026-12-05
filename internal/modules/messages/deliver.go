@@ -79,9 +79,10 @@ const HeldLate = 24 * time.Hour
 // customer's issuer picks: a document endpoint, the embedded host's
 // publisher, or direct (Direct). Nothing is told of a fact erased or pruned,
 // a customer erased (its row gone, or its erasure on the log: nothing
-// recorded after it is told), an event type the merchant does not tell (Published), a
-// one-time fact recorded or told while the merchant's writes are readonly,
-// or a one-time fact MaxWait old (a backlog's, logged; age). A notice carries the
+// recorded after it is told), an event type the merchant does not tell (Published), or a
+// one-time fact recorded or told while the merchant's writes are readonly;
+// direct also drops any message MaxWait old, while a publishing destination
+// never drops one for age. A notice carries the
 // livemode its fact was recorded with (notice.Args): the destination
 // decides, and direct sends none not in livemode. A withdrawal is always
 // handed on, a customer's erasure's too (withdrawErased). A publication
@@ -174,11 +175,6 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 	}
 	oneTime := notice.OneTimeFact(fact.EventType, changesNotice)
 	if oneTime && args.ReadOnly {
-		return nil
-	}
-	if old := age(fact); oneTime && old >= MaxWait {
-		s.Log.WarnContext(ctx, "customer notices: too old to tell; dropped", "merchant_id", mid, "event_id", args.EventID,
-			"event_type", fact.EventType, "age", old.Round(time.Minute).String())
 		return nil
 	}
 	row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: args.MerchantID, ID: customer})
