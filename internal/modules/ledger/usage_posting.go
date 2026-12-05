@@ -610,9 +610,9 @@ func (s *Service) recordPositions(ctx context.Context, q *gen.Queries, a *usageA
 }
 
 // reschedule leaves a queued account due an hour's grace after the end of its
-// draft's period, or of the period a new draft would take, or of the first
-// family of grace windows still open with a charge not posted if that is
-// sooner (postingDue). With neither it
+// draft's period, or of the period a new draft would take, or
+// AllowanceFoldDelay after a credit allowance's window its usage was stamped
+// in ends if that is sooner (creditDue). With neither it
 // is dequeued only when a check UsageReadLag after the first that found
 // nothing finds nothing either: until then it stays queued, marked checked,
 // because a store read can miss an insert it acknowledged for a while, and a
@@ -637,6 +637,14 @@ func (s *Service) reschedule(ctx context.Context, q *gen.Queries, a *usageAccoun
 	switch {
 	case ok:
 		arg.DueAt = ptr(end.Add(UsageInvoiceGrace))
+		// A credit allowance's window its usage was stamped in posts at its end.
+		due, err := s.creditDue(ctx, q, a)
+		if err != nil {
+			return err
+		}
+		if due != nil && due.Before(*arg.DueAt) {
+			arg.DueAt = due
+		}
 	case a.checked == nil || a.now.Sub(*a.checked) < UsageReadLag:
 		checked := a.now
 		if a.checked != nil {

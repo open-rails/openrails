@@ -29,6 +29,11 @@ func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, cu
 	if customer.IsZero() {
 		return nil, fmt.Errorf("customer_id required")
 	}
+	if ledger.IsMerchantUnit(currency) {
+		if err := s.issueWalletCredit(ctx, customer, currency); err != nil {
+			return nil, err
+		}
+	}
 	var out *billing.Wallet
 	err = s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		bal, err := s.ledgerService().GetBalanceForCustomer(ctx, customer, currency)

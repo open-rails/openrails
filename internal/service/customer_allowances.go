@@ -75,6 +75,11 @@ func (s *Service) ListCustomerAllowances(ctx context.Context, customer billing.C
 	if err != nil {
 		return out, err
 	}
+	// Its balance lines read its wallets: their credit allowances issue what
+	// they owe first.
+	if err := s.issueWalletCredit(ctx, customer, ""); err != nil {
+		return out, err
+	}
 	// One snapshot: a posting between a balance and its pending usage would
 	// count that usage in neither.
 	err = s.rt.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
