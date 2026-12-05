@@ -14,6 +14,7 @@ COMMENT ON COLUMN billing.wallets.overdraft IS 'What a unit''s usage took beyond
 ALTER TABLE billing.wallet_grants DROP CONSTRAINT wallet_grants_currency_unit_check;
 COMMENT ON TABLE billing.wallet_grants IS 'Wallet grants: credit in a currency or the merchant''s unit added to a customer''s wallet (bought, given, imported, issued by an allowance or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.wallet_grants.source_id IS 'The funding''s own id: the caller''s key, or the payment that bought the grant. Unique per customer. Usage given back names <posting>:<grant drawn>:<grant the credit first came from>, or the posting alone for what no draw explains.';
+COMMENT ON COLUMN billing.wallet_grants.paid_amount IS 'What was paid for the grant, in paid_currency (a registry currency); 0 for a free grant, which has no paid_currency. Its amount is worth paid_amount - floor(paid_amount * consumed / amount). Usage given back in a currency is worth what the grant its credit first came from was (source_id), at face when no draw explains it.';
 
 -- A unit's list price was what on-account purchases paid.
 DROP INDEX billing.products_unit_list_price_key;

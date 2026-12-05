@@ -42,8 +42,9 @@ func (f FundingSource) Valid() bool {
 	return false
 }
 
-// UsageReversal is the source of a grant of usage given back: it is worth its
-// amount at face.
+// UsageReversal is the source of a grant of usage given back: in a currency
+// it is worth what the grant its credit first came from was (its source_id
+// names it), at face when no draw explains it.
 const UsageReversal = "usage_reversal"
 
 // The default priorities: a free grant is spent before a paid one.

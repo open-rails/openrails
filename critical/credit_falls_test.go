@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -23,6 +24,7 @@ func TestCreditFalls(t *testing.T) {
 	t.Run("OR-J24-S241/a-fall-credit-paid-comes-back-as-credit-and-a-fall-of-cash-still-due-comes-off-its-own-invoice", func(t *testing.T) { twoPeriodFalls(t, false) })
 	t.Run("OR-J24-S242/a-fall-paid-in-cash-is-refunded-never-given-back-as-credit-a-later-period-drew", func(t *testing.T) { twoPeriodFalls(t, true) })
 	t.Run("OR-J24-S243/what-a-lapsed-grant-paid-of-a-fall-is-recorded-once-and-the-cash-share-of-each-fall-is-refunded", lapsedCreditFalls)
+	t.Run("OR-J24-S244/an-earlier-releases-line-of-units-bought-on-account-is-no-usage-revenue", unitsOnAccountLineEarnsNothing)
 }
 
 // fallWorld is alice on dollar usage terms billed on the 25th with a $1,000
@@ -47,7 +49,8 @@ func fallWorld(t *testing.T) (*authorityWorld, billing.CustomerID) {
 // falls post together at March's end. February's $20 comes back as credit.
 // January's $20 was cash: unpaid, it comes off January's own invoice; paid,
 // it is refunded (a remittance: an item for staff), never given back as the
-// credit February drew. The receivable's history reconciles.
+// credit February drew. Free credit given back earns nothing and holds no
+// money, and the receivable's history reconciles.
 func twoPeriodFalls(t *testing.T, paid bool) {
 	a, customer := fallWorld(t)
 	w := a.world
@@ -101,6 +104,8 @@ func twoPeriodFalls(t *testing.T, paid bool) {
 		require.Zero(t, refundsForStaff(t, a))
 	}
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", instants(start.Add(-2*time.Hour), start.Add(-time.Hour))), "the receivable's history reconciles to nothing before any usage")
+	require.EqualValues(t, amount("60 USD"), netRevenueIn(t, a.alpha, window(w), "USD"), "January's $60 in cash; February's free credit earns nothing, nor its fall")
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "free credit given back holds no money")
 	booksAudited(t, w)
 }
 
@@ -157,6 +162,43 @@ func lapsedCreditFalls(t *testing.T) {
 	balance(t, a.alpha, customer, 0, 0, 0)
 	require.EqualValues(t, amount("14.25 USD"), refundsForStaff(t, a), "$7.50 and $6.75: the cash share of each fall")
 	owedIsReceivable(t, a, customer, 0)
+	booksAudited(t, w)
+}
+
+// v0.290.0 billed a merchant's units a customer bought on account as a
+// units:<unit> line of a dollar usage invoice; the grant those units are
+// earns as it is spent. Such a line, still on an invoice, is no usage
+// revenue at face: $30 of usage is $30, not $40.
+func unitsOnAccountLineEarnsNothing(t *testing.T) {
+	a, customer := fallWorld(t)
+	w := a.world
+	settleUsage(t, a.alpha, newStream(), usageInput(customer, "work", 3))
+	fleet := quietFleet(t, w)
+	toBillDate(w)
+	runUsageDue(t, fleet)
+	invoice := oneUsageInvoice(t, a, customer)
+	require.EqualValues(t, amount("30 USD"), invoice.Total)
+
+	ctx, merchantID, bought := t.Context(), w.alpha.MerchantID().UUID(), amount("10 USD")
+	var line uuid.UUID
+	require.NoError(t, w.pool.QueryRow(ctx, "INSERT INTO "+booksTable(w, "invoice_lines")+
+		" (merchant_id, invoice_id, customer_id, position, description, unit_amount, amount, source, created_at)"+
+		" SELECT $1, $2, $3, max(position) + 1, 'units:CREDITS', $4, $4, 'units:CREDITS', $5 FROM "+booksTable(w, "invoice_lines")+
+		" WHERE merchant_id = $1 AND invoice_id = $2 RETURNING id", merchantID, invoice.ID.UUID(), customer.UUID(), bought, w.clock.Now()).Scan(&line))
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{"INSERT INTO " + booksTable(w, "usage_line_postings") + " (merchant_id, line_id, amount, posted_at) VALUES ($1, $2, $3, $4)", []any{merchantID, line, bought, w.clock.Now()}},
+		{"UPDATE " + booksTable(w, "invoices") + " SET total = total + $3 WHERE merchant_id = $1 AND id = $2", []any{merchantID, invoice.ID.UUID(), bought}},
+		{"UPDATE " + booksTable(w, "receivables") + " SET amount_due = amount_due + $3 WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", []any{merchantID, customer.UUID(), bought}},
+	} {
+		_, err := w.pool.Exec(ctx, statement.sql, statement.args...)
+		require.NoError(t, err)
+	}
+
+	owedIsReceivable(t, a, customer, amount("40 USD"))
+	require.EqualValues(t, amount("30 USD"), revenueIn(t, a.alpha, window(w), "USD")["usage_revenue"], "the units' line is the grant they are, not usage")
 	booksAudited(t, w)
 }
 

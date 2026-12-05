@@ -1629,7 +1629,7 @@ type BillingWalletGrant struct {
 	Priority int16
 	// purchase was paid by a one-off invoice line; grant and promotion were given; import came from another system and may declare what was paid.
 	FundingSource string
-	// What was paid for the grant, in paid_currency (a registry currency); 0 for a free grant, which has no paid_currency. Its amount is worth paid_amount - floor(paid_amount * consumed / amount). A grant of usage given back (source usage_reversal) is worth its amount at face.
+	// What was paid for the grant, in paid_currency (a registry currency); 0 for a free grant, which has no paid_currency. Its amount is worth paid_amount - floor(paid_amount * consumed / amount). Usage given back in a currency is worth what the grant its credit first came from was (source_id), at face when no draw explains it.
 	PaidAmount   int64
 	PaidCurrency *string
 	// The label the funding named, part of its once-only key; usage_reversal for usage given back, allowance for a credit allowance's window.
