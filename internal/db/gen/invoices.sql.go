@@ -366,7 +366,7 @@ func (q *Queries) GetInvoiceByIdempotencyKey(ctx context.Context, arg GetInvoice
 }
 
 const getInvoiceLine = `-- name: GetInvoiceLine :one
-SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id FROM billing.invoice_lines
+SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id, credit FROM billing.invoice_lines
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -410,12 +410,13 @@ func (q *Queries) GetInvoiceLine(ctx context.Context, arg GetInvoiceLineParams) 
 		&i.Cell,
 		&i.MeteredQuantity,
 		&i.RunningChargeID,
+		&i.Credit,
 	)
 	return i, err
 }
 
 const getInvoiceLineBySubscription = `-- name: GetInvoiceLineBySubscription :one
-SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id FROM billing.invoice_lines
+SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id, credit FROM billing.invoice_lines
 WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
   AND subscription_id = $3::uuid
 `
@@ -463,6 +464,7 @@ func (q *Queries) GetInvoiceLineBySubscription(ctx context.Context, arg GetInvoi
 		&i.Cell,
 		&i.MeteredQuantity,
 		&i.RunningChargeID,
+		&i.Credit,
 	)
 	return i, err
 }
@@ -742,7 +744,7 @@ func (q *Queries) ListCheckoutExpiryMerchants(ctx context.Context, arg ListCheck
 }
 
 const listInvoiceLines = `-- name: ListInvoiceLines :many
-SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id FROM billing.invoice_lines
+SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id, credit FROM billing.invoice_lines
 WHERE merchant_id = $1::uuid AND invoice_id = ANY($2::uuid[])
 ORDER BY invoice_id, "position"
 `
@@ -793,6 +795,7 @@ func (q *Queries) ListInvoiceLines(ctx context.Context, arg ListInvoiceLinesPara
 			&i.Cell,
 			&i.MeteredQuantity,
 			&i.RunningChargeID,
+			&i.Credit,
 		); err != nil {
 			return nil, err
 		}

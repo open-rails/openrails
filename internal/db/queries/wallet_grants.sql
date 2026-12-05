@@ -88,12 +88,14 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.customer_id = ANY(sqlc.a
 ORDER BY g.customer_id, g.effective_at, g.created_at, g.id;
 
 -- name: ListUsageFallGrants :many
--- The grants the customer's usage postings in a currency drew since an
--- instant, in the order a fall gives them back: the newest draw first, and
--- of one posting's draws the reverse of spending order. Each with its
--- expiry, what usage drew of it in all and what earlier falls gave back of
--- it (the customer's grants of usage given back whose source_id names it
--- second, read once).
+-- The grants that may give back credit a fall's credit share came from, in
+-- the order they give it back: those whose usage posting draws named the
+-- invoices carrying the fallen periods' lines, then those drawn by usage
+-- postings since the earliest fallen period began; within each the newest
+-- draw first, and of one posting's draws the reverse of spending order. Each
+-- with its window, source, what usage drew of it in all and what earlier
+-- falls gave back of it or took of it lapsed (the customer's grants of usage
+-- given back whose source_id names it second, read once).
 WITH given AS (
     SELECT split_part(b.source_id, ':', 2) AS origin, sum(b.amount)::bigint AS amount
     FROM billing.wallet_grants b
@@ -101,14 +103,15 @@ WITH given AS (
       AND b.currency = sqlc.arg(currency)::text AND b.source = 'usage_reversal'
     GROUP BY 1
 ), recent AS (
-    SELECT x.grant_id, max(x.occurred_at) AS last_drawn_at
+    SELECT x.grant_id, max(x.occurred_at) AS last_drawn_at, COALESCE(bool_or(x.invoice_id = ANY(sqlc.arg(invoice_ids)::uuid[])), false) AS paid_them
     FROM billing.wallet_transactions x
     WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.customer_id = sqlc.arg(customer_id)::uuid
       AND x.currency = sqlc.arg(currency)::text AND x.type = 'spend' AND x.amount < 0
-      AND x.operation = sqlc.arg(operation)::text AND x.occurred_at >= sqlc.arg(since)::timestamptz
+      AND x.operation = sqlc.arg(operation)::text
+      AND (x.invoice_id = ANY(sqlc.arg(invoice_ids)::uuid[]) OR x.occurred_at >= sqlc.arg(since)::timestamptz)
     GROUP BY x.grant_id
 )
-SELECT g.id, g.expires_at, COALESCE(t.drawn, 0)::bigint AS drawn, COALESCE(given.amount, 0)::bigint AS given_back
+SELECT g.id, g.source, g.source_id, g.effective_at, g.expires_at, COALESCE(t.drawn, 0)::bigint AS drawn, COALESCE(given.amount, 0)::bigint AS given_back
 FROM recent d
 JOIN billing.wallet_grants g ON g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = d.grant_id
 CROSS JOIN LATERAL (
@@ -118,7 +121,7 @@ CROSS JOIN LATERAL (
       AND x.type = 'spend' AND x.amount < 0 AND x.operation = sqlc.arg(operation)::text
 ) t
 LEFT JOIN given ON given.origin = g.id::text
-ORDER BY d.last_drawn_at DESC, g.priority DESC, g.expires_at DESC NULLS FIRST, g.created_at DESC, g.id DESC;
+ORDER BY d.paid_them DESC, d.last_drawn_at DESC, g.priority DESC, g.expires_at DESC NULLS FIRST, g.created_at DESC, g.id DESC;
 
 -- name: CreditExpiryDueBy :one
 -- CROSS-MERCHANT: an indexed due-work probe by grant expiry; a credit

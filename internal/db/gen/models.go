@@ -583,7 +583,7 @@ type BillingInvoice struct {
 	// When a renewal is owed: its period's start; a usage invoice's issue plus the customer's net terms (a draft's: its period's end). An open invoice past it is overdue.
 	DueAt    *time.Time
 	VoidedAt *time.Time
-	// What of a usage invoice's total is paid: the grants its postings drew, funding that repaid its owed, its payments and remittances; the total less what it still has due. Complete once it is the total.
+	// What of a usage invoice's total is paid: the credit its postings drew less what a fall gave back as credit (below zero when that passes its own), its payments and remittances; the total less what it still has due. Complete once it is the total.
 	AmountPaid      *int64
 	UncollectibleAt *time.Time
 	// How every bill is collected, whatever its origin: charge_automatically (OpenRails, or the provider that bills it, charges the card on file when it is due, then retries on the merchant's current dunning policy) or send_invoice (the customer pays it by its due-by, its case's end for a renewal; nothing is charged automatically). Set at issue: a renewal charge_automatically when its card can be charged, else send_invoice until a card is supplied; a checkout's and a provider's bill charge_automatically; a usage invoice by its customer's invoice profile under the merchant's usage terms, else send_invoice, which an open one follows when it changes; a merchant's invoice as the merchant sends it.
@@ -644,7 +644,7 @@ type BillingInvoiceLine struct {
 	SubscriptionID       *uuid.UUID
 	ProductAccessID      *uuid.UUID
 	CreatedAt            time.Time
-	// A usage line's kind: metered:<meter>, running_charge, chargeback or price_drop (a fall credited to earlier invoices: positive on the draft it leaves, negative on each issued invoice it comes off); NULL on a priced line. Metered and price_drop lines are signed. An earlier build's units:<unit> lines are units bought on account.
+	// A usage line's kind: metered:<meter>, running_charge, chargeback or price_drop (a fall's cash moved to earlier invoices: positive on the draft it leaves, negative on each issued invoice it comes off); NULL on a priced line. Metered and price_drop lines are signed. An earlier build's units:<unit> lines are units bought on account, and its forgiven lines what a merchant's unit forgave.
 	Source *string
 	// The provider's amount is authoritative (seat rounding, signed adjustments); quantity and unit_amount stay the accepted snapshot.
 	ProviderAmount bool
@@ -665,6 +665,8 @@ type BillingInvoiceLine struct {
 	// The usage a metered line bills, in micro-units (millionths) of its meter's unit: its amount is its price version's price of the period's quantity less what earlier invoices billed of it.
 	MeteredQuantity *int64
 	RunningChargeID *uuid.UUID
+	// Of a metered or running charge line's amount, what credit paid as it posted, and of a fall what came back as credit (negative); the rest was owed, or in a merchant's unit overdrawn. NULL on any other line.
+	Credit *int64
 }
 
 // Bulk maintenance runs on a merchant's data (prune, approval, merchant purge, billing restore, purge inventory): who ran each, when and what it touched. Retention: permanent, never pruned.
@@ -1632,7 +1634,7 @@ type BillingWalletGrant struct {
 	PaidCurrency *string
 	// The label the funding named, part of its once-only key; usage_reversal for usage given back, allowance for a credit allowance's window.
 	Source string
-	// The funding's own id: the caller's key, or the payment that bought the grant. Unique per customer.
+	// The funding's own id: the caller's key, or the payment that bought the grant. Unique per customer. Usage given back names <posting>:<grant drawn>:<grant the credit first came from>, or the posting alone for what no draw explains.
 	SourceID *string
 	// Who funded the grant: the customer, or the staff or host that granted it.
 	Invoker       string

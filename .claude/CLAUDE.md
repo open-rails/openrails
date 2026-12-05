@@ -129,8 +129,9 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Credit is in a registry currency or a merchant's unit: a closed-loop offset against the
   merchant's own charges, deferred revenue until spent, never withdrawn as cash or transferred.
   Usage draws it first as it posts; the rest is owed in a currency (`receivables`) and the
-  wallet's `overdraft` in a unit, which the grants live then or its next grant pay. A price fall gives back credit for
-  what credit paid and refunds only what cash paid.
+  wallet's `overdraft` in a unit, which the grants live then or its next grant pay. A price fall
+  splits by what paid each fallen period's lines (`invoice_lines.credit`): credit back for what
+  credit paid, cash off what is due or refunded for the rest, never one for the other.
 - Every provider money boundary has a test pinning the exact value sent on the wire
   (micros, cents or major units), beside a typed conversion.
 - Quantities are **micro-units** the same way: an `int64` of millionths of a meter's unit

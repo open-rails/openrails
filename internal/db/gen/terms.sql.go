@@ -66,7 +66,7 @@ func (q *Queries) AcceptSubscriptionTerms(ctx context.Context, arg AcceptSubscri
 }
 
 const getSubscriptionLastLine = `-- name: GetSubscriptionLastLine :one
-SELECT l.merchant_id, l.id, l.invoice_id, l.customer_id, l.position, l.price_id, l.product_id, l.description, l.quantity, l.unit_amount, l.amount, l.ownership, l.claim_key, l.billing_interval_hours, l.access_duration_hours, l.credit_grant, l.subscription_id, l.product_access_id, l.created_at, l.source, l.provider_amount, l.provider_access_default, l.billing_interval_months, l.service_starts_at, l.service_ends_at, l.service_ended_at, l.period_starts_at, l.period_ends_at, l.cell, l.metered_quantity, l.running_charge_id FROM billing.invoice_lines l
+SELECT l.merchant_id, l.id, l.invoice_id, l.customer_id, l.position, l.price_id, l.product_id, l.description, l.quantity, l.unit_amount, l.amount, l.ownership, l.claim_key, l.billing_interval_hours, l.access_duration_hours, l.credit_grant, l.subscription_id, l.product_access_id, l.created_at, l.source, l.provider_amount, l.provider_access_default, l.billing_interval_months, l.service_starts_at, l.service_ends_at, l.service_ended_at, l.period_starts_at, l.period_ends_at, l.cell, l.metered_quantity, l.running_charge_id, l.credit FROM billing.invoice_lines l
 JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
 WHERE l.merchant_id = $1::uuid AND l.subscription_id = $2::uuid
   AND l.product_id = $3::uuid AND l.source IS NULL
@@ -116,6 +116,7 @@ func (q *Queries) GetSubscriptionLastLine(ctx context.Context, arg GetSubscripti
 		&i.Cell,
 		&i.MeteredQuantity,
 		&i.RunningChargeID,
+		&i.Credit,
 	)
 	return i, err
 }
