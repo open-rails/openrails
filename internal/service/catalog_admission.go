@@ -430,6 +430,9 @@ func createPricePlan(req billing.CreatePriceParams) catalogClassification {
 		if err != nil {
 			return nil, err
 		}
+		if err := knownCurrency(reg, req.Currency, "currency"); err != nil {
+			return nil, err
+		}
 		if err := validateCatalogPriceTerms(reg, &req); err != nil {
 			return nil, err
 		}

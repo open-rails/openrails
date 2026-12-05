@@ -34,9 +34,6 @@ func storedTerms(reg currency.Registry, req billing.CreatePriceParams) (pricedTe
 		out.metered, err = meteredTerms(reg, req)
 		return out, err
 	}
-	if err := knownCurrency(reg, req.Currency); err != nil {
-		return out, err
-	}
 	if req.FixedPriceTerms == nil {
 		return out, apperr.Invalidf("a fixed price requires fixed terms")
 	}
@@ -84,15 +81,15 @@ func (t pricedTerms) id(productID uuid.UUID, key string) uuid.UUID {
 	return id
 }
 
-// knownCurrency refuses (currency_unsupported) a price in a code the
-// registry holds no scale for: neither OpenRails' nor a unit the merchant
-// declares. A metered price without a currency is a dynamic one.
-func knownCurrency(reg currency.Registry, code catalogwire.Currency) error {
+// knownCurrency refuses (currency_unsupported, naming param) a price in a
+// code the registry holds no scale for: neither OpenRails' nor a unit the
+// merchant declares. A metered price without a currency is a dynamic one.
+func knownCurrency(reg currency.Registry, code catalogwire.Currency, param string) error {
 	if code == "" {
 		return nil
 	}
 	if _, ok := reg.Lookup(string(code)); !ok {
-		return fmt.Errorf("%w: %q", ErrCurrencyUnsupported.WithParam("currency"), moneyutil.NormalizeCurrency(string(code)))
+		return fmt.Errorf("%w: %q", ErrCurrencyUnsupported.WithParam(param), moneyutil.NormalizeCurrency(string(code)))
 	}
 	return nil
 }
