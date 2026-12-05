@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Invoices: a customer previews, buys (one call, or create then pay), confirms
@@ -256,8 +257,9 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	work = db.WithCommitGuard(work, claim.InTx)
 	var charged checkout.InvoiceCharge
 	var replayed bool
+	expectedTotal, expectedErr := moneyutil.ParseWireIn(invoice.Reg, invoice.Currency, params.ExpectedTotal)
 	switch {
-	case params.ExpectedTotal != invoice.Total:
+	case expectedErr != nil || expectedTotal != invoice.Total:
 		err = invoices.ErrTotalChanged
 	case invoice.Origin == string(billing.InvoiceOriginSubscription):
 		charged, replayed, err = s.payRenewal(work, actor, invoice, pay, key)
@@ -653,14 +655,18 @@ func (s *Service) RecordPayment(ctx context.Context, params billing.RecordExtern
 	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) {
 		return nil, false, invoices.ErrNotPayable
 	}
+	remitAmount, err := moneyutil.ParseWireIn(invoice.Reg, invoice.Currency, params.Amount)
+	if err != nil {
+		return nil, false, apperr.Invalidf("amount: %v", err).WithParam("amount")
+	}
 	if invoice.Origin == string(billing.InvoiceOriginUsage) {
-		payment, created, err = s.moneyService().RecordUsageRemittance(ctx, checkout.UsageRemittance{InvoiceID: invoice.ID, Amount: params.Amount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
+		payment, created, err = s.moneyService().RecordUsageRemittance(ctx, checkout.UsageRemittance{InvoiceID: invoice.ID, Amount: remitAmount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
 		if errors.Is(err, checkout.ErrUsageActionNotAllowed) {
 			err = errUsageActionRefused
 		}
 		return payment, created, err
 	}
-	return rt.Invoices.RecordRemittance(ctx, invoices.Remittance{InvoiceID: params.InvoiceID.UUID(), Amount: params.Amount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
+	return rt.Invoices.RecordRemittance(ctx, invoices.Remittance{InvoiceID: params.InvoiceID.UUID(), Amount: remitAmount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
 }
 
 // Merchant invoices: the merchant's backend prices lines for a customer and

@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // A subscription change moves a subscription to another price of its tier
@@ -251,7 +252,7 @@ func (s *PurchaseService) previewSubscriptionChange(ctx context.Context, req *Su
 		return nil, err
 	}
 	sub := c.sub
-	resp := &TierChangePreviewResponse{PriceID: c.price.PublicID, Quantity: subscriptions.CloneQuantity(c.quantity), Rail: billing.Rail(sub.Rail), Currency: catalogwire.Currency(c.price.Currency)}
+	resp := &TierChangePreviewResponse{PriceID: c.price.PublicID, Quantity: subscriptions.CloneQuantity(c.quantity), Rail: billing.Rail(sub.Rail), Currency: catalogwire.Currency(c.price.Currency), AmountDueNow: "0", NextChargeAmount: "0"}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine && sub.Rail != models.RailSolana {
 		switch {
 		case c.clears():
@@ -280,7 +281,7 @@ func (s *PurchaseService) previewSubscriptionChange(ctx context.Context, req *Su
 	if req.Staff && (sub.Rail == models.RailCCBill || sub.Rail == models.RailSolana) {
 		return nil, &TierChangeError{Code: billing.CodeCustomerActionRequired, Message: "this subscription changes only through the customer's own step on its rail"}
 	}
-	resp.NextChargeAmount = c.price.Amount
+	resp.NextChargeAmount = moneyutil.FormatWire(c.price.Amount, c.price.Currency)
 	if deferred {
 		if err := s.validateTierChangePreviewTarget(ctx, sub, c.currentPrice, c.price, user, "downgrade"); err != nil {
 			return nil, err
@@ -308,7 +309,7 @@ func (s *PurchaseService) previewSubscriptionChange(ctx context.Context, req *Su
 		return nil, err
 	}
 	next := quote.PeriodEnd
-	resp.Effective, resp.AmountDueNow, resp.NextChargeDate, resp.IsEstimate = "now", quote.ChargeNow, &next, sub.Rail == models.RailStripe
+	resp.Effective, resp.AmountDueNow, resp.NextChargeDate, resp.IsEstimate = "now", moneyutil.FormatWire(quote.ChargeNow, c.price.Currency), &next, sub.Rail == models.RailStripe
 	resp.Message = fmt.Sprintf("You'll be charged %s now and %s on %s.", formatMinorAmount(quote.ChargeNow, c.price.Currency), formatMinorAmount(c.price.Amount, c.price.Currency), next.UTC().Format("January 2, 2006"))
 	return resp, nil
 }

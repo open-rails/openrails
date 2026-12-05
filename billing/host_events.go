@@ -107,10 +107,10 @@ type IncidentHostEvent struct {
 type BalanceHostEvent struct {
 	CustomerID         CustomerID       `json:"customer_id"`
 	Currency           catalog.Currency `json:"currency"`
-	AvailableAmount    int64            `json:"available_amount,string"`
-	OwedAmount         int64            `json:"owed_amount,string"`
-	AccrualRatePerHour int64            `json:"accrual_rate_per_hour,string"`
-	LowBalanceAmount   int64            `json:"low_balance_amount,string"`
+	AvailableAmount    catalog.Decimal  `json:"available_amount"`
+	OwedAmount         catalog.Decimal  `json:"owed_amount"`
+	AccrualRatePerHour catalog.Decimal  `json:"accrual_rate_per_hour"`
+	LowBalanceAmount   catalog.Decimal  `json:"low_balance_amount"`
 	AsOf               time.Time        `json:"as_of"`
 	DepletesAt         *time.Time       `json:"depletes_at"`
 }
@@ -121,8 +121,8 @@ type BalanceHostEvent struct {
 type ReceivableHostEvent struct {
 	CustomerID  CustomerID       `json:"customer_id"`
 	Currency    catalog.Currency `json:"currency"`
-	AmountDue   int64            `json:"amount_due,string"`
-	AlertAmount int64            `json:"alert_amount,string"`
+	AmountDue   catalog.Decimal  `json:"amount_due"`
+	AlertAmount catalog.Decimal  `json:"alert_amount"`
 	AsOf        time.Time        `json:"as_of"`
 }
 
@@ -138,7 +138,7 @@ type InvoiceHostEvent struct {
 	CustomerID       CustomerID          `json:"customer_id"`
 	Status           InvoiceStatus       `json:"status"`
 	PaymentStatus    PaymentIntentStatus `json:"payment_status"`
-	Amount           int64               `json:"amount,string"`
+	Amount           catalog.Decimal     `json:"amount"`
 	Currency         catalog.Currency    `json:"currency"`
 	Number           *int64              `json:"number,omitempty"`
 	PaymentID        *PaymentID          `json:"payment_id,omitempty"`
@@ -153,7 +153,7 @@ type CheckoutSessionHostEvent struct {
 	CheckoutSessionID CheckoutSessionID `json:"checkout_session_id"`
 	CustomerID        CustomerID        `json:"customer_id"`
 	InvoiceID         *InvoiceID        `json:"invoice_id,omitempty"`
-	Amount            int64             `json:"amount,string"`
+	Amount            catalog.Decimal   `json:"amount"`
 	Currency          catalog.Currency  `json:"currency"`
 }
 
@@ -177,7 +177,7 @@ type PaymentSettledEvent struct {
 	InvoiceID         *InvoiceID         `json:"invoice_id,omitempty"`
 	SubscriptionID    *SubscriptionID    `json:"subscription_id,omitempty"`
 	CheckoutSessionID *CheckoutSessionID `json:"checkout_session_id,omitempty"`
-	Amount            int64              `json:"amount,string"`
+	Amount            catalog.Decimal    `json:"amount"`
 	Currency          catalog.Currency   `json:"currency"`
 }
 
@@ -187,10 +187,10 @@ type DelinquencyHostEvent struct {
 	FromState        string           `json:"from_state"`
 	ToState          string           `json:"to_state"`
 	OverdueStartedAt *time.Time       `json:"overdue_started_at,omitempty"`
-	OverdueAmount    int64            `json:"overdue_amount,string"`
+	OverdueAmount    catalog.Decimal  `json:"overdue_amount"`
 	OverdueInvoices  int64            `json:"overdue_invoices"`
 	GraceDays        int64            `json:"grace_days"`
-	AmountFloor      int64            `json:"amount_floor,string"`
+	AmountFloor      catalog.Decimal  `json:"amount_floor"`
 }
 
 // HostEvent is a typed host-fact projection with one payload selected by Type.

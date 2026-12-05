@@ -39,16 +39,16 @@ type CustomerSettings struct {
 // limit for that customer. Purchased plan allowances (overage: charge) are
 // governed by entitlements, never overrides.
 type CustomerAllowanceOverride struct {
-	Allowance string `json:"allowance"`
-	Amount    int64  `json:"amount,string"`
+	Allowance string          `json:"allowance"`
+	Amount    catalog.Decimal `json:"amount"`
 }
 
 // AllowanceOverrideInput sets or clears (Inherit: true) a customer's numeric
 // override on an abuse-protection (overage: refuse) allowance.
 type AllowanceOverrideInput struct {
-	Allowance string `json:"allowance"`
-	Amount    int64  `json:"amount,omitempty,string"`
-	Inherit   bool   `json:"inherit,omitempty"`
+	Allowance string          `json:"allowance"`
+	Amount    catalog.Decimal `json:"amount,omitempty"`
+	Inherit   bool            `json:"inherit,omitempty"`
 }
 
 // AmountDueLine is a customer's own amount-due line in one registry
@@ -57,7 +57,7 @@ type AllowanceOverrideInput struct {
 // settings.balance_notices.due_amounts.
 type AmountDueLine struct {
 	Currency catalog.Currency `json:"currency"`
-	Amount   *int64           `json:"amount,string"`
+	Amount   *catalog.Decimal `json:"amount"`
 }
 
 // LowBalanceLine is a customer's own low-balance line in one currency: its
@@ -65,13 +65,13 @@ type AmountDueLine struct {
 // null inherits the merchant's settings.balance_notices.
 type LowBalanceLine struct {
 	Currency catalog.Currency `json:"currency"`
-	Amount   *int64           `json:"amount,string"`
+	Amount   *catalog.Decimal `json:"amount"`
 }
 
 // SetLowBalanceLineParams sets the signed-in customer's low-balance line in
 // one currency; null inherits the merchant's.
 type SetLowBalanceLineParams struct {
-	Amount *int64 `json:"amount,string"`
+	Amount *catalog.Decimal `json:"amount"`
 }
 
 // LowBalanceLineSource is where an effective low-balance line comes from.
@@ -91,7 +91,7 @@ const (
 // none. Amount 0 is no line.
 type EffectiveLowBalanceLine struct {
 	Currency catalog.Currency     `json:"currency"`
-	Amount   int64                `json:"amount,string"`
+	Amount   catalog.Decimal      `json:"amount"`
 	Source   LowBalanceLineSource `json:"source"`
 }
 
@@ -101,7 +101,7 @@ type CreditLimit struct {
 	// Inherit clears an override. Amount zero without Inherit explicitly disables credit.
 	Inherit  bool             `json:"inherit,omitempty"`
 	Currency catalog.Currency `json:"currency"`
-	Amount   int64            `json:"amount,string"`
+	Amount   catalog.Decimal  `json:"amount"`
 }
 
 // UpdateCustomerParams changes the settings it names for one customer; an

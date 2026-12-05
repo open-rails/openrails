@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -174,7 +175,7 @@ func (s *PurchaseService) addEngineSeats(ctx context.Context, req *SubscriptionC
 	end := terms.PeriodEnd
 	return &TierChangeResponse{
 		Status: "succeeded", Effective: "now", PriceID: c.currentPrice.PublicID, Quantity: subscriptions.CloneQuantity(terms.Quantity), Rail: billing.Rail(c.sub.Rail), SubscriptionID: &subID,
-		Currency: catalog.Currency(terms.Currency), NextChargeAmount: terms.RecurringAmount, NextChargeDate: &end,
+		Currency: catalog.Currency(terms.Currency), AmountDueNow: "0", NextChargeAmount: moneyutil.FormatWire(terms.RecurringAmount, terms.Currency), NextChargeDate: &end,
 		Message: fmt.Sprintf("Now %d seats; nothing is due before %s.", *terms.Quantity, end.UTC().Format("January 2, 2006")),
 	}, nil
 }
@@ -316,7 +317,7 @@ func (s *PurchaseService) scheduleEngineChange(ctx context.Context, c *changeTar
 	return &TierChangeResponse{
 		Status: "succeeded", Effective: "period_end", PriceID: next.PublicID, Quantity: quantity,
 		Rail: billing.Rail(sub.Rail), SubscriptionID: &subID, DelayedStart: &end,
-		Currency: catalog.Currency(next.Currency), NextChargeAmount: amount, NextChargeDate: &end,
+		Currency: catalog.Currency(next.Currency), AmountDueNow: "0", NextChargeAmount: moneyutil.FormatWire(amount, next.Currency), NextChargeDate: &end,
 		Message: fmt.Sprintf("Scheduled: %s%s from %s. Nothing is charged now.", product.DisplayName, seatsText(quantity), end.UTC().Format("January 2, 2006")),
 	}, nil
 }
@@ -344,7 +345,7 @@ func (s *PurchaseService) cancelEngineChange(ctx context.Context, c *changeTarge
 	return &TierChangeResponse{
 		Status: "succeeded", Effective: "now", PriceID: c.currentPrice.PublicID, Quantity: subscriptions.CloneQuantity(sub.Quantity),
 		Rail: billing.Rail(sub.Rail), SubscriptionID: &subID,
-		Currency: catalog.Currency(c.currentPrice.Currency), NextChargeAmount: amount, NextChargeDate: &end,
+		Currency: catalog.Currency(c.currentPrice.Currency), AmountDueNow: "0", NextChargeAmount: moneyutil.FormatWire(amount, c.currentPrice.Currency), NextChargeDate: &end,
 		Message: "The scheduled change is canceled; nothing is charged.",
 	}, nil
 }
@@ -419,7 +420,7 @@ func (s *PurchaseService) previewEngineSchedule(ctx context.Context, resp *TierC
 		return nil, err
 	}
 	end := *c.sub.CurrentPeriodEndsAt
-	resp.PriceID, resp.Quantity, resp.Effective, resp.NextChargeAmount, resp.NextChargeDate = next.PublicID, quantity, "period_end", amount, &end
+	resp.PriceID, resp.Quantity, resp.Effective, resp.NextChargeAmount, resp.NextChargeDate = next.PublicID, quantity, "period_end", moneyutil.FormatWire(amount, next.Currency), &end
 	resp.Message = fmt.Sprintf("No charge now. From %s: %s%s at %s.", end.UTC().Format("January 2, 2006"), product.DisplayName, seatsText(quantity), formatMinorAmount(amount, next.Currency))
 	return resp, nil
 }
@@ -430,7 +431,7 @@ func previewEngineCancel(resp *TierChangePreviewResponse, c *changeTarget) (*Tie
 	if err != nil {
 		return nil, err
 	}
-	resp.Effective, resp.NextChargeAmount, resp.NextChargeDate = "now", amount, c.sub.CurrentPeriodEndsAt
+	resp.Effective, resp.NextChargeAmount, resp.NextChargeDate = "now", moneyutil.FormatWire(amount, c.currentPrice.Currency), c.sub.CurrentPeriodEndsAt
 	resp.Message = "No charge. The scheduled change is canceled."
 	return resp, nil
 }
@@ -446,7 +447,7 @@ func (s *PurchaseService) previewEngineUpgrade(ctx context.Context, resp *TierCh
 		return nil, err
 	}
 	end := terms.PeriodEnd
-	resp.Effective, resp.AmountDueNow, resp.NextChargeAmount, resp.NextChargeDate = "now", terms.Amount, terms.RecurringAmount, &end
+	resp.Effective, resp.AmountDueNow, resp.NextChargeAmount, resp.NextChargeDate = "now", moneyutil.FormatWire(terms.Amount, terms.Currency), moneyutil.FormatWire(terms.RecurringAmount, terms.Currency), &end
 	resp.Message = fmt.Sprintf("You'll be charged %s now and %s on %s.", formatMinorAmount(terms.Amount, terms.Currency), formatMinorAmount(terms.RecurringAmount, terms.Currency), end.UTC().Format("January 2, 2006"))
 	return resp, nil
 }
@@ -458,7 +459,7 @@ func (s *PurchaseService) previewEngineSeats(resp *TierChangePreviewResponse, c 
 		return nil, err
 	}
 	end := terms.PeriodEnd
-	resp.Effective, resp.AmountDueNow, resp.NextChargeAmount, resp.NextChargeDate = "now", terms.Amount, terms.RecurringAmount, &end
+	resp.Effective, resp.AmountDueNow, resp.NextChargeAmount, resp.NextChargeDate = "now", moneyutil.FormatWire(terms.Amount, terms.Currency), moneyutil.FormatWire(terms.RecurringAmount, terms.Currency), &end
 	resp.Message = fmt.Sprintf("You'll be charged %s now for %d more seats and %s on %s.", formatMinorAmount(terms.Amount, terms.Currency), *c.quantity-*c.sub.Quantity, formatMinorAmount(terms.RecurringAmount, terms.Currency), end.UTC().Format("January 2, 2006"))
 	return resp, nil
 }
@@ -488,7 +489,7 @@ func engineChangeResponse(in gen.BillingProviderIntent, priceID billing.PriceID)
 	resp := &TierChangeResponse{
 		Effective: "now", PriceID: priceID, Quantity: subscriptions.CloneQuantity(p.Terms.Quantity),
 		Rail: billing.Rail(in.Rail), SubscriptionID: &subID,
-		Currency: catalog.Currency(p.Terms.Currency), AmountDueNow: p.Terms.Amount, NextChargeAmount: p.Terms.RecurringAmount, NextChargeDate: &end,
+		Currency: catalog.Currency(p.Terms.Currency), AmountDueNow: moneyutil.FormatWire(p.Terms.Amount, p.Terms.Currency), NextChargeAmount: moneyutil.FormatWire(p.Terms.RecurringAmount, p.Terms.Currency), NextChargeDate: &end,
 	}
 	switch in.Status {
 	case intents.StatusSucceeded:

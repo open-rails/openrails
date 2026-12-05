@@ -76,8 +76,14 @@ func (s *Service) createPriceWithProduct(ctx context.Context, req billing.Create
 		}
 		terms := req
 		terms.Key = key
-		if current != nil && !samePriceTerms(current.View(), terms) {
-			return ErrCatalogConflict
+		if current != nil {
+			reg, err := scoped.priceRegistryFor(ctx, current.Currency)
+			if err != nil {
+				return err
+			}
+			if !samePriceTerms(current.ViewIn(reg), terms) {
+				return ErrCatalogConflict
+			}
 		}
 		existing, err := prices.FindByTerms(ctx, req, key)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {

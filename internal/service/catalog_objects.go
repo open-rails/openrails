@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -115,9 +114,14 @@ func catalogJSON(v any) json.RawMessage {
 	return raw
 }
 
-func catalogMoney(v int64) json.RawMessage { return catalogJSON(strconv.FormatInt(v, 10)) }
+func catalogMoney(v catalogwire.Decimal) json.RawMessage {
+	if v == "" {
+		v = "0"
+	}
+	return catalogJSON(v)
+}
 
-func catalogOptionalMoney(v *int64) json.RawMessage {
+func catalogOptionalMoney(v *catalogwire.Decimal) json.RawMessage {
 	if v == nil {
 		return json.RawMessage("null")
 	}
@@ -252,7 +256,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 		state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), binding: binding, hidden: catalogJSON(plans), fields: map[string]json.RawMessage{
 			"kind":                    catalogJSON(p.Kind),
 			"currency":                catalogJSON(models.DerefStr(p.Currency)),
-			"unit_amount":             catalogMoney(models.DerefInt64(p.Amount)),
+			"unit_amount":             catalogMoney(moneyutil.FormatWireIn(units, models.DerefInt64(p.Amount), models.DerefStr(p.Currency))),
 			"access_duration_hours":   catalogOptionalHours(p.AccessDurationHours),
 			"billing_interval_hours":  catalogOptionalHours(p.BillingIntervalHours),
 			"billing_interval_months": catalogOptionalHours(p.BillingIntervalMonths), "provider_access_default": catalogJSON(p.ProviderAccessDefault),

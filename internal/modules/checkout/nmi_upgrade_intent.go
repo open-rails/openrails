@@ -738,7 +738,7 @@ func nmiUpgradeTierChangeResponse(in gen.BillingProviderIntent, priceID billing.
 	resp := &TierChangeResponse{
 		Effective: effectiveOf(action), PriceID: priceID,
 		Rail: billing.Rail(in.Rail), SubscriptionID: &subID,
-		Currency: catalog.Currency(p.Currency), AmountDueNow: p.ProrationAmount, NextChargeAmount: p.RecurringAmount, NextChargeDate: &end,
+		Currency: catalog.Currency(p.Currency), AmountDueNow: moneyutil.FormatWire(p.ProrationAmount, p.Currency), NextChargeAmount: moneyutil.FormatWire(p.RecurringAmount, p.Currency), NextChargeDate: &end,
 	}
 	if p.Downgrade() {
 		resp.DelayedStart = &end

@@ -415,7 +415,11 @@ func priceEditPlan(id billing.PriceID, req UpdatePriceRequest) catalogClassifica
 func createPricePlan(req billing.CreatePriceParams) catalogClassification {
 	return func(ctx context.Context, s *Service, state catalogState) ([]catalogObject, error) {
 		req.Currency = catalogwire.Currency(ledger.NormalizeCurrency(string(req.Currency)))
-		if err := validateCatalogPriceTerms(req); err != nil {
+		reg, err := s.priceRegistryFor(ctx, string(req.Currency))
+		if err != nil {
+			return nil, err
+		}
+		if err := validateCatalogPriceTerms(reg, &req); err != nil {
 			return nil, err
 		}
 		selectors := 0
@@ -460,7 +464,7 @@ func createPricePlan(req billing.CreatePriceParams) catalogClassification {
 			return nil, ErrCatalogConflict
 		}
 		if req.Metered != nil {
-			terms, err := meteredTerms(req)
+			terms, err := meteredTerms(reg, req)
 			if err != nil {
 				return nil, err
 			}

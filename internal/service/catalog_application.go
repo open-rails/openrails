@@ -16,6 +16,7 @@ import (
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -60,6 +61,10 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 		return nil, apperr.Invalidf("%s", err)
 	}
 	params = *normalized
+	reg, err := s.currencyRegistry(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for _, productKey := range slices.Sorted(maps.Keys(params.Products)) {
 		product := params.Products[productKey]
 		for _, key := range slices.Sorted(maps.Keys(product.Prices)) {
@@ -67,7 +72,7 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 			if price.Metered == nil {
 				continue
 			}
-			price.Metered, err = meteredTerms(billing.CreatePriceParams{
+			price.Metered, err = meteredTerms(reg, billing.CreatePriceParams{
 				Key: key, Kind: price.Kind, Currency: price.Currency.Value, Metered: price.Metered,
 			})
 			if err != nil {
@@ -80,7 +85,7 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 	if err != nil {
 		return nil, err
 	}
-	scales, err := s.documentUnits(ctx, &params, true)
+	scales, err := s.normalizeDocumentAmounts(ctx, &params)
 	if err != nil {
 		return nil, err
 	}
@@ -429,7 +434,11 @@ func (s *Service) applyCatalogPrices(ctx context.Context, product *billing.Produ
 // applyDeclaredPrice makes a price key of ours its declaration: a version
 // with the declared terms, with its links, methods and archived state.
 func (s *Service) applyDeclaredPrice(ctx context.Context, product *billing.Product, key string, decl catalogwire.ApplyPrice, byKey map[string][]billing.Price, byID map[string]billing.Price) error {
-	current, req, err := catalogApplicationPriceRequest(product, key, decl, byKey, byID)
+	reg, err := s.priceRegistryFor(ctx, string(decl.Currency.Value))
+	if err != nil {
+		return err
+	}
+	current, req, err := catalogApplicationPriceRequest(reg, product, key, decl, byKey, byID)
 	if err != nil {
 		return err
 	}
@@ -551,7 +560,7 @@ func (s *Service) applyCatalogMeters(ctx context.Context, declarations map[strin
 
 // catalogApplicationPriceRequest is a price declaration's terms, whole, and
 // the key's version that has them, if one does.
-func catalogApplicationPriceRequest(product *billing.Product, key string, decl catalogwire.ApplyPrice, byKey map[string][]billing.Price, byID map[string]billing.Price) (current *billing.Price, req billing.CreatePriceParams, err error) {
+func catalogApplicationPriceRequest(reg currency.Registry, product *billing.Product, key string, decl catalogwire.ApplyPrice, byKey map[string][]billing.Price, byID map[string]billing.Price) (current *billing.Price, req billing.CreatePriceParams, err error) {
 	if chain := byKey[key]; len(chain) > 0 && chain[0].Kind != decl.Kind {
 		return nil, req, apperr.Invalidf("price key %q cannot change kind", key)
 	}
@@ -559,7 +568,7 @@ func catalogApplicationPriceRequest(product *billing.Product, key string, decl c
 		return nil, req, apperr.Invalidf("cannot explicitly activate price %q under archived product", key)
 	}
 	if decl.Kind == catalogwire.PriceMetered {
-		return catalogMeteredPriceRequest(product, key, decl, byKey[key], byID)
+		return catalogMeteredPriceRequest(reg, product, key, decl, byKey[key], byID)
 	}
 	optional := func(f catalogwire.Field[int]) *int {
 		if !f.Set || f.Null {
@@ -567,8 +576,12 @@ func catalogApplicationPriceRequest(product *billing.Product, key string, decl c
 		}
 		return &f.Value
 	}
+	unitAmount := decl.UnitAmount.Value
+	if unitAmount == "" {
+		unitAmount = "0"
+	}
 	req = billing.CreatePriceParams{ProductID: product.ID, Key: key, Kind: catalogwire.PriceFixed, FixedPriceTerms: &billing.FixedPriceTerms{
-		UnitAmount: decl.UnitAmount.Value, AccessDurationHours: optional(decl.AccessDurationHours),
+		UnitAmount: unitAmount, AccessDurationHours: optional(decl.AccessDurationHours),
 		BillingIntervalHours: optional(decl.BillingIntervalHours), BillingIntervalMonths: optional(decl.BillingIntervalMonths),
 	}, Currency: catalogwire.Currency(ledger.NormalizeCurrency(string(decl.Currency.Value))), Archived: decl.Archived.Value}
 	req.SellVia = decl.SellVia.Value

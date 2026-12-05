@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -250,7 +251,7 @@ func paymentAttemptToAPI(a gen.BillingPaymentAttempt) billing.PaymentAttempt {
 		IssuerCode: normalize.FromPtr(a.IssuerCode), IssuerText: normalize.FromPtr(a.IssuerText), AdviceCode: normalize.FromPtr(a.AdviceCode), NetworkAdviceCode: normalize.FromPtr(a.NetworkAdviceCode), AVSResult: normalize.FromPtr(a.AvsResult),
 		CVVResult: normalize.FromPtr(a.CvvResult), Card: models.CardFromColumns(a.CardBrand, a.CardLast4, nil, nil).Details(),
 		CardBIN: normalize.FromPtr(a.CardBin), TokenType: normalize.FromPtr(a.TokenType), TransactionID: normalize.FromPtr(a.TransactionID),
-		Rail: billing.Rail(a.Rail), PSPID: billing.PSPID(a.PspID), CustomerID: billing.CustomerID(a.CustomerID), Amount: a.Amount, Currency: catalog.Currency(normalize.FromPtr(a.Currency)),
+		Rail: billing.Rail(a.Rail), PSPID: billing.PSPID(a.PspID), CustomerID: billing.CustomerID(a.CustomerID), Amount: moneyutil.FormatWire(a.Amount, normalize.FromPtr(a.Currency)), Currency: catalog.Currency(normalize.FromPtr(a.Currency)),
 		AttemptedAt: a.AttemptedAt,
 	}
 	if a.InvoiceID != nil {
@@ -281,7 +282,7 @@ func paymentAttemptToAPI(a gen.BillingPaymentAttempt) billing.PaymentAttempt {
 func renewalToAPI(c gen.ListRenewalsRow) billing.Renewal {
 	out := billing.Renewal{
 		ID: billing.NewRenewalID(billing.SubscriptionID(c.SubscriptionID), c.DueAt), SubscriptionID: billing.SubscriptionID(c.SubscriptionID),
-		CustomerID: billing.CustomerID(c.CustomerID), PSPID: billing.PSPID(c.PspID), Rail: billing.Rail(c.Rail), Owner: c.Owner, DueAt: c.DueAt, Amount: c.Amount,
+		CustomerID: billing.CustomerID(c.CustomerID), PSPID: billing.PSPID(c.PspID), Rail: billing.Rail(c.Rail), Owner: c.Owner, DueAt: c.DueAt, Amount: moneyutil.FormatWire(c.Amount, c.Currency),
 		Currency: catalog.Currency(c.Currency), FirstOutcome: c.FirstOutcome, MissedAt: c.MissedAt, MissReason: normalize.FromPtr(c.MissReason),
 		CollectedAt: c.WonAt, RecoveredBy: c.RecoveredBy, ClosesAt: c.ClosedAt, Outcome: c.Outcome,
 	}

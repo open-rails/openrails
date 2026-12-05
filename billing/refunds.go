@@ -1,5 +1,7 @@
 package billing
 
+import "github.com/open-rails/openrails/catalog"
+
 var (
 	// ErrRefundRailUnavailable: the payment's rail cannot currently accept a
 	// refund (account not armed or not configured). Nothing was reserved.
@@ -36,9 +38,9 @@ const (
 // Reason is the merchant's own words; RefundReason the kind of refund, for
 // reporting refunds by reason (default requested_by_customer).
 type RefundPaymentParams struct {
-	Amount       int64        `json:"amount,omitempty,string"`
-	Full         bool         `json:"full,omitempty"`
-	Reason       string       `json:"reason,omitempty"`
-	RefundReason RefundReason `json:"refund_reason,omitempty"`
-	RevokeAccess bool         `json:"revoke_access,omitempty"`
+	Amount       catalog.Decimal `json:"amount,omitempty"`
+	Full         bool            `json:"full,omitempty"`
+	Reason       string          `json:"reason,omitempty"`
+	RefundReason RefundReason    `json:"refund_reason,omitempty"`
+	RevokeAccess bool            `json:"revoke_access,omitempty"`
 }

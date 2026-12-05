@@ -20,9 +20,9 @@ type AdmitParams struct {
 	// EstimatedAmount is a host-stated cost. Usage instead states the usage
 	// the request expects, which metered prices charge for; the two are
 	// exclusive, and with neither the request costs nothing.
-	EstimatedAmount int64          `json:"estimated_amount,string"`
-	Usage           *UsageEstimate `json:"usage,omitempty"`
-	Source          string         `json:"source,omitempty"`
+	EstimatedAmount catalog.Decimal `json:"estimated_amount,omitempty"`
+	Usage           *UsageEstimate  `json:"usage,omitempty"`
+	Source          string          `json:"source,omitempty"`
 	// Roles are the invoker's role UUIDs.
 	Roles []uuid.UUID `json:"roles,omitempty"`
 	// Strict decides the request on OpenRails under the customer's lock,
@@ -39,9 +39,9 @@ type AdmitParams struct {
 // are decimals, read as a UsageEvent's are.
 type UsageEstimate struct {
 	// Amount is what a dynamic card charges for this estimate.
-	Amount     *int64          `json:"amount,omitempty,string"`
-	EventType  string          `json:"event_type"`
-	Properties UsageProperties `json:"properties,omitempty"`
+	Amount     *catalog.Decimal `json:"amount,omitempty"`
+	EventType  string           `json:"event_type"`
+	Properties UsageProperties  `json:"properties,omitempty"`
 }
 
 // CaptureUsage is the usage event a ticket's capture records: its

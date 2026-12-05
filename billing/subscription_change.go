@@ -46,8 +46,8 @@ type SubscriptionChange struct {
 	// provider subscription AmountDueNow is an estimate: Stripe finalizes the
 	// proration.
 	Currency         catalog.Currency `json:"currency,omitempty"`
-	AmountDueNow     int64            `json:"amount_due_now,string"`
-	NextChargeAmount int64            `json:"next_charge_amount,string"`
+	AmountDueNow     catalog.Decimal  `json:"amount_due_now"`
+	NextChargeAmount catalog.Decimal  `json:"next_charge_amount"`
 	NextChargeDate   *time.Time       `json:"next_charge_date,omitempty"`
 }
 
@@ -59,8 +59,8 @@ type SubscriptionChangePreview struct {
 	Quantity         *int             `json:"quantity"`
 	Rail             Rail             `json:"rail"`
 	Currency         catalog.Currency `json:"currency"`
-	AmountDueNow     int64            `json:"amount_due_now,string"`
-	NextChargeAmount int64            `json:"next_charge_amount,string"`
+	AmountDueNow     catalog.Decimal  `json:"amount_due_now"`
+	NextChargeAmount catalog.Decimal  `json:"next_charge_amount"`
 	NextChargeDate   *time.Time       `json:"next_charge_date,omitempty"`
 	IsEstimate       bool             `json:"is_estimate"` // the rail finalizes the amount (Stripe provider changes)
 	Message          string           `json:"message,omitempty"`

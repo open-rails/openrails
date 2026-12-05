@@ -10,16 +10,17 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 // renewalAmountDue is what a failed renewal of sub asked of the member, for
 // its notices: the accepted engine terms, else its price for its seats; nil
 // when unknown.
-func renewalAmountDue(ctx context.Context, prices *catalog.PriceService, sub *models.Subscription, failure *FailMembershipParams) (*int64, catalogwire.Currency) {
+func renewalAmountDue(ctx context.Context, prices *catalog.PriceService, sub *models.Subscription, failure *FailMembershipParams) (*catalogwire.Decimal, catalogwire.Currency) {
 	if p := failure.Prepared; p != nil {
-		amount := p.Amount
-		return &amount, catalogwire.Currency(p.Currency)
+		dec := moneyutil.FormatWire(p.Amount, p.Currency)
+		return &dec, catalogwire.Currency(p.Currency)
 	}
 	price := sub.Price
 	if price == nil || price.ID != sub.PriceID {
@@ -32,7 +33,8 @@ func renewalAmountDue(ctx context.Context, prices *catalog.PriceService, sub *mo
 	if err != nil {
 		return nil, ""
 	}
-	return &amount, catalogwire.Currency(price.Currency)
+	dec := moneyutil.FormatWire(amount, price.Currency)
+	return &dec, catalogwire.Currency(price.Currency)
 }
 
 // UnpaidEndOptions are the notice options of sub's end for failure to pay

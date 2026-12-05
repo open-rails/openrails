@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
@@ -57,13 +58,13 @@ type viewBuild struct {
 
 // viewing is what one sync's views read, in their snapshot.
 type viewing struct {
-	run    *syncRun
-	ctx    context.Context
-	q      *gen.Queries
-	ledger *ledger.Service
-	usage  *storeUsage
-	defs   []allowances.Definition
-	meters map[string]allowances.Meter
+	run       *syncRun
+	ctx       context.Context
+	q         *gen.Queries
+	ledger    *ledger.Service
+	usage     *storeUsage
+	defs      []allowances.Definition
+	meters    map[string]allowances.Meter
 	builds    map[viewKey]*viewBuild
 	order     []viewKey
 	rates     map[viewKey]int64
@@ -201,7 +202,22 @@ func (v *viewing) answer() error {
 		}
 	}
 	for _, k := range v.order {
-		r.result.Views = append(r.result.Views, v.builds[k].view)
+		view := v.builds[k].view
+		r.result.Views = append(r.result.Views, view)
+		if u, ok := r.reg.Unit(string(view.Currency)); ok {
+			if r.result.UnitScales == nil {
+				r.result.UnitScales = map[string]int{}
+			}
+			r.result.UnitScales[u.Code] = u.Decimals
+		}
+		for _, a := range view.Allowances {
+			if u, ok := r.reg.Unit(a.Unit); ok {
+				if r.result.UnitScales == nil {
+					r.result.UnitScales = map[string]int{}
+				}
+				r.result.UnitScales[u.Code] = u.Decimals
+			}
+		}
 	}
 	if len(priced) == 0 {
 		return nil
@@ -319,8 +335,10 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	held := v.usage.BalanceHeld(k.customer, k.currency)
 	b := &viewBuild{key: k, cap: capacity, lines: map[string]bool{}, none: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
 		Currency: catalog.Currency(k.currency), AsOf: r.now, Allowances: []billing.ViewAllowance{{Allowance: catalog.BalanceAllowance, Unit: k.currency,
-			Overage: catalog.OverageRefuse, Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Used: subSat(capacity.Balance, available), Held: held,
-			Remaining: subSat(available, held), DrainPerHour: v.rates[k]}}}}
+			Overage: catalog.OverageRefuse, Overrun: catalog.OverrunRequireEstimate,
+			Capacity: moneyutil.FormatWireIn(r.reg, capacity.Balance, k.currency), Used: moneyutil.FormatWireIn(r.reg, subSat(capacity.Balance, available), k.currency),
+			Held: moneyutil.FormatWireIn(r.reg, held, k.currency), Remaining: moneyutil.FormatWireIn(r.reg, subSat(available, held), k.currency),
+			DrainPerHour: moneyutil.FormatWireIn(r.reg, v.rates[k], k.currency)}}}}
 	b.lines[catalog.BalanceAllowance] = true
 	var eligible []allowances.Definition
 	for _, def := range v.defs {
@@ -349,7 +367,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			return nil, err
 		}
 		for _, l := range lines {
-			b.view.Allowances = append(b.view.Allowances, viewLine(l))
+			b.view.Allowances = append(b.view.Allowances, viewLine(r.reg, l))
 			b.lines[l.Allowance] = true
 			if l.Def.Amount == 0 {
 				b.none[l.Allowance] = true
@@ -365,10 +383,15 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 // viewLine is where one allowance stands, as a view line. A window that ends is
 // the gate's to switch at its end; one that never ends, or a session not yet
 // open, has none.
-func viewLine(l allowances.Line) billing.ViewAllowance {
+func viewLine(reg currency.Registry, l allowances.Line) billing.ViewAllowance {
 	out := billing.ViewAllowance{Allowance: l.Allowance, Meter: l.Meter, Unit: l.Unit, Overage: cmp.Or(l.Def.Overage, catalog.OverageRefuse),
-		Overrun:  cmp.Or(l.Def.Overrun, catalog.OverrunRequireEstimate),
-		Capacity: l.Capacity, Used: l.Used, Held: l.Held, Remaining: l.Remaining, ResetsAt: l.ResetsAt, Next: l.Next}
+		Overrun:      cmp.Or(l.Def.Overrun, catalog.OverrunRequireEstimate),
+		Capacity:     moneyutil.FormatUnitWire(reg, l.Capacity, l.Unit),
+		Used:         moneyutil.FormatUnitWire(reg, l.Used, l.Unit),
+		Held:         moneyutil.FormatUnitWire(reg, l.Held, l.Unit),
+		Remaining:    moneyutil.FormatUnitWire(reg, l.Remaining, l.Unit),
+		DrainPerHour: "0",
+		ResetsAt:     l.ResetsAt, Next: l.Next.View(l.Unit)}
 	if period := l.Def.UsagePeriod; !allowances.Never(period) {
 		out.UsagePeriod = &period
 	}
@@ -391,7 +414,7 @@ func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType st
 		}
 	}
 	out := &billing.AllowanceSet{CustomerID: vp.CustomerID, Currency: catalog.Currency(b.key.currency),
-		Refusal: refusal, Allowances: []string{catalog.BalanceAllowance}, SpendRates: map[string]float64{}}
+		Refusal: refusal, Allowances: []string{catalog.BalanceAllowance}, SpendRates: map[string]float64{}, CreditLine: "0"}
 	if refusal != nil {
 		return out, nil
 	}
@@ -401,7 +424,9 @@ func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType st
 			return out, nil
 		}
 	}
-	_, out.CreditLine, out.BalanceDenyCode = admission.Balance(b.cap)
+	var creditLine int64
+	_, creditLine, out.BalanceDenyCode = admission.Balance(b.cap)
+	out.CreditLine = moneyutil.FormatWireIn(v.run.reg, creditLine, b.key.currency)
 	for _, def := range v.defs {
 		if !b.lines[def.Key] || !allowances.Applies(def, v.meters, b.key.currency, eventType) {
 			continue

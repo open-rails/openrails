@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -80,7 +79,7 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			Severity:   "critical",
 			SubjectKey: "payment:" + p.ID.String(),
 			Provider:   "self",
-			Evidence:   map[string]any{"payment_id": billing.PaymentID(p.ID).String(), "customer_id": p.CustomerID.String(), "amount": strconv.FormatInt(p.Amount, 10), "currency": p.Currency, "cause": "grantable_payment_without_grant"},
+			Evidence:   map[string]any{"payment_id": billing.PaymentID(p.ID).String(), "customer_id": p.CustomerID.String(), "amount": string(moneyutil.FormatWire(p.Amount, p.Currency)), "currency": p.Currency, "cause": "grantable_payment_without_grant"},
 			// surface-only: re-granting re-runs derive-1 (product-spec-dependent).
 		})
 	}
@@ -747,7 +746,7 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 	}
 	// Its refund stands only while the earliest purchase, the one kept, does.
 	if !refundPay.IsZero() {
-		ev[recommend.EvidenceKey] = recommend.RefundChargeRec(refundPay, 0, billing.RefundDuplicate).Keeping(purchases[0].AccessID).Map()
+		ev[recommend.EvidenceKey] = recommend.RefundChargeRec(refundPay, "", billing.RefundDuplicate).Keeping(purchases[0].AccessID).Map()
 	}
 	return ConvergeFinding{
 		Kind:              KindDuplicateOwner,

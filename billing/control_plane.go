@@ -135,7 +135,7 @@ type FleetMerchantFunnel struct {
 type FleetCurrencyRevenue struct {
 	Currency      catalog.Currency `json:"currency"`
 	Payments      int64            `json:"payments"`
-	SettledAmount int64            `json:"settled_amount,string"`
+	SettledAmount catalog.Decimal  `json:"settled_amount"`
 }
 
 // FleetRailHealth is one rail's approved and declined charge attempts and
@@ -151,7 +151,7 @@ type FleetRailHealth struct {
 type FleetMRR struct {
 	Currency      catalog.Currency `json:"currency"`
 	Subscriptions int64            `json:"subscriptions"`
-	MonthlyAmount int64            `json:"monthly_amount,string"`
+	MonthlyAmount catalog.Decimal  `json:"monthly_amount"`
 }
 
 // FleetSnapshot is one operator snapshot of the hosted fleet.
@@ -176,7 +176,7 @@ type FleetWeeklyVolume struct {
 	WeekStart     time.Time        `json:"week_start"`
 	Currency      catalog.Currency `json:"currency"`
 	Payments      int64            `json:"payments"`
-	SettledAmount int64            `json:"settled_amount,string"`
+	SettledAmount catalog.Decimal  `json:"settled_amount"`
 }
 
 // FleetSeries is the windowed weekly trend series of the hosted fleet.

@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
 // Views' pending usage timing. None is a setting.
@@ -271,7 +272,11 @@ func (vp *viewPending) load(ctx context.Context, q *gen.Queries, merchantID uuid
 	if len(missing) == 0 {
 		return out, nil
 	}
-	read, err := loadVersions(ctx, q, merchantID, missing)
+	reg, err := merchantconfig.NewStore(vp.root.db).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	read, err := loadVersions(ctx, q, reg, merchantID, missing)
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -36,6 +37,7 @@ func usageNotPriced(param, format string, args ...any) error {
 type ratingCard struct {
 	Version       uuid.UUID           `json:"-"`
 	Currency      catalog.Currency    `json:"currency,omitempty"`
+	Scale         int                 `json:"scale,omitempty"`
 	PriceID       billing.PriceID     `json:"price_id,omitzero"`
 	MeterKey      string              `json:"meter_key"`
 	EventType     string              `json:"event_type,omitempty"`
@@ -44,6 +46,16 @@ type ratingCard struct {
 	Dimensions    map[string]string   `json:"dimensions,omitempty"`
 	Filter        map[string][]string `json:"filter,omitempty"`
 	Price         catalog.RatePrice   `json:"price"`
+}
+
+func (c ratingCard) scale() int {
+	if c.Scale > 0 || currency.IsUnitCode(string(c.Currency)) {
+		return c.Scale
+	}
+	if u, ok := currency.Lookup(string(c.Currency)); ok {
+		return u.Decimals
+	}
+	return 0
 }
 
 // meter is the card's meter, which reads its events.
@@ -95,7 +107,7 @@ type usagePricing struct {
 // loadUsagePricing reads the live metered prices of eventTypes and, when a
 // plan prices one of their meters, the customers' windows of those plans
 // that overlap [since, until]: two statements however many items rate.
-func loadUsagePricing(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, eventTypes []string, customers []uuid.UUID, since, until time.Time) (*usagePricing, error) {
+func loadUsagePricing(ctx context.Context, q *gen.Queries, reg currency.Registry, merchantID uuid.UUID, eventTypes []string, customers []uuid.UUID, since, until time.Time) (*usagePricing, error) {
 	p := &usagePricing{cards: map[string][]pricedCard{}, held: map[uuid.UUID][]heldWindow{}}
 	if len(eventTypes) == 0 {
 		return p, nil
@@ -117,6 +129,9 @@ func loadUsagePricing(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 		card.Filter, card.Price = terms.Filter, terms.Pricing
 		if r.Currency != nil {
 			card.Currency = catalog.Currency(*r.Currency)
+			if u, ok := reg.Lookup(*r.Currency); ok {
+				card.Scale = u.Decimals
+			}
 		}
 		p.cards[r.EventType] = append(p.cards[r.EventType], pricedCard{ratingCard: card, product: r.ProductID, plan: r.TierGroup != nil, rank: r.TierRank})
 		if r.TierGroup != nil && !slices.Contains(plans, r.ProductID) {
@@ -255,10 +270,16 @@ func (c ratingCard) quantity(ev eventFields) (int64, error) {
 // total reaches a
 // cheaper band.
 func periodPrice(card ratingCard, cell string, quantity int64) (int64, error) {
-	cm := catalogrules.Of(card.Price)
+	scale := card.scale()
+	cm, err := catalogrules.Of(card.Price, scale)
+	if err != nil {
+		return 0, fmt.Errorf("meter %q: %w", card.MeterKey, err)
+	}
 	if card.matrix() != nil {
 		var ok bool
-		if cm, ok = catalogrules.ForCell(card.Price, cell); !ok {
+		if cm, ok, err = catalogrules.ForCell(card.Price, cell, scale); err != nil {
+			return 0, fmt.Errorf("meter %q: %w", card.MeterKey, err)
+		} else if !ok {
 			return 0, fmt.Errorf("meter %q has no matrix cell %q", card.MeterKey, cell)
 		}
 	}

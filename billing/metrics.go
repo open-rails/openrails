@@ -368,5 +368,5 @@ type RevenueReportLine struct {
 	Currency  catalog.Currency `json:"currency"`
 	ProductID *ProductID       `json:"product_id"`
 	Figure    RevenueFigure    `json:"figure"`
-	Amount    int64            `json:"amount,string"`
+	Amount    catalog.Decimal  `json:"amount"`
 }

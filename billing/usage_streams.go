@@ -74,9 +74,9 @@ type UsageHold struct {
 	// Allowance is "balance", a declared allowance or a spend window's key;
 	// Unit is its unit (the balance's currency), which Amount counts in:
 	// micro-units of a named meter's unit, native units of a currency.
-	Allowance string `json:"allowance"`
-	Unit      string `json:"unit"`
-	Amount    int64  `json:"amount,string"`
+	Allowance string          `json:"allowance"`
+	Unit      string          `json:"unit"`
+	Amount    catalog.Decimal `json:"amount"`
 }
 
 // ViewParams names a customer and the invoker attributes of its requests, as
@@ -108,6 +108,10 @@ type SyncUsageResult struct {
 	RefusedViews []ViewRefusal `json:"refused_views"`
 	Pricing      []ViewPricing `json:"pricing"`
 	Gates        int           `json:"gates"`
+	// UnitScales gives the declared decimal scale (0..6) of each merchant unit
+	// appearing in this sync's views so remote gates convert unit decimals
+	// without extra lookups.
+	UnitScales map[string]int `json:"unit_scales,omitempty"`
 }
 
 // ViewRefusal is one refused ViewParams, by its index in Views: Status is
@@ -154,10 +158,10 @@ type ViewAllowance struct {
 	UsagePeriod    *catalog.UsagePeriod `json:"usage_period"`
 	Overage        catalog.Overage      `json:"overage"`
 	Overrun        catalog.Overrun      `json:"overrun"`
-	Capacity       int64                `json:"capacity,string"`
-	Used           int64                `json:"used,string"`
-	Held           int64                `json:"held,string"`
-	Remaining      int64                `json:"remaining,string"`
+	Capacity       catalog.Decimal      `json:"capacity"`
+	Used           catalog.Decimal      `json:"used"`
+	Held           catalog.Decimal      `json:"held"`
+	Remaining      catalog.Decimal      `json:"remaining"`
 	WindowStartsAt *time.Time           `json:"window_starts_at"`
 	WindowEndsAt   *time.Time           `json:"window_ends_at"`
 	ResetsAt       *time.Time           `json:"resets_at"`
@@ -165,14 +169,14 @@ type ViewAllowance struct {
 	// first use after it (anchor first_use).
 	Next *ViewWindow `json:"next"`
 	// DrainPerHour is what running charges take from balance each hour.
-	DrainPerHour int64 `json:"drain_per_hour,string"`
+	DrainPerHour catalog.Decimal `json:"drain_per_hour"`
 }
 
 // ViewWindow is an allowance's next window and what it will hold.
 type ViewWindow struct {
-	StartsAt  *time.Time `json:"starts_at"`
-	EndsAt    *time.Time `json:"ends_at"`
-	Remaining int64      `json:"remaining,string"`
+	StartsAt  *time.Time      `json:"starts_at"`
+	EndsAt    *time.Time      `json:"ends_at"`
+	Remaining catalog.Decimal `json:"remaining"`
 }
 
 // AllowanceSet names the allowances claimed by a request after resolving
@@ -183,7 +187,7 @@ type AllowanceSet struct {
 	Currency        catalog.Currency   `json:"currency"`
 	Allowances      []string           `json:"allowances"`
 	SpendRates      map[string]float64 `json:"spend_rates"`
-	CreditLine      int64              `json:"credit_line,string"`
+	CreditLine      catalog.Decimal    `json:"credit_line"`
 	BalanceDenyCode DenyCode           `json:"balance_deny_code"`
 	Refusal         *Refusal           `json:"refusal"`
 }
@@ -233,9 +237,9 @@ type ViewMeteredPrice struct {
 // rounded up to whole PackageSize micro-units (1 but for a package price,
 // whose next package costs its whole amount). Cell is null without a matrix.
 type PriceBound struct {
-	Meter       string  `json:"meter"`
-	Cell        *string `json:"cell"`
-	UnitAmount  int64   `json:"unit_amount,string"`
-	DivideBy    int64   `json:"divide_by,string"`
-	PackageSize int64   `json:"package_size,string"`
+	Meter       string          `json:"meter"`
+	Cell        *string         `json:"cell"`
+	UnitAmount  catalog.Decimal `json:"unit_amount"`
+	DivideBy    catalog.Decimal `json:"divide_by"`
+	PackageSize catalog.Decimal `json:"package_size"`
 }

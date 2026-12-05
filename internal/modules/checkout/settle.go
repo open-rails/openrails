@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -21,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -220,8 +222,16 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 }
 
 func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, kind billing.HostEventType, invoice *uuid.UUID, at time.Time) error {
+	cur := models.DerefStr(row.Currency)
+	var reg currency.Registry
+	if currency.IsUnitCode(cur) {
+		var err error
+		if reg, err = loadCheckoutUnits(ctx, q, row.MerchantID); err != nil {
+			return err
+		}
+	}
 	body, err := json.Marshal(billing.CheckoutSessionHostEvent{CheckoutSessionID: billing.CheckoutSessionID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
-		InvoiceID: (*billing.InvoiceID)(invoice), Amount: models.DerefInt64(row.Total), Currency: catalog.Currency(models.DerefStr(row.Currency))})
+		InvoiceID: (*billing.InvoiceID)(invoice), Amount: moneyutil.FormatWireIn(reg, models.DerefInt64(row.Total), cur), Currency: catalog.Currency(cur)})
 	if err != nil {
 		return err
 	}

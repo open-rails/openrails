@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -218,6 +219,10 @@ func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.C
 	if s == nil || s.db == nil {
 		return page, fmt.Errorf("ledger service not initialized")
 	}
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return page, err
+	}
 	if params.IDs != nil {
 		tid, err := merchant.Require(ctx)
 		if err != nil {
@@ -228,7 +233,7 @@ func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.C
 			return page, err
 		}
 		for _, r := range rows {
-			page.Items = append(page.Items, walletTransactionFrom(r))
+			page.Items = append(page.Items, walletTransactionFrom(reg, r))
 		}
 		return page, nil
 	}
@@ -257,7 +262,7 @@ func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.C
 	}
 	items := make([]billing.WalletTransaction, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, walletTransactionFrom(r))
+		items = append(items, walletTransactionFrom(reg, r))
 	}
 	return pagination.Cut(items, limit, func(t billing.WalletTransaction) any {
 		return pagination.TimeID{At: t.CreatedAt, ID: t.ID.UUID()}

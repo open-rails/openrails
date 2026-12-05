@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -207,8 +208,8 @@ func (c Customer) balanceLine(ctx context.Context, defs []Definition, def Defini
 		return Line{}, err
 	}
 	most := def.Most()
-	line := Line{Def: def, CustomerAllowance: billing.CustomerAllowance{CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit,
-		Capacity: most, Used: subSat(most, s.Balance), Held: c.Holds[def.Key]}}
+	line := Line{Def: def, CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit,
+		Capacity: most, Used: subSat(most, s.Balance), Held: c.Holds[def.Key]}
 	line.Remaining = subSat(s.Balance, line.Held)
 	if !s.Window.Open || Never(def.UsagePeriod) {
 		return line, nil
@@ -218,7 +219,7 @@ func (c Customer) balanceLine(ctx context.Context, defs []Definition, def Defini
 	if !ok {
 		return line, nil
 	}
-	line.Next = &billing.ViewWindow{Remaining: balance}
+	line.Next = &NextWindow{Remaining: balance}
 	if start != nil {
 		line.Next.StartsAt = start
 		if FirstUse(def.UsagePeriod) {
@@ -238,8 +239,8 @@ func (c Customer) balanceLine(ctx context.Context, defs []Definition, def Defini
 // Remaining what it still includes less what live streams hold. A first-use
 // window none is open has no window: the next use opens it.
 func (c Customer) chargeLine(ctx context.Context, defs []Definition, def Definition, s ChargeStanding) (Line, error) {
-	line := Line{Def: def, CustomerAllowance: billing.CustomerAllowance{CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit,
-		Capacity: s.Amount, Used: s.Used, Held: c.Holds[def.Key]}}
+	line := Line{Def: def, CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit,
+		Capacity: s.Amount, Used: s.Used, Held: c.Holds[def.Key]}
 	if s.Allowance == "" {
 		line.Capacity = def.Amount
 	}
@@ -248,7 +249,7 @@ func (c Customer) chargeLine(ctx context.Context, defs []Definition, def Definit
 		return line, nil
 	}
 	line.WindowStartsAt, line.WindowEndsAt, line.ResetsAt = ptr(s.Window.StartsAt), s.Window.EndsAt, s.Window.EndsAt
-	line.Next = &billing.ViewWindow{Remaining: def.Amount}
+	line.Next = &NextWindow{Remaining: def.Amount}
 	if FirstUse(def.UsagePeriod) {
 		return line, nil
 	}
@@ -394,7 +395,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		if def.Amount == 0 && !def.Charge() {
 			// An allowance that gives the customer none refuses what it counts.
 			key := def.Key
-			return Consumed{Lines: customerAllowances(lines), Refusal: &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted, Allowance: &key}}, nil
+			return Consumed{Lines: customerAllowances(c.Units, lines), Refusal: &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted, Allowance: &key}}, nil
 		}
 		if def.Balanced() {
 			s, _, err := c.settle(ctx, defs, def, stored, c.Uses)
@@ -417,7 +418,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		if awp && line.Remaining > 0 || !awp && line.Remaining >= want {
 			continue
 		}
-		return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, line)}, nil
+		return Consumed{Lines: customerAllowances(c.Units, lines), Refusal: c.exhausted(ctx, h, line)}, nil
 	}
 	if len(takes) > 0 && c.Admission != nil {
 		// Registered first: a take whose answer was lost is given back too.
@@ -428,7 +429,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 			return Consumed{}, fmt.Errorf("%w: %w", ErrAdmissionUnavailable, err)
 		}
 		if refused >= 0 {
-			return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, taking[refused])}, nil
+			return Consumed{Lines: customerAllowances(c.Units, lines), Refusal: c.exhausted(ctx, h, taking[refused])}, nil
 		}
 	}
 	var saved []Saved
@@ -479,10 +480,10 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 	return Consumed{Lines: after}, err
 }
 
-func customerAllowances(lines []Line) []billing.CustomerAllowance {
+func customerAllowances(reg currency.Registry, lines []Line) []billing.CustomerAllowance {
 	out := make([]billing.CustomerAllowance, len(lines))
 	for i, l := range lines {
-		out[i] = l.CustomerAllowance
+		out[i] = l.ViewIn(reg)
 	}
 	return out
 }

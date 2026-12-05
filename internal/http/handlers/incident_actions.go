@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -30,6 +31,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // ActOnIncident handles POST /v1/merchant/incidents/{id}/actions/{action}: a
@@ -1046,31 +1048,19 @@ func compactJSON(v any) string {
 	return string(b)
 }
 
-// paramAmount parses an `amount` param as an exact positive int64 in native
-// units at the payment currency's scale (RefundPaymentParams.Amount): a
-// json.Number integer (params decode with UseNumber) or a decimal string. A
-// float64 is refused, never truncated.
-func paramAmount(raw any) (int64, error) {
-	const want = "recommendation param \"amount\" must be a positive integer in native units at the payment currency's scale"
-	var text string
-	switch v := raw.(type) {
-	case json.Number:
-		text = v.String()
-	case string:
-		text = strings.TrimSpace(v)
-	case float64, float32:
-		return 0, paramErrorf(want + ", not a floating-point value")
-	default:
-		return 0, paramErrorf(want)
+// paramAmount parses an `amount` param as a positive major-unit decimal string
+// (RefundPaymentParams.Amount). Non-string numeric values are refused.
+func paramAmount(raw any) (catalog.Decimal, error) {
+	const want = "recommendation param \"amount\" must be a positive decimal string in major currency units"
+	text, ok := raw.(string)
+	if !ok {
+		return "", paramErrorf(want)
 	}
-	amount, err := strconv.ParseInt(text, 10, 64)
-	if err != nil {
-		return 0, paramErrorf(want+" (got %q)", text)
+	d := catalog.Decimal(strings.TrimSpace(text))
+	if !d.Valid() || d.Sign() <= 0 {
+		return "", paramErrorf(want+" (got %q)", text)
 	}
-	if amount <= 0 {
-		return 0, paramErrorf(want)
-	}
-	return amount, nil
+	return d, nil
 }
 
 func paramString(params map[string]any, key string) string {
@@ -1215,7 +1205,7 @@ func refundPaymentForIncident(r *httprequest.Request, incident gen.BillingIncide
 	}
 	result["refund_payment_id"] = billing.PaymentID(paymentID).String()
 	if refund != nil {
-		result["refund_amount"] = strconv.FormatInt(-refund.Amount, 10)
+		result["refund_amount"] = string(moneyutil.FormatWire(-refund.Amount, refund.Currency))
 	}
 	if refund != nil {
 		result["refund_id"] = refund.ID.String()

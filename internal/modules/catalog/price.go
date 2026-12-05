@@ -10,10 +10,12 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrev"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
@@ -601,10 +603,21 @@ func (s *PriceService) FindByTerms(ctx context.Context, req billing.CreatePriceP
 	if err != nil {
 		return nil, err
 	}
+	var reg currency.Registry
+	if currency.IsUnitCode(string(req.Currency)) {
+		reg, err = merchantconfig.NewStore(s.db).Registry(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	unitAmount, err := moneyutil.ParseWireIn(reg, string(req.Currency), req.UnitAmount)
+	if err != nil {
+		return nil, err
+	}
 	row, err := s.db.Gen(ctx).GetPriceByTerms(ctx, gen.GetPriceByTermsParams{
 		Quantity:   quantity,
 		MerchantID: mid.UUID(), ProductID: req.ProductID.UUID(), Key: key,
-		Amount: req.UnitAmount, Currency: string(req.Currency), AccessDurationHours: models.IntPtrTo32(req.AccessDurationHours), BillingIntervalHours: models.IntPtrTo32(req.BillingIntervalHours), BillingIntervalMonths: models.IntPtrTo32(req.BillingIntervalMonths),
+		Amount: unitAmount, Currency: string(req.Currency), AccessDurationHours: models.IntPtrTo32(req.AccessDurationHours), BillingIntervalHours: models.IntPtrTo32(req.BillingIntervalHours), BillingIntervalMonths: models.IntPtrTo32(req.BillingIntervalMonths),
 		CustomerAmount: customAmount,
 	})
 	if err != nil {

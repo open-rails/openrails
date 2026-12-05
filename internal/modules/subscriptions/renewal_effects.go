@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -73,7 +74,8 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 	}
 	data := billing.NotificationData{SubscriptionID: billing.SubscriptionID(sub.ID), PeriodStartsAt: &effects.PeriodStart, PeriodEndsAt: &effects.PeriodEnd}
 	if effects.Amount > 0 {
-		data.Amount, data.Currency = &effects.Amount, effects.Currency
+		dec := moneyutil.FormatWire(effects.Amount, string(effects.Currency))
+		data.Amount, data.Currency = &dec, effects.Currency
 	}
 	if effects.Downgrade {
 		data.DowngradeApplied, data.NewProduct = true, effects.ProductName

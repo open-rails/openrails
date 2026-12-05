@@ -35,7 +35,7 @@ func FleetTimeseries(ctx context.Context, cp *controlplane.ControlPlane, exclude
 			WeekStart:     v.WeekStart,
 			Currency:      catalog.Currency(v.Currency),
 			Payments:      v.Payments,
-			SettledAmount: v.SettledAmount,
+			SettledAmount: formatFleetAmount(v.SettledAmount, v.Currency),
 		})
 	}
 	return out, nil

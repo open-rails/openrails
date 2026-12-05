@@ -32,12 +32,7 @@ func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application
 		if err != nil {
 			return nil, err
 		}
-		document, err := catalogDocument(state, s.rt.EventStore != nil)
-		if err != nil {
-			return nil, err
-		}
-		_, err = scoped.documentUnits(ctx, document, false)
-		return document, err
+		return catalogDocument(state, s.rt.EventStore != nil)
 	})
 }
 

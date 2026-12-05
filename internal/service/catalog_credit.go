@@ -35,7 +35,10 @@ func normalizeCreditGrant(spec *catalogwire.CreditGrantSpec) (*catalogwire.Credi
 		if _, err := currency.ForPrice(code); err != nil {
 			return nil, apperr.Invalidf("credit_grant.unit_price: %v", err)
 		}
-		if price.Amount <= 0 {
+		if _, err := moneyutil.ParseWire(code, price.Amount); err != nil {
+			return nil, apperr.Invalidf("credit_grant.unit_price: %v", err)
+		}
+		if price.Amount.Sign() <= 0 {
 			return nil, apperr.Invalidf("credit_grant.unit_price must be positive")
 		}
 		out.UnitPrice = &catalogwire.UnitPrice{Amount: price.Amount, Currency: catalogwire.Currency(code)}
@@ -46,8 +49,13 @@ func normalizeCreditGrant(spec *catalogwire.CreditGrantSpec) (*catalogwire.Credi
 		return nil, apperr.Invalidf("credit_grant.from_payment in a merchant unit names what one unit costs in a real currency (unit_price)").WithParam("credit_grant.unit_price")
 	}
 	if out.Amount != nil {
-		if *out.Amount <= 0 {
+		if !out.Amount.Valid() || out.Amount.Sign() <= 0 {
 			return nil, apperr.Invalidf("credit_grant.amount must be positive")
+		}
+		if !isUnit {
+			if _, err := moneyutil.ParseWire(string(out.Currency), *out.Amount); err != nil {
+				return nil, apperr.Invalidf("credit_grant.amount: %v", err)
+			}
 		}
 		amount := *out.Amount
 		out.Amount = &amount
@@ -98,7 +106,7 @@ func validateCreditPrice(credit *catalogwire.CreditGrantSpec, price billing.Crea
 	if price.CustomerAmount != nil && !credit.FromPayment {
 		return apperr.Invalidf("customer_amount requires credit_grant.from_payment")
 	}
-	if price.CustomerAmount == nil && price.UnitAmount <= 0 {
+	if price.CustomerAmount == nil && (!price.UnitAmount.Valid() || price.UnitAmount.Sign() <= 0) {
 		return apperr.Invalidf("purchased credit prices must have a positive amount")
 	}
 	return nil

@@ -27,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/retention"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -433,7 +434,11 @@ func (s *Service) post(ctx context.Context, q *gen.Queries, a *usageAccount, p p
 		}
 	}
 	if len(ends) > 0 {
-		versions, err := loadVersions(ctx, q, a.merchant, u.versionIDs())
+		reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+		if err != nil {
+			return false, err
+		}
+		versions, err := loadVersions(ctx, q, reg, a.merchant, u.versionIDs())
 		if err != nil {
 			return false, err
 		}
@@ -1171,7 +1176,8 @@ func (s *Service) issueDraft(ctx context.Context, q *gen.Queries, a *usageAccoun
 	if due <= 0 {
 		return true, nil
 	}
-	data, err := json.Marshal(billing.NotificationData{InvoiceID: billing.InvoiceID(invoice.ID), AmountDue: &due, Currency: catalog.Currency(a.currency), DueAt: &terms.DueAt,
+	dueDec := moneyutil.FormatWire(due, a.currency)
+	data, err := json.Marshal(billing.NotificationData{InvoiceID: billing.InvoiceID(invoice.ID), AmountDue: &dueDec, Currency: catalog.Currency(a.currency), DueAt: &terms.DueAt,
 		CollectionMethod: billing.InvoiceCollectionMethod(terms.CollectionMethod)})
 	if err != nil {
 		return false, err

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 const writtenMerchant = `slug: shop
@@ -30,12 +31,12 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	m, _, err := ParseMerchantDocument([]byte(writtenMerchant))
 	require.NoError(t, err)
 	usage := m.UsageBilling.Currencies[0]
-	require.Equal(t, [4]int64{100_000_000, 5_000_000, 20_000_000, 1_000_000}, [4]int64{usage.CreditLimit, usage.MinimumInvoiceAmount, *usage.CollectionThreshold, *usage.DelinquencyFloor})
+	require.Equal(t, [4]catalog.Decimal{"100", "5", "20", "1"}, [4]catalog.Decimal{usage.CreditLimit, usage.MinimumInvoiceAmount, *usage.CollectionThreshold, *usage.DelinquencyFloor})
 	require.NotNil(t, usage.DelinquencyGraceDays)
 	require.Equal(t, 7, *usage.DelinquencyGraceDays)
 	require.EqualValues(t, "USD", usage.Currency)
 	low := m.BalanceNotices.LowAmounts
-	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 2_000_000}, {Currency: "CREDITS", Amount: 150}}, low)
+	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: "2"}, {Currency: "CREDITS", Amount: "1.5"}}, low)
 
 	raw, err := json.Marshal(m.MerchantSettings)
 	require.NoError(t, err)
@@ -62,25 +63,26 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 // unit's scale, are refused.
 func TestMerchantAmountRefusals(t *testing.T) {
 	for document, refusal := range map[string]string{
-		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p}]\n":                                                                         `billing_policies: removed`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy_bindings: [{policy: p}]\n":                                                                `billing_policy_bindings: removed`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {delinquency_grace_days: 7}\n":                                                           `billing_policy: removed`,
-		"slug: shop\ndisplay_name: Shop\narrears_grace_days: 7\n":                                                                                 `arrears_grace_days: removed`,
-		"slug: shop\ndisplay_name: Shop\nbalance_notices: {low_amounts: [{currency: USD, amount: 2 USD}]}\n":                                      `balance_notices.low_amounts[0] takes its currency from its amounts: write amount: "2 USD", with no separate currency`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p}]\n":                                                                          `billing_policies: removed`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy_bindings: [{policy: p}]\n":                                                                 `billing_policy_bindings: removed`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {delinquency_grace_days: 7}\n":                                                            `billing_policy: removed`,
+		"slug: shop\ndisplay_name: Shop\narrears_grace_days: 7\n":                                                                                  `arrears_grace_days: removed`,
+		"slug: shop\ndisplay_name: Shop\nbalance_notices: {low_amounts: [{currency: USD, amount: 2 USD}]}\n":                                       `balance_notices.low_amounts[0] takes its currency from its amounts: write amount: "2 USD", with no separate currency`,
 		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 0}]\nbalance_notices: {low_amounts: [{amount: 1.5 GOLD}]}\n": `"1.5 GOLD": GOLD counts 0 decimal places`,
-		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 7}]\nbalance_notices: {low_amounts: [{amount: 1 GOLD}]}\n":  `currencies[0].scale must be a whole number from 0 to 6`,
-		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{currency: USD}]}\n":                                        `usage_billing.currencies[0] names its currency through its amounts: write one, as in credit_limit: "0 USD"`,
-		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 0.0000001 USD}]}\n":                          `at most 6 decimal places`,
-		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 20 USD, collection_threshold: 5 EUR}]}\n":    `collection_threshold "5 EUR" is in EUR, but its credit_limit is in USD`,
+		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 7}]\nbalance_notices: {low_amounts: [{amount: 1 GOLD}]}\n":   `currencies[0].scale must be a whole number from 0 to 6`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{currency: USD}]}\n":                                         `usage_billing.currencies[0] names its currency through its amounts: write one, as in credit_limit: "0 USD"`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 0.0000001 USD}]}\n":                           `at most 6 decimal places`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 20 USD, collection_threshold: 5 EUR}]}\n":     `collection_threshold "5 EUR" is in EUR, but its credit_limit is in USD`,
 	} {
 		_, _, err := ParseMerchantDocument([]byte(document))
 		require.ErrorContains(t, err, refusal, document)
 	}
 }
 
-// Every money field of a merchant document, an int64 written as a string, is
-// where merchantAmounts reads and writes amounts.
+// Every money field of a merchant document, a catalog.Decimal, is where
+// merchantAmounts reads and writes amounts.
 func TestMerchantAmountsCoverEveryAmount(t *testing.T) {
+	decimalType := reflect.TypeFor[catalog.Decimal]()
 	var found []string
 	var walk func(reflect.Type, string)
 	seen := map[reflect.Type]bool{}
@@ -107,7 +109,7 @@ func TestMerchantAmountsCoverEveryAmount(t *testing.T) {
 				}
 				at = strings.TrimPrefix(path+"."+name, ".")
 			}
-			if base := f.Type; (base.Kind() == reflect.Int64 || base.Kind() == reflect.Pointer && base.Elem().Kind() == reflect.Int64) && slices.Contains(tag[1:], "string") {
+			if base := f.Type; base == decimalType || (base.Kind() == reflect.Pointer && base.Elem() == decimalType) {
 				found = append(found, at)
 			}
 			walk(f.Type, at)

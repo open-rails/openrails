@@ -104,8 +104,8 @@ type NotificationData struct {
 	ToPriceID        PriceID          `json:"to_price_id,omitzero"`
 	ToProductID      ProductID        `json:"to_product_id,omitzero"`
 	ToProductName    string           `json:"to_product_name,omitempty"`
-	OldAmount        *int64           `json:"old_amount,omitempty,string"`
-	NewAmount        *int64           `json:"new_amount,omitempty,string"`
+	OldAmount        *catalog.Decimal `json:"old_amount,omitempty"`
+	NewAmount        *catalog.Decimal `json:"new_amount,omitempty"`
 	EffectiveAt      *time.Time       `json:"effective_at,omitempty"`
 
 	// Renewal receipt (premium_renewed): the renewed period, and whether it
@@ -117,11 +117,11 @@ type NotificationData struct {
 	NewProduct       string     `json:"new_product,omitempty"`
 
 	// Arrears delinquency (account_delinquent, account_delinquency_cleared).
-	OverdueAmount    *int64     `json:"overdue_amount,omitempty,string"`
-	OverdueInvoices  int        `json:"overdue_invoices,omitempty"`
-	OverdueStartedAt *time.Time `json:"overdue_started_at,omitempty"`
-	FromState        string     `json:"from_state,omitempty"`
-	ToState          string     `json:"to_state,omitempty"`
+	OverdueAmount    *catalog.Decimal `json:"overdue_amount,omitempty"`
+	OverdueInvoices  int              `json:"overdue_invoices,omitempty"`
+	OverdueStartedAt *time.Time       `json:"overdue_started_at,omitempty"`
+	FromState        string           `json:"from_state,omitempty"`
+	ToState          string           `json:"to_state,omitempty"`
 
 	// A usage invoice's billing and collection (invoice_due, invoice_overdue,
 	// payment_method_failed, payment_method_update_required,
@@ -130,7 +130,7 @@ type NotificationData struct {
 	// RetriesLeft, on a subscription's payment issue, is how many more times
 	// its renewal is retried on OpenRails' schedule; absent where a provider
 	// retries.
-	AmountDue        *int64                     `json:"amount_due,omitempty,string"`
+	AmountDue        *catalog.Decimal           `json:"amount_due,omitempty"`
 	DueAt            *time.Time                 `json:"due_at,omitempty"`
 	CollectionMethod InvoiceCollectionMethod    `json:"collection_method,omitempty"`
 	FailureCode      string                     `json:"failure_code,omitempty"`
@@ -144,12 +144,12 @@ type NotificationData struct {
 	// A watched balance went low or ran out (balance_low, balance_depleted):
 	// what was available and owed in Currency as the crossing was seen, and
 	// the low line it was judged at.
-	AvailableAmount  *int64 `json:"available_amount,omitempty,string"`
-	OwedAmount       *int64 `json:"owed_amount,omitempty,string"`
-	LowBalanceAmount *int64 `json:"low_balance_amount,omitempty,string"`
+	AvailableAmount  *catalog.Decimal `json:"available_amount,omitempty"`
+	OwedAmount       *catalog.Decimal `json:"owed_amount,omitempty"`
+	LowBalanceAmount *catalog.Decimal `json:"low_balance_amount,omitempty"`
 	// What the customer owes reached its amount-due line (receivable_high):
 	// AmountDue is what it owes in Currency, AmountDueLine the line.
-	AmountDueLine *int64 `json:"amount_due_line,omitempty,string"`
+	AmountDueLine *catalog.Decimal `json:"amount_due_line,omitempty"`
 
 	// Rail context on payment_method_failed. PSPID is the account a decline
 	// came from when the fact names no payment, invoice or subscription that
@@ -169,14 +169,14 @@ type NotificationData struct {
 	// Amount is what was refunded, PaymentID the refund and
 	// RefundedPaymentID the charge it reverses; Voided is a charge canceled
 	// before it settled, so the customer was not charged.
-	Amount            *int64    `json:"amount,omitempty,string"`
-	ProductName       string    `json:"product_name,omitempty"`
-	PaymentMethod     string    `json:"payment_method,omitempty"`
-	PaymentID         PaymentID `json:"payment_id,omitzero"`
-	RefundedPaymentID PaymentID `json:"refunded_payment_id,omitzero"`
-	Voided            bool      `json:"voided,omitempty"`
-	InvoiceID         InvoiceID `json:"invoice_id,omitzero"`
-	InvoiceNumber     int64     `json:"invoice_number,omitempty"`
+	Amount            *catalog.Decimal `json:"amount,omitempty"`
+	ProductName       string           `json:"product_name,omitempty"`
+	PaymentMethod     string           `json:"payment_method,omitempty"`
+	PaymentID         PaymentID        `json:"payment_id,omitzero"`
+	RefundedPaymentID PaymentID        `json:"refunded_payment_id,omitzero"`
+	Voided            bool             `json:"voided,omitempty"`
+	InvoiceID         InvoiceID        `json:"invoice_id,omitzero"`
+	InvoiceNumber     int64            `json:"invoice_number,omitempty"`
 
 	// NoticeKind, on notice_updated and notice_resolved, is the kind of the
 	// account-inbox notice the fact updates or resolves: the notice of that

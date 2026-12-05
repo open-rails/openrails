@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
@@ -26,8 +26,8 @@ type periodCharge struct {
 	Rail          *string   `json:"rail"`
 }
 
-func (c periodCharge) evidence() map[string]any {
-	return map[string]any{"payment_id": billing.PaymentID(c.ID).String(), "amount": strconv.FormatInt(c.Amount, 10), "net": strconv.FormatInt(c.Net, 10),
+func (c periodCharge) evidence(currency string) map[string]any {
+	return map[string]any{"payment_id": billing.PaymentID(c.ID).String(), "amount": string(moneyutil.FormatWire(c.Amount, currency)), "net": string(moneyutil.FormatWire(c.Net, currency)),
 		"purchased_at": c.PurchasedAt.UTC().Format(time.RFC3339), "transaction_id": c.TransactionID, "rail": c.Rail}
 }
 
@@ -126,15 +126,15 @@ func duplicateChargeFindings(d chargedPeriod) []ConvergeFinding {
 		refundable := models.DerefStr(c.Rail) != string(models.RailCCBill)
 		ev := map[string]any{
 			"customer_id": d.customer, "subscription_id": subID.String(), "invoice_id": d.bill, "product_id": productID, "product_key": d.productKey,
-			"currency": d.currency, "bill_total": strconv.FormatInt(d.total, 10), "charge_count": len(charges),
-			"kept": charges[0].evidence(), "charge": c.evidence(), "refund_amount": strconv.FormatInt(extra, 10), "refundable": refundable,
+			"currency": d.currency, "bill_total": string(moneyutil.FormatWire(d.total, d.currency)), "charge_count": len(charges),
+			"kept": charges[0].evidence(d.currency), "charge": c.evidence(d.currency), "refund_amount": string(moneyutil.FormatWire(extra, d.currency)), "refundable": refundable,
 		}
 		action := fmt.Sprintf("Payment %s charged bill %s of subscription %s (%q) again: %s of it is past the bill's %s. Refund the extra charge, or dismiss this record.",
 			pay, d.bill, subID, d.productKey, moneyutil.FormatAmount(extra, d.currency), moneyutil.FormatAmount(d.total, d.currency))
 		if refundable {
-			var amount int64
+			var amount catalog.Decimal
 			if extra < c.Net {
-				amount = extra
+				amount = moneyutil.FormatWire(extra, d.currency)
 			}
 			ev[recommend.EvidenceKey] = recommend.RefundChargeRec(pay, amount, billing.RefundDuplicate).Map()
 		} else {

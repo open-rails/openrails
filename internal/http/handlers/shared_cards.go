@@ -12,6 +12,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // sharedCardPosition is a shared-card page's keyset: its last group's newest
@@ -107,13 +108,14 @@ func sharedCardSubscription(s gen.ListSharedCardSubscriptionsRow) billing.Shared
 		ProductName: s.ProductName, StartedAt: s.StartedAt}
 	switch {
 	case s.ProviderAmount != nil && s.ProviderCurrency != nil:
-		out.Amount, out.Currency = s.ProviderAmount, new(catalog.Currency(*s.ProviderCurrency))
+		out.Amount, out.Currency = moneyutil.FormatWirePtr(s.ProviderAmount, *s.ProviderCurrency), new(catalog.Currency(*s.ProviderCurrency))
 	case s.PriceAmount != nil && s.PriceCurrency != nil:
 		seats := int64(1)
 		if s.Quantity != nil && *s.Quantity > 1 {
 			seats = int64(*s.Quantity)
 		}
-		out.Amount, out.Currency = new(*s.PriceAmount*seats), new(catalog.Currency(*s.PriceCurrency))
+		amt := moneyutil.FormatWire(*s.PriceAmount*seats, *s.PriceCurrency)
+		out.Amount, out.Currency = &amt, new(catalog.Currency(*s.PriceCurrency))
 	}
 	return out
 }

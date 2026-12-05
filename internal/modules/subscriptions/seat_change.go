@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -262,14 +263,14 @@ func QueueStaffChangeNotice(ctx context.Context, d *db.DB, sub *models.Subscript
 	if err != nil {
 		return nil, err
 	}
-	next, at := n.NextAmount, n.EffectiveAt.UTC()
+	next, at := moneyutil.FormatWire(n.NextAmount, n.Currency), n.EffectiveAt.UTC()
 	data := billing.NotificationData{
 		Source: "staff", Message: "Changed by support at your request.",
 		SubscriptionID: billing.SubscriptionID(sub.ID), FromPriceID: refs[sub.PriceID], ToPriceID: refs[n.PriceID], ToProductName: n.ProductName,
 		Quantity: CloneQuantity(n.Quantity), Currency: catalogwire.Currency(n.Currency), NewAmount: &next, EffectiveAt: &at, TransactionID: n.TransactionID,
 	}
 	if n.Charged > 0 {
-		charged := n.Charged
+		charged := moneyutil.FormatWire(n.Charged, n.Currency)
 		data.Amount = &charged
 	}
 	notice := &models.NotificationEvent{ID: uuidutil.ChildV7(sub.ID, "staff_change:"+n.Key), CustomerID: sub.CustomerID, EventType: models.NotificationSubscriptionChanged, Data: data}

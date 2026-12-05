@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Product represents a product (e.g., Premium Membership)
@@ -404,9 +406,16 @@ func (p *Product) View() billing.Product {
 	return v
 }
 
-// View is the price as the API shows it. A provider price's sync status is
-// unknown until a verifying read fills it.
+// View is the price as the API shows it, using OpenRails' currency registry.
+// For prices that may be in a merchant's unit, call ViewIn.
 func (p *Price) View() billing.Price {
+	return p.ViewIn(currency.Registry{})
+}
+
+// ViewIn is the price as the API shows it, formatting fixed amounts at the
+// currency or merchant unit scale in reg. A provider price's sync status is
+// unknown until a verifying read fills it.
+func (p *Price) ViewIn(reg currency.Registry) billing.Price {
 	out := billing.Price{Revision: p.KeyRevision, Version: p.Revision + 1,
 		ID: p.PublicID, Key: p.Key, ProductID: billing.ProductID(p.ProductID), Archived: p.Archived,
 		Currency: catalog.Currency(p.Currency), Kind: p.Kind(), Metered: p.Metered,
@@ -415,7 +424,7 @@ func (p *Price) View() billing.Price {
 	if p.Metered != nil {
 		return out
 	}
-	out.FixedPriceTerms = &billing.FixedPriceTerms{UnitAmount: p.Amount, AccessDurationHours: p.AccessDurationHours, BillingIntervalHours: p.BillingIntervalHours,
+	out.FixedPriceTerms = &billing.FixedPriceTerms{UnitAmount: moneyutil.FormatWireIn(reg, p.Amount, p.Currency), AccessDurationHours: p.AccessDurationHours, BillingIntervalHours: p.BillingIntervalHours,
 		BillingIntervalMonths: p.BillingIntervalMonths, CustomerAmount: p.CustomerAmount, Quantity: p.Quantity, SellVia: slices.Clone(p.SellVia)}
 	// Earlier versions keep their original provider object when the binding moves.
 	if p.ProviderOwned {

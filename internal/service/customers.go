@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -48,7 +49,11 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 			return nil, errDirectoryUnavailable
 		}
 	}
-	settings, err := customerSettings(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids)
+	reg, err := s.currencyRegistry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := customerSettings(ctx, s.rt.DB.Gen(ctx), mid.UUID(), reg, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +103,7 @@ func customerPaymentSummaries(ctx context.Context, q *gen.Queries, mid uuid.UUID
 		}
 		out[r.CustomerID] = append(out[r.CustomerID], billing.CustomerPaymentSummary{
 			Currency:      catalog.Currency(r.Currency),
-			NetPaidAmount: r.NetPaidAmount,
+			NetPaidAmount: moneyutil.FormatWire(r.NetPaidAmount, r.Currency),
 			FirstPaidAt:   firstPaidAt,
 		})
 	}

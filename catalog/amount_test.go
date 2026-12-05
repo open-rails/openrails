@@ -51,10 +51,11 @@ func TestParseAmount(t *testing.T) {
 	require.Equal(t, "10 USD", Amount{10_000_000, "USD"}.String())
 }
 
-// Every money field of a rate card is an int64 written as a string and named
-// ...amount, and every quantity one rateCardQuantity names: the rules a
-// document reads and writes them by.
+// Every money field of a rate card is a Decimal named ...amount, and every
+// quantity one rateCardQuantity names: the rules a document reads and writes
+// them by.
 func TestRateCardAmountsAreNamedAmount(t *testing.T) {
+	decimalType := reflect.TypeFor[Decimal]()
 	seen := map[reflect.Type]bool{}
 	var walk func(reflect.Type)
 	walk = func(shape reflect.Type) {
@@ -68,15 +69,12 @@ func TestRateCardAmountsAreNamedAmount(t *testing.T) {
 		for i := 0; i < shape.NumField(); i++ {
 			field := shape.Field(i)
 			tag := strings.Split(field.Tag.Get("json"), ",")
-			stringed := strings.Contains(field.Tag.Get("json"), ",string")
-			require.Equal(t, stringed, rateCardAmount(tag[0]) || rateCardQuantity(tag[0]), "%s.%s", shape.Name(), field.Name)
-			if stringed {
-				kind := field.Type
-				if kind.Kind() == reflect.Pointer {
-					kind = kind.Elem()
-				}
-				require.Equal(t, reflect.Int64, kind.Kind(), "%s.%s", shape.Name(), field.Name)
+			kind := field.Type
+			if kind.Kind() == reflect.Pointer {
+				kind = kind.Elem()
 			}
+			isDecimal := kind == decimalType
+			require.Equal(t, isDecimal, rateCardAmount(tag[0]) || rateCardQuantity(tag[0]), "%s.%s", shape.Name(), field.Name)
 			walk(field.Type)
 		}
 	}
@@ -108,28 +106,28 @@ products:
       packs: {kind: metered, currency: USD, metered: {meter: calls, pricing: {model: package, package: {amount: 2.50 USD, package_size: 1000}}}}
 `
 
-// A document's amounts are written; its declaration holds native units, and
-// writing it again reads back the same.
+// A document's amounts are written; its declaration holds major-unit Decimals,
+// and writing it again reads back the same.
 func TestDocumentAmountsAreWritten(t *testing.T) {
 	app, err := ParseApplicationYAML([]byte(writtenCatalog))
 	require.NoError(t, err)
 	api := app.Products["api"]
-	require.EqualValues(t, 500_000_000, *api.CreditGrant.Value.Amount, "a unit's millionths")
+	require.Equal(t, Decimal("500"), *api.CreditGrant.Value.Amount)
 	require.Equal(t, Currency("CREDITS"), api.CreditGrant.Value.Currency)
-	require.Equal(t, Value(int64(9_990_000)), api.Prices["monthly"].UnitAmount)
+	require.Equal(t, Value(Decimal("9.99")), api.Prices["monthly"].UnitAmount)
 	require.Equal(t, Value(Currency("USD")), api.Prices["monthly"].Currency)
-	require.Equal(t, Value(CustomerAmount{MinAmount: 5_000_000, MaxAmount: 500_000_000}), api.Prices["deposit"].CustomerAmount)
+	require.Equal(t, Value(CustomerAmount{MinAmount: "5", MaxAmount: "500"}), api.Prices["deposit"].CustomerAmount)
 	calls := api.Prices["calls"].Metered.Pricing.PerUnit
-	require.EqualValues(t, 1_000, calls.UnitAmount)
-	require.EqualValues(t, 50_000_000, calls.MaximumAmount)
+	require.Equal(t, Decimal("0.001"), calls.UnitAmount)
+	require.Equal(t, Decimal("50"), calls.MaximumAmount)
 	tokens := api.Prices["tokens"]
 	require.Equal(t, Value(Currency("USD")), tokens.Currency, "a metered price takes its amounts' currency")
-	require.EqualValues(t, 2_000, tokens.Metered.Pricing.PerUnit.Matrix.Cells["small"].UnitAmount)
-	require.EqualValues(t, 100_000_000, tokens.Metered.Pricing.PerUnit.Matrix.Cells["large"].MaximumAmount)
+	require.Equal(t, Decimal("0.002"), tokens.Metered.Pricing.PerUnit.Matrix.Cells["small"].UnitAmount)
+	require.Equal(t, Decimal("100"), tokens.Metered.Pricing.PerUnit.Matrix.Cells["large"].MaximumAmount)
 	tiers := api.Prices["bulk"].Metered.Pricing.Tiered.Tiers
-	require.EqualValues(t, 1_000_000, tiers[0].FlatAmount)
-	require.EqualValues(t, 500, tiers[1].UnitAmount)
-	require.EqualValues(t, 2_500_000, api.Prices["packs"].Metered.Pricing.Package.Amount)
+	require.Equal(t, Decimal("1"), tiers[0].FlatAmount)
+	require.Equal(t, Decimal("0.0005"), tiers[1].UnitAmount)
+	require.Equal(t, Decimal("2.5"), api.Prices["packs"].Metered.Pricing.Package.Amount)
 	require.Equal(t, Value(AllowanceAmount("5 USD")), app.Allowances["spend"].Amount, "an allowance's amount is kept as written")
 
 	raw, err := json.Marshal(app)
@@ -184,13 +182,13 @@ func TestDocumentAmountRefusals(t *testing.T) {
 // EachAmount reaches every money field of a rate card: each set through it
 // is the one value its JSON carries in every ...amount field.
 func TestEachAmountReachesEveryAmount(t *testing.T) {
-	ten := int64(10)
+	ten := Decimal("10")
 	r := RatePrice{
-		PerUnit: &PerUnitPrice{UnitAmount: 1, MaximumAmount: 1, Matrix: &Matrix{Dimension: "m", Cells: map[string]MatrixCell{"a": {1, 1}, "b": {1, 1}}}},
-		Tiered:  &TieredPrice{Tiers: []RateTier{{UpTo: &ten, UnitAmount: 1, FlatAmount: 1}, {UnitAmount: 1, FlatAmount: 1}}},
-		Package: &PackagePrice{Amount: 1},
+		PerUnit: &PerUnitPrice{UnitAmount: "1", MaximumAmount: "1", Matrix: &Matrix{Dimension: "m", Cells: map[string]MatrixCell{"a": {"1", "1"}, "b": {"1", "1"}}}},
+		Tiered:  &TieredPrice{Tiers: []RateTier{{UpTo: &ten, UnitAmount: "1", FlatAmount: "1"}, {UnitAmount: "1", FlatAmount: "1"}}},
+		Package: &PackagePrice{Amount: "1"},
 	}
-	require.NoError(t, r.EachAmount(func(v *int64) error { *v = 7; return nil }))
+	require.NoError(t, r.EachAmount(func(v *Decimal) error { *v = "7"; return nil }))
 	raw, err := json.Marshal(r)
 	require.NoError(t, err)
 	tree, err := decodeTree(raw)
@@ -205,13 +203,13 @@ func TestEachAmountReachesEveryAmount(t *testing.T) {
 }
 
 // A merchant's unit counts its own scale, so the integer form's hint names
-// the unit and computes nothing; a currency-less metered price an earlier
-// build stored exports its integers, which applying refuses naming the fix.
+// the unit and computes nothing; a currency-less metered price exports its
+// bare decimals, which applying refuses naming the fix.
 func TestIntegerFormHintsAndCurrencylessExport(t *testing.T) {
 	_, err := ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  calls: {event_type: call, aggregation: count}\nproducts:\n  api:\n    display_name: API\n    prices:\n      p: {kind: metered, currency: CREDITS, metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: \"1000\"}}}}\n"))
 	require.ErrorContains(t, err, `unit_amount "1000" needs a currency: write the amount in CREDITS, as in "100 CREDITS"`)
 
-	stored := ApplyPrice{Kind: PriceMetered, Metered: &MeteredPrice{Meter: "calls", MeteredTerms: MeteredTerms{Pricing: RatePrice{Model: ModelPerUnit, PerUnit: &PerUnitPrice{UnitAmount: 1000}}}}}
+	stored := ApplyPrice{Kind: PriceMetered, Metered: &MeteredPrice{Meter: "calls", MeteredTerms: MeteredTerms{Pricing: RatePrice{Model: ModelPerUnit, PerUnit: &PerUnitPrice{UnitAmount: "1000"}}}}}
 	raw, err := json.Marshal(stored)
 	require.NoError(t, err, "exporting it does not fail")
 	require.Contains(t, string(raw), `"unit_amount":"1000"`)
@@ -226,7 +224,7 @@ func TestIntegerFormHintsAndCurrencylessExport(t *testing.T) {
 // Closed-loop real-currency credit packs and 1:1 from_payment top-ups write,
 // decode, and validate cleanly.
 func TestCurrencyCreditPackDecodesAndValidates(t *testing.T) {
-	for _, grant := range []CreditGrantSpec{{Currency: "USD", Amount: ptr(int64(25_000_000))}, {Currency: "USD", FromPayment: true}} {
+	for _, grant := range []CreditGrantSpec{{Currency: "USD", Amount: ptr(Decimal("25"))}, {Currency: "USD", FromPayment: true}} {
 		product := ApplyProduct{DisplayName: Value("Pack"), CreditGrant: Value(grant)}
 		raw, err := json.Marshal(product)
 		require.NoError(t, err)
@@ -239,18 +237,21 @@ func TestCurrencyCreditPackDecodesAndValidates(t *testing.T) {
 }
 
 // Every money field of a fixed price, a credit grant and a provider price
-// (each int64 of them, found by reflection) is written with its currency.
+// (each Decimal of them, found by reflection) is written with its currency.
 func TestDocumentWritesEveryAmount(t *testing.T) {
-	const sentinel = 7_000_000
+	const sentinel = Decimal("7")
+	decimalType := reflect.TypeFor[Decimal]()
 	var fill func(reflect.Value)
 	fill = func(v reflect.Value) {
-		switch v.Kind() {
-		case reflect.Pointer:
-			if v.Type().Elem().Kind() == reflect.Int64 || v.Type().Elem().Kind() == reflect.Struct {
+		switch {
+		case v.Type() == decimalType:
+			v.SetString(string(sentinel))
+		case v.Kind() == reflect.Pointer:
+			if v.Type().Elem() == decimalType || v.Type().Elem().Kind() == reflect.Struct {
 				v.Set(reflect.New(v.Type().Elem()))
 				fill(v.Elem())
 			}
-		case reflect.Struct:
+		case v.Kind() == reflect.Struct:
 			if strings.HasPrefix(v.Type().Name(), "Field[") {
 				v.FieldByName("Set").SetBool(true)
 				fill(v.FieldByName("Value"))
@@ -261,8 +262,6 @@ func TestDocumentWritesEveryAmount(t *testing.T) {
 					fill(v.Field(i))
 				}
 			}
-		case reflect.Int64:
-			v.SetInt(sentinel)
 		}
 	}
 	var fixed ApplyFixedPrice
@@ -281,7 +280,7 @@ func TestDocumentWritesEveryAmount(t *testing.T) {
 	} {
 		raw, err := json.Marshal(doc)
 		require.NoError(t, err, name)
-		require.NotContains(t, string(raw), "7000000", "%s: %s", name, raw)
+		require.NotContains(t, string(raw), `"7"`, "%s: %s", name, raw)
 		require.Contains(t, string(raw), "7 ", "%s: %s", name, raw)
 	}
 }

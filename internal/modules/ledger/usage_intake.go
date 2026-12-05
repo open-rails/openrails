@@ -141,9 +141,9 @@ type UsageIntake struct {
 	settled  *UsageSettlement
 	merchant uuid.UUID
 	items    []UsageItem
-	Results   []UsageResult
-	events    []*eventstore.UsageEvent
-	stamped   []stampedItem
+	Results  []UsageResult
+	events   []*eventstore.UsageEvent
+	stamped  []stampedItem
 	// grants are what the batch's customers' levels read, read at once.
 	grants map[uuid.UUID]allowances.Entitled
 	now    time.Time
@@ -321,7 +321,11 @@ type stampedItem struct {
 func (s *Service) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []allowances.Definition, meters map[string]allowances.Meter,
 	granted map[uuid.UUID]map[string]bool, anchors map[account]periodAnchor) ([]stampedItem, error) {
 	stamped := make([]stampedItem, len(b.items))
-	pricing, err := b.usagePricing(ctx, q)
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pricing, err := b.usagePricing(ctx, q, reg)
 	if err != nil {
 		return nil, err
 	}
@@ -388,7 +392,7 @@ func (s *Service) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake
 
 // usagePricing reads what prices the batch's priced items: the live metered
 // prices of their event types and their customers' plans over their times.
-func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries) (*usagePricing, error) {
+func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries, reg currency.Registry) (*usagePricing, error) {
 	var eventTypes []string
 	var customers []uuid.UUID
 	var since, until time.Time
@@ -411,7 +415,7 @@ func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries) (*usageP
 			until = it.OccurredAt
 		}
 	}
-	return loadUsagePricing(ctx, q, b.merchant, eventTypes, customers, since, until)
+	return loadUsagePricing(ctx, q, reg, b.merchant, eventTypes, customers, since, until)
 }
 
 // locateItems adds what each item counts to the rate allowances the customer

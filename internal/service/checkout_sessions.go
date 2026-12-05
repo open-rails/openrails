@@ -416,7 +416,8 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
 		return nil, false, err
 	}
-	if *session.Total != p.ExpectedTotal {
+	expectedTotal, err := moneyutil.ParseWireIn(session.Reg, models.DerefStr(session.Currency), p.ExpectedTotal)
+	if err != nil || *session.Total != expectedTotal {
 		return nil, false, invoices.ErrTotalChanged
 	}
 	pay, err := readInvoicePayment(&p.Payment, p.Reusable, p.KeepDefault)

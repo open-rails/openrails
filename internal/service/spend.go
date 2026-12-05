@@ -11,13 +11,14 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // GetWallet returns a customer's wallet in one currency, with what it owes
@@ -46,7 +47,7 @@ func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, cu
 			if err != nil {
 				return err
 			}
-			receivable = &billing.Receivable{BillingMode: billing.BillingMode(billingMode), AmountDue: due}
+			receivable = &billing.Receivable{BillingMode: billing.BillingMode(billingMode), AmountDue: moneyutil.FormatWire(due, currency), EstimatedUnbilledDue: "0"}
 		}
 		out, err = s.ledgerService().PublicWallet(ctx, bal, receivable)
 		return err
@@ -199,9 +200,15 @@ func (s *Service) GetUsage(ctx context.Context, customer billing.CustomerID, par
 		if err != nil {
 			return err
 		}
-		for _, r := range rows {
-			out.Discount += r.Discount
+		reg, err := s.priceRegistryFor(ctx, report.currency)
+		if err != nil {
+			return err
 		}
+		var discount int64
+		for _, r := range rows {
+			discount += r.Discount
+		}
+		out.Discount = moneyutil.FormatWireIn(reg, discount, report.currency)
 		groups := usageGroups(rows, report.groupBy)
 		if report.after != nil {
 			groups = slices.DeleteFunc(groups, func(g usageGroup) bool {
@@ -217,7 +224,7 @@ func (s *Service) GetUsage(ctx context.Context, customer billing.CustomerID, par
 		if page.Next != "" {
 			out.NextCursor = &page.Next
 		}
-		out.Rows = groupRows(page.Items, report.groupBy)
+		out.Rows = groupRows(reg, report.currency, page.Items, report.groupBy)
 		return nil
 	})
 	if err != nil {
@@ -295,11 +302,16 @@ func (s *Service) GetUsageSeries(ctx context.Context, customer billing.CustomerI
 				in[i] = append(in[i], r)
 			}
 		}
+		reg, err := s.priceRegistryFor(ctx, currency)
+		if err != nil {
+			return err
+		}
 		for i, start := range starts {
-			b := billing.UsageBucket{StartsAt: start, Rows: groupRows(usageGroups(in[i], groupBy), groupBy)}
+			var discount int64
 			for _, r := range in[i] {
-				b.Discount += r.Discount
+				discount += r.Discount
 			}
+			b := billing.UsageBucket{StartsAt: start, Discount: moneyutil.FormatWireIn(reg, discount, currency), Rows: groupRows(reg, currency, usageGroups(in[i], groupBy), groupBy)}
 			out.Buckets = append(out.Buckets, b)
 		}
 		return nil
@@ -330,13 +342,13 @@ func (s *Service) usageRows(ctx context.Context, by billing.UsageGroupBy, f even
 }
 
 // groupRows are groups as a usage read answers them.
-func groupRows(groups []usageGroup, by billing.UsageGroupBy) []billing.UsageRow {
+func groupRows(reg currency.Registry, code string, groups []usageGroup, by billing.UsageGroupBy) []billing.UsageRow {
 	out := make([]billing.UsageRow, 0, len(groups))
 	for _, g := range groups {
-		row := billing.UsageRow{Key: g.key, EventCount: g.events, Amount: g.amount}
+		row := billing.UsageRow{Key: g.key, EventCount: g.events, Amount: moneyutil.FormatWireIn(reg, g.amount, code)}
 		if by == billing.UsageByMeter {
 			meter, cell, _ := strings.Cut(g.key, "\x1f")
-			quantity := g.quantity
+			quantity := catalog.FormatQuantity(g.quantity)
 			row.Key, row.Quantity = meter, &quantity
 			if cell != "" {
 				row.Cell = &cell

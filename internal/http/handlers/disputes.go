@@ -13,6 +13,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -119,7 +121,7 @@ func disputeToAPI(d gen.BillingDispute) billing.Dispute {
 	out := billing.Dispute{
 		ID: billing.DisputeID(d.ID), ProviderRef: d.ProviderRef, Rail: billing.Rail(d.Rail), PSPID: billing.PSPID(d.PspID),
 		Kind: billing.DisputeKind(d.Kind), Status: billing.DisputeStatus(d.Status), Network: billing.CardNetwork(d.Network),
-		Reason: billing.DisputeReason(d.Reason), Amount: d.Amount, DisputedAt: d.DisputedAt.UTC(),
+		Reason: billing.DisputeReason(d.Reason), Amount: moneyutil.FormatWirePtr(d.Amount, normalize.FromPtr(d.Currency)), DisputedAt: d.DisputedAt.UTC(),
 		ChargebackAt: utcPtr(d.ChargebackAt), ClosedAt: utcPtr(d.ClosedAt), Actionable: d.Actionable,
 	}
 	if d.ReasonCode != nil {

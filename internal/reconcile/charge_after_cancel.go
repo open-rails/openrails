@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // One rule for a provider's charge after a subscription ended, on every rail
@@ -51,10 +51,10 @@ func RaiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 	if sub.CancelType != nil {
 		cancelType = string(*sub.CancelType)
 	}
-	remote := map[string]any{"transaction_id": transactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
+	remote := map[string]any{"transaction_id": transactionID, "amount": string(moneyutil.FormatWire(payment.Amount, payment.Currency)), "currency": payment.Currency,
 		"paid_at": payment.OccurredAt.UTC().Format(time.RFC3339)}
 	local := map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String(), "cancel_type": cancelType,
-		recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(payment.ID), 0, billing.RefundChargedAfterCancel).Map()}
+		recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(payment.ID), "", billing.RefundChargedAfterCancel).Map()}
 	f := Finding{Provider: Provider(sub.Rail), PSPID: sub.PspID, Type: FindingChargeAfterCancel, SubjectKey: "payment:" + payment.ID.String(),
 		Severity: SeverityCritical, Status: FindingStatusRequiresReview, RequiresAdmin: true, RemoteEvidence: remote, LocalEvidence: local,
 		RecommendedAction: fmt.Sprintf("the provider charged subscription %s after it was canceled (%s): the cancel stands and the charge grants nothing; refund_charge refunds it in full",

@@ -51,7 +51,7 @@ func (p *ApplyPrice) UnmarshalJSON(raw []byte) error {
 		if decoded.Currency.Set {
 			hint = decoded.Currency
 		}
-		_, err := readWritten("unit_amount", "price", json.RawMessage(fmt.Sprintf("%q", fmt.Sprint(fixed.UnitAmount.Value))), &hint)
+		_, err := readWritten("unit_amount", "price", json.RawMessage(fmt.Sprintf("%q", string(fixed.UnitAmount.Value))), &hint)
 		return fmt.Errorf("fixed: a document writes a fixed price's amount, not its unit_amount: %w", err)
 	}
 	if present(fixed.Amount) {
@@ -126,7 +126,7 @@ func (p ApplyPrice) MarshalJSON() ([]byte, error) {
 	if f := p.ApplyFixedPrice; f != nil {
 		fixed := struct {
 			ApplyFixedPrice
-			UnitAmount     Field[int64]       `json:"unit_amount,omitzero"`
+			UnitAmount     Field[Decimal]     `json:"unit_amount,omitzero"`
 			Amount         string             `json:"amount,omitempty"`
 			CustomerAmount *map[string]string `json:"customer_amount,omitempty"`
 		}{ApplyFixedPrice: *f}

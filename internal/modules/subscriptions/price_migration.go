@@ -746,9 +746,10 @@ func (s *PriceMigrationService) notify(ctx context.Context, id billing.PriceMigr
 // price change.
 func notifyMove(ctx context.Context, d *db.DB, migration, subscription, customer uuid.UUID, from, to *models.Price, toProduct *models.Product, effectiveAt, now time.Time) error {
 	effective := effectiveAt.UTC()
+	oldAmt, newAmt := moneyutil.FormatWire(from.Amount, from.Currency), moneyutil.FormatWire(to.Amount, to.Currency)
 	data := billing.NotificationData{
 		SubscriptionID: billing.SubscriptionID(subscription), FromPriceID: from.PublicID, ToPriceID: to.PublicID, PriceMigrationID: billing.PriceMigrationID(migration),
-		OldAmount: &from.Amount, NewAmount: &to.Amount, Currency: catalogwire.Currency(to.Currency), EffectiveAt: &effective,
+		OldAmount: &oldAmt, NewAmount: &newAmt, Currency: catalogwire.Currency(to.Currency), EffectiveAt: &effective,
 	}
 	event := models.NotificationSubscriptionRepriceScheduled
 	if to.ProductID != from.ProductID {

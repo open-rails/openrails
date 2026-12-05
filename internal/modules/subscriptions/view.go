@@ -7,6 +7,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
@@ -74,10 +75,10 @@ func TermsOf(sub *models.Subscription, price *models.Price) *billing.Subscriptio
 	var perSeat int64
 	switch t := sub.ProviderTerms; {
 	case t != nil && t.PriceID == sub.PriceID:
-		out = billing.SubscriptionTerms{Amount: t.Amount, Currency: catalog.Currency(t.Currency), IntervalMonths: positive(&t.Months), IntervalHours: positive(&t.Hours), Source: billing.SubscriptionTermsProvider}
+		out = billing.SubscriptionTerms{Amount: moneyutil.FormatWire(t.Amount, t.Currency), Currency: catalog.Currency(t.Currency), IntervalMonths: positive(&t.Months), IntervalHours: positive(&t.Hours), Source: billing.SubscriptionTermsProvider}
 		perSeat = mrrhistory.PerSeat(t.Amount, int64(seats))
 	case price != nil:
-		out = billing.SubscriptionTerms{Amount: price.Amount * int64(seats), Currency: catalog.Currency(price.Currency), IntervalMonths: positive(price.ProviderBillingMonths()), IntervalHours: positive(price.ProviderBillingInterval()), Source: billing.SubscriptionTermsPrice}
+		out = billing.SubscriptionTerms{Amount: moneyutil.FormatWire(price.Amount*int64(seats), price.Currency), Currency: catalog.Currency(price.Currency), IntervalMonths: positive(price.ProviderBillingMonths()), IntervalHours: positive(price.ProviderBillingInterval()), Source: billing.SubscriptionTermsPrice}
 		perSeat = price.Amount
 	default:
 		return nil
@@ -88,7 +89,7 @@ func TermsOf(sub *models.Subscription, price *models.Price) *billing.Subscriptio
 	if out.IntervalMonths == nil && out.IntervalHours == nil {
 		return nil
 	}
-	out.MonthlyAmount = monthly(perSeat, out.IntervalMonths, out.IntervalHours) * int64(seats)
+	out.MonthlyAmount = moneyutil.FormatWire(monthly(perSeat, out.IntervalMonths, out.IntervalHours)*int64(seats), string(out.Currency))
 	return &out
 }
 

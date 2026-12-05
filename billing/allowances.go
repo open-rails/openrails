@@ -68,16 +68,16 @@ type CustomerAllowanceListParams struct {
 // one that never resets have no WindowStartsAt; ResetsAt is null when nothing
 // will refill.
 type CustomerAllowance struct {
-	CustomerID     CustomerID `json:"customer_id"`
-	Allowance      string     `json:"allowance"`
-	Meter          string     `json:"meter"`
-	Unit           string     `json:"unit"`
-	Capacity       int64      `json:"capacity,string"`
-	Used           int64      `json:"used,string"`
-	Held           int64      `json:"held,string"`
-	Remaining      int64      `json:"remaining,string"`
-	WindowStartsAt *time.Time `json:"window_starts_at"`
-	ResetsAt       *time.Time `json:"resets_at"`
+	CustomerID     CustomerID      `json:"customer_id"`
+	Allowance      string          `json:"allowance"`
+	Meter          string          `json:"meter"`
+	Unit           string          `json:"unit"`
+	Capacity       catalog.Decimal `json:"capacity"`
+	Used           catalog.Decimal `json:"used"`
+	Held           catalog.Decimal `json:"held"`
+	Remaining      catalog.Decimal `json:"remaining"`
+	WindowStartsAt *time.Time      `json:"window_starts_at"`
+	ResetsAt       *time.Time      `json:"resets_at"`
 }
 
 // RefillCustomerAllowanceParams refills the customer's allowance now: to
@@ -156,11 +156,11 @@ func (id *ConsumptionID) UnmarshalText(text []byte) error {
 // reversal stands). A reversal gives units back to a balance only while the
 // window they were taken in lasts.
 type Consumption struct {
-	ID         ConsumptionID       `json:"id"`
-	CustomerID CustomerID          `json:"customer_id"`
-	Units      map[string]int64    `json:"units"`
-	Allowances []CustomerAllowance `json:"allowances"`
-	Refusal    *Refusal            `json:"refusal"`
-	ConsumedAt *time.Time          `json:"consumed_at"`
-	ReversedAt *time.Time          `json:"reversed_at"`
+	ID         ConsumptionID              `json:"id"`
+	CustomerID CustomerID                 `json:"customer_id"`
+	Units      map[string]catalog.Decimal `json:"units"`
+	Allowances []CustomerAllowance        `json:"allowances"`
+	Refusal    *Refusal                   `json:"refusal"`
+	ConsumedAt *time.Time                 `json:"consumed_at"`
+	ReversedAt *time.Time                 `json:"reversed_at"`
 }

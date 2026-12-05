@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -155,7 +156,9 @@ func agreementTerms(sub billing.Subscription, terms *billing.AgreementSubscripti
 		if sub.Quantity != nil && *sub.Quantity > 0 {
 			quantity = int64(*sub.Quantity)
 		}
-		terms.Amount = sub.Price.UnitAmount * quantity
+		if unitAmt, err := moneyutil.ParseWire(string(sub.Price.Currency), sub.Price.UnitAmount); err == nil {
+			terms.Amount = moneyutil.FormatWire(unitAmt*quantity, string(sub.Price.Currency))
+		}
 		terms.BillingIntervalHours = sub.Price.BillingIntervalHours
 		terms.BillingIntervalMonths = sub.Price.BillingIntervalMonths
 	}
@@ -320,7 +323,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 			d := byCurrency[currency]
 			data := billing.NotificationData{Reason: "agreement_revoked", Currency: catalog.Currency(currency), EffectiveAt: &now, InvoiceID: billing.InvoiceID(d.latest)}
 			if d.due > 0 {
-				due := d.due
+				due := moneyutil.FormatWire(d.due, currency)
 				data.AmountDue = &due
 			}
 			if err := s.recordAgreementRevoked(ctx, q, m, data, now); err != nil {

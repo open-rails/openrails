@@ -70,7 +70,7 @@ func (id *WalletTransactionID) UnmarshalText(text []byte) error {
 type CreateWalletGrantParams struct {
 	CustomerID    CustomerID         `json:"customer_id"`
 	Currency      catalog.Currency   `json:"currency"`
-	Amount        int64              `json:"amount,string"`
+	Amount        catalog.Decimal    `json:"amount"`
 	SourceID      string             `json:"source_id"`
 	Source        string             `json:"source"`
 	FundingSource WalletGrantFunding `json:"funding_source,omitempty"`
@@ -136,15 +136,15 @@ type WalletGrant struct {
 	ID              WalletGrantID       `json:"id"`
 	CustomerID      CustomerID          `json:"customer_id"`
 	Currency        catalog.Currency    `json:"currency"`
-	Amount          int64               `json:"amount,string"`
-	SpentAmount     int64               `json:"spent_amount,string"`
-	RemainingAmount int64               `json:"remaining_amount,string"`
-	ExpiredAmount   int64               `json:"expired_amount,string"`
-	RefundedAmount  int64               `json:"refunded_amount,string"`
+	Amount          catalog.Decimal     `json:"amount"`
+	SpentAmount     catalog.Decimal     `json:"spent_amount"`
+	RemainingAmount catalog.Decimal     `json:"remaining_amount"`
+	ExpiredAmount   catalog.Decimal     `json:"expired_amount"`
+	RefundedAmount  catalog.Decimal     `json:"refunded_amount"`
 	Priority        int                 `json:"priority"`
 	State           WalletGrantState    `json:"state"`
 	FundingSource   WalletFundingSource `json:"funding_source"`
-	PaidAmount      int64               `json:"paid_amount,string"`
+	PaidAmount      catalog.Decimal     `json:"paid_amount"`
 	PaidCurrency    *catalog.Currency   `json:"paid_currency"`
 	SourceID        *string             `json:"source_id"`
 	Description     *string             `json:"description"`
@@ -199,8 +199,8 @@ type WalletTransaction struct {
 	CustomerID    CustomerID            `json:"customer_id"`
 	Currency      catalog.Currency      `json:"currency"`
 	Type          WalletTransactionType `json:"type"`
-	Amount        int64                 `json:"amount,string"`
-	EndingBalance int64                 `json:"ending_balance,string"`
+	Amount        catalog.Decimal       `json:"amount"`
+	EndingBalance catalog.Decimal       `json:"ending_balance"`
 	WalletGrantID WalletGrantID         `json:"wallet_grant_id"`
 	Invoker       *string               `json:"invoker"`
 	Resource      *string               `json:"resource"`
@@ -268,12 +268,12 @@ type Wallet struct {
 	// Unit is the merchant's own unit Currency is, with the name, symbol and
 	// scale its amounts show at; null for a currency of OpenRails' registry.
 	Unit               *MerchantCurrency `json:"unit"`
-	Balance            int64             `json:"balance,string"`
-	OverdraftAmount    int64             `json:"overdraft_amount,string"`
-	PendingAmount      int64             `json:"pending_amount,string"`
-	AccruedAmount      int64             `json:"accrued_amount,string"`
-	AvailableAmount    int64             `json:"available_amount,string"`
-	AccrualRatePerHour int64             `json:"accrual_rate_per_hour,string"`
+	Balance            catalog.Decimal   `json:"balance"`
+	OverdraftAmount    catalog.Decimal   `json:"overdraft_amount"`
+	PendingAmount      catalog.Decimal   `json:"pending_amount"`
+	AccruedAmount      catalog.Decimal   `json:"accrued_amount"`
+	AvailableAmount    catalog.Decimal   `json:"available_amount"`
+	AccrualRatePerHour catalog.Decimal   `json:"accrual_rate_per_hour"`
 	AsOf               time.Time         `json:"as_of"`
 	DepletesAt         *time.Time        `json:"depletes_at"`
 	Receivable         *Receivable       `json:"receivable"`
@@ -285,9 +285,9 @@ type Wallet struct {
 // the estimated unbilled usage beyond the customer's billing credit balance;
 // BillingMode is how its spend is paid (prepaid or billed in arrears).
 type Receivable struct {
-	BillingMode          BillingMode `json:"billing_mode"`
-	AmountDue            int64       `json:"amount_due,string"`
-	EstimatedUnbilledDue int64       `json:"estimated_unbilled_due,string"`
+	BillingMode          BillingMode     `json:"billing_mode"`
+	AmountDue            catalog.Decimal `json:"amount_due"`
+	EstimatedUnbilledDue catalog.Decimal `json:"estimated_unbilled_due"`
 }
 
 // MerchantProfile is the merchant's public and communication metadata; its
@@ -360,7 +360,7 @@ type BalanceNoticeAmount struct {
 	// Currency is the balance's currency.
 	Currency catalog.Currency `json:"currency"`
 	// Amount is the line, in the currency's units; 0 turns it off.
-	Amount int64 `json:"amount,string"`
+	Amount catalog.Decimal `json:"amount"`
 }
 
 // PlatformCustodian is the custodian a PSP names to store its new cards in

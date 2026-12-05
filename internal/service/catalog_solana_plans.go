@@ -59,7 +59,7 @@ func solanaPlanRefusal(req billing.CreatePriceParams) string {
 		return ""
 	case !strings.EqualFold(string(req.Currency), "USD"):
 		return "a recurring Solana price bills in USD (USDC); SOL and other currencies sell one-time only"
-	case req.UnitAmount <= 0:
+	case !req.UnitAmount.Valid() || req.UnitAmount.Sign() <= 0:
 		return "a Solana plan needs a positive amount"
 	case req.CustomerAmount != nil || req.Quantity != nil:
 		return "a Solana plan bills one fixed amount"
@@ -153,7 +153,11 @@ func (s *Service) solanaPlanLink(ctx context.Context, account solanaAccount, req
 	if req.Archived {
 		return nil, apperr.Invalidf("an archived price publishes no Solana plan")
 	}
-	ref, err := s.publishSolanaPlan(ctx, solanaPlanContext{PriceID: priceID, UnitAmount: req.UnitAmount, Currency: string(req.Currency),
+	unitAmount, err := moneyutil.ParseWire(string(req.Currency), req.UnitAmount)
+	if err != nil {
+		return nil, apperr.Invalidf("unit_amount: %v", err)
+	}
+	ref, err := s.publishSolanaPlan(ctx, solanaPlanContext{PriceID: priceID, UnitAmount: unitAmount, Currency: string(req.Currency),
 		BillingIntervalHours: req.BillingIntervalHours})
 	if err != nil {
 		return nil, err

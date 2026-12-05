@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // voidEndedRenewals voids a canceled or deleted subscription's open renewal
@@ -25,7 +26,7 @@ func voidEndedRenewals(ctx context.Context, q *gen.Queries, s gen.BillingSubscri
 	}
 	for _, v := range voided {
 		data, err := json.Marshal(billing.InvoiceHostEvent{InvoiceID: billing.InvoiceID(v.ID), CustomerID: billing.CustomerID(v.CustomerID),
-			Status: billing.InvoiceVoid, PaymentStatus: billing.PaymentIntentRequiresPaymentMethod, Amount: v.Total, Currency: catalog.Currency(v.Currency)})
+			Status: billing.InvoiceVoid, PaymentStatus: billing.PaymentIntentRequiresPaymentMethod, Amount: moneyutil.FormatWire(v.Total, v.Currency), Currency: catalog.Currency(v.Currency)})
 		if err != nil {
 			return err
 		}

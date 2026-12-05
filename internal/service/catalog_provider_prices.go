@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -109,7 +110,11 @@ func (s *Service) readProviderPriceTerms(ctx context.Context, account merchants.
 	var ref string
 	switch models.Rail(account.Rail) {
 	case models.RailCCBill:
-		return declaredTerms(decl), decl.References(), nil, nil
+		terms, err := declaredTerms(decl)
+		if err != nil {
+			return providerPriceTerms{}, nil, nil, err
+		}
+		return terms, decl.References(), nil, nil
 	case models.RailNMI:
 		ref = decl.PlanID
 	case models.RailStripe:
@@ -180,8 +185,13 @@ func currentTerms(current *models.Price, account merchants.PSPScope, decl catalo
 }
 
 // declaredTerms are the terms a declaration states.
-func declaredTerms(decl catalogwire.ApplyProviderPrice) providerPriceTerms {
-	return providerPriceTerms{currency: moneyutil.NormalizeCurrency(string(decl.Currency)), unitAmount: *decl.UnitAmount, billingIntervalHours: decl.BillingIntervalHours}
+func declaredTerms(decl catalogwire.ApplyProviderPrice) (providerPriceTerms, error) {
+	cur := moneyutil.NormalizeCurrency(string(decl.Currency))
+	amt, err := moneyutil.ParseWire(cur, *decl.UnitAmount)
+	if err != nil {
+		return providerPriceTerms{}, apperr.Invalidf("unit_amount: %v", err).WithParam("unit_amount")
+	}
+	return providerPriceTerms{currency: cur, unitAmount: amt, billingIntervalHours: decl.BillingIntervalHours}, nil
 }
 
 // termsDiffer says how an NMI plan's terms differ from declared ones; "" when
@@ -257,7 +267,7 @@ func (s *Service) providerCatalogs() *providercatalog.Catalogs {
 // and no renewal when one-off or not recurring at the provider.
 func providerPriceRequest(product *models.Product, key string, decl catalogwire.ApplyProviderPrice, terms providerPriceTerms, archived bool) billing.CreatePriceParams {
 	req := billing.CreatePriceParams{ProductID: billing.ProductID(product.ID), Key: key, Currency: catalogwire.Currency(terms.currency),
-		Archived: archived, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: terms.unitAmount,
+		Archived: archived, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: moneyutil.FormatWire(terms.unitAmount, terms.currency),
 			BillingIntervalHours: terms.billingIntervalHours}}
 	if decl.AccessDurationHours.Set && !decl.AccessDurationHours.Null {
 		req.AccessDurationHours = new(decl.AccessDurationHours.Value)
@@ -319,7 +329,8 @@ func (s *Service) prepareProviderPrice(ctx context.Context, accounts []merchants
 			terms, ids, err = observedTerms(account, decl, *stated)
 		} else if declaresNMI {
 			out.notice = "takes its declared terms: NMI has no such plan"
-			terms, ids, err = declaredTerms(decl), decl.References(), nil
+			terms, err = declaredTerms(decl)
+			ids = decl.References()
 		}
 	}
 	if errors.Is(err, ErrProviderPriceUnreadable) {
@@ -330,9 +341,14 @@ func (s *Service) prepareProviderPrice(ctx context.Context, accounts []merchants
 	}
 	if errors.Is(err, ErrProviderPriceUnreadable) && declaresNMI {
 		out.notice = "takes its declared terms, unconfirmed until NMI answers: " + err.Error()
-		terms, ids, err = declaredTerms(decl), decl.References(), nil
+		terms, err = declaredTerms(decl)
+		ids = decl.References()
 	} else if err == nil && declaresNMI && out.notice == "" && seen != nil && !seen.Price.Retired {
-		if differ := termsDiffer(terms, declaredTerms(decl)); differ != "" {
+		declT, derr := declaredTerms(decl)
+		if derr != nil {
+			return nil, derr
+		}
+		if differ := termsDiffer(terms, declT); differ != "" {
 			out.notice = "takes NMI's terms, not the declared ones: " + differ
 		}
 	}
@@ -345,7 +361,7 @@ func (s *Service) prepareProviderPrice(ctx context.Context, accounts []merchants
 		out.months = nil
 	}
 	out.accessDefault = !decl.AccessDurationHours.Set
-	if err := validateCatalogPriceTerms(out.request); err != nil {
+	if err := validateCatalogPriceTerms(currency.Registry{}, &out.request); err != nil {
 		return nil, err
 	}
 	out.link = map[string]string{models.RailKeyRail: account.Rail, models.RailKeyPSPID: account.ID.String()}
@@ -556,7 +572,7 @@ func (s *Service) createProviderPrice(ctx context.Context, params billing.Create
 		if err != nil {
 			return nil, err
 		}
-		return priceToCatalogPrice(price), nil
+		return s.priceView(ctx, price)
 	})
 }
 
