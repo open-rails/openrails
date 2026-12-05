@@ -3,20 +3,25 @@
 package critical_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/service"
@@ -1304,5 +1309,84 @@ func TestCreditAllowanceGuards(t *testing.T) {
 			require.Equal(t, "items[0].source", *failure.Param)
 		}
 		require.Zero(t, walletRows(t, w, customer), "nothing was granted")
+	})
+}
+
+// statementPause holds one request's first statement of a name until it is
+// released.
+type statementPause struct {
+	request         atomic.Pointer[string]
+	name            string
+	paused, release chan struct{}
+	once            sync.Once
+}
+
+func (p *statementPause) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if want := p.request.Load(); want != nil && history.RequestIDFrom(ctx) == *want && statementName(data.SQL) == p.name {
+		p.once.Do(func() {
+			close(p.paused)
+			<-p.release
+		})
+	}
+	return ctx
+}
+
+func (p *statementPause) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A staff read of a wallet counts the credit owed and the balance in one
+// snapshot.
+func TestCreditAllowanceWalletReads(t *testing.T) {
+	t.Run("OR-J23-S171/a-grant-issued-while-a-staff-wallet-read-runs-is-counted-once", func(t *testing.T) {
+		pause := &statementPause{name: "ListAccruingRunningCharges", paused: make(chan struct{}), release: make(chan struct{})}
+		w := newWorld(t, calendarMonths, func(w *world) {
+			pc := w.pool.Config().Copy()
+			pc.ConnConfig.Tracer = pause
+			pool, err := pgxpool.NewWithConfig(t.Context(), pc)
+			require.NoError(t, err)
+			t.Cleanup(pool.Close)
+			w.deps.Postgres = pool
+		})
+		w.clock.advanceTo(overageMonday(w))
+		applyAllowances(t, w.alpha, apiCredits)
+		customer := billing.CustomerID(uuid.New())
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+
+		// The staff read stops while it reads the balance; the customer's own
+		// read issues the week meanwhile. The staff read counts the week's
+		// 100 once: owed, as its snapshot holds no grant.
+		id := uuid.NewString()
+		pause.request.Store(&id)
+		route, path, _ := routeRequest("GetWallet", []any{customer, billing.GetWalletParams{Currency: walletUnit}})
+		read := make(chan billing.Wallet, 1)
+		failed := make(chan error, 1)
+		go func() {
+			var out billing.Wallet
+			err := embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(nil), http.Header{"X-Request-Id": {id}}, func(resp *http.Response) error {
+				return json.NewDecoder(resp.Body).Decode(&out)
+			})
+			if err != nil {
+				failed <- err
+				return
+			}
+			read <- out
+		}()
+		select {
+		case <-pause.paused:
+		case err := <-failed:
+			t.Fatalf("the staff read failed before it read the balance: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the staff read never read the balance")
+		}
+		ownRead(t, w, customer)
+		require.Len(t, issuedCredits(t, w, customer), 1)
+		close(pause.release)
+		select {
+		case wallet := <-read:
+			require.EqualValues(t, 100*credit, wallet.AvailableAmount, "the week's credit, counted once")
+			require.EqualValues(t, 100*credit, wallet.Balance)
+		case err := <-failed:
+			t.Fatalf("the staff read failed: %v", err)
+		}
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
 	})
 }
