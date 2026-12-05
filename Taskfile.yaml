@@ -306,13 +306,17 @@ tasks:
       - test -f web/pay/dist/index.html
 
   check:browser:
-    desc: The browser build, billing-ui's static checks and wire contract, and the console's lint
+    desc: The browser build, billing-ui's static checks and wire contract, the console's lint and the example frontends' typecheck against the built billing-ui
     cmds:
       - task: check:browser-build
       - pnpm --dir web/billing-ui critical:static
       - pnpm --dir web/billing-ui contract:check
       - git diff --exit-code -- web/console/dist/.gitkeep web/pay/dist/.gitkeep
       - pnpm --dir web/console lint
+      - for: [embedded, hosted, standalone]
+        cmd: |
+          pnpm --dir examples/{{.ITEM}}/web install --frozen-lockfile --ignore-scripts
+          pnpm --dir examples/{{.ITEM}}/web typecheck
 
   check:chart:
     desc: Lint and render the Helm chart with its default and full values; a checkout's appVersion is latest, which renders only with a tag
