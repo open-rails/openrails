@@ -157,6 +157,7 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		return intents.Parked(err.Error())
 	}
 	var proxy *proxyChargeBridge
+	var direct rails.RecurringCharger
 	if desc, ok := custodians.DescriptorOf(p.Instrument.Custodian); ok && !desc.Bound {
 		var transports custodians.Transports
 		if h.Collector != nil && h.Collector.deps != nil {
@@ -172,6 +173,15 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		}
 	} else if _, err = checkoutRail.VerifySingleCardVault(ctx, target, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef); err != nil {
 		return intents.Parked("enrollment instrument readback unavailable or unqualified")
+	} else if p.Terms.CollectionPolicy == models.CollectionPolicyEngine {
+		// Its vault read precedes the fence: a failure sent nothing.
+		engine, ok := rails.As[rails.RecurringEngineAdapter](h.railRegistry(), target.Rail)
+		if !ok {
+			return intents.Parked("initial native charge adapter unavailable")
+		}
+		if direct, err = engine.PrepareRecurringCharge(ctx, target, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef); err != nil {
+			return intents.Parked("prepare initial native charge: " + err.Error())
+		}
 	}
 	proof, submitted, err := h.fenceInitialMembership(ctx, in, p)
 	if err != nil {
@@ -212,15 +222,7 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		}
 		return h.Verify(ctx, in)
 	}
-	if p.Terms.CollectionPolicy == models.CollectionPolicyEngine {
-		engine, ok := rails.As[rails.RecurringEngineAdapter](h.railRegistry(), target.Rail)
-		if !ok {
-			return intents.Ambiguous("initial native charge adapter unavailable")
-		}
-		direct, err := engine.PrepareRecurringCharge(ctx, target, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef)
-		if err != nil {
-			return intents.Ambiguous("prepare initial native charge: " + err.Error())
-		}
+	if direct != nil {
 		execute := direct.ChargeInitialRecurring
 		if p.Staff != nil {
 			execute = direct.ChargeRecurringMIT
