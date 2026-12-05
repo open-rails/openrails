@@ -13,7 +13,8 @@ import (
 // wallet's live grants first, in spending order, one spend transaction each.
 // In a real currency the rest is owed, which the caller bills on a usage
 // invoice (usage.AddDraftAmounts); in a merchant's unit, never owed, it is
-// the wallet's overdraft, which its next grants settle. It never re-gates:
+// the wallet's overdraft, which the grants live now (a later window's) and
+// then its next grants settle. It never re-gates:
 // admission was the gate, and capture records reality. The caller has
 // handled idempotency. Returns the amounts drawn from the wallet and left
 // owed (either may be 0); applied is false when the wallet's draws replayed.
@@ -75,6 +76,11 @@ func (s *Service) spendBalanceThenOwedTx(
 				MerchantID: tenantID, CustomerID: customerID, Currency: cur, Amount: remainder, Now: now,
 			}); err != nil {
 				return 0, 0, false, fmt.Errorf("spend: overdraw %s: %w", cur, err)
+			}
+			// Grants live now but not when the usage was drawn (a later
+			// window's) settle it at once.
+			if _, err := NewBook(q, tenantID, s.now).SettleOverdraft(ctx, customerID, cur, key.Coord().SourceID); err != nil {
+				return 0, 0, false, err
 			}
 		} else {
 			owed = remainder

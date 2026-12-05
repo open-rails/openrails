@@ -9,7 +9,7 @@ ALTER TABLE billing.wallets DROP CONSTRAINT wallets_opened_check;
 ALTER TABLE billing.wallets ADD CONSTRAINT wallets_opened_check CHECK (opened_at IS NOT NULL OR (balance = 0 AND overdraft = 0));
 COMMENT ON TABLE billing.wallets IS 'A customer''s credit in one currency or one of the merchant''s units, read in one row on the admission path: what its grants hold, a unit''s overdraft, when it opened and its low-balance alerts. Credit is a closed-loop offset against the merchant''s own invoices, never withdrawn or transferred; what a customer owes is receivables''. Its first movement opens it.';
 COMMENT ON COLUMN billing.wallets.opened_at IS 'When the customer first held the currency or unit, NULL before.';
-COMMENT ON COLUMN billing.wallets.overdraft IS 'What a unit''s usage took beyond its grants when it posted, settled by its next grants and reduced by a price fall; 0 in a real currency, whose excess is owed.';
+COMMENT ON COLUMN billing.wallets.overdraft IS 'What a unit''s usage took beyond its grants when it posted, settled by its grants live then or its next ones and reduced by a price fall; 0 in a real currency, whose excess is owed.';
 
 ALTER TABLE billing.wallet_grants DROP CONSTRAINT wallet_grants_currency_unit_check;
 COMMENT ON TABLE billing.wallet_grants IS 'Wallet grants: credit in a currency or the merchant''s unit added to a customer''s wallet (bought, given, imported, issued by an allowance or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.';

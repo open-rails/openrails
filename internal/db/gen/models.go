@@ -1606,7 +1606,7 @@ type BillingWallet struct {
 	DepletedAlertedAt *time.Time
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
-	// What a unit's usage took beyond its grants when it posted, settled by its next grants and reduced by a price fall; 0 in a real currency, whose excess is owed.
+	// What a unit's usage took beyond its grants when it posted, settled by its grants live then or its next ones and reduced by a price fall; 0 in a real currency, whose excess is owed.
 	Overdraft int64
 }
 

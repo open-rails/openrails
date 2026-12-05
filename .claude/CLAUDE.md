@@ -129,7 +129,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Credit is in a registry currency or a merchant's unit: a closed-loop offset against the
   merchant's own charges, deferred revenue until spent, never withdrawn as cash or transferred.
   Usage draws it first as it posts; the rest is owed in a currency (`receivables`) and the
-  wallet's `overdraft` in a unit, which its next grant pays. A price fall gives back credit for
+  wallet's `overdraft` in a unit, which the grants live then or its next grant pay. A price fall gives back credit for
   what credit paid and refunds only what cash paid.
 - Every provider money boundary has a test pinning the exact value sent on the wire
   (micros, cents or major units), beside a typed conversion.

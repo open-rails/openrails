@@ -1256,6 +1256,53 @@ func TestCreditAllowanceLateUsage(t *testing.T) {
 		require.EqualValues(t, 50*credit, packLeft(t, w, customer, pack), "the pack is untouched")
 		booksAudited(t, w)
 	})
+
+	t.Run("OR-J23-S181/a-late-call-the-ended-weeks-credit-cannot-pay-is-paid-at-once-by-the-week-issued-before-it-posted", func(t *testing.T) {
+		w, week := creditsWorld(t, apiCredits)
+		customer := creditCustomer()
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
+		fleet := quietFleet(t, w)
+		ownRead(t, w, customer)
+		settleUsage(t, w.alpha, newStream(), callUse(customer, "s181-week", 95))
+
+		// The second week is issued a minute in; the first week's 95 calls
+		// post against the first week's grant.
+		second := week.AddDate(0, 0, 7)
+		w.clock.advanceTo(second.Add(time.Minute))
+		ownRead(t, w, customer)
+
+		// 25 calls of the first week sync late and post at its end: its
+		// grant pays 5, and the 20 beyond are an overdraft the second week's
+		// grant, live by then, pays at once. Admission never holds the 20
+		// back from it while it lapses unspent.
+		w.clock.advanceTo(second.Add(2 * time.Minute))
+		late := callUse(customer, "s181-late", 25)
+		late.Timestamp, late.AdmittedAt = second.Add(-time.Minute), ptr(second.Add(-time.Minute))
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), late)
+		w.clock.advanceTo(second.Add(3 * time.Minute))
+		billNow(t, w, customer, walletUnit)
+		issued := issuedCredits(t, w, customer)
+		require.Len(t, issued, 2)
+		require.EqualValues(t, 100*credit, issued[0].spent)
+		requireWeek(t, issued[1], second, 100*credit)
+		require.EqualValues(t, 20*credit, issued[1].spent, "the second week pays the overdraft at once")
+		require.Zero(t, overdraftIn(t, w.alpha, customer, walletUnit))
+		require.EqualValues(t, 80*credit, creditsLineOf(t, w, customer).Remaining)
+
+		// The second week lapses with the 80 it left; the third week owes
+		// nothing of the first's calls.
+		third := second.AddDate(0, 0, 7)
+		w.clock.advanceTo(third.Add(10 * time.Minute))
+		require.False(t, runPass(t, fleet))
+		ownRead(t, w, customer)
+		issued = issuedCredits(t, w, customer)
+		require.Len(t, issued, 3)
+		require.EqualValues(t, 80*credit, issued[1].expired)
+		requireWeek(t, issued[2], third, 100*credit)
+		require.Zero(t, issued[2].spent, "nothing is paid twice")
+		walletBalance(t, w.alpha, customer, 100*credit, 0, 100*credit)
+		booksAudited(t, w)
+	})
 }
 
 // creditsDueAt is when the customer's CREDITS usage is next posted; nil while

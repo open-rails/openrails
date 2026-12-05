@@ -225,27 +225,67 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, err
 	// It pays first for usage the unit's earlier grants could not, revenue
 	// as it is spent.
 	if unit.IsUnitCode(grant.Currency) && !effective.After(b.now()) {
-		w, err := b.q.GetWallet(ctx, gen.GetWalletParams{MerchantID: b.merchant, CustomerID: grant.CustomerID, Currency: grant.Currency})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return grant, fmt.Errorf("balance: read the overdraft: %w", err)
+		settled, err := b.SettleOverdraft(ctx, grant.CustomerID, grant.Currency, grant.ID.String())
+		if err != nil {
+			return grant, err
 		}
-		if err == nil && w.Overdraft > 0 {
-			settle := min(w.Overdraft, grant.Amount)
-			if _, _, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Spend, Grant: grant.ID, Amount: -settle,
-				Coord: Coord{Operation: OpOverdraftSettle, Source: "overdraft", SourceID: grant.ID.String()}, Invoker: &grant.Invoker}); err != nil {
-				return grant, fmt.Errorf("balance: settle the overdraft from grant %s: %w", grant.ID, err)
-			}
-			if _, err := b.q.ReduceWalletOverdraft(ctx, gen.ReduceWalletOverdraftParams{
-				MerchantID: b.merchant, CustomerID: grant.CustomerID, Currency: grant.Currency, Amount: settle,
-			}); err != nil {
-				return grant, fmt.Errorf("balance: settle the overdraft: %w", err)
-			}
+		if settled > 0 {
 			if grant, err = b.Grant(ctx, grant.ID); err != nil {
 				return grant, fmt.Errorf("balance: reload grant %s: %w", grant.ID, err)
 			}
 		}
 	}
 	return grant, nil
+}
+
+// SettleOverdraft pays what a unit's usage overdrew from the customer's
+// grants live now, in spending order: one overdraft_settle spend per grant
+// drawn, at sourceID (the new grant, or the posting that overdrew). An
+// overdraft never stands beside live credit, which admission would hold back
+// until it lapsed. It answers what it settled.
+func (b *Book) SettleOverdraft(ctx context.Context, customer uuid.UUID, currency, sourceID string) (int64, error) {
+	if !unit.IsUnitCode(currency) {
+		return 0, nil
+	}
+	if err := b.LockCustomer(ctx, customer); err != nil {
+		return 0, err
+	}
+	w, err := b.q.GetWallet(ctx, gen.GetWalletParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("balance: read the overdraft: %w", err)
+	}
+	if w.Overdraft == 0 {
+		return 0, nil
+	}
+	grants, err := b.q.LockSpendableWalletGrants(ctx, gen.LockSpendableWalletGrantsParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: b.now()})
+	if err != nil {
+		return 0, fmt.Errorf("balance: list grants: %w", err)
+	}
+	left := w.Overdraft
+	for _, g := range grants {
+		take := min(g.Available, left)
+		if take <= 0 {
+			continue
+		}
+		if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Grant: g.ID, Amount: -take,
+			Coord: Coord{Operation: OpOverdraftSettle, Source: "overdraft", SourceID: sourceID}}); err != nil {
+			return 0, fmt.Errorf("balance: settle the overdraft from grant %s: %w", g.ID, err)
+		}
+		if left -= take; left == 0 {
+			break
+		}
+	}
+	settled := w.Overdraft - left
+	if settled == 0 {
+		return 0, nil
+	}
+	if _, err := b.q.ReduceWalletOverdraft(ctx, gen.ReduceWalletOverdraftParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, Amount: settled}); err != nil {
+		return 0, fmt.Errorf("balance: settle the overdraft: %w", err)
+	}
+	return settled, nil
 }
 
 // Grant reads a grant.
