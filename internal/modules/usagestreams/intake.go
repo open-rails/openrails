@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -212,6 +213,9 @@ type intake struct {
 	// intake queues.
 	storedQueued []eventstore.UsageEvent
 	refused      []billing.UsageEventRefusal
+	// expiresBefore, when set, refuses an event dated before it whose
+	// earlier copy is not found: one could have been stored and dropped.
+	expiresBefore time.Time
 	// errs are the refusals by index, which a later copy in the batch answers
 	// too.
 	errs map[int]error
@@ -286,6 +290,12 @@ func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 			r.refuse(i, prefixParam(err, fmt.Sprintf("events[%d]", i)))
 			continue
 		}
+		if r.expires(u) {
+			r.refuse(i, apperr.New(http.StatusUnprocessableEntity, billing.CodeUsageExpired,
+				"the event is dated longer ago than the event store keeps raw usage, less a day: an earlier copy may have been stored and dropped since, so it is not billed").
+				WithParam(fmt.Sprintf("events[%d].timestamp", i)))
+			continue
+		}
 		item, err := r.usageItem(u)
 		if err != nil {
 			if _, coded := asCoded(err); !coded {
@@ -323,6 +333,15 @@ func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 	}
 	r.answerCopies(copyOf)
 	return nil
+}
+
+// expires is whether u is dated, less clockSkew, before expiresBefore. One
+// dated outside the ingest window is left to its refusal.
+func (r *intake) expires(u billing.UsageEvent) bool {
+	if r.expiresBefore.IsZero() || u.Timestamp.IsZero() || u.Timestamp.Before(r.now.Add(-retention.UsageIngestWindow)) {
+		return false
+	}
+	return u.Timestamp.Add(-clockSkew).Before(r.expiresBefore)
 }
 
 // decodeRefusal refuses an event that did not decode from JSON: a field of

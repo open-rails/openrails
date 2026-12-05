@@ -209,16 +209,17 @@ func TestUsageEvents(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 900, 100, 1000)
 	})
 
-	t.Run("OR-J24-S158/an-event-dated-thirty-days-back-through-the-events-route-counts-once", func(t *testing.T) {
+	t.Run("OR-J24-S158/an-event-dated-five-days-back-through-the-events-route-counts-once", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		walletMeter(t, w.alpha, 100)
-		event := walletInput(customer, "backfill-30", 2)
-		event.Timestamp = w.clock.Now().Add(-30 * 24 * time.Hour)
+		// Within raw retention less a day, so an earlier copy is still found.
+		event := walletInput(customer, "backfill-5", 2)
+		event.Timestamp = w.clock.Now().Add(-5 * 24 * time.Hour)
 		for range 2 {
 			require.Empty(t, createEvents(t, w.alpha, event).Refused)
 		}
-		rows := storeRows(t, w, "SELECT toString(occurred_at) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND id = 'backfill-30'")
+		rows := storeRows(t, w, "SELECT toString(occurred_at) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND id = 'backfill-5'")
 		require.Len(t, rows, 1)
 		at, err := time.Parse("2006-01-02 15:04:05.000000", rows[0][0])
 		require.NoError(t, err)
@@ -260,6 +261,44 @@ func TestUsageEvents(t *testing.T) {
 			storeRows(t, a.world, "SELECT toString(outcome), toString(refusal) FROM {db}.usage_events WHERE merchant_id = {m} AND id = 'old-work'"))
 		require.Zero(t, customerAllowance(t, a.alpha, customer, "daily").Used, "it counts nowhere")
 		openIncidentAbout(t, a.alpha, incidents.UsageBatchExpired, stream.String()+":old-work..old-work")
+	})
+
+	t.Run("OR-J24-S215/an-events-route-resend-past-raw-retention-less-a-day-is-refused-usage-expired-and-counts-once", func(t *testing.T) {
+		w := newWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		walletMeter(t, w.alpha, 100)
+		store, ctx := usageStore(t, w)
+		// The store took req-1, dated eight days back, eight days ago: its
+		// window rolled up and its raw copy expired since.
+		event := walletInput(customer, "req-1", 3)
+		event.Timestamp = w.clock.Now().Add(-store.EventsKept() - 24*time.Hour)
+		oneUsage(t, w.alpha, event)
+		ageUsage(t, w, "id = 'req-1'", 10*time.Minute)
+		rollUp(t, w)
+		ageUsage(t, w, "id = 'req-1'", store.EventsKept()+24*time.Hour)
+		storeExec(t, w, "ALTER TABLE {db}.usage_events MATERIALIZE TTL SETTINGS mutations_sync = 2")
+		require.Zero(t, storedCopies(t, w, "req-1"), "the raw copy expired")
+
+		// Sent again on the events route, no copy is found: it is refused
+		// alone, and the batch's other event is taken.
+		out := createEvents(t, w.alpha, walletInput(customer, "req-2", 1), event)
+		require.Len(t, out.Refused, 1)
+		refused := refusedAt(t, out.Refused, 1)
+		require.Equal(t, "req-1", refused.ID)
+		require.Equal(t, http.StatusUnprocessableEntity, refused.Status)
+		require.Equal(t, billing.CodeUsageExpired, refused.Error.Code)
+		require.Equal(t, "events[1].timestamp", *refused.Error.Param)
+		rollUp(t, w)
+		require.Equal(t, billedUsage{Requests: 2, Quantity: 4 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "req-1 counts once in history")
+		// readUsage reads USD periods; these bill in walletUnit.
+		periods, err := store.UsagePeriods(ctx, []billing.CustomerID{customer}, walletUnit, time.Unix(0, 0).UTC())
+		require.NoError(t, err)
+		var period int64
+		for _, p := range periods {
+			period += p.Quantity
+		}
+		require.EqualValues(t, 4*catalog.Unit, period, "req-1 counts once in its pricing period")
+		walletBalance(t, w.alpha, customer, 600, 400, 1000)
 	})
 
 	t.Run("OR-J24-S160/one-event-of-a-hundred-and-a-hundred-of-one-bill-the-same-on-a-sum-meter-and-count-one-and-a-hundred-on-a-count-meter", func(t *testing.T) {

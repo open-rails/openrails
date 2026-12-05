@@ -146,9 +146,10 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 		for _, items := range shares {
 			slices.SortFunc(items, func(a, b billing.UsageEvent) int { return a.Timestamp.Compare(b.Timestamp) })
 			w.Sent += int64(len(items))
+			stream := streamMintedAt(day)
 			wg.Go(func() {
 				h := newHist()
-				err := e.sendAll(ctx, c, items, h)
+				err := e.syncAll(ctx, c, stream, items, h)
 				mu.Lock()
 				defer mu.Unlock()
 				w.Syncs.Merge(h)
@@ -254,4 +255,15 @@ func (e *env) columns(ctx context.Context, database, table string) ([]ColumnStor
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// streamMintedAt is a UUIDv7 stream id minted at an instant, as a reporter
+// would mint it then.
+func streamMintedAt(at time.Time) billing.UsageStreamID {
+	id := uuid.Must(uuid.NewV7())
+	ms := uint64(at.UnixMilli())
+	for i := range 6 {
+		id[i] = byte(ms >> (40 - 8*i))
+	}
+	return billing.UsageStreamID(id)
 }

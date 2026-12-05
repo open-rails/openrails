@@ -269,6 +269,24 @@ func (e *env) sendAll(ctx context.Context, c *openrails.Client, events []billing
 	return nil
 }
 
+// syncAll sends events on a stream's first sends, in batches of the most one
+// takes: a first send may be dated up to the ingest window back, where the
+// events route refuses usage older than raw retention less a day.
+func (e *env) syncAll(ctx context.Context, c *openrails.Client, stream billing.UsageStreamID, events []billing.UsageEvent, h *Hist) error {
+	for batch := range slices.Chunk(events, billing.MaxUsageEvents) {
+		start := time.Now()
+		var res billing.SyncUsageResult
+		if err := engine.Send(ctx, c, "POST /v1/app/usage/sync", nil, "", billing.SyncUsageParams{StreamID: stream, Events: batch}, &res); err != nil {
+			return err
+		}
+		h.Add(time.Since(start))
+		if len(res.Refused) > 0 {
+			return fmt.Errorf("%d events refused, first: %+v", len(res.Refused), res.Refused[0])
+		}
+	}
+	return nil
+}
+
 // cloneHeavy copies the customer's one event n times in ClickHouse, spread
 // back over the month so far: a month of a heavy customer's usage, which the
 // rollups every posting of the customer reads sum. The copies go into
