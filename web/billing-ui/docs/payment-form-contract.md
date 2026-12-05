@@ -37,9 +37,12 @@ and the outer host page provides stable labelled containers. Verify saved-card
 autofill against the real gateway in each supported browser because a DOM unit
 test cannot inspect or control the cross-origin fields.
 
-A PSP that takes cards on OpenRails itself (`card_entry: server`) takes no
-card on an invoice: `InvoicePayment` offers it for saved cards only, and the card
-is saved first (`SavePaymentMethod`).
+A PSP that takes cards on OpenRails itself (`card_entry: server`, PCI SAQ D / SAQ A-EP)
+is disabled by default (SAQ A safe). Hosts must opt in explicitly with
+`serverCardEntry={true}` on `SavePaymentMethod` to render raw-PAN card fields,
+and with `serverCardEntry={true}` on `InvoicePayment` or `CheckoutPayment` to
+offer saved cards on that PSP; invoices take tokens only, so the card is saved
+first (`SavePaymentMethod`).
 
 A new-card payment sends the one-time `token` and its `psp_id` plus
 `billing_details`: `name`, and `address` with the uppercase ISO `country` and
@@ -76,18 +79,22 @@ failure, `5xx`, `idempotency_key_in_use`, `idempotency_key_reused`, or
 It rereads the document when the collection is still live, uses a new key when
 it ends, and keeps the original key if the key made none.
 
-## Separate NMI card setup
+## Separate card setup
 
-`TokenizedCardForm` reuses the same hosted fields and emits `payment_token`,
-`name_on_card`, and the `country` and `zip` it asked for to its async `onTokenized` callback. The host
-provides explicit save-card consent and uses the callback to invoke its native
-authenticated save-card endpoint. Set `disabled` until consent is given. The
-form never creates a zero-dollar purchase or announces a completed payment.
-After token submission it locks the form; a failed/unknown save must be checked
-against the host's saved-method state before mounting a new attempt.
+`SavePaymentMethod` saves a card to the customer's account without creating a
+zero-dollar purchase or announcing a completed payment. For an NMI Collect.js
+PSP, it reuses the same hosted fields and submits `payment_token` with
+`billing_details` (`name`, and `country` and `postal_code` when asked for) to
+OpenRails's authenticated `addPaymentMethod` endpoint. Raw-PAN server card
+entry (`card_entry: server`) is refused unless the host explicitly passes
+`serverCardEntry={true}`. After token submission it locks the form; a failed
+save mounts a fresh tokenization session.
 
 Saving a card does not authorize a recurring charge. The host separately obtains
 and displays the immutable membership quote, then asks the signed-in customer
 to confirm that agreement.
 
-Hosts must key `TokenizedCardForm` by authenticated customer and provider identity. A customer change must unmount the old form. The form also discards an in-flight token if its tokenization configuration changes or save consent is withdrawn before dispatch.
+Hosts should key `SavePaymentMethod` by authenticated customer and provider
+identity. A customer change must unmount the old form. The underlying hosted
+fields form also discards an in-flight token if its tokenization configuration
+changes or save consent is withdrawn before dispatch.

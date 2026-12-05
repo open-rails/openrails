@@ -60,8 +60,10 @@ interface PaymentFormProps {
   /** Offer the customer's saved cards (GET /me/payment-methods). Default true. */
   savedPaymentMethods?: boolean
   /**
-   * Offer a PSP whose card entry is server. Default true; invoices take
-   * tokens only, so such a PSP is offered for saved cards alone.
+   * Opt in to offering a PSP whose card entry is `server` (raw PAN posted to
+   * OpenRails; PCI SAQ D / SAQ A-EP). Default `false` (SAQ A safe: tokenized
+   * and hosted flows only). Invoices take tokens only, so even when opted in,
+   * such a PSP is offered for saved cards alone.
    */
   serverCardEntry?: boolean
   /**
@@ -206,7 +208,7 @@ function CollectionPayment<T extends Payable>({
   client: given,
   returnUrl,
   savedPaymentMethods = true,
-  serverCardEntry = true,
+  serverCardEntry = false,
   wallets = false,
   fallbacks,
   onSettled,

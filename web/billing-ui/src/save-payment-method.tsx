@@ -32,6 +32,12 @@ export interface SavePaymentMethodProps {
   /** The PSP to save the card with, from OpenRails's payment config. */
   psp: PspConfig
   onSaved: (paymentMethodId: string) => void
+  /**
+   * Opt in to rendering raw-PAN card fields for a PSP whose `card_entry` is
+   * `server` (PCI SAQ D / SAQ A-EP). Default `false` (SAQ A safe: tokenized
+   * and hosted flows only).
+   */
+  serverCardEntry?: boolean
   /** Billing country to preselect; default: the browser locale's region. */
   defaultCountry?: string
   submitLabel?: string
@@ -42,8 +48,9 @@ export interface SavePaymentMethodProps {
 /**
  * Saves a card to the customer's account with any PSP OpenRails serves, in
  * the page. The PSP's configuration picks the flow: card data enters the
- * provider's own frames, or, for a PSP whose card_entry is server, is posted
- * to OpenRails. Requires `BillingProvider`.
+ * provider's own frames by default (SAQ A safe). A PSP whose `card_entry` is
+ * `server` (raw PAN posted to OpenRails) is refused unless the host explicitly
+ * opts in with `serverCardEntry={true}`. Requires `BillingProvider`.
  */
 export function SavePaymentMethod(props: SavePaymentMethodProps) {
   const { t } = useMessages()
@@ -51,7 +58,7 @@ export function SavePaymentMethod(props: SavePaymentMethodProps) {
   // panel around it.
   const scope = useScopeProps(props.appearance)
   const driver = cardSetupDriver(props.psp)
-  if (!driver)
+  if (!driver || (driver === "card" && props.serverCardEntry !== true))
     return (
       <p role="alert" className="text-sm text-destructive">
         {t("paymentMethods.unavailable")}
