@@ -14,18 +14,18 @@ func TestPolicyLevelsApplyInListOrder(t *testing.T) {
 	p, err := NormalizeBillingPolicy(&billing.BillingPolicy{PolicyCurrency: "USD",
 		BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: n(0)},
 		Levels: []billing.BillingPolicyLevel{
-			{Tier: "tier-1", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: n(50), CollectionThresholdAmount: n(20)}},
+			{Entitlement: "pro", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: n(50), CollectionThresholdAmount: n(20)}},
 			{Entitlement: "enterprise", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: n(100)}},
 		}})
 	require.NoError(t, err)
 
-	base := p.For("", nil)
+	base := p.For(nil)
 	require.EqualValues(t, 0, *base.OutstandingCapAmount)
 
-	both := p.For("tier-1", func(key string) bool { return key == "enterprise" })
+	both := p.For(func(key string) bool { return key == "pro" || key == "enterprise" })
 	require.EqualValues(t, 100, *both.OutstandingCapAmount, "the later level wins")
-	require.EqualValues(t, 20, *both.CollectionThresholdAmount, "tier-1's threshold survives")
+	require.EqualValues(t, 20, *both.CollectionThresholdAmount, "pro's threshold survives")
 
-	_, err = NormalizeBillingPolicy(&billing.BillingPolicy{Levels: []billing.BillingPolicyLevel{{Tier: "t", Entitlement: "e"}}})
-	require.ErrorContains(t, err, "names exactly one of tier and entitlement")
+	_, err = NormalizeBillingPolicy(&billing.BillingPolicy{Levels: []billing.BillingPolicyLevel{{}}})
+	require.ErrorContains(t, err, "entitlement is required")
 }

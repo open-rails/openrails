@@ -408,9 +408,9 @@ func TestUsageCounting(t *testing.T) {
 		// A replica reads a price version once and keeps it: the first view
 		// reads compute's, so neither count below is the one that does.
 		viewStatements(t, w, counter, views[billing.MaxSyncViews:])
-		// The settings, trust tiers, receivables, collection agreements,
-		// unposted usage and credit allowances' grants and levels the lines
-		// read are read once for every customer.
+		// The settings, receivables, collection agreements, unposted usage
+		// and credit allowances' grants and levels the lines read are read
+		// once for every customer.
 		require.Empty(t, statementsDiff(viewStatements(t, w, counter, views[:10]), viewStatements(t, w, counter, views[:billing.MaxSyncViews])),
 			"views of ten customers and of a thousand run the same statements")
 	})

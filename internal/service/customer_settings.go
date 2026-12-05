@@ -22,15 +22,11 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
-
-// maxTrustLevelBytes bounds a stored trust level.
-const maxTrustLevelBytes = 64
 
 // ErrCustomerKeyTaken is a key another customer of the merchant holds.
 var ErrCustomerKeyTaken = apperr.New(http.StatusConflict, billing.CodeCustomerKeyTaken, "another customer of the merchant holds the key").WithParam("key")
@@ -61,7 +57,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 	if err != nil {
 		return nil, err
 	}
-	if len(change.creditLimits) > 0 || len(change.usageBilling) > 0 || len(change.trustLevels) > 0 {
+	if len(change.creditLimits) > 0 || len(change.usageBilling) > 0 {
 		unlock, err := s.rt.DB.LockUsagePolicy(ctx, mid)
 		if err != nil {
 			return nil, err
@@ -87,18 +83,10 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 			return err
 		}
 		now := s.rt.Clock.Now()
-		apply := func() error { return change.apply(ctx, q, mid.UUID(), now) }
-		if len(change.trustLevels) > 0 {
-			// The customer's delinquency policy follows its billing policy.
-			settle := apply
-			apply = func() error {
-				return delinquency.CustomerChange(ctx, s.rt.DB.NewWithPgxTx(tx), change.customer, now, settle)
-			}
-		}
-		if err := apply(); err != nil {
+		if err := change.apply(ctx, q, mid.UUID(), now); err != nil {
 			return err
 		}
-		if len(change.creditLimits) > 0 || len(change.usageBilling) > 0 || len(change.trustLevels) > 0 {
+		if len(change.creditLimits) > 0 || len(change.usageBilling) > 0 {
 			accounts, err := q.ListReceivablesByCustomer(ctx, gen.ListReceivablesByCustomerParams{MerchantID: mid.UUID(), CustomerID: change.customer})
 			if err != nil {
 				return err
@@ -180,7 +168,6 @@ type customerSettingsChange struct {
 	setKey          bool
 	key             *string
 	creditLimits    []billing.CreditLimit
-	trustLevels     []billing.TrustLevel
 	lowBalanceLines []billing.LowBalanceLine
 	amountDueLines  []billing.AmountDueLine
 	setProfile      bool
@@ -234,19 +221,6 @@ func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerP
 			return c, apperr.Invalidf("amount must be nonnegative").WithParam(field + ".amount")
 		}
 		c.creditLimits = append(c.creditLimits, billing.CreditLimit{Currency: catalog.Currency(currency), Amount: limit.Amount, Inherit: limit.Inherit})
-	}
-	currencies = map[string]bool{}
-	for j, level := range params.TrustLevels {
-		field := fmt.Sprintf("trust_levels[%d]", j)
-		currency, err := settingsCurrency(string(level.Currency), field+".currency", currencies)
-		if err != nil {
-			return c, err
-		}
-		name := strings.TrimSpace(level.TrustLevel)
-		if len(name) > maxTrustLevelBytes {
-			return c, apperr.Invalidf("trust_level exceeds %d bytes", maxTrustLevelBytes).WithParam(field + ".trust_level")
-		}
-		c.trustLevels = append(c.trustLevels, billing.TrustLevel{Currency: catalog.Currency(currency), TrustLevel: name})
 	}
 	currencies = map[string]bool{}
 	for j, line := range params.LowBalanceLines {
@@ -343,7 +317,7 @@ func validInvoiceProfile(p billing.InvoiceProfile, param string) (*ledger.Custom
 }
 
 // apply writes one customer's change inside the batch's transaction. A
-// cleared credit limit or trust level on a currency with no receivable
+// cleared credit limit on a currency with no receivable
 // writes nothing: its absence already means none.
 func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.Time) error {
 	if c.setKey {
@@ -418,20 +392,6 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 			return err
 		}
 	}
-	for _, level := range c.trustLevels {
-		if level.TrustLevel != "" {
-			if _, err := q.ChooseReceivableBillingMode(ctx, gen.ChooseReceivableBillingModeParams{
-				MerchantID: mid, CustomerID: c.customer, Currency: string(level.Currency), BillingMode: ledger.BillingModePrepaid, Now: now,
-			}); err != nil {
-				return err
-			}
-		}
-		if err := q.SetReceivableAssignedTier(ctx, gen.SetReceivableAssignedTierParams{
-			MerchantID: mid, CustomerID: c.customer, Currency: string(level.Currency), Tier: level.TrustLevel, Now: now,
-		}); err != nil {
-			return err
-		}
-	}
 	if c.setProfile {
 		if err := ledger.PutInvoiceProfileTx(ctx, q, mid, c.customer, c.invoiceProfile); err != nil {
 			return err
@@ -455,7 +415,7 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, customers []uuid.UUID) (map[uuid.UUID]billing.CustomerSettings, error) {
 	out := make(map[uuid.UUID]billing.CustomerSettings, len(customers))
 	for _, id := range customers {
-		out[id] = billing.CustomerSettings{CreditLimits: []billing.CreditLimit{}, TrustLevels: []billing.TrustLevel{}, LowBalanceLines: []billing.LowBalanceLine{},
+		out[id] = billing.CustomerSettings{CreditLimits: []billing.CreditLimit{}, LowBalanceLines: []billing.LowBalanceLine{},
 			AmountDueLines: []billing.AmountDueLine{}}
 	}
 	if len(customers) == 0 {
@@ -469,9 +429,6 @@ func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, custom
 		doc := out[a.CustomerID]
 		if a.CreditLimit != nil {
 			doc.CreditLimits = append(doc.CreditLimits, billing.CreditLimit{Currency: catalog.Currency(a.Currency), Amount: *a.CreditLimit})
-		}
-		if a.AssignedTier != nil {
-			doc.TrustLevels = append(doc.TrustLevels, billing.TrustLevel{Currency: catalog.Currency(a.Currency), TrustLevel: *a.AssignedTier})
 		}
 		if a.DueAlertAmount != nil {
 			doc.AmountDueLines = append(doc.AmountDueLines, billing.AmountDueLine{Currency: catalog.Currency(a.Currency), Amount: a.DueAlertAmount})

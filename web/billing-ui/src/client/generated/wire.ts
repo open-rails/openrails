@@ -85,8 +85,7 @@ export type Allowance = {
 }
 
 export type AllowanceLevel = {
-  tier: string | null
-  entitlement: string | null
+  entitlement: string
   amount: string
   max_rollover_amount: string | null
   min_rollover_amount: string | null
@@ -95,8 +94,6 @@ export type AllowanceLevel = {
 export type AllowanceSet = {
   customer_id: string
   currency: string
-  trust_level: string
-  trust_level_source: "default" | "explicit" | "rule"
   allowances: string[]
   spend_rates: Record<string, number> | null
   credit_line: string
@@ -113,7 +110,6 @@ export type Application = {
   schema_version: number
   entitlement_replacements?: EntitlementReplacement[]
   default_entitlements?: string[] | null
-  tier_entitlements?: Record<string, string[]>
   products?: Record<string, ApplyProduct>
   meters?: Record<string, ApplyMeter>
   allowances?: Record<string, ApplyAllowance>
@@ -256,7 +252,6 @@ export type BillingPolicy = {
 }
 
 export type BillingPolicyLevel = {
-  tier?: string
   entitlement?: string
   outstanding_cap_amount?: string
   collection_threshold_amount?: string
@@ -696,7 +691,7 @@ export type Customer = {
   settings: CustomerSettings
   wallets: Wallet[]
   default_payment_method_id: string | null
-  trust_levels: EffectiveTrustLevel[]
+  payment_summaries: CustomerPaymentSummary[]
 }
 
 export type CustomerAccount = {
@@ -760,10 +755,15 @@ export type CustomerEntitlement = {
   quantity: number | null
 }
 
+export type CustomerPaymentSummary = {
+  currency: string
+  net_paid_amount: string
+  first_paid_at: string | null
+}
+
 export type CustomerSettings = {
   usage_billing?: UsageBillingAccount[]
   credit_limits: CreditLimit[]
-  trust_levels: TrustLevel[]
   low_balance_lines: LowBalanceLine[]
   amount_due_lines: AmountDueLine[]
   invoice_profile: InvoiceProfile | null
@@ -994,14 +994,6 @@ export type EffectiveLowBalanceLine = {
   currency: string
   amount: string
   source: "customer" | "merchant" | "none"
-}
-
-export type EffectiveTrustLevel = {
-  currency: string
-  trust_level: string
-  source: "default" | "explicit" | "rule"
-  net_paid_amount: string
-  first_paid_at: string | null
 }
 
 export type EnsureCustomersParams = {
@@ -1415,7 +1407,6 @@ export type MerchantConfigurationState = {
   balance_notices?: BalanceNoticeSettings
   accounting?: AccountingSettings
   billing_policy?: BillingPolicy
-  trust_tiers?: TrustTier[]
   currencies?: MerchantCurrency[]
 }
 
@@ -2798,22 +2789,6 @@ export type TieredPriceDocument = {
   tiers?: RateTierDocument[]
 }
 
-export type TrustLevel = {
-  currency: string
-  trust_level: string
-}
-
-export type TrustTier = {
-  name: string
-  requirements: TrustTierRequirement[]
-}
-
-export type TrustTierRequirement = {
-  currency: string
-  net_paid_amount?: string
-  days_since_first_payment?: number
-}
-
 export type UnitPrice = {
   amount: string
   currency: string
@@ -2823,7 +2798,6 @@ export type UpdateCustomerParams = {
   key?: string | null
   usage_billing?: UsageBillingAccountUpdate[]
   credit_limits?: CreditLimit[]
-  trust_levels?: TrustLevel[]
   low_balance_lines?: LowBalanceLine[]
   amount_due_lines?: AmountDueLine[]
   invoice_profile?: InvoiceProfile | null
@@ -2846,7 +2820,6 @@ export type UpdateMerchantConfigurationParams = {
   balance_notices?: BalanceNoticeSettings
   accounting?: AccountingSettings
   billing_policy?: BillingPolicy
-  trust_tiers?: TrustTier[]
   currencies?: MerchantCurrency[]
 }
 

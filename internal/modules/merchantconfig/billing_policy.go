@@ -23,21 +23,19 @@ type Policy struct {
 	Levels []PolicyLevel
 }
 
-// PolicyLevel is the terms of the customers in Tier, or holding
-// Entitlement.
+// PolicyLevel is the terms of the customers holding Entitlement.
 type PolicyLevel struct {
-	Tier, Entitlement string
-	Terms             models.BillingPolicy
+	Entitlement string
+	Terms       models.BillingPolicy
 }
 
-// For is the billing policy of a customer in tier (in the request's
-// currency) holding the entitlements holds reports (nil: none): the base
-// terms, then each level it qualifies for in list order, a later one winning
-// field by field.
-func (p Policy) For(tier string, holds func(string) bool) models.BillingPolicy {
+// For is the billing policy of a customer holding the entitlements holds
+// reports (nil: none): the base terms, then each level it qualifies for in
+// list order, a later one winning field by field.
+func (p Policy) For(holds func(string) bool) models.BillingPolicy {
 	out := p.Base
 	for _, level := range p.Levels {
-		if level.Tier != "" && level.Tier == tier || level.Entitlement != "" && holds != nil && holds(level.Entitlement) {
+		if level.Entitlement != "" && holds != nil && holds(level.Entitlement) {
 			out = out.Over(level.Terms)
 		}
 	}
@@ -75,8 +73,7 @@ func (p Policy) levelTerms() []models.BillingPolicy {
 	return out
 }
 
-// NormalizeBillingPolicy validates a merchant's billing policy. A level's tier
-// is a declared trust tier or one staff assign.
+// NormalizeBillingPolicy validates a merchant's billing policy.
 func NormalizeBillingPolicy(in *billing.BillingPolicy) (Policy, error) {
 	if in == nil {
 		return Policy{}, nil
@@ -91,24 +88,20 @@ func NormalizeBillingPolicy(in *billing.BillingPolicy) (Policy, error) {
 	}
 	for i, level := range in.Levels {
 		label := fmt.Sprintf("billing_policy.levels[%d]", i)
-		tier, entitlement := strings.TrimSpace(level.Tier), strings.TrimSpace(level.Entitlement)
-		switch {
-		case (tier == "") == (entitlement == ""):
-			return Policy{}, fmt.Errorf("%s names exactly one of tier and entitlement", label)
-		case len(tier) > maxTrustTierBytes:
-			return Policy{}, fmt.Errorf("%s.tier exceeds %d bytes", label, maxTrustTierBytes)
-		case entitlement != "":
-			keys, err := syntax.NormalizeProductEntitlements([]string{entitlement})
-			if err != nil {
-				return Policy{}, fmt.Errorf("%s: entitlement: %w", label, err)
-			}
-			entitlement = keys[0]
+		entitlement := strings.TrimSpace(level.Entitlement)
+		if entitlement == "" {
+			return Policy{}, fmt.Errorf("%s.entitlement is required", label)
 		}
+		keys, err := syntax.NormalizeProductEntitlements([]string{entitlement})
+		if err != nil {
+			return Policy{}, fmt.Errorf("%s: entitlement: %w", label, err)
+		}
+		entitlement = keys[0]
 		terms, err := normalizePolicyTerms(label, level.BillingPolicyTerms, currency)
 		if err != nil {
 			return Policy{}, err
 		}
-		out.Levels = append(out.Levels, PolicyLevel{Tier: tier, Entitlement: entitlement, Terms: terms})
+		out.Levels = append(out.Levels, PolicyLevel{Entitlement: entitlement, Terms: terms})
 	}
 	return out, nil
 }
@@ -150,4 +143,28 @@ func normalizePolicyCurrency(label, field, value string) (string, error) {
 		return "", fmt.Errorf("%s: %s invalid: %w", label, field, err)
 	}
 	return value, nil
+}
+
+// UsageCreditLimit is a usage account's credit line in currency: its own when
+// it has one, else its policy's cap in its currency, else terms.
+func UsageCreditLimit(currency string, p models.BillingPolicy, own *int64, terms int64) int64 {
+	switch {
+	case own != nil:
+		return *own
+	case p.OutstandingCapAmount != nil && strings.EqualFold(p.PolicyCurrency, currency):
+		return *p.OutstandingCapAmount
+	}
+	return terms
+}
+
+// UsageCollectionThreshold is when a usage account's arrears are invoiced:
+// its policy's threshold in its currency, else terms; nil for none.
+func UsageCollectionThreshold(currency string, p models.BillingPolicy, terms *int64) *int64 {
+	if p.CollectionThresholdAmount != nil && *p.CollectionThresholdAmount > 0 && strings.EqualFold(p.PolicyCurrency, currency) {
+		return p.CollectionThresholdAmount
+	}
+	if terms != nil && *terms > 0 {
+		return terms
+	}
+	return nil
 }

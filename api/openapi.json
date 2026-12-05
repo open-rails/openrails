@@ -6913,7 +6913,7 @@
           "admin"
         ],
         "operationId": "GetCustomer",
-        "description": "GetCustomer reads one customer: its key, its contact, its settings, its default card, and per currency its balance and its effective trust tier.",
+        "description": "GetCustomer reads one customer: its key, its contact, its settings, its default card, and per currency its balance and payment summary.",
         "parameters": [
           {
             "name": "customer_id",
@@ -15555,25 +15555,8 @@
       "AllowanceLevel": {
         "type": "object",
         "properties": {
-          "tier": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "entitlement": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string"
           },
           "amount": {
             "type": "string"
@@ -15600,7 +15583,6 @@
           }
         },
         "required": [
-          "tier",
           "entitlement",
           "amount",
           "max_rollover_amount",
@@ -15615,17 +15597,6 @@
           },
           "currency": {
             "type": "string"
-          },
-          "trust_level": {
-            "type": "string"
-          },
-          "trust_level_source": {
-            "type": "string",
-            "enum": [
-              "default",
-              "explicit",
-              "rule"
-            ]
           },
           "allowances": {
             "type": "array",
@@ -15675,8 +15646,6 @@
         "required": [
           "customer_id",
           "currency",
-          "trust_level",
-          "trust_level_source",
           "allowances",
           "spend_rates",
           "credit_line",
@@ -15731,15 +15700,6 @@
                 "type": "null"
               }
             ]
-          },
-          "tier_entitlements": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
           },
           "products": {
             "type": "object",
@@ -16663,9 +16623,6 @@
       "BillingPolicyLevel": {
         "type": "object",
         "properties": {
-          "tier": {
-            "type": "string"
-          },
           "entitlement": {
             "type": "string"
           },
@@ -18573,10 +18530,10 @@
               }
             ]
           },
-          "trust_levels": {
+          "payment_summaries": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/EffectiveTrustLevel"
+              "$ref": "#/components/schemas/CustomerPaymentSummary"
             }
           }
         },
@@ -18588,7 +18545,7 @@
           "settings",
           "wallets",
           "default_payment_method_id",
-          "trust_levels"
+          "payment_summaries"
         ]
       },
       "CustomerAccount": {
@@ -18881,6 +18838,34 @@
           "quantity"
         ]
       },
+      "CustomerPaymentSummary": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "net_paid_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "first_paid_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "currency",
+          "net_paid_amount",
+          "first_paid_at"
+        ]
+      },
       "CustomerSettings": {
         "type": "object",
         "properties": {
@@ -18894,12 +18879,6 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CreditLimit"
-            }
-          },
-          "trust_levels": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TrustLevel"
             }
           },
           "low_balance_lines": {
@@ -18927,7 +18906,6 @@
         },
         "required": [
           "credit_limits",
-          "trust_levels",
           "low_balance_lines",
           "amount_due_lines",
           "invoice_profile"
@@ -19953,47 +19931,6 @@
           "source"
         ]
       },
-      "EffectiveTrustLevel": {
-        "type": "object",
-        "properties": {
-          "currency": {
-            "type": "string"
-          },
-          "trust_level": {
-            "type": "string"
-          },
-          "source": {
-            "type": "string",
-            "enum": [
-              "default",
-              "explicit",
-              "rule"
-            ]
-          },
-          "net_paid_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "first_paid_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "currency",
-          "trust_level",
-          "source",
-          "net_paid_amount",
-          "first_paid_at"
-        ]
-      },
       "EnsureCustomersParams": {
         "type": "object",
         "properties": {
@@ -20344,7 +20281,6 @@
               "subscription_resumable",
               "too_many_buckets",
               "total_changed",
-              "trust_tier_pending",
               "unknown_field",
               "unsupported_media_type",
               "usage_events_expired",
@@ -22613,12 +22549,6 @@
           },
           "billing_policy": {
             "$ref": "#/components/schemas/BillingPolicy"
-          },
-          "trust_tiers": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TrustTier"
-            }
           },
           "currencies": {
             "type": "array",
@@ -29703,57 +29633,6 @@
           }
         }
       },
-      "TrustLevel": {
-        "type": "object",
-        "properties": {
-          "currency": {
-            "type": "string"
-          },
-          "trust_level": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "currency",
-          "trust_level"
-        ]
-      },
-      "TrustTier": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "requirements": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TrustTierRequirement"
-            }
-          }
-        },
-        "required": [
-          "name",
-          "requirements"
-        ]
-      },
-      "TrustTierRequirement": {
-        "type": "object",
-        "properties": {
-          "currency": {
-            "type": "string"
-          },
-          "net_paid_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "days_since_first_payment": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "currency"
-        ]
-      },
       "UnitPrice": {
         "type": "object",
         "properties": {
@@ -29793,12 +29672,6 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CreditLimit"
-            }
-          },
-          "trust_levels": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TrustLevel"
             }
           },
           "low_balance_lines": {
@@ -29894,12 +29767,6 @@
           },
           "billing_policy": {
             "$ref": "#/components/schemas/BillingPolicy"
-          },
-          "trust_tiers": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TrustTier"
-            }
           },
           "currencies": {
             "type": "array",
@@ -32447,11 +32314,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The total changed. Preview it again."
-    },
-    "trust_tier_pending": {
-      "status": 503,
-      "type": "api_error",
-      "meaning": "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly."
     },
     "unknown_field": {
       "status": 400,

@@ -19,33 +19,15 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
-	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// allowanceReader reads the stored tiers and product allowances from the same
-// connection as the allowance grants, and the event store's usage of them.
+// allowanceReader reads product allowances from the same connection as the
+// allowance grants, and the event store's usage of them.
 func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (allowances.Customer, error) {
 	l := s.ledgerService().WithDatabase(database)
-	qualifying, err := l.CustomersQualifyingTiers(ctx, []uuid.UUID{customerID})
-	if err != nil {
-		return allowances.Customer{}, err
-	}
-	tiers := []string{merchantconfig.DefaultTrustLevel}
-	currencies := qualifying[customerID]
-	for _, set := range currencies {
-		for _, tier := range set {
-			if !slices.Contains(tiers, tier) {
-				tiers = append(tiers, tier)
-			}
-		}
-	}
-	order, err := l.TierOrder(ctx)
-	if err != nil {
-		return allowances.Customer{}, err
-	}
 	reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID,
-		Tiers: tiers, CurrencyTiers: currencies, TierOrder: order, Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
+		Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return l.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
 		},

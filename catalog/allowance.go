@@ -297,28 +297,14 @@ func allDigits(s string) bool {
 // MaxAllowanceLevels bounds an allowance's levels.
 const MaxAllowanceLevels = 32
 
-// AllowanceLevel raises an allowance's amount for a customer at or above a
-// trust tier (Tier) or holding a boolean entitlement (Entitlement); exactly
-// one is set. Its amount takes the base's form and currency, and it may
-// override the rollover amounts.
+// AllowanceLevel raises an allowance's amount for a customer holding a
+// boolean entitlement. Its amount takes the base's form and currency, and it
+// may override the rollover amounts.
 type AllowanceLevel struct {
-	Tier              *string          `json:"tier"`
-	Entitlement       *string          `json:"entitlement"`
+	Entitlement       string           `json:"entitlement"`
 	Amount            AllowanceAmount  `json:"amount"`
 	MaxRolloverAmount *AllowanceAmount `json:"max_rollover_amount"`
 	MinRolloverAmount *AllowanceAmount `json:"min_rollover_amount"`
-}
-
-// Qualifier is the level's tier or entitlement, and which: "tier" or
-// "entitlement".
-func (l AllowanceLevel) Qualifier() (kind, name string) {
-	if l.Tier != nil {
-		return "tier", *l.Tier
-	}
-	if l.Entitlement != nil {
-		return "entitlement", *l.Entitlement
-	}
-	return "", ""
 }
 
 // UnmarshalJSON refuses unknown fields.
@@ -429,7 +415,7 @@ func AllowanceSpends(meter, code string) (Spends, error) {
 }
 
 // Validate checks the declaration's syntax, as every path that declares an
-// allowance does; meters, units and trust tiers are checked against the
+// allowance does; meters and units are checked against the
 // merchant when it applies.
 func (l ApplyAllowance) Validate() error { return l.validate() }
 
@@ -496,31 +482,25 @@ func (l ApplyAllowance) validate() error {
 	return nil
 }
 
-// validateLevels checks each level names one qualifier, once, and amounts
+// validateLevels checks each level names one entitlement, once, and amounts
 // of the base's form.
 func validateLevels(levels []AllowanceLevel, same func(string, AllowanceAmount) error) error {
 	if len(levels) > MaxAllowanceLevels {
 		return fmt.Errorf("an allowance has at most %d levels", MaxAllowanceLevels)
 	}
-	seen := map[[2]string]bool{}
+	seen := map[string]bool{}
 	for i, lv := range levels {
 		at := fmt.Sprintf("levels[%d]", i)
-		kind, name := lv.Qualifier()
-		switch {
-		case (lv.Tier == nil) == (lv.Entitlement == nil):
-			return fmt.Errorf("%s names exactly one of tier and entitlement", at)
-		case kind == "tier" && (name == "" || len(name) > 64 || strings.TrimSpace(name) != name):
-			return fmt.Errorf("%s.tier %q must be 1 to 64 bytes, unpadded", at, name)
-		case kind == "entitlement":
-			if _, err := syntax.NormalizeEntitlements([]string{name}); err != nil {
-				return fmt.Errorf("%s.entitlement: %w", at, err)
-			}
+		if lv.Entitlement == "" {
+			return fmt.Errorf("%s.entitlement is required", at)
 		}
-		qualifier := [2]string{kind, name}
-		if seen[qualifier] {
-			return fmt.Errorf("%s repeats an earlier level's %s %q", at, kind, name)
+		if _, err := syntax.NormalizeEntitlements([]string{lv.Entitlement}); err != nil {
+			return fmt.Errorf("%s.entitlement: %w", at, err)
 		}
-		seen[qualifier] = true
+		if seen[lv.Entitlement] {
+			return fmt.Errorf("%s repeats an earlier level's entitlement %q", at, lv.Entitlement)
+		}
+		seen[lv.Entitlement] = true
 		if lv.Amount == "" {
 			return fmt.Errorf("%s.amount is required", at)
 		}

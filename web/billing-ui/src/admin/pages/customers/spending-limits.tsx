@@ -40,9 +40,8 @@ import {
 import type { Customer } from "#orck/client/generated/wire"
 
 // SpendingLimits is what a customer may run up unpaid and spend, per
-// currency: its credit limit, its trust level, and what
-// it paid. It shows only where those matter: a merchant selling usage or
-// credit, or a customer holding a limit.
+// currency: its credit limit and what it paid. It shows only where those
+// matter: a merchant selling usage or credit, or a customer holding a limit.
 export function SpendingLimits({ customer }: { customer: Customer }) {
   const { adminQueries, adminMutations, queryKeys, toast, toastApiError } =
     useAdminServices()
@@ -70,7 +69,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
     ...new Set([
       ...usage,
       ...limits.map((l) => l.currency.toUpperCase()),
-      ...customer.trust_levels.map((t) => t.currency.toUpperCase()),
+      ...customer.payment_summaries.map((s) => s.currency.toUpperCase()),
     ]),
   ].sort()
   const chosen = currency || currencies[0] || "USD"
@@ -122,7 +121,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
         <p className="text-xs text-muted-foreground">
           <AdminMessage
             id={
-              "The credit limit is how much unpaid usage the customer may run up. Products and trust tiers grant metered allowances."
+              "The credit limit is how much unpaid usage the customer may run up. Products grant entitlements that raise metered allowances."
             }
           />
         </p>
@@ -130,26 +129,21 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                {[
-                  "Currency",
-                  "Credit limit",
-                  "Trust level",
-                  "Net paid",
-                  "First paid",
-                ].map((h) => (
-                  <TableHead key={h} className="text-muted-foreground">
-                    {text(h)}
-                  </TableHead>
-                ))}
+                {["Currency", "Credit limit", "Net paid", "First paid"].map(
+                  (h) => (
+                    <TableHead key={h} className="text-muted-foreground">
+                      {text(h)}
+                    </TableHead>
+                  )
+                )}
               </TableRow>
             </TableHeader>
             <TableBody>
               {currencies.map((code) => {
                 const limit = own(code)
-                const trust = customer.trust_levels.find(
-                  (t) => t.currency.toUpperCase() === code
+                const summary = customer.payment_summaries.find(
+                  (s) => s.currency.toUpperCase() === code
                 )
-                const level = trust?.trust_level ?? ""
                 return (
                   <TableRow key={code} data-currency={code}>
                     <TableCell className="font-medium">{code}</TableCell>
@@ -158,26 +152,15 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
                         ? formatSummaryAmount(limit.amount, code)
                         : text("None")}
                     </TableCell>
-                    <TableCell>
-                      <span className="flex flex-col">
-                        <span>{level || text("Default")}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {text(
-                            trust?.source === "explicit"
-                              ? "Set by hand"
-                              : trust?.source === "rule"
-                                ? "By your trust tiers"
-                                : "Default"
-                          )}
-                        </span>
-                      </span>
+                    <TableCell className="tabular-nums">
+                      {formatSummaryAmount(
+                        summary?.net_paid_amount ?? "0",
+                        code
+                      )}
                     </TableCell>
                     <TableCell className="tabular-nums">
-                      {formatSummaryAmount(trust?.net_paid_amount ?? "0", code)}
-                    </TableCell>
-                    <TableCell className="tabular-nums">
-                      {trust?.first_paid_at
-                        ? formatDay(trust.first_paid_at)
+                      {summary?.first_paid_at
+                        ? formatDay(summary.first_paid_at)
                         : "—"}
                     </TableCell>
                   </TableRow>

@@ -713,7 +713,7 @@ export function createMutations(
           customerId: string
           currency: string
         }) => {
-          const { settings, trust_levels } = await getCustomer(
+          const { settings, payment_summaries } = await getCustomer(
             customerId
           ).catch((err) => {
             if (err instanceof ApiError && err.status === 404)
@@ -721,18 +721,14 @@ export function createMutations(
             throw err
           })
           const code = currency.toUpperCase()
-          // The effective tier: explicit, by the merchant's rules, or the
-          // default; a currency none names is at the default.
-          const trust = trust_levels.find((l) => l.currency === code)
+          const summary = payment_summaries.find((s) => s.currency === code)
           return {
             currency: code,
             creditLimit:
               settings.credit_limits.find((l) => l.currency === code)?.amount ??
               "0",
-            trustLevel: trust?.trust_level ?? "",
-            trustSource: trust?.source ?? "default",
-            netPaid: trust?.net_paid_amount ?? "0",
-            firstPaidAt: trust?.first_paid_at ?? null,
+            netPaid: summary?.net_paid_amount ?? "0",
+            firstPaidAt: summary?.first_paid_at ?? null,
           }
         },
       })

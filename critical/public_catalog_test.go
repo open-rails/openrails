@@ -85,7 +85,6 @@ func TestPublicCatalog(t *testing.T) {
 		flex := "681cb38f-afb9-4665-931f-2b896072178a"
 		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
 default_entitlements: [member:basic]
-tier_entitlements: {builder: ['member:builder']}
 products:
   gold:
     display_name: Gold
@@ -114,7 +113,7 @@ products:
 `))
 		require.NoError(t, err)
 		// Unquoted, the YAML parser reads [member:builder] inside {…} as a mapping.
-		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\ntier_entitlements: {builder: [member:builder]}\n"))
+		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts: {p: {display_name: P, entitlements: [member:builder]}}\n"))
 		require.ErrorContains(t, err, `quote "member:builder"`)
 		first, err := api.Catalog().Apply(ctx, document)
 		require.NoError(t, err)

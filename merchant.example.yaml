@@ -264,12 +264,10 @@ billing_policy:
   delinquency_grace_days: 0
   # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
   delinquency_amount_floor: 0 USD
-  # Levels are the terms of customers in a trust tier or holding an entitlement, applied in list order.
+  # Levels are the terms of customers holding an entitlement, applied in list order.
   levels:
-      # Tier is the trust tier the level matches, in the request's currency.
-    - tier: ""
       # Entitlement is the entitlement a matched customer holds.
-      entitlement: ""
+    - entitlement: ""
       # OutstandingCapAmount is the credit line on unpaid arrears of a customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
       outstanding_cap_amount: 0 USD
       # CollectionThresholdAmount invoices arrears once they reach it, before the credit line.
@@ -278,16 +276,6 @@ billing_policy:
       delinquency_grace_days: 0
       # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
       delinquency_amount_floor: 0 USD
-# TrustTiers are the tiers customers graduate to by what they paid, lowest first.
-trust_tiers:
-    # Name is the tier, as billing policy levels and trust levels name it.
-  - name: ""
-    # Requirements are what the tier asks, at most one per currency; a currency they do not name never reaches the tier.
-    requirements:
-        # NetPaidAmount is the least the customer has paid in it, settled payments less refunds and chargebacks, in whole minor units of its native units.
-      - net_paid_amount: 0 USD
-        # DaysSinceFirstPayment is the least time since its first settled payment in it, in 24-hour days.
-        days_since_first_payment: 0
 # Currencies are the merchant's own units (MerchantCurrency), at most 32.
 currencies:
     # Code is the unit's code: up to twelve upper-case letters or digits, starting with a letter.

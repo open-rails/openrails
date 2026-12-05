@@ -129,31 +129,15 @@ func putDeclaration[T any](m map[string]T, key string, value T) map[string]T {
 	return m
 }
 
-// planGrants plans the keys every customer and each trust tier hold: a list
-// the document leaves out is emptied.
+// planGrants plans the keys every customer holds: a list the document leaves
+// out is emptied.
 func (p *catalogPlan) planGrants(params catalogwire.Application, live catalogState) {
-	grants := map[string][]string{"": params.DefaultEntitlements.Value}
-	maps.Copy(grants, params.TierEntitlements)
-	for obj := range live {
-		if _, declared := grants[obj.key]; obj.kind == billing.CatalogObjectGrant && !declared {
-			grants[obj.key] = nil
-		}
+	keys := append([]string{}, slices.Sorted(slices.Values(params.DefaultEntitlements.Value))...)
+	current := live[grantObject()]
+	if current == nil && len(keys) == 0 || current != nil && bytes.Equal(current.fields["entitlements"], catalogJSON(keys)) {
+		return
 	}
-	for _, tier := range slices.Sorted(maps.Keys(grants)) {
-		keys := append([]string{}, slices.Sorted(slices.Values(grants[tier]))...)
-		current := live[grantObject(tier)]
-		if current == nil && len(keys) == 0 || current != nil && bytes.Equal(current.fields["entitlements"], catalogJSON(keys)) {
-			continue
-		}
-		if tier == "" {
-			p.document.DefaultEntitlements = catalogwire.Value(keys)
-			continue
-		}
-		if p.document.TierEntitlements == nil {
-			p.document.TierEntitlements = map[string][]string{}
-		}
-		p.document.TierEntitlements[tier] = keys
-	}
+	p.document.DefaultEntitlements = catalogwire.Value(keys)
 }
 
 func catalogFieldsEqual(st *catalogObjectState, fields map[string]json.RawMessage) bool {

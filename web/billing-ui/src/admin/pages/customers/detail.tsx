@@ -123,8 +123,8 @@ export function CustomerDetailPage() {
         backLabel="Customers"
       />
     )
-  const firstPaid = customer.trust_levels
-    .flatMap((t) => (t.first_paid_at ? [t.first_paid_at] : []))
+  const firstPaid = customer.payment_summaries
+    .flatMap((s) => (s.first_paid_at ? [s.first_paid_at] : []))
     .sort()[0]
 
   return (

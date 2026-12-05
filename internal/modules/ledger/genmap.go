@@ -53,7 +53,6 @@ func settingsFromGen(r gen.BillingReceivable) *models.ReceivableTerms {
 		Currency:    r.Currency,
 		BillingMode: billingMode(r),
 		CreditLimit: ownCreditLimit(r),
-		TrustLevel:  r.AssignedTier,
 		CreatedAt:   r.CreatedAt,
 		UpdatedAt:   r.UpdatedAt,
 	}

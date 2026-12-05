@@ -78,10 +78,6 @@ func NormalizeAccountingTimezone(zone string) (string, error) {
 type Settings struct {
 	Config models.MerchantConfiguration
 	Policy Policy
-	// TrustRules are each currency's trust tier rules, highest tier first.
-	TrustRules map[string][]TrustRule
-	// TierOrder is the declared trust tiers, lowest first.
-	TierOrder []string
 	// Currencies is the merchant's currency registry: OpenRails' and the
 	// merchant's own units.
 	Currencies currency.Registry
@@ -204,9 +200,6 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 			return Settings{}, err
 		}
 		cfg.PSPRouting = routing
-	}
-	if out.TrustRules, out.TierOrder, err = NormalizeTrustTiers(in.TrustTiers); err != nil {
-		return Settings{}, err
 	}
 	if out.Policy, err = NormalizeBillingPolicy(in.BillingPolicy); err != nil {
 		return Settings{}, err

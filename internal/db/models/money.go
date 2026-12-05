@@ -94,8 +94,6 @@ type ReceivableTerms struct {
 	// SetReceivableCreditLimit writes it.
 	CreditLimit int64 `json:"credit_limit"`
 
-	TrustLevel *string `json:"trust_level,omitempty"`
-
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

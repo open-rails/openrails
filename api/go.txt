@@ -489,7 +489,6 @@ pkg openrails/billing, const CodeSubscriptionPaidThrough ErrorCode = "subscripti
 pkg openrails/billing, const CodeSubscriptionResumable ErrorCode = "subscription_resumable"
 pkg openrails/billing, const CodeTooManyBuckets ErrorCode = "too_many_buckets"
 pkg openrails/billing, const CodeTotalChanged ErrorCode = "total_changed"
-pkg openrails/billing, const CodeTrustTierPending ErrorCode = "trust_tier_pending"
 pkg openrails/billing, const CodeUnknownField ErrorCode = "unknown_field"
 pkg openrails/billing, const CodeUnsupportedMediaType ErrorCode = "unsupported_media_type"
 pkg openrails/billing, const CodeUsageEventsExpired ErrorCode = "usage_events_expired"
@@ -968,9 +967,6 @@ pkg openrails/billing, const SyncStatusInSync SyncStatus = "in_sync"
 pkg openrails/billing, const SyncStatusMissing SyncStatus = "missing"
 pkg openrails/billing, const SyncStatusSyncDisabled SyncStatus = "sync_disabled"
 pkg openrails/billing, const SyncStatusUnknown SyncStatus = "unknown"
-pkg openrails/billing, const TrustLevelDefault TrustLevelSource = "default"
-pkg openrails/billing, const TrustLevelExplicit TrustLevelSource = "explicit"
-pkg openrails/billing, const TrustLevelRule TrustLevelSource = "rule"
 pkg openrails/billing, const UnusedMerchantRefusedGroupMismatch UnusedMerchantRefusal = "group_mismatch"
 pkg openrails/billing, const UnusedMerchantRefusedNotLive UnusedMerchantRefusal = "not_live"
 pkg openrails/billing, const UnusedMerchantRefusedReserved UnusedMerchantRefusal = "reserved"
@@ -1325,8 +1321,6 @@ pkg openrails/billing, type AllowanceSet struct, Currency catalog.Currency `json
 pkg openrails/billing, type AllowanceSet struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type AllowanceSet struct, Refusal *Refusal `json:"refusal"`
 pkg openrails/billing, type AllowanceSet struct, SpendRates map[string]float64 `json:"spend_rates"`
-pkg openrails/billing, type AllowanceSet struct, TrustLevel string `json:"trust_level"`
-pkg openrails/billing, type AllowanceSet struct, TrustLevelSource TrustLevelSource `json:"trust_level_source"`
 pkg openrails/billing, type AmountDueLine struct
 pkg openrails/billing, type AmountDueLine struct, Amount *int64 `json:"amount,string"`
 pkg openrails/billing, type AmountDueLine struct, Currency catalog.Currency `json:"currency"`
@@ -1390,7 +1384,6 @@ pkg openrails/billing, type BillingPolicy struct, PolicyCurrency catalog.Currenc
 pkg openrails/billing, type BillingPolicy struct, embedded BillingPolicyTerms
 pkg openrails/billing, type BillingPolicyLevel struct
 pkg openrails/billing, type BillingPolicyLevel struct, Entitlement string `json:"entitlement,omitempty"`
-pkg openrails/billing, type BillingPolicyLevel struct, Tier string `json:"tier,omitempty"`
 pkg openrails/billing, type BillingPolicyLevel struct, embedded BillingPolicyTerms
 pkg openrails/billing, type BillingPolicyTerms struct
 pkg openrails/billing, type BillingPolicyTerms struct, CollectionThresholdAmount *int64 `json:"collection_threshold_amount,omitempty,string"`
@@ -1760,8 +1753,8 @@ pkg openrails/billing, type Customer struct, CreatedAt time.Time `json:"created_
 pkg openrails/billing, type Customer struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
 pkg openrails/billing, type Customer struct, ID CustomerID `json:"id"`
 pkg openrails/billing, type Customer struct, Key *string `json:"key"`
+pkg openrails/billing, type Customer struct, PaymentSummaries []CustomerPaymentSummary `json:"payment_summaries"`
 pkg openrails/billing, type Customer struct, Settings CustomerSettings `json:"settings"`
-pkg openrails/billing, type Customer struct, TrustLevels []EffectiveTrustLevel `json:"trust_levels"`
 pkg openrails/billing, type Customer struct, Wallets []Wallet `json:"wallets"`
 pkg openrails/billing, type CustomerAccount struct
 pkg openrails/billing, type CustomerAccount struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
@@ -1804,12 +1797,15 @@ pkg openrails/billing, type CustomerListParams struct, IDs []CustomerID `form:"i
 pkg openrails/billing, type CustomerListParams struct, Members bool `form:"members"`
 pkg openrails/billing, type CustomerListParams struct, Search string `form:"search"`
 pkg openrails/billing, type CustomerListParams struct, embedded PageRequest
+pkg openrails/billing, type CustomerPaymentSummary struct
+pkg openrails/billing, type CustomerPaymentSummary struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type CustomerPaymentSummary struct, FirstPaidAt *time.Time `json:"first_paid_at"`
+pkg openrails/billing, type CustomerPaymentSummary struct, NetPaidAmount int64 `json:"net_paid_amount,string"`
 pkg openrails/billing, type CustomerSettings struct
 pkg openrails/billing, type CustomerSettings struct, AmountDueLines []AmountDueLine `json:"amount_due_lines"`
 pkg openrails/billing, type CustomerSettings struct, CreditLimits []CreditLimit `json:"credit_limits"`
 pkg openrails/billing, type CustomerSettings struct, InvoiceProfile *InvoiceProfile `json:"invoice_profile"`
 pkg openrails/billing, type CustomerSettings struct, LowBalanceLines []LowBalanceLine `json:"low_balance_lines"`
-pkg openrails/billing, type CustomerSettings struct, TrustLevels []TrustLevel `json:"trust_levels"`
 pkg openrails/billing, type CustomerSettings struct, UsageBilling []UsageBillingAccount `json:"usage_billing,omitempty"`
 pkg openrails/billing, type CustomerSettingsResult struct
 pkg openrails/billing, type CustomerSettingsResult struct, ID CustomerID `json:"id"`
@@ -2033,12 +2029,6 @@ pkg openrails/billing, type EffectiveLowBalanceLine struct
 pkg openrails/billing, type EffectiveLowBalanceLine struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type EffectiveLowBalanceLine struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type EffectiveLowBalanceLine struct, Source LowBalanceLineSource `json:"source"`
-pkg openrails/billing, type EffectiveTrustLevel struct
-pkg openrails/billing, type EffectiveTrustLevel struct, Currency catalog.Currency `json:"currency"`
-pkg openrails/billing, type EffectiveTrustLevel struct, FirstPaidAt *time.Time `json:"first_paid_at"`
-pkg openrails/billing, type EffectiveTrustLevel struct, NetPaidAmount int64 `json:"net_paid_amount,string"`
-pkg openrails/billing, type EffectiveTrustLevel struct, Source TrustLevelSource `json:"source"`
-pkg openrails/billing, type EffectiveTrustLevel struct, TrustLevel string `json:"trust_level"`
 pkg openrails/billing, type EnsureCustomersParams struct
 pkg openrails/billing, type EnsureCustomersParams struct, CustomerIDs []CustomerID `json:"customer_ids"`
 pkg openrails/billing, type EntitlementChange struct
@@ -2601,7 +2591,6 @@ pkg openrails/billing, type MerchantSettings struct, Profile *MerchantProfile `j
 pkg openrails/billing, type MerchantSettings struct, ProviderRefundAccess *ProviderRefundAccess `json:"provider_refund_access,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, ResumedAttemptsPerDay *int `json:"resumed_attempts_per_day,omitempty"`
-pkg openrails/billing, type MerchantSettings struct, TrustTiers []TrustTier `json:"trust_tiers,omitempty"`
 pkg openrails/billing, type MerchantSettings struct, UsageBilling *UsageBillingSettings `json:"usage_billing,omitempty"`
 pkg openrails/billing, type MerchantStatus string
 pkg openrails/billing, type MessageEventSettings struct
@@ -3922,17 +3911,6 @@ pkg openrails/billing, type TeamRole struct, Name string
 pkg openrails/billing, type TeamRole struct, Permissions []Permission
 pkg openrails/billing, type TeamRole struct, Team []string
 pkg openrails/billing, type TeamRole struct, Title string
-pkg openrails/billing, type TrustLevel struct
-pkg openrails/billing, type TrustLevel struct, Currency catalog.Currency `json:"currency"`
-pkg openrails/billing, type TrustLevel struct, TrustLevel string `json:"trust_level"`
-pkg openrails/billing, type TrustLevelSource string
-pkg openrails/billing, type TrustTier struct
-pkg openrails/billing, type TrustTier struct, Name string `json:"name"`
-pkg openrails/billing, type TrustTier struct, Requirements []TrustTierRequirement `json:"requirements"`
-pkg openrails/billing, type TrustTierRequirement struct
-pkg openrails/billing, type TrustTierRequirement struct, Currency catalog.Currency `json:"currency"`
-pkg openrails/billing, type TrustTierRequirement struct, DaysSinceFirstPayment int `json:"days_since_first_payment,omitempty"`
-pkg openrails/billing, type TrustTierRequirement struct, NetPaidAmount int64 `json:"net_paid_amount,omitempty,string"`
 pkg openrails/billing, type UnreadCount struct
 pkg openrails/billing, type UnreadCount struct, UnreadCount int64 `json:"unread_count"`
 pkg openrails/billing, type UnusedMerchant struct
@@ -3961,7 +3939,6 @@ pkg openrails/billing, type UpdateCustomerParams struct, CreditLimits []CreditLi
 pkg openrails/billing, type UpdateCustomerParams struct, InvoiceProfile catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
 pkg openrails/billing, type UpdateCustomerParams struct, Key catalog.Field[string] `json:"key,omitzero"`
 pkg openrails/billing, type UpdateCustomerParams struct, LowBalanceLines []LowBalanceLine `json:"low_balance_lines,omitempty"`
-pkg openrails/billing, type UpdateCustomerParams struct, TrustLevels []TrustLevel `json:"trust_levels,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, UsageBilling []UsageBillingAccountUpdate `json:"usage_billing,omitempty"`
 pkg openrails/billing, type UpdateMerchantConfigurationParams struct
 pkg openrails/billing, type UpdateMerchantConfigurationParams struct, DisplayName *string `json:"display_name,omitempty"`
@@ -4350,7 +4327,6 @@ pkg openrails/catalog, method (*RatePrice) EachAmount(func(*int64) error) error
 pkg openrails/catalog, method (*UsagePeriod) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (AllowanceAmount) Native(int) (int64, error)
 pkg openrails/catalog, method (AllowanceAmount) Split() (string, string, error)
-pkg openrails/catalog, method (AllowanceLevel) Qualifier() (string, string)
 pkg openrails/catalog, method (Amount) String() string
 pkg openrails/catalog, method (Application) CanonicalDigest() ([32]byte, error)
 pkg openrails/catalog, method (Application) Validate() error
@@ -4382,10 +4358,9 @@ pkg openrails/catalog, type Aggregation string
 pkg openrails/catalog, type AllowanceAmount string
 pkg openrails/catalog, type AllowanceLevel struct
 pkg openrails/catalog, type AllowanceLevel struct, Amount AllowanceAmount `json:"amount"`
-pkg openrails/catalog, type AllowanceLevel struct, Entitlement *string `json:"entitlement"`
+pkg openrails/catalog, type AllowanceLevel struct, Entitlement string `json:"entitlement"`
 pkg openrails/catalog, type AllowanceLevel struct, MaxRolloverAmount *AllowanceAmount `json:"max_rollover_amount"`
 pkg openrails/catalog, type AllowanceLevel struct, MinRolloverAmount *AllowanceAmount `json:"min_rollover_amount"`
-pkg openrails/catalog, type AllowanceLevel struct, Tier *string `json:"tier"`
 pkg openrails/catalog, type Amount struct
 pkg openrails/catalog, type Amount struct, Currency Currency
 pkg openrails/catalog, type Amount struct, Value int64
@@ -4396,7 +4371,6 @@ pkg openrails/catalog, type Application struct, EntitlementReplacements []Entitl
 pkg openrails/catalog, type Application struct, Meters map[string]ApplyMeter `json:"meters,omitempty"`
 pkg openrails/catalog, type Application struct, Products map[string]ApplyProduct `json:"products,omitempty"`
 pkg openrails/catalog, type Application struct, SchemaVersion int `json:"schema_version"`
-pkg openrails/catalog, type Application struct, TierEntitlements map[string][]string `json:"tier_entitlements,omitempty"`
 pkg openrails/catalog, type ApplyAllowance struct
 pkg openrails/catalog, type ApplyAllowance struct, Amount Field[AllowanceAmount] `json:"amount,omitzero"`
 pkg openrails/catalog, type ApplyAllowance struct, Levels Field[[]AllowanceLevel] `json:"levels,omitzero"`

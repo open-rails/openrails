@@ -1,8 +1,6 @@
 package billing
 
 import (
-	"time"
-
 	"github.com/open-rails/openrails/catalog"
 )
 
@@ -18,16 +16,14 @@ type CustomerSettingsResult struct {
 const MaxCustomerKeyBytes = 255
 
 // CustomerSettings is the configuration a merchant keeps for one customer:
-// its credit lines, trust levels, low-balance lines and invoice terms. A
-// currency with no credit limit, trust level or own low-balance line is
-// omitted. A null InvoiceProfile invoices at net 0, charged automatically.
-// Its billing policy is the merchant's, by its trust tier and entitlements
-// (MerchantSettings.BillingPolicy); its own credit limit wins over the
-// policy's cap.
+// its credit lines, low-balance lines and invoice terms. A currency with no
+// credit limit or own low-balance line is omitted. A null InvoiceProfile
+// invoices at net 0, charged automatically. Its billing policy is the
+// merchant's, by its entitlements (MerchantSettings.BillingPolicy); its own
+// credit limit wins over the policy's cap.
 type CustomerSettings struct {
 	UsageBilling    []UsageBillingAccount `json:"usage_billing,omitempty"`
 	CreditLimits    []CreditLimit         `json:"credit_limits"`
-	TrustLevels     []TrustLevel          `json:"trust_levels"`
 	LowBalanceLines []LowBalanceLine      `json:"low_balance_lines"`
 	AmountDueLines  []AmountDueLine       `json:"amount_due_lines"`
 	InvoiceProfile  *InvoiceProfile       `json:"invoice_profile"`
@@ -86,56 +82,22 @@ type CreditLimit struct {
 	Amount   int64            `json:"amount,string"`
 }
 
-// TrustLevel is the trust tier staff assign a customer in one currency: a
-// floor under the tier the merchant's trust_tiers rules earn it, which applies
-// when higher. A request's own trust level picks only that request's spend
-// windows.
-type TrustLevel struct {
-	Currency   catalog.Currency `json:"currency"`
-	TrustLevel string           `json:"trust_level"`
-}
-
-// TrustLevelSource is where an effective trust level comes from.
-type TrustLevelSource string
-
-const (
-	// TrustLevelExplicit: the customer's assigned trust level, above what it
-	// earned, or the request's.
-	TrustLevelExplicit TrustLevelSource = "explicit"
-	// TrustLevelRule: the highest of the merchant's trust_tiers it meets.
-	TrustLevelRule TrustLevelSource = "rule"
-	// TrustLevelDefault: neither; the default tier, free.
-	TrustLevelDefault TrustLevelSource = "default"
-)
-
-// EffectiveTrustLevel is the trust tier a customer's requests in one
-// currency are judged at, with what the rules read: what it paid net of
-// refunds and chargebacks, and when it first paid.
-type EffectiveTrustLevel struct {
-	Currency      catalog.Currency `json:"currency"`
-	TrustLevel    string           `json:"trust_level"`
-	Source        TrustLevelSource `json:"source"`
-	NetPaidAmount int64            `json:"net_paid_amount,string"`
-	FirstPaidAt   *time.Time       `json:"first_paid_at"`
-}
-
 // UpdateCustomerParams changes the settings it names for one customer; an
-// omitted field is unchanged. CreditLimits, TrustLevels and LowBalanceLines
-// merge by currency: a credit limit's inherit clears that currency's and
-// amount 0 allows no arrears, an empty level clears that currency's, and a
-// low-balance line replaces that currency's (nulls inherit the merchant's).
-// A null InvoiceProfile clears it. Key is the merchant's own
-// identifier for the customer, which usage events (UsageEvent.CustomerKey)
-// and the customer's usage reads may name it by in place of its id: 1 to
-// MaxCustomerKeyBytes bytes of printable text without surrounding spaces,
-// never a UUID, "." or ".." (invalid_param); a key another customer of the
-// merchant holds is customer_key_taken, and null clears it. A write needs the
-// admin route's permission; no recent sign-in is asked for.
+// omitted field is unchanged. CreditLimits and LowBalanceLines merge by
+// currency: a credit limit's inherit clears that currency's and amount 0
+// allows no arrears, and a low-balance line replaces that currency's (nulls
+// inherit the merchant's). A null InvoiceProfile clears it. Key is the
+// merchant's own identifier for the customer, which usage events
+// (UsageEvent.CustomerKey) and the customer's usage reads may name it by in
+// place of its id: 1 to MaxCustomerKeyBytes bytes of printable text without
+// surrounding spaces, never a UUID, "." or ".." (invalid_param); a key
+// another customer of the merchant holds is customer_key_taken, and null
+// clears it. A write needs the admin route's permission; no recent sign-in
+// is asked for.
 type UpdateCustomerParams struct {
 	Key             catalog.Field[string]         `json:"key,omitzero"`
 	UsageBilling    []UsageBillingAccountUpdate   `json:"usage_billing,omitempty"`
 	CreditLimits    []CreditLimit                 `json:"credit_limits,omitempty"`
-	TrustLevels     []TrustLevel                  `json:"trust_levels,omitempty"`
 	LowBalanceLines []LowBalanceLine              `json:"low_balance_lines,omitempty"`
 	AmountDueLines  []AmountDueLine               `json:"amount_due_lines,omitempty"`
 	InvoiceProfile  catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`

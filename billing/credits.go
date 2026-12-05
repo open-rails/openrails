@@ -367,8 +367,7 @@ const PlatformCustodian = "platform"
 // per-currency credit limits, minimum invoices,
 // collection thresholds and delinquency floors; BillingPeriodBoundary and
 // ArrearsGraceDays govern when usage arrears are billed and become
-// delinquent. BillingPolicy sets what customers may owe, by level;
-// TrustTiers raise a customer's tier by what it paid.
+// delinquent. BillingPolicy sets what customers may owe, by entitlement level.
 // RepriceNoticeWindowDays is the notice before a price migration takes
 // effect. PSPRouting chooses the PSP for a new charge.
 type MerchantSettings struct {
@@ -412,8 +411,6 @@ type MerchantSettings struct {
 	// BillingPolicy sets arrears and collection terms, for
 	// every customer and by level; a patch replaces it whole.
 	BillingPolicy *BillingPolicy `json:"billing_policy,omitempty"`
-	// TrustTiers are the tiers customers graduate to by what they paid, lowest first.
-	TrustTiers []TrustTier `json:"trust_tiers,omitempty"`
 	// Currencies are the merchant's own units (MerchantCurrency), at most 32.
 	// They join the currency registry for this merchant alone: balances,
 	// wallet grants, prices and wallet grants may count them; the
@@ -452,8 +449,8 @@ const (
 // any cap.
 type BillingPolicy struct {
 	BillingPolicyTerms `yaml:",inline"`
-	// Levels are the terms of customers in a trust tier or holding an
-	// entitlement, applied in list order.
+	// Levels are the terms of customers holding an entitlement, applied in
+	// list order.
 	Levels []BillingPolicyLevel `json:"levels,omitempty"`
 	// PolicyCurrency is the currency of every amount of the policy, its
 	// levels' included, which a policy with amounts names (a document writes
@@ -481,37 +478,11 @@ type BillingPolicyTerms struct {
 	DelinquencyAmountFloor *int64 `json:"delinquency_amount_floor,omitempty,string"`
 }
 
-// BillingPolicyLevel is the terms of the customers in its trust tier or
-// holding its entitlement, exactly one of them.
+// BillingPolicyLevel is the terms of the customers holding its entitlement.
 type BillingPolicyLevel struct {
-	// Tier is the trust tier the level matches, in the request's currency.
-	Tier string `json:"tier,omitempty"`
 	// Entitlement is the entitlement a matched customer holds.
 	Entitlement        string `json:"entitlement,omitempty"`
 	BillingPolicyTerms `yaml:",inline"`
-}
-
-// TrustTier is a tier a customer graduates to in a currency by meeting its
-// requirement there. Tiers are listed lowest first; a requirement never asks
-// less than the one below it in its currency, and asks more of one criterion.
-// None is the default tier, free.
-type TrustTier struct {
-	// Name is the tier, as billing policy levels and trust levels name it.
-	Name string `json:"name"`
-	// Requirements are what the tier asks, at most one per currency; a
-	// currency they do not name never reaches the tier.
-	Requirements []TrustTierRequirement `json:"requirements"`
-}
-
-// TrustTierRequirement is what a trust tier asks in one currency: at least
-// one criterion, a zero one asking nothing.
-type TrustTierRequirement struct {
-	// Currency is the requirement's.
-	Currency catalog.Currency `json:"currency"`
-	// NetPaidAmount is the least the customer has paid in it, settled payments less refunds and chargebacks, in whole minor units of its native units.
-	NetPaidAmount int64 `json:"net_paid_amount,omitempty,string"`
-	// DaysSinceFirstPayment is the least time since its first settled payment in it, in 24-hour days.
-	DaysSinceFirstPayment int `json:"days_since_first_payment,omitempty"`
 }
 
 // DunningPolicy is a merchant's retry schedule for declined renewals. A

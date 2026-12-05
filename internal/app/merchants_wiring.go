@@ -232,30 +232,11 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	if err != nil {
 		return reject("settings: " + err.Error()), nil
 	}
-	// A declared trust tier an allowance's level names stays declared.
-	var removed string
-	var servedTiers []string
-	if previous.HasMerchant {
-		servedTiers = merchantconfig.DeclaredTiers(previous.Merchant.Value.TrustTiers)
-	}
-	if err := r.DB.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
-		removed, err = merchantconfig.LevelTierRemoved(ctx, gen.New(tx), id.UUID(), servedTiers, settings.TierOrder)
-		return err
-	}); err != nil {
-		return previous, err
-	}
-	if removed != "" {
-		return reject("settings: " + removed), nil
-	}
 	zoneKnown := true
 	err = r.DB.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
 		var err error
-		zoneKnown, err = recordAccountingZone(ctx, r.Log, q, id, settings.Config.AccountingTimezone)
-		if err != nil {
-			return err
-		}
-		return settings.PublishTierRules(ctx, q, id.UUID(), set.Merchant.Revision)
+		zoneKnown, err = recordAccountingZone(ctx, r.Log, gen.New(tx), id, settings.Config.AccountingTimezone)
+		return err
 	})
 	if err != nil {
 		return previous, err

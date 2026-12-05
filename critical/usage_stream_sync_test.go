@@ -339,15 +339,13 @@ func TestUsageStreamSyncs(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 	})
 
-	t.Run("OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-tier-allowance", func(t *testing.T) {
-		w := newWorld(t, goldTrust)
+	t.Run("OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-allowance", func(t *testing.T) {
+		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
 		setGoldSpendAllowances(t, w)
-		// A dollar cap counts dollar usage, on a credit line opened before
-		// the tier.
 		customer := billing.CustomerID(uuid.New())
 		onCredit(t, w.alpha, customer)
-		setCustomerTier(t, w, customer, "USD", "gold")
+		grantGoldEntitlement(t, w, customer)
 		attributed := computeView(customer)
 		attributed.Invoker = "apiKey:customer"
 		work := usageInput(customer, "attributed", 2)
@@ -367,11 +365,12 @@ func TestUsageStreamSyncs(t *testing.T) {
 		fx.down.Store(true)
 		w := newWorld(t, func(w *world) { w.deps.FXTransport = fx })
 		usageMeter(t, w.alpha, 100)
+		applyAllowances(t, w.alpha, "schema_version: 1\nproducts:\n  gold: {display_name: Gold, entitlements: [gold]}\n")
 		setTierSpendAllowance(t, w.alpha, "hourly", "gold", "JPY", 1_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
 		// Spend limits convert real money: these customers spend dollars,
 		// which no wallet holds.
 		plain, gold := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-		setCustomerTier(t, w, gold, "JPY", "gold")
+		grantGoldEntitlement(t, w, gold)
 		settleUsage(t, w.alpha, newStream(), usageInput(plain, "plain", 1))
 
 		btc := computeView(plain)

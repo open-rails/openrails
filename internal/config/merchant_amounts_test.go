@@ -24,17 +24,14 @@ billing_policy:
   outstanding_cap_amount: 20 USD
   delinquency_amount_floor: 0.5 USD
   levels:
-    - {tier: builder, outstanding_cap_amount: 50 USD}
+    - {entitlement: builder, outstanding_cap_amount: 50 USD}
     - {entitlement: enterprise, collection_threshold_amount: 100 USD}
-trust_tiers:
-  - name: builder
-    requirements: [{net_paid_amount: 5 USD, days_since_first_payment: 7}, {net_paid_amount: 0 EUR, days_since_first_payment: 30}]
 `
 
 // A merchant document's amounts are written with their currency, which each
 // entry takes from them, naming none of its own; its settings hold native
 // units, a unit's in the scale the document declares, and write back the
-// same, a requirement of days alone with its zero amount.
+// same.
 func TestMerchantAmountsAreWritten(t *testing.T) {
 	m, _, err := ParseMerchantDocument([]byte(writtenMerchant))
 	require.NoError(t, err)
@@ -49,7 +46,6 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.EqualValues(t, 500_000, *policy.DelinquencyAmountFloor)
 	require.EqualValues(t, 50_000_000, *policy.Levels[0].OutstandingCapAmount)
 	require.EqualValues(t, 100_000_000, *policy.Levels[1].CollectionThresholdAmount)
-	require.Equal(t, []billing.TrustTierRequirement{{Currency: "USD", NetPaidAmount: 5_000_000, DaysSinceFirstPayment: 7}, {Currency: "EUR", DaysSinceFirstPayment: 30}}, m.TrustTiers[0].Requirements)
 
 	raw, err := json.Marshal(m.MerchantSettings)
 	require.NoError(t, err)
@@ -58,7 +54,7 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.NoError(t, WriteMerchantAmounts(tree))
 	written, err := json.Marshal(tree)
 	require.NoError(t, err)
-	for _, text := range []string{`"100 USD"`, `"1.5 CREDITS"`, `"0.5 USD"`, `"5 USD"`, `"0 EUR"`, `"50 USD"`} {
+	for _, text := range []string{`"100 USD"`, `"1.5 CREDITS"`, `"0.5 USD"`, `"50 USD"`} {
 		require.Contains(t, string(written), text)
 	}
 	require.NotContains(t, string(written), `"currency"`)
@@ -71,7 +67,6 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.Equal(t, m.MerchantSettings.UsageBilling, back.UsageBilling)
 	require.Equal(t, m.MerchantSettings.BalanceNotices, back.BalanceNotices)
 	require.Equal(t, m.MerchantSettings.BillingPolicy, back.BillingPolicy)
-	require.Equal(t, m.MerchantSettings.TrustTiers, back.TrustTiers)
 }
 
 // The integer form is refused naming the written amount it means, and so is
@@ -79,22 +74,20 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 // unit's scale, are refused.
 func TestMerchantAmountRefusals(t *testing.T) {
 	for document, refusal := range map[string]string{
-		"slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: b, requirements: [{currency: USD, net_paid_amount: \"5000000\"}]}]\n":                `trust_tiers[0].requirements[0].net_paid_amount "5000000" needs a currency: write "5 USD", with no separate currency`,
-		"slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: b, requirements: [{currency: USD, days_since_first_payment: 7}]}]\n":                 `trust_tiers[0].requirements[0] takes its currency from its amounts: write net_paid_amount: "0 USD", with no separate currency`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {policy_currency: USD, outstanding_cap_amount: 20000000}\n":                               `billing_policy.outstanding_cap_amount "20000000" needs a currency: write "20 USD", with no separate policy_currency`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {policy_currency: EUR, outstanding_cap_amount: 20 USD}\n":                                 `billing_policy takes its currency from its amounts: write outstanding_cap_amount: "20 USD", with no separate policy_currency`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD, collection_threshold_amount: 5 EUR}\n":                   `collection_threshold_amount "5 EUR" is in EUR, but its outstanding_cap_amount is in USD`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD, levels: [{tier: t, outstanding_cap_amount: 5 EUR}]}\n":   `billing_policy.levels[0]'s amounts are in EUR, but its policy's are in USD`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p}]\n":                                                                          `billing_policies: removed: one billing_policy replaces them`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy_bindings: [{policy: p}]\n":                                                                 `billing_policy_bindings: removed: a billing_policy level names the tier`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {bad_spend_windows: [{key: hour, window_seconds: 3600, limit: 1 USD}]}\n":                 `billing_policy.bad_spend_windows: removed: OpenRails no longer bills failed usage`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {levels: [{tier: t, bad_spend_windows: []}]}\n":                                           `billing_policy.levels[0].bad_spend_windows: removed: OpenRails no longer bills failed usage`,
-		"slug: shop\ndisplay_name: Shop\ndelegated_invoker_wasted_spend_limits: [{key: burst, window_seconds: 900, limit: 5 USD}]\n":               `delegated_invoker_wasted_spend_limits: removed: OpenRails no longer bills failed usage`,
-		"slug: shop\ndisplay_name: Shop\nbalance_notices: {low_amounts: [{currency: USD, amount: 2 USD}]}\n":                                       `balance_notices.low_amounts[0] takes its currency from its amounts: write amount: "2 USD", with no separate currency`,
-		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 0}]\nbalance_notices: {low_amounts: [{amount: 1.5 GOLD}]}\n": `"1.5 GOLD": GOLD counts 0 decimal places`,
-		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 7}]\nbalance_notices: {low_amounts: [{amount: 1 GOLD}]}\n":   `currencies[0].scale must be a whole number from 0 to 6`,
-		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{currency: USD}]}\n":                                         `usage_billing.currencies[0] names its currency through its amounts: write one, as in credit_limit: "0 USD"`,
-		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 0.0000001 USD}]}\n":                           `at most 6 decimal places`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {policy_currency: USD, outstanding_cap_amount: 20000000}\n":                                    `billing_policy.outstanding_cap_amount "20000000" needs a currency: write "20 USD", with no separate policy_currency`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {policy_currency: EUR, outstanding_cap_amount: 20 USD}\n":                                      `billing_policy takes its currency from its amounts: write outstanding_cap_amount: "20 USD", with no separate policy_currency`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD, collection_threshold_amount: 5 EUR}\n":                        `collection_threshold_amount "5 EUR" is in EUR, but its outstanding_cap_amount is in USD`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD, levels: [{entitlement: t, outstanding_cap_amount: 5 EUR}]}\n": `billing_policy.levels[0]'s amounts are in EUR, but its policy's are in USD`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p}]\n":                                                                               `billing_policies: removed: one billing_policy replaces them`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy_bindings: [{policy: p}]\n":                                                                      `billing_policy_bindings: removed: a billing_policy level names the entitlement`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {bad_spend_windows: [{key: hour, window_seconds: 3600, limit: 1 USD}]}\n":                      `billing_policy.bad_spend_windows: removed: OpenRails no longer bills failed usage`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {levels: [{entitlement: t, bad_spend_windows: []}]}\n":                                         `billing_policy.levels[0].bad_spend_windows: removed: OpenRails no longer bills failed usage`,
+		"slug: shop\ndisplay_name: Shop\ndelegated_invoker_wasted_spend_limits: [{key: burst, window_seconds: 900, limit: 5 USD}]\n":                    `delegated_invoker_wasted_spend_limits: removed: OpenRails no longer bills failed usage`,
+		"slug: shop\ndisplay_name: Shop\nbalance_notices: {low_amounts: [{currency: USD, amount: 2 USD}]}\n":                                            `balance_notices.low_amounts[0] takes its currency from its amounts: write amount: "2 USD", with no separate currency`,
+		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 0}]\nbalance_notices: {low_amounts: [{amount: 1.5 GOLD}]}\n":      `"1.5 GOLD": GOLD counts 0 decimal places`,
+		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 7}]\nbalance_notices: {low_amounts: [{amount: 1 GOLD}]}\n":        `currencies[0].scale must be a whole number from 0 to 6`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{currency: USD}]}\n":                                              `usage_billing.currencies[0] names its currency through its amounts: write one, as in credit_limit: "0 USD"`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 0.0000001 USD}]}\n":                                `at most 6 decimal places`,
 	} {
 		_, _, err := ParseMerchantDocument([]byte(document))
 		require.ErrorContains(t, err, refusal, document)

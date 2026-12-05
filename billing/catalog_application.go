@@ -87,8 +87,7 @@ func (f CatalogFailure) Name() string { return catalogObjectName(f.Object, f.Key
 
 // CatalogObjectKind is a catalog object a document declares: a product, one
 // of its price keys, a meter, an allowance, or the keys granted every customer
-// (a grant keyed "") or a trust tier's (keyed by the tier). Each applies whole
-// or not at all, independently of the others.
+// (a grant keyed ""). Each applies whole or not at all, independently of the others.
 type CatalogObjectKind string
 
 const (

@@ -92,13 +92,7 @@ func declaredAllowance(key string, decl catalogwire.ApplyAllowance, units curren
 	next.Levels = []allowances.Level{}
 	for i, lv := range decl.Levels.Value {
 		at := fmt.Sprintf("levels[%d]", i)
-		level := allowances.Level{}
-		if lv.Tier != nil {
-			level.Tier = *lv.Tier
-		}
-		if lv.Entitlement != nil {
-			level.Entitlement = *lv.Entitlement
-		}
+		level := allowances.Level{Entitlement: lv.Entitlement}
 		if level.Amount, err = native(at+".amount", lv.Amount); err != nil {
 			return next, err
 		}
@@ -301,36 +295,30 @@ func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Ap
 	return nil
 }
 
-// applyCatalogGrants stores the document's granted keys: every customer's
-// and each trust tier's.
+// applyCatalogGrants stores the document's granted keys for every customer.
 func (s *Service) applyCatalogGrants(ctx context.Context, doc catalogwire.Application, receipt *billing.CatalogApplicationReceipt) error {
-	grants := maps.Clone(doc.TierEntitlements)
-	if doc.DefaultEntitlements.Set {
-		grants = putDeclaration(grants, "", doc.DefaultEntitlements.Value)
+	if !doc.DefaultEntitlements.Set {
+		return nil
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	for _, tier := range slices.Sorted(maps.Keys(grants)) {
-		if _, err := s.applyCatalogObject(ctx, receipt, grantObject(tier), func(ctx context.Context, s *Service) error {
-			keys, err := syntax.NormalizeProductEntitlements(grants[tier])
-			if err != nil {
-				return apperr.Invalidf("%s", err)
-			}
-			q := s.catalogDatabase().Gen(ctx)
-			if err := refuseAllowanceKeys(ctx, q, mid.UUID(), keys); err != nil {
-				return err
-			}
-			_, err = catalogrev.Write(ctx, q, mid.UUID(), func(q *gen.Queries) (int64, error) {
-				return q.UpsertCatalogGrant(ctx, gen.UpsertCatalogGrantParams{MerchantID: mid.UUID(), Tier: tier, Entitlements: append([]string{}, keys...), EffectiveFrom: s.now()})
-			})
-			return err
-		}); err != nil {
+	_, err = s.applyCatalogObject(ctx, receipt, grantObject(), func(ctx context.Context, s *Service) error {
+		keys, err := syntax.NormalizeProductEntitlements(doc.DefaultEntitlements.Value)
+		if err != nil {
+			return apperr.Invalidf("%s", err)
+		}
+		q := s.catalogDatabase().Gen(ctx)
+		if err := refuseAllowanceKeys(ctx, q, mid.UUID(), keys); err != nil {
 			return err
 		}
-	}
-	return nil
+		_, err = catalogrev.Write(ctx, q, mid.UUID(), func(q *gen.Queries) (int64, error) {
+			return q.UpsertCatalogGrant(ctx, gen.UpsertCatalogGrantParams{MerchantID: mid.UUID(), Entitlements: append([]string{}, keys...), EffectiveFrom: s.now()})
+		})
+		return err
+	})
+	return err
 }
 
 // refuseAllowanceKeys refuses an entitlement list or product granting an
@@ -343,7 +331,7 @@ func refuseAllowanceKeys(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 	if err != nil || len(named) == 0 {
 		return err
 	}
-	return apperr.Invalidf("%q is an allowance, which no list or product grants: every customer gets its amount, and a level (tier: or entitlement:) raises it", named[0]).WithParam("entitlements")
+	return apperr.Invalidf("%q is an allowance, which no list or product grants: every customer gets its amount, and a level (entitlement:) raises it", named[0]).WithParam("entitlements")
 }
 
 // refuseGrantingAllowances refuses a product granting an allowance's key.
@@ -544,13 +532,7 @@ func allowanceView(d allowances.Definition, units currency.Registry) billing.All
 		out.UsagePeriod = &period
 	}
 	for _, l := range d.Levels {
-		level := catalogwire.AllowanceLevel{Amount: written(l.Amount)}
-		if l.Tier != "" {
-			level.Tier = &l.Tier
-		}
-		if l.Entitlement != "" {
-			level.Entitlement = &l.Entitlement
-		}
+		level := catalogwire.AllowanceLevel{Entitlement: l.Entitlement, Amount: written(l.Amount)}
 		if l.MaxRolloverAmount != nil {
 			v := written(*l.MaxRolloverAmount)
 			level.MaxRolloverAmount = &v
