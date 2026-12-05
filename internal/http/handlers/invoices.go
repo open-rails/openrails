@@ -266,7 +266,7 @@ func ListMyInvoices(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// ListInvoices handles GET /v1/admin/invoices.
+// ListInvoices handles GET /v1/invoices.
 func ListInvoices(r *httprequest.Request) {
 	params, ok := invoiceListQuery(r, true)
 	if !ok {
@@ -293,7 +293,7 @@ func ListInvoices(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// GetInvoice handles GET /v1/admin/invoices/{id}.
+// GetInvoice handles GET /v1/invoices/{id}.
 func GetInvoice(r *httprequest.Request) {
 	id, ok := invoiceID(r)
 	svc := invoiceService(r)
@@ -310,7 +310,7 @@ func GetInvoice(r *httprequest.Request) {
 
 func lineParam(i int) string { return "lines[" + strconv.Itoa(i) + "]" }
 
-// PreviewMerchantInvoice handles POST /v1/app/invoices/preview: lines priced for
+// PreviewMerchantInvoice handles POST /v1/invoices/preview: lines priced for
 // one customer.
 func PreviewMerchantInvoice(r *httprequest.Request) {
 	var body billing.PreviewParams
@@ -329,7 +329,7 @@ func PreviewMerchantInvoice(r *httprequest.Request) {
 	r.SuccessJSON(preview)
 }
 
-// CreateMerchantInvoice handles POST /v1/app/invoices: an unpaid invoice for one
+// CreateMerchantInvoice handles POST /v1/invoices: an unpaid invoice for one
 // customer, which they pay on the merchant's site.
 func CreateMerchantInvoice(r *httprequest.Request) {
 	var body billing.CreateInvoiceParams
@@ -353,7 +353,7 @@ func CreateMerchantInvoice(r *httprequest.Request) {
 	r.JSON(status, invoice)
 }
 
-// VoidMerchantInvoice handles POST /v1/app/invoices/{id}/void: withdraws an
+// VoidMerchantInvoice handles POST /v1/invoices/{id}/void: withdraws an
 // open invoice the merchant created.
 func VoidMerchantInvoice(r *httprequest.Request) {
 	id, ok := invoiceID(r)
@@ -456,13 +456,13 @@ func invoiceListQuery(r *httprequest.Request, merchant bool) (billing.InvoiceLis
 	return params, true
 }
 
-// WaiveInvoiceBalance handles POST /v1/admin/invoices/{id}/waive-balance: voids an unpaid usage
+// WaiveInvoiceBalance handles POST /v1/invoices/{id}/waive-balance: voids an unpaid usage
 // invoice.
 func WaiveInvoiceBalance(r *httprequest.Request) {
 	usageInvoiceAction(r, (*billingservice.Service).VoidUsageInvoice)
 }
 
-// MarkInvoiceUncollectible handles POST /v1/admin/invoices/{id}/mark-uncollectible:
+// MarkInvoiceUncollectible handles POST /v1/invoices/{id}/mark-uncollectible:
 // writes an open usage invoice off.
 func MarkInvoiceUncollectible(r *httprequest.Request) {
 	usageInvoiceAction(r, (*billingservice.Service).MarkMerchantInvoiceUncollectible)

@@ -3,7 +3,7 @@
 Usage reaches OpenRails as events, in the shape Stripe meters, OpenMeter, Lago and Orb take: an id, a customer, an event type, a time and properties. Meters aggregate them (`sum` or `count`) and metered prices price the meters ([the Go client](client.md#usage-and-running-charges)). A [gate](client.md#allowances-and-the-gate) sends one event per captured request for you; send the rest in batches.
 
 ```http
-POST /v1/app/usage/events
+POST /v1/usage/events
 Authorization: Bearer <application credential with merchant:usage:manage>
 
 {"events": [{
@@ -77,7 +77,7 @@ A sum meter bills the same for one event per action and for one event holding a 
 
 | Stripe | OpenRails |
 |---|---|
-| Meter events, one form-encoded event a call; or the v2 meter event stream's `{"events": [...]}` with a session token | `POST /v1/app/usage/events` with JSON `{"events": [...]}`, no session |
+| Meter events, one form-encoded event a call; or the v2 meter event stream's `{"events": [...]}` with a session token | `POST /v1/usage/events` with JSON `{"events": [...]}`, no session |
 | `identifier` | `id` |
 | `event_name` | `event_type` |
 | `payload` | `properties` |
@@ -91,7 +91,7 @@ Each meter: `event_name` is `event_type`; `default_aggregation.formula` is `aggr
 
 | OpenMeter | OpenRails |
 |---|---|
-| Its events endpoint, one CloudEvent or an array | `POST /v1/app/usage/events` with `{"events": [...]}` |
+| Its events endpoint, one CloudEvent or an array | `POST /v1/usage/events` with `{"events": [...]}` |
 | `id`, `source` | `id`, `source`, deduplicated the same way |
 | `type` | `event_type` |
 | `subject` | `customer_id`, or `customer_key` for your own subject key |
@@ -106,4 +106,4 @@ Meters keep OpenMeter v3's fields: `key`, `event_type`, `aggregation`, `value_pr
 - Negative values: a total below what posted never credits.
 - Cancelling or amending an event.
 - `max`, `unique_count` and `latest` as billed aggregations; `avg`.
-- Listing raw events: read usage reports (`GET /v1/admin/customers/{customer_id}/usage`).
+- Listing raw events: read usage reports (`GET /v1/customers/{customer_id}/usage`).

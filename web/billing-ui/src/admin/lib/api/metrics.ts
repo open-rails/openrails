@@ -195,26 +195,26 @@ export function createMetrics(client: AdminClient) {
     })
 
   const getDashboard = (signal?: AbortSignal) =>
-    api<Dashboard>("/metrics/dashboard", { signal })
+    api<Dashboard>("/dashboard", { signal })
 
   const getMetricsSchema = (signal?: AbortSignal) =>
     api<MetricsSchema>("/metrics/schema", { signal })
 
   const putDashboard = (widgets: Widget[]) =>
-    api<Dashboard>("/merchant/dashboard", { method: "PUT", body: { widgets } })
+    api<Dashboard>("/dashboard", { method: "PUT", body: { widgets } })
 
   // Each card PSP's standing in the dispute programs for the month holding
   // at (now when absent).
   const listDisputePrograms = (at?: string, signal?: AbortSignal) =>
     api<ListPage<DisputeStanding>>(
-      `/metrics/dispute-programs${at ? `?at=${encodeURIComponent(at)}` : ""}`,
+      `/dispute-programs${at ? `?at=${encodeURIComponent(at)}` : ""}`,
       { signal }
     )
 
   // An accounting month's revenue figures (YYYY-MM).
   const getRevenueReport = (month: string, signal?: AbortSignal) =>
     api<RevenueReport>(
-      `/metrics/revenue-report?month=${encodeURIComponent(month)}`,
+      `/revenue-report?month=${encodeURIComponent(month)}`,
       { signal }
     )
 

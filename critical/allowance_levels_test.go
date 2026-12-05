@@ -178,7 +178,7 @@ func TestAllowanceLevels(t *testing.T) {
 			"allowances": {"tally": {"meter": "votes", "unit": "votes", "amount": "1"}}}`))
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), "unit is gone")
-		status, raw = a.request(t, http.MethodPut, "/v1/catalog/allowances/tally", a.alphaKey.Secret, json.RawMessage(`{"meter": "votes", "unit": "votes", "amount": "1"}`))
+		status, raw = a.request(t, http.MethodPut, "/v1/allowances/tally", a.alphaKey.Secret, json.RawMessage(`{"meter": "votes", "unit": "votes", "amount": "1"}`))
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		_, err = invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "tally")
 		requireCode(t, err, billing.CodeAllowanceNotFound)
@@ -269,7 +269,7 @@ products:
 			"a level in another currency": map[string]any{"meter": "rated-spend", "amount": "100 USD", "levels": []any{
 				map[string]string{"entitlement": "premium", "amount": "1000 EUR"}}},
 		} {
-			status, raw := a.request(t, http.MethodPut, "/v1/catalog/allowances/refused", a.alphaKey.Secret, body)
+			status, raw := a.request(t, http.MethodPut, "/v1/allowances/refused", a.alphaKey.Secret, body)
 			require.Equal(t, http.StatusBadRequest, status, "%s: %s", name, raw)
 		}
 		_, err := invoke[*billing.Allowance](t.Context(), a.alpha, "GetAllowance", "refused")

@@ -31,7 +31,7 @@ type AdminAccess struct {
 	// CatalogSource is where the merchant's catalog comes from: from a file,
 	// the catalog area is read-only.
 	CatalogSource CatalogSource `json:"catalog_source"`
-	// ApplicationPermissions lists effective permissions for mounted /v1/app routes.
+	// ApplicationPermissions lists effective permissions for mounted programmatic routes.
 	// It is empty for human callers, even when their role holds these permissions.
 	// Root grants are expressed as their merchant-scoped equivalents.
 	ApplicationPermissions []Permission `json:"application_permissions"`

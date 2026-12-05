@@ -42,7 +42,7 @@ func (w *reservationWorld) revoke(t *testing.T, grant billing.ProductAccessGrant
 	t.Helper()
 	body, err := json.Marshal(billing.RevokeProductAccessParams{Reason: reservationReason})
 	require.NoError(t, err)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, w.server.URL+"/v1/admin/product-access/"+grant.ID.String()+"/revoke", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, w.server.URL+"/v1/product-access/"+grant.ID.String()+"/revoke", bytes.NewReader(body))
 	require.NoError(t, err)
 	request.Header.Set("Authorization", "Bearer "+w.key)
 	request.Header.Set("Content-Type", "application/json")

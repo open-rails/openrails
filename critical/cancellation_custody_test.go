@@ -64,7 +64,7 @@ func TestCancellationCustody(t *testing.T) {
 			p.core.HideSales(1)
 			row := executeEngineRenewal(t, a, sub)
 			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
-			status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret,
+			status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret,
 				map[string]any{"reason": "Cut access immediately", "revoke_access": true})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			p.core.Reveal()
@@ -161,10 +161,10 @@ func TestCancellationCustody(t *testing.T) {
 		person := consoleStaff(t, a, "dismissing-person", billing.MerchantConfigManage)
 
 		// Dismissing says why.
-		status, raw := a.request(t, http.MethodPost, "/v1/merchant/incidents/"+refund.ID.String()+"/dismiss", person, billing.DismissIncidentParams{})
+		status, raw := a.request(t, http.MethodPost, "/v1/incidents/"+refund.ID.String()+"/dismiss", person, billing.DismissIncidentParams{})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"param":"reason"`)
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/incidents/"+refund.ID.String()+"/dismiss", person, billing.DismissIncidentParams{Reason: "refunded at CCBill"})
+		status, raw = a.request(t, http.MethodPost, "/v1/incidents/"+refund.ID.String()+"/dismiss", person, billing.DismissIncidentParams{Reason: "refunded at CCBill"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		ignored, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", refund.ID)
 		require.NoError(t, err)
@@ -193,7 +193,7 @@ func TestCancellationCustody(t *testing.T) {
 		}
 		require.NotContains(t, listed(""), refund.ID, "the open list does not hold it")
 		require.Contains(t, listed(billing.IncidentDismissed), refund.ID)
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/incidents/"+refund.ID.String()+"/dismiss", person, billing.DismissIncidentParams{Reason: "again"})
+		status, raw = a.request(t, http.MethodPost, "/v1/incidents/"+refund.ID.String()+"/dismiss", person, billing.DismissIncidentParams{Reason: "again"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 	})
 
@@ -286,7 +286,7 @@ func TestCancellationCustody(t *testing.T) {
 				go func() {
 					path, token, body := "/v1/me/subscriptions/", a.aliceToken, map[string]any{}
 					if admin {
-						path, token, body = "/v1/admin/subscriptions/", a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"}
+						path, token, body = "/v1/subscriptions/", a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"}
 					}
 					status, raw, err := a.doWith(t.Context(), a.server.Client(), http.MethodPost, path+sub.ID.String()+"/cancel", token, body)
 					if err == nil && status != http.StatusOK {
@@ -346,7 +346,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				a.clock.Advance(tc.delay)
 				path, token, body := "/v1/me/subscriptions/", a.aliceToken, map[string]any{}
 				if tc.admin {
-					path, token, body = "/v1/admin/subscriptions/", a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"}
+					path, token, body = "/v1/subscriptions/", a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"}
 				}
 				status, raw := a.request(t, http.MethodPost, path+sub.ID.String()+"/cancel", token, body)
 				require.Equal(t, http.StatusOK, status, string(raw))
@@ -557,7 +557,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.NoError(t, err)
 				a.clock.Advance(tc.delay)
 				if tc.periodEndFirst {
-					status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"})
+					status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"})
 					require.Equal(t, http.StatusOK, status, string(raw))
 					a.clock.Advance(time.Hour)
 				}
@@ -566,7 +566,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				// locks the subscription and reloads its cancellation evidence.
 				remove := failpoint.Set(func(ctx context.Context, site failpoint.Site) error {
 					if site.Point == failpoint.BeforeComplete && site.Operation == row.ID {
-						status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Cut access immediately", "revoke_access": true})
+						status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Cut access immediately", "revoke_access": true})
 						require.Equal(t, http.StatusOK, status, string(raw))
 						canceled = subscriptionState(t, a, sub.ID, "canceled")
 						if !tc.periodEndFirst {

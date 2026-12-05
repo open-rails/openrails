@@ -131,7 +131,7 @@ func (h *syncHold) wait(t *testing.T) {
 
 func (w *gateWire) RoundTrip(r *http.Request) (*http.Response, error) {
 	var h *syncHold
-	if r.URL.Path == "/v1/app/usage/sync" {
+	if r.URL.Path == "/v1/usage/sync" {
 		h = w.hold.Swap(nil)
 	}
 	down := w.down.Load()
@@ -146,7 +146,7 @@ func (w *gateWire) RoundTrip(r *http.Request) (*http.Response, error) {
 	if down {
 		return nil, errors.New("critical fixture cannot reach OpenRails")
 	}
-	if r.URL.Path != "/v1/app/usage/sync" {
+	if r.URL.Path != "/v1/usage/sync" {
 		return w.RoundTripper.RoundTrip(r)
 	}
 	w.syncs.Add(1)

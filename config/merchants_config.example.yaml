@@ -25,7 +25,7 @@ merchants:
       jwks_uri: https://local-stack.example/.well-known/jwks.json
 
     # The merchant's settings sit flat on the merchant: the same fields GET
-    # /v1/merchant/configuration reads and PATCH changes
+    # /v1/configuration reads and PATCH changes
     # (docs/client.md#merchant-configuration-and-psps), with the same names and units.
     profile:
       logo_url: https://local-stack.example/assets/logo.png

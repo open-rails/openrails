@@ -226,10 +226,10 @@ func TestRoutePermissions(t *testing.T) {
 		// one this world leaves out is named here.
 		checked, unmounted := newCatalogProbe(t).probe(t)
 		require.ElementsMatch(t, []string{
-			"PUT /v1/merchant/custodians/{key}",
-			"POST /v1/merchant/psps",
-			"PATCH /v1/merchant/psps/{id}",
-			"PATCH /v1/merchant/configuration",
+			"PUT /v1/custodians/{key}",
+			"POST /v1/psps",
+			"PATCH /v1/psps/{id}",
+			"PATCH /v1/configuration",
 		}, unmounted)
 		require.Greater(t, checked, 100, "the catalog's gated routes are mounted and probed")
 
@@ -265,7 +265,7 @@ func TestRoutePermissions(t *testing.T) {
 		require.Equal(t, before.OpenItems, after.OpenItems)
 		// A resolution that touches no customer stays the configuration's.
 		raiseRecommendation(t, a, "ownership:acknowledge", recommend.Recommendation{})
-		status, raw = a.request(t, "POST", "/v1/merchant/incidents/"+refund.String()+"/resolve", config, billing.ResolveIncidentParams{Item: "ownership:acknowledge", Reason: "acknowledged"})
+		status, raw = a.request(t, "POST", "/v1/incidents/"+refund.String()+"/resolve", config, billing.ResolveIncidentParams{Item: "ownership:acknowledge", Reason: "acknowledged"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 
 		// Holding customer support's manage permission too, the action runs,
@@ -287,7 +287,7 @@ func TestRoutePermissions(t *testing.T) {
 		for i := range items {
 			items[i] = billing.CreateProductAccessParams{CustomerID: customer, ProductID: product.ID, Hours: &hours}
 		}
-		status, raw := a.request(t, "POST", "/v1/admin/product-access", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
+		status, raw := a.request(t, "POST", "/v1/product-access", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
 		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
 		// Approving a grant grants a product too, so it spends the same limit
 		// and is refused.
@@ -318,7 +318,7 @@ func TestRoutePermissions(t *testing.T) {
 			t.Helper()
 			body, err := json.Marshal(billing.IncidentActionParams{Items: items, Reason: "legitimize"})
 			require.NoError(t, err)
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, a.server.URL+"/v1/merchant/incidents/"+id.String()+"/actions/"+string(incidents.ActionGrantAccess), bytes.NewReader(body))
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, a.server.URL+"/v1/incidents/"+id.String()+"/actions/"+string(incidents.ActionGrantAccess), bytes.NewReader(body))
 			require.NoError(t, err)
 			present(a.tb, a.auth, request, person)
 			request.Header.Set("Content-Type", "application/json")
@@ -336,7 +336,7 @@ func TestRoutePermissions(t *testing.T) {
 		for i := range items {
 			items[i] = billing.CreateProductAccessParams{CustomerID: customer, ProductID: batched, Hours: &hours}
 		}
-		status, raw := a.request(t, "POST", "/v1/admin/product-access", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
+		status, raw := a.request(t, "POST", "/v1/product-access", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
 		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
 		// One approval granting two products spends the two left.
 		two := raiseRecommendationsOn(t, a, incidents.AccessUnjustified, "ownership:grants", map[string]recommend.Recommendation{
@@ -427,7 +427,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		// Over HTTP, customer support's manage permission erases a customer;
 		// the configuration's alone is refused.
 		other := keptCustomer(t, a, "erased-over-http")
-		status, raw := a.request(t, "DELETE", "/v1/admin/customers/"+other.String(), roleKey(t, a, "config-erasure", billing.MerchantConfigManage), nil)
+		status, raw := a.request(t, "DELETE", "/v1/customers/"+other.String(), roleKey(t, a, "config-erasure", billing.MerchantConfigManage), nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
 		remote := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
@@ -738,7 +738,7 @@ func raiseRecommendationsOn(t *testing.T, a *authorityWorld, typ, subject string
 // actOn approves action on incident id as token, over HTTP.
 func actOn(t *testing.T, a *authorityWorld, token string, id billing.IncidentID, action incidents.Action, params billing.IncidentActionParams) (int, []byte) {
 	t.Helper()
-	return a.request(t, "POST", "/v1/merchant/incidents/"+id.String()+"/actions/"+string(action), token, params)
+	return a.request(t, "POST", "/v1/incidents/"+id.String()+"/actions/"+string(action), token, params)
 }
 
 // openControlsHold opens alpha's hold of its limited writes, as the gate

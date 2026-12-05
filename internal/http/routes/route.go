@@ -43,13 +43,13 @@ const (
 	// or MerchantCustomerManage by its Level, or their root: twins.
 	Admin Group = "admin"
 	// CatalogAdmin is the catalog, its reads and edits, document
-	// applications and moving subscribers between prices at /v1/catalog, behind
+	// applications and moving subscribers between prices, behind
 	// billing.MerchantCatalogRead for reads and MerchantCatalogManage for edits,
 	// or their root: twins. A document skips an
 	// object whose field an edit set differently.
 	CatalogAdmin Group = "catalog"
 	// MerchantConfig is the merchant's own configuration: PSPs, settings,
-	// incidents, billing import and export, the dashboard layout at /v1/merchant, behind
+	// incidents, billing import and export, and the dashboard layout, behind
 	// billing.MerchantConfigManage or its root: twin.
 	MerchantConfig Group = "merchant_config"
 	// Metrics is the merchant's business metrics, read-only: revenue and
@@ -60,7 +60,7 @@ const (
 	// any person or application the host's auth says it is, mounted with any
 	// staff group.
 	Access Group = "access"
-	// App is the host backend's programmatic routes (/v1/app), mounted with
+	// App is the host backend's programmatic routes, mounted with
 	// Routes.Programmatic: an application's credential, never a person's,
 	// each route behind its own permission (Route.Permission). Each write
 	// takes an Idempotency-Key.
@@ -180,7 +180,7 @@ func codes(list ...billing.ErrorCode) []billing.ErrorCode {
 type Route struct {
 	Method string
 	// Path is the route from the API root, with ServeMux wildcards:
-	// "/v1/admin/payments/{id}". A deployment's mount prefix is not part of
+	// "/v1/payments/{id}". A deployment's mount prefix is not part of
 	// it.
 	Path  string
 	Group Group
@@ -253,7 +253,7 @@ func (r Route) QueryParams() ([]wireform.Param, error) {
 	return wireform.Params(reflect.TypeOf(r.Query))
 }
 
-// Key is the route's identity: "GET /v1/admin/payments/{id}".
+// Key is the route's identity: "GET /v1/payments/{id}".
 func (r Route) Key() string { return r.Method + " " + r.Path }
 
 // Staff reports a route of a staff group: Admin, CatalogAdmin,
@@ -340,13 +340,12 @@ func (r Route) authority() error {
 // checks and queries whose body is the question. Every other route other than
 // a GET writes.
 var queryRoutes = map[string]bool{
-	"POST /v1/admin/subscriptions/{id}/change/preview": true,
-	"POST /v1/catalog/price-migrations/preview":        true,
-	"POST /v1/merchant/psps/routing-preview":           true,
-	"POST /v1/merchant/messages/preview":               true,
-	"POST /v1/metrics/query":                           true,
-	"POST /v1/metrics/batch":                           true,
-	"POST /v1/app/entitlements/check":                  true,
+	"POST /v1/subscriptions/{id}/change/preview": true,
+	"POST /v1/price-migrations/preview":          true,
+	"POST /v1/psps/routing-preview":              true,
+	"POST /v1/metrics/query":                     true,
+	"POST /v1/metrics/batch":                     true,
+	"POST /v1/entitlements/check":                true,
 }
 
 // validate is every rule a catalog declaration keeps; the catalog refuses to
@@ -377,8 +376,8 @@ func (r Route) validate() error {
 	if r.Person && r.Auth != AuthMerchant {
 		return fmt.Errorf("only a merchant route asks for a person")
 	}
-	if r.Group == App && !strings.HasPrefix(r.Path, "/v1/app/") {
-		return fmt.Errorf("a programmatic route is under /v1/app")
+	if r.Group == App && !strings.HasPrefix(r.Path, "/v1/") {
+		return fmt.Errorf("a programmatic route is under /v1")
 	}
 	if err := r.authority(); err != nil {
 		return err

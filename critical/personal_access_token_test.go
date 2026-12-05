@@ -54,11 +54,11 @@ func TestPersonalAccessTokens(t *testing.T) {
 		require.Equal(t, billing.InvoicePaid, paid.Status)
 		require.Len(t, provider.effects(t), 1)
 
-		status, raw = a.request(t, http.MethodGet, "/v1/merchant/incidents?limit=10", pat.Secret, nil)
+		status, raw = a.request(t, http.MethodGet, "/v1/incidents?limit=10", pat.Secret, nil)
 		require.Equal(t, http.StatusOK, status, "the token reads the merchant's incidents: %s", raw)
 		body := map[string]any{"reason": "automation"}
-		action := "/v1/merchant/incidents/" + billing.IncidentID(uuid.New()).String() + "/actions/refund_charge"
-		for _, route := range []string{action, "/v1/merchant/psp-imports/" + uuid.NewString() + "/apply"} {
+		action := "/v1/incidents/" + billing.IncidentID(uuid.New()).String() + "/actions/refund_charge"
+		for _, route := range []string{action, "/v1/psp-imports/" + uuid.NewString() + "/apply"} {
 			key := map[string]string{"Idempotency-Key": "person" + route}
 			status, raw = a.request(t, http.MethodPost, route, pat.Secret, body, key)
 			require.Equal(t, http.StatusForbidden, status, "%s: %s", route, raw)

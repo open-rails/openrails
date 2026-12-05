@@ -46,7 +46,7 @@ type Routes struct {
 // RouteGroups are Routes.RouteGroups: the route groups beyond the public,
 // customer and webhook routes, each off until turned on.
 type RouteGroups struct {
-	// Admin is customer support (/v1/admin): customers, their
+	// Admin is customer support: customers, their
 	// subscriptions, payments, refunds, invoices, credits, access and usage.
 	// Its reads need billing.MerchantCustomerRead or RootCustomerRead, its
 	// changes MerchantCustomerManage or RootCustomerManage.
@@ -64,8 +64,8 @@ type RouteGroups struct {
 	// the metrics queries and the dashboard. It needs
 	// billing.MerchantMetricsRead or RootMetricsRead.
 	Metrics bool `yaml:"metrics"`
-	// Programmatic is the routes the host's backend calls over HTTP at
-	// /v1/app: entitlement checks, usage and admissions, provider
+	// Programmatic is the routes the host's backend calls over HTTP:
+	// entitlement checks, usage and admissions, provider
 	// operations and host events. They take an application Auth says a
 	// request is (its Identity's SubjectKind) and refuse a person. Each route
 	// needs its own permission (entitlements, usage, costs, events, invoices,

@@ -5,7 +5,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 )
 
-// GetMerchantControls handles GET /v1/merchant/controls.
+// GetMerchantControls handles GET /v1/controls.
 func GetMerchantControls(r *httprequest.Request) {
 	svc, ok := billingService(r)
 	if !ok {
@@ -19,7 +19,7 @@ func GetMerchantControls(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
-// UpdateMerchantControls handles PATCH /v1/merchant/controls: the person
+// UpdateMerchantControls handles PATCH /v1/controls: the person
 // deciding is who the change records.
 func UpdateMerchantControls(r *httprequest.Request) {
 	var params billing.UpdateMerchantControlsParams

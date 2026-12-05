@@ -10,10 +10,10 @@ import (
 // A card is saved in one call; one the bank asks to authenticate is
 // confirmed after.
 var paymentMethodsRoutes = []Route{
-	{Method: GET, Path: "/v1/admin/customers/{customer_id}/payment-methods", Group: Admin, Auth: AuthMerchant, Name: "ListPaymentMethods", Level: LevelRead,
+	{Method: GET, Path: "/v1/customers/{customer_id}/payment-methods", Group: Admin, Auth: AuthMerchant, Name: "ListPaymentMethods", Level: LevelRead,
 		Doc:   "ListPaymentMethods is one page of a customer's saved cards, newest first.",
 		Query: billing.PaymentMethodListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PaymentMethod]{}}}, Errors: codes("invalid_cursor", "invalid_param"), Handler: h(handlers.ListCustomerPaymentMethods)},
-	{Method: DELETE, Path: "/v1/admin/customers/{customer_id}/payment-methods/{id}", Group: Admin, Auth: AuthMerchant, Name: "DeletePaymentMethod", Level: LevelUpdate,
+	{Method: DELETE, Path: "/v1/customers/{customer_id}/payment-methods/{id}", Group: Admin, Auth: AuthMerchant, Name: "DeletePaymentMethod", Level: LevelUpdate,
 		Doc: "DeletePaymentMethod removes an owned unused card only after its holder confirms deletion. Existing " +
 			"subscriptions and accepted payments block removal; retries recover the same operation and financial " +
 			"records remain available.",

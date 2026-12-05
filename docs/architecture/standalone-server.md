@@ -76,7 +76,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 
 `server/internal/http` builds one public handler: health and meta, the engine's route groups (all of them), `/v1/me`, `/v1/webhooks/{rail}/{account_id}`, AuthKit's routes, `/admin`, and the payment page on `CheckoutOrigin` by Host. Every native route passes `wrapHandler`: recovery, request log, security headers, CORS for browser-tier routes only (`BrowserTierRoutes`: the API routes, staff and programmatic included, so a merchant's own site runs the admin screens; not webhooks, AuthKit's routes or `/admin`), `RequestLimitsHTTP`, explicit billing credentials (`billingauth.ExplicitCredentials`) and the engine's `RateLimitHTTP`.
 
-`MetricsHandler` is the metrics listener on `MetricsPort`: the operator's Prometheus `GET /metrics` (dependency up/down, abuse-state fallbacks, per-job-kind health), apart from the public handler so it is never public; zero serves none, and the chart sets 9090 with its own ClusterIP Service. It is not the merchant dashboard's business metrics, the `/v1/metrics` route group on the public handler.
+`MetricsHandler` is the metrics listener on `MetricsPort`: the operator's Prometheus `GET /metrics` (dependency up/down, abuse-state fallbacks, per-job-kind health), apart from the public handler so it is never public; zero serves none, and the chart sets 9090 with its own ClusterIP Service. It is not the merchant dashboard's business metrics, the `Metrics` route group on the public handler.
 
 `Server.Run` binds job producers (`InitRiver`) before listening on `:3053`, starts the
 workers, failing `/health/ready` until they run (`Starting`), and on stop fails `/health/ready` (`Drain`) and keeps serving for
@@ -182,7 +182,7 @@ Checks:
 
 ### 9. Destructive-action safeguards
 `PurgeMerchant` uses the engine's gated purge, `DeleteUnusedMerchant` refuses any
-activity, and the merchant handle's `POST /v1/merchant/incidents/{id}/resolve` on a breaker trip or erasure hold (`ActingFor` the
+activity, and the merchant handle's `POST /v1/incidents/{id}/resolve` on a breaker trip or erasure hold (`ActingFor` the
 operator in process) needs a reason and a person other than the hold's opener. Gap:
 `DeleteMerchant`, `RestoreMerchant` and an operator's `RenameMerchant` record no
 actor; the caller audits them.

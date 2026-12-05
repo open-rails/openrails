@@ -315,7 +315,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Empty(t, record().Actions, "its work may still run")
 		// A person cancels the waiting work: the approval failed, and it is
 		// offered again. A converge meanwhile leaves the record to a person.
-		status, raw := w.a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", w.a.aliceToken,
+		status, raw := w.a.request(t, http.MethodPost, "/v1/provider-intents/cancel", w.a.aliceToken,
 			billing.CancelProviderIntentsParams{IDs: first.Operations, Reason: "not now"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		w.converge(t)

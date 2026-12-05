@@ -35,7 +35,7 @@ A Stripe Checkout page or Solana Pay collection that expired with nothing paid i
 ## Interfaces and reporting
 
 - Customers preview, create, list, read, pay, confirm and expire purchases under `/v1/me/checkout-sessions`.
-- Merchant applications use `/v1/app/checkout-sessions` with the checkout-session permission. Merchant staff can read sessions under `/v1/admin/checkout-sessions`.
+- Merchant applications use `/v1/checkout-sessions` with the checkout-session permission. Merchant staff can read sessions under `/v1/checkout-sessions`.
 - A hosted link at `/pay/cs_…` grants access to one checkout on the checkout origin until the session expires. The link's secret travels in the URL fragment. Embedded pages are framed by the merchant's registered origins.
 - Checkout reports use session creation, page opening, payment submission and completion. Merchant reads show purchase count, customer type, locale, country and attribution when available. A settled invoice carries the checkout session ID so payments and renewal reporting can use its attribution.
 

@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query"
 import type { AdminAccess } from "#orck/client/generated/wire"
 
 // useAccess is what the signed-in staff member may use of each staff route
-// group mounted here (GET /v1/admin/access): the console's four areas.
+// group mounted here (GET /v1/access): the console's four areas.
 // Undefined while it loads.
 export function useAccess(): AdminAccess | undefined {
   const { adminQueries } = useAdminServices()

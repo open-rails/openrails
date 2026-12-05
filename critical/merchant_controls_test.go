@@ -478,7 +478,7 @@ func TestMerchantControls(t *testing.T) {
 		} {
 			require.Equal(t, step.before, stored(step.column))
 			require.False(t, step.inEffect(), "%s is not in effect before its change", step.column)
-			status, raw := a.request(t, http.MethodPatch, "/v1/merchant/controls", a.aliceToken, map[string]any{step.column: step.after, "reason": step.reason})
+			status, raw := a.request(t, http.MethodPatch, "/v1/controls", a.aliceToken, map[string]any{step.column: step.after, "reason": step.reason})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var c billing.MerchantControls
 			require.NoError(t, json.Unmarshal(raw, &c))

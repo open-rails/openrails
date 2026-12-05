@@ -117,7 +117,7 @@ test("first-run-owner-then-merchant-then-payment-provider", async ({
   page.on("response", (response) => {
     if (
       response.request().method() === "GET" &&
-      new URL(response.url()).pathname === "/v1/admin/access" &&
+      new URL(response.url()).pathname === "/v1/access" &&
       response.ok()
     )
       access++
@@ -175,7 +175,7 @@ test("reload-shows-the-frame-while-the-session-restores", async ({
     reads.get("GET /auth/v1/me/permissions"),
     "the tabs read the operator's access once"
   ).toBe(1)
-  expect(reads.get("GET /v1/admin/access"), "one billing access read").toBe(1)
+  expect(reads.get("GET /v1/access"), "one billing access read").toBe(1)
 
   // 3. Without a session the frame gives way to sign-in.
   await page.context().clearCookies()

@@ -26,7 +26,7 @@ func revenueReportMonthAhead(t *testing.T) {
 	now := a.clock.Now().In(time.UTC)
 	next := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC).Format("2006-01")
 	for _, month := range []string{next, "2999-12"} {
-		status, raw := a.request(t, http.MethodGet, "/v1/metrics/revenue-report?month="+month, a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/revenue-report?month="+month, a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		var refused struct {
 			Error billing.ErrorDetails `json:"error"`
@@ -37,7 +37,7 @@ func revenueReportMonthAhead(t *testing.T) {
 		require.Equal(t, ptr("month"), refused.Error.Param)
 		require.Equal(t, "month has not started", refused.Error.Message)
 	}
-	status, raw := a.request(t, http.MethodGet, "/v1/metrics/revenue-report?month="+now.Format("2006-01"), a.alphaKey.Secret, nil)
+	status, raw := a.request(t, http.MethodGet, "/v1/revenue-report?month="+now.Format("2006-01"), a.alphaKey.Secret, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
 }
 

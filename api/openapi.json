@@ -659,7 +659,7 @@
         ]
       }
     },
-    "/v1/app/invoices/preview": {
+    "/v1/invoices/preview": {
       "post": {
         "tags": [
           "app"
@@ -725,7 +725,7 @@
         ]
       }
     },
-    "/v1/app/invoices/{id}/collection": {
+    "/v1/invoices/{id}/collection": {
       "get": {
         "tags": [
           "app"
@@ -794,7 +794,7 @@
         ]
       }
     },
-    "/v1/app/invoices": {
+    "/v1/invoices": {
       "post": {
         "tags": [
           "app"
@@ -881,70 +881,7 @@
           "tier:application",
           "request"
         ]
-      }
-    },
-    "/v1/app/invoices/{id}/void": {
-      "post": {
-        "tags": [
-          "app"
-        ],
-        "operationId": "VoidInvoice",
-        "description": "VoidInvoice voids an open invoice you issued.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Invoice"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "application",
-        "x-openrails-permission": {
-          "merchant": "merchant:invoices:manage",
-          "root": "root:invoices:manage"
-        },
-        "x-openrails-errors": [
-          "invoice_not_voidable",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:application"
-        ]
-      }
-    },
-    "/v1/admin/invoices": {
+      },
       "get": {
         "tags": [
           "admin"
@@ -1099,7 +1036,68 @@
         ]
       }
     },
-    "/v1/admin/invoices/{id}": {
+    "/v1/invoices/{id}/void": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "VoidInvoice",
+        "description": "VoidInvoice voids an open invoice you issued.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invoice"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:invoices:manage",
+          "root": "root:invoices:manage"
+        },
+        "x-openrails-errors": [
+          "invoice_not_voidable",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application"
+        ]
+      }
+    },
+    "/v1/invoices/{id}": {
       "get": {
         "tags": [
           "admin"
@@ -1159,7 +1157,7 @@
         ]
       }
     },
-    "/v1/admin/invoices/{id}/waive-balance": {
+    "/v1/invoices/{id}/waive-balance": {
       "post": {
         "tags": [
           "admin"
@@ -1220,7 +1218,7 @@
         ]
       }
     },
-    "/v1/admin/invoices/{id}/mark-uncollectible": {
+    "/v1/invoices/{id}/mark-uncollectible": {
       "post": {
         "tags": [
           "admin"
@@ -2078,7 +2076,7 @@
         ]
       }
     },
-    "/v1/app/checkout-sessions": {
+    "/v1/checkout-sessions": {
       "post": {
         "tags": [
           "app"
@@ -2181,205 +2179,7 @@
           "tier:application",
           "request"
         ]
-      }
-    },
-    "/v1/app/checkout-sessions/preview": {
-      "post": {
-        "tags": [
-          "app"
-        ],
-        "operationId": "PreviewCheckoutSession",
-        "description": "PreviewCheckoutSession prices a customer's purchase before creating it.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PreviewParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Preview"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "application",
-        "x-openrails-permission": {
-          "merchant": "merchant:checkout-sessions:manage",
-          "root": "root:checkout-sessions:manage"
-        },
-        "x-openrails-errors": [
-          "already_owned",
-          "invalid_param",
-          "line_unavailable",
-          "quantity_not_allowed",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:application",
-          "request"
-        ]
-      }
-    },
-    "/v1/app/checkout-sessions/{id}/collection": {
-      "get": {
-        "tags": [
-          "app"
-        ],
-        "operationId": "GetCheckoutSessionCollection",
-        "description": "GetCheckoutSessionCollection reads the collection the original checkout payment key made.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Collection"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "application",
-        "x-openrails-permission": {
-          "merchant": "merchant:checkout-sessions:manage",
-          "root": "root:checkout-sessions:manage"
-        },
-        "x-openrails-errors": [
-          "idempotency_key_required",
-          "invalid_param",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:application"
-        ]
-      }
-    },
-    "/v1/app/checkout-sessions/{id}/expire": {
-      "post": {
-        "tags": [
-          "app"
-        ],
-        "operationId": "ExpireCheckoutSession",
-        "description": "ExpireCheckoutSession abandons an open purchase.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CheckoutSession"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "application",
-        "x-openrails-permission": {
-          "merchant": "merchant:checkout-sessions:manage",
-          "root": "root:checkout-sessions:manage"
-        },
-        "x-openrails-errors": [
-          "checkout_session_not_expirable",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:application"
-        ]
-      }
-    },
-    "/v1/admin/checkout-sessions": {
+      },
       "get": {
         "tags": [
           "admin"
@@ -2497,7 +2297,203 @@
         ]
       }
     },
-    "/v1/admin/checkout-sessions/{id}": {
+    "/v1/checkout-sessions/preview": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "PreviewCheckoutSession",
+        "description": "PreviewCheckoutSession prices a customer's purchase before creating it.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
+        },
+        "x-openrails-errors": [
+          "already_owned",
+          "invalid_param",
+          "line_unavailable",
+          "quantity_not_allowed",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request"
+        ]
+      }
+    },
+    "/v1/checkout-sessions/{id}/collection": {
+      "get": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "GetCheckoutSessionCollection",
+        "description": "GetCheckoutSessionCollection reads the collection the original checkout payment key made.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Collection"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
+        },
+        "x-openrails-errors": [
+          "idempotency_key_required",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application"
+        ]
+      }
+    },
+    "/v1/checkout-sessions/{id}/expire": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "ExpireCheckoutSession",
+        "description": "ExpireCheckoutSession abandons an open purchase.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:checkout-sessions:manage",
+          "root": "root:checkout-sessions:manage"
+        },
+        "x-openrails-errors": [
+          "checkout_session_not_expirable",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application"
+        ]
+      }
+    },
+    "/v1/checkout-sessions/{id}": {
       "get": {
         "tags": [
           "admin"
@@ -2685,7 +2681,7 @@
         ]
       }
     },
-    "/v1/catalog/units": {
+    "/v1/units": {
       "get": {
         "tags": [
           "catalog"
@@ -2754,7 +2750,7 @@
         ]
       }
     },
-    "/v1/catalog/meters": {
+    "/v1/meters": {
       "get": {
         "tags": [
           "catalog"
@@ -2836,7 +2832,7 @@
         ]
       }
     },
-    "/v1/catalog/meters/{key}": {
+    "/v1/meters/{key}": {
       "get": {
         "tags": [
           "catalog"
@@ -2976,7 +2972,7 @@
         ]
       }
     },
-    "/v1/catalog/products": {
+    "/v1/products": {
       "post": {
         "tags": [
           "catalog"
@@ -3196,7 +3192,7 @@
         ]
       }
     },
-    "/v1/catalog/products/{id}": {
+    "/v1/products/{id}": {
       "get": {
         "tags": [
           "catalog"
@@ -3400,7 +3396,7 @@
         ]
       }
     },
-    "/v1/catalog/prices": {
+    "/v1/prices": {
       "post": {
         "tags": [
           "catalog"
@@ -3632,7 +3628,7 @@
         ]
       }
     },
-    "/v1/catalog/provider-prices": {
+    "/v1/provider-prices": {
       "post": {
         "tags": [
           "catalog"
@@ -3704,7 +3700,7 @@
         ]
       }
     },
-    "/v1/catalog/prices/{id}": {
+    "/v1/prices/{id}": {
       "get": {
         "tags": [
           "catalog"
@@ -3849,7 +3845,7 @@
         ]
       }
     },
-    "/v1/catalog/prices/{id}/verification": {
+    "/v1/prices/{id}/verification": {
       "get": {
         "tags": [
           "catalog"
@@ -3917,7 +3913,7 @@
         ]
       }
     },
-    "/v1/catalog/prices/{id}/history": {
+    "/v1/prices/{id}/history": {
       "get": {
         "tags": [
           "catalog"
@@ -4018,7 +4014,7 @@
         ]
       }
     },
-    "/v1/admin/subscriptions": {
+    "/v1/subscriptions": {
       "get": {
         "tags": [
           "admin"
@@ -4288,7 +4284,7 @@
         ]
       }
     },
-    "/v1/admin/subscriptions/dunning-plan": {
+    "/v1/subscriptions/dunning-plan": {
       "get": {
         "tags": [
           "admin"
@@ -4337,7 +4333,7 @@
         ]
       }
     },
-    "/v1/admin/subscriptions/{id}": {
+    "/v1/subscriptions/{id}": {
       "get": {
         "tags": [
           "admin"
@@ -4397,7 +4393,7 @@
         ]
       }
     },
-    "/v1/admin/subscriptions/{id}/history": {
+    "/v1/subscriptions/{id}/history": {
       "get": {
         "tags": [
           "admin"
@@ -4474,7 +4470,7 @@
         ]
       }
     },
-    "/v1/admin/subscriptions/{id}/cancel": {
+    "/v1/subscriptions/{id}/cancel": {
       "post": {
         "tags": [
           "admin"
@@ -4548,7 +4544,7 @@
         ]
       }
     },
-    "/v1/admin/subscriptions/{id}/resume": {
+    "/v1/subscriptions/{id}/resume": {
       "post": {
         "tags": [
           "admin"
@@ -4613,7 +4609,7 @@
         ]
       }
     },
-    "/v1/admin/subscriptions/{id}/change": {
+    "/v1/subscriptions/{id}/change": {
       "post": {
         "tags": [
           "admin"
@@ -4732,7 +4728,7 @@
         ]
       }
     },
-    "/v1/admin/subscriptions/{id}/change/options": {
+    "/v1/subscriptions/{id}/change/options": {
       "get": {
         "tags": [
           "admin"
@@ -4817,7 +4813,7 @@
         ]
       }
     },
-    "/v1/admin/subscriptions/{id}/change/preview": {
+    "/v1/subscriptions/{id}/change/preview": {
       "post": {
         "tags": [
           "admin"
@@ -4910,7 +4906,7 @@
         ]
       }
     },
-    "/v1/admin/subscriptions/{id}/payment-method": {
+    "/v1/subscriptions/{id}/payment-method": {
       "put": {
         "tags": [
           "admin"
@@ -4990,7 +4986,7 @@
         ]
       }
     },
-    "/v1/catalog/price-migrations": {
+    "/v1/price-migrations": {
       "post": {
         "tags": [
           "catalog"
@@ -5170,7 +5166,7 @@
         ]
       }
     },
-    "/v1/catalog/price-migrations/preview": {
+    "/v1/price-migrations/preview": {
       "post": {
         "tags": [
           "catalog"
@@ -5236,7 +5232,7 @@
         ]
       }
     },
-    "/v1/catalog/price-migrations/{id}": {
+    "/v1/price-migrations/{id}": {
       "get": {
         "tags": [
           "catalog"
@@ -5296,7 +5292,7 @@
         ]
       }
     },
-    "/v1/catalog/price-migrations/{id}/cancel": {
+    "/v1/price-migrations/{id}/cancel": {
       "post": {
         "tags": [
           "catalog"
@@ -6056,7 +6052,7 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/access-tenure": {
+    "/v1/customers/{customer_id}/access-tenure": {
       "get": {
         "tags": [
           "admin"
@@ -6196,7 +6192,7 @@
         ]
       }
     },
-    "/v1/admin/entitlements": {
+    "/v1/entitlements": {
       "get": {
         "tags": [
           "admin"
@@ -6323,7 +6319,7 @@
         ]
       }
     },
-    "/v1/app/entitlements/check": {
+    "/v1/entitlements/check": {
       "post": {
         "tags": [
           "app"
@@ -6384,7 +6380,7 @@
         ]
       }
     },
-    "/v1/admin/product-access": {
+    "/v1/product-access": {
       "get": {
         "tags": [
           "admin"
@@ -6589,7 +6585,7 @@
         ]
       }
     },
-    "/v1/admin/product-access/{id}/revoke": {
+    "/v1/product-access/{id}/revoke": {
       "post": {
         "tags": [
           "admin"
@@ -6740,7 +6736,7 @@
         ]
       }
     },
-    "/v1/admin/customers": {
+    "/v1/customers": {
       "get": {
         "tags": [
           "admin"
@@ -6907,7 +6903,7 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}": {
+    "/v1/customers/{customer_id}": {
       "get": {
         "tags": [
           "admin"
@@ -7101,7 +7097,7 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/changes": {
+    "/v1/customers/{customer_id}/changes": {
       "get": {
         "tags": [
           "admin"
@@ -7198,7 +7194,7 @@
         ]
       }
     },
-    "/v1/admin/shared-cards": {
+    "/v1/shared-cards": {
       "get": {
         "tags": [
           "admin"
@@ -7292,7 +7288,7 @@
         ]
       }
     },
-    "/v1/admin/wallet-grants": {
+    "/v1/wallet-grants": {
       "post": {
         "tags": [
           "admin"
@@ -7486,7 +7482,7 @@
         ]
       }
     },
-    "/v1/admin/wallet-grants/{id}": {
+    "/v1/wallet-grants/{id}": {
       "get": {
         "tags": [
           "admin"
@@ -7546,7 +7542,7 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/wallet/transactions": {
+    "/v1/customers/{customer_id}/wallet/transactions": {
       "get": {
         "tags": [
           "admin"
@@ -7662,7 +7658,7 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/wallet": {
+    "/v1/customers/{customer_id}/wallet": {
       "get": {
         "tags": [
           "admin"
@@ -8086,7 +8082,7 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/usage": {
+    "/v1/customers/{customer_id}/usage": {
       "get": {
         "tags": [
           "admin"
@@ -8208,7 +8204,7 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/usage/series": {
+    "/v1/customers/{customer_id}/usage/series": {
       "get": {
         "tags": [
           "admin"
@@ -8329,7 +8325,7 @@
         ]
       }
     },
-    "/v1/app/usage/events": {
+    "/v1/usage/events": {
       "post": {
         "tags": [
           "app"
@@ -8398,7 +8394,7 @@
         ]
       }
     },
-    "/v1/app/running-charges": {
+    "/v1/running-charges": {
       "post": {
         "tags": [
           "app"
@@ -8580,7 +8576,7 @@
         ]
       }
     },
-    "/v1/app/running-charges/{reference}/stop": {
+    "/v1/running-charges/{reference}/stop": {
       "post": {
         "tags": [
           "app"
@@ -8651,7 +8647,7 @@
         ]
       }
     },
-    "/v1/app/running-charges/{reference}": {
+    "/v1/running-charges/{reference}": {
       "get": {
         "tags": [
           "app"
@@ -8710,7 +8706,7 @@
         ]
       }
     },
-    "/v1/catalog/allowances": {
+    "/v1/allowances": {
       "get": {
         "tags": [
           "catalog"
@@ -8794,7 +8790,7 @@
         ]
       }
     },
-    "/v1/catalog/allowances/{key}": {
+    "/v1/allowances/{key}": {
       "get": {
         "tags": [
           "catalog"
@@ -8927,17 +8923,18 @@
         ]
       }
     },
-    "/v1/app/allowances": {
+    "/v1/customers/{customer_id}/allowances": {
       "get": {
         "tags": [
           "app"
         ],
         "operationId": "ListCustomerAllowances",
-        "description": "ListCustomerAllowances is where params.CustomerID stands on each of its lines in its current window, then a balance line per currency, in one page: each allowance on a named meter or rated spend at the amount its levels give the customer (the last level it qualifies for, else the base), one at 0 included: it refuses what it counts.",
+        "description": "ListCustomerAllowances is where the customer stands on each of its lines in its current window, then a balance line per currency, in one page: each allowance on a named meter or rated spend at the amount its levels give the customer (the last level it qualifies for, else the base), one at 0 included: it refuses what it counts.",
         "parameters": [
           {
             "name": "customer_id",
-            "in": "query",
+            "in": "path",
+            "required": true,
             "schema": {
               "type": "string"
             }
@@ -9000,8 +8997,7 @@
           "service_credential_customer_scope_denied"
         ],
         "x-openrails-error-sets": [
-          "tier:application",
-          "request"
+          "tier:application"
         ]
       }
     },
@@ -9055,7 +9051,7 @@
         ]
       }
     },
-    "/v1/app/consumptions": {
+    "/v1/consumptions": {
       "post": {
         "tags": [
           "app"
@@ -9139,7 +9135,7 @@
         ]
       }
     },
-    "/v1/app/consumptions/{id}/reverse": {
+    "/v1/consumptions/{id}/reverse": {
       "post": {
         "tags": [
           "app"
@@ -9199,7 +9195,7 @@
         ]
       }
     },
-    "/v1/app/usage/sync": {
+    "/v1/usage/sync": {
       "post": {
         "tags": [
           "app"
@@ -9270,7 +9266,7 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/allowance-refills": {
+    "/v1/customers/{customer_id}/allowance-refills": {
       "post": {
         "tags": [
           "admin"
@@ -9345,7 +9341,7 @@
         ]
       }
     },
-    "/v1/admin/payments": {
+    "/v1/payments": {
       "post": {
         "tags": [
           "admin"
@@ -9590,7 +9586,7 @@
         ]
       }
     },
-    "/v1/admin/payments/{id}": {
+    "/v1/payments/{id}": {
       "get": {
         "tags": [
           "admin"
@@ -9650,7 +9646,7 @@
         ]
       }
     },
-    "/v1/admin/payments/{id}/refunds": {
+    "/v1/payments/{id}/refunds": {
       "post": {
         "tags": [
           "admin"
@@ -9759,7 +9755,7 @@
         ]
       }
     },
-    "/v1/admin/payment-attempts": {
+    "/v1/payment-attempts": {
       "get": {
         "tags": [
           "admin"
@@ -10086,7 +10082,7 @@
         ]
       }
     },
-    "/v1/admin/payment-attempts/{id}": {
+    "/v1/payment-attempts/{id}": {
       "get": {
         "tags": [
           "admin"
@@ -10146,7 +10142,7 @@
         ]
       }
     },
-    "/v1/admin/disputes": {
+    "/v1/disputes": {
       "get": {
         "tags": [
           "admin"
@@ -10357,7 +10353,7 @@
         ]
       }
     },
-    "/v1/admin/disputes/{id}": {
+    "/v1/disputes/{id}": {
       "get": {
         "tags": [
           "admin"
@@ -10417,7 +10413,7 @@
         ]
       }
     },
-    "/v1/admin/renewals": {
+    "/v1/renewals": {
       "get": {
         "tags": [
           "admin"
@@ -10597,7 +10593,7 @@
         ]
       }
     },
-    "/v1/admin/renewals/{id}": {
+    "/v1/renewals/{id}": {
       "get": {
         "tags": [
           "admin"
@@ -10781,7 +10777,7 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/payment-methods": {
+    "/v1/customers/{customer_id}/payment-methods": {
       "get": {
         "tags": [
           "admin"
@@ -10888,7 +10884,7 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/payment-methods/{id}": {
+    "/v1/customers/{customer_id}/payment-methods/{id}": {
       "delete": {
         "tags": [
           "admin"
@@ -11470,7 +11466,7 @@
         ]
       }
     },
-    "/v1/merchant/custodians/{key}": {
+    "/v1/custodians/{key}": {
       "put": {
         "tags": [
           "merchant_config"
@@ -11543,7 +11539,7 @@
         ]
       }
     },
-    "/v1/merchant/custodians": {
+    "/v1/custodians": {
       "get": {
         "tags": [
           "merchant_config"
@@ -11612,7 +11608,7 @@
         ]
       }
     },
-    "/v1/merchant/psps": {
+    "/v1/psps": {
       "get": {
         "tags": [
           "merchant_config"
@@ -11803,7 +11799,7 @@
         ]
       }
     },
-    "/v1/merchant/connections": {
+    "/v1/connections": {
       "get": {
         "tags": [
           "merchant_config"
@@ -11872,7 +11868,7 @@
         ]
       }
     },
-    "/v1/merchant/provider-reads": {
+    "/v1/provider-reads": {
       "get": {
         "tags": [
           "merchant_config"
@@ -12002,7 +11998,7 @@
         ]
       }
     },
-    "/v1/merchant/psps/{id}": {
+    "/v1/psps/{id}": {
       "get": {
         "tags": [
           "merchant_config"
@@ -12139,7 +12135,7 @@
         ]
       }
     },
-    "/v1/merchant/psps/routing-preview": {
+    "/v1/psps/routing-preview": {
       "post": {
         "tags": [
           "merchant_config"
@@ -12347,7 +12343,7 @@
         ]
       }
     },
-    "/v1/merchant/configuration": {
+    "/v1/configuration": {
       "get": {
         "tags": [
           "merchant_config"
@@ -12461,7 +12457,7 @@
         ]
       }
     },
-    "/v1/merchant/controls": {
+    "/v1/controls": {
       "get": {
         "tags": [
           "merchant_config"
@@ -12574,7 +12570,7 @@
         ]
       }
     },
-    "/v1/merchant/changes": {
+    "/v1/changes": {
       "get": {
         "tags": [
           "merchant_config"
@@ -12704,7 +12700,7 @@
         ]
       }
     },
-    "/v1/merchant/billing-archive": {
+    "/v1/billing-archive": {
       "get": {
         "tags": [
           "merchant_config"
@@ -12823,7 +12819,7 @@
         ]
       }
     },
-    "/v1/merchant/billing-import": {
+    "/v1/billing-import": {
       "post": {
         "tags": [
           "merchant_config"
@@ -12888,7 +12884,7 @@
         ]
       }
     },
-    "/v1/merchant/billing-import/preview": {
+    "/v1/billing-import/preview": {
       "post": {
         "tags": [
           "merchant_config"
@@ -12953,7 +12949,7 @@
         ]
       }
     },
-    "/v1/merchant/psp-imports": {
+    "/v1/psp-imports": {
       "post": {
         "tags": [
           "merchant_config"
@@ -13124,7 +13120,7 @@
         ]
       }
     },
-    "/v1/merchant/psp-imports/{id}": {
+    "/v1/psp-imports/{id}": {
       "get": {
         "tags": [
           "merchant_config"
@@ -13307,7 +13303,7 @@
         ]
       }
     },
-    "/v1/merchant/psp-imports/{id}/records": {
+    "/v1/psp-imports/{id}/records": {
       "get": {
         "tags": [
           "merchant_config"
@@ -13447,7 +13443,7 @@
         ]
       }
     },
-    "/v1/merchant/psp-imports/{id}/plans": {
+    "/v1/psp-imports/{id}/plans": {
       "get": {
         "tags": [
           "merchant_config"
@@ -13550,7 +13546,7 @@
         ]
       }
     },
-    "/v1/merchant/psp-imports/{id}/link": {
+    "/v1/psp-imports/{id}/link": {
       "post": {
         "tags": [
           "merchant_config"
@@ -13623,7 +13619,7 @@
         ]
       }
     },
-    "/v1/merchant/psp-imports/{id}/apply": {
+    "/v1/psp-imports/{id}/apply": {
       "post": {
         "tags": [
           "merchant_config"
@@ -13688,7 +13684,7 @@
         ]
       }
     },
-    "/v1/merchant/provider-catalog": {
+    "/v1/provider-catalog": {
       "get": {
         "tags": [
           "merchant_config"
@@ -13791,7 +13787,7 @@
         ]
       }
     },
-    "/v1/app/events": {
+    "/v1/events": {
       "get": {
         "tags": [
           "app"
@@ -13873,7 +13869,7 @@
         ]
       }
     },
-    "/v1/admin/access": {
+    "/v1/access": {
       "get": {
         "tags": [
           "access"
@@ -14097,7 +14093,7 @@
         ]
       }
     },
-    "/v1/metrics/dispute-programs": {
+    "/v1/dispute-programs": {
       "get": {
         "tags": [
           "metrics"
@@ -14183,7 +14179,7 @@
         ]
       }
     },
-    "/v1/metrics/revenue-report": {
+    "/v1/revenue-report": {
       "get": {
         "tags": [
           "metrics"
@@ -14243,7 +14239,7 @@
         ]
       }
     },
-    "/v1/metrics/dashboard": {
+    "/v1/dashboard": {
       "get": {
         "tags": [
           "metrics"
@@ -14292,9 +14288,7 @@
         "x-openrails-error-sets": [
           "tier:merchant"
         ]
-      }
-    },
-    "/v1/merchant/dashboard": {
+      },
       "put": {
         "tags": [
           "merchant_config"
@@ -14356,7 +14350,7 @@
         ]
       }
     },
-    "/v1/merchant/incidents": {
+    "/v1/incidents": {
       "get": {
         "tags": [
           "merchant_config"
@@ -14522,7 +14516,7 @@
         ]
       }
     },
-    "/v1/merchant/incidents/{id}": {
+    "/v1/incidents/{id}": {
       "get": {
         "tags": [
           "merchant_config"
@@ -14583,7 +14577,7 @@
         ]
       }
     },
-    "/v1/merchant/incidents/{id}/items": {
+    "/v1/incidents/{id}/items": {
       "get": {
         "tags": [
           "merchant_config"
@@ -14685,7 +14679,7 @@
         ]
       }
     },
-    "/v1/merchant/incidents/{id}/acknowledge": {
+    "/v1/incidents/{id}/acknowledge": {
       "post": {
         "tags": [
           "merchant_config"
@@ -14746,7 +14740,7 @@
         ]
       }
     },
-    "/v1/merchant/incidents/{id}/snooze": {
+    "/v1/incidents/{id}/snooze": {
       "post": {
         "tags": [
           "merchant_config"
@@ -14817,7 +14811,7 @@
         ]
       }
     },
-    "/v1/merchant/incidents/{id}/dismiss": {
+    "/v1/incidents/{id}/dismiss": {
       "post": {
         "tags": [
           "merchant_config"
@@ -14891,7 +14885,7 @@
         ]
       }
     },
-    "/v1/merchant/incidents/{id}/resolve": {
+    "/v1/incidents/{id}/resolve": {
       "post": {
         "tags": [
           "merchant_config"
@@ -14966,7 +14960,7 @@
         ]
       }
     },
-    "/v1/merchant/incidents/{id}/actions/{action}": {
+    "/v1/incidents/{id}/actions/{action}": {
       "post": {
         "tags": [
           "merchant_config"
@@ -15062,7 +15056,7 @@
         ]
       }
     },
-    "/v1/merchant/provider-intents/cancel": {
+    "/v1/provider-intents/cancel": {
       "post": {
         "tags": [
           "merchant_config"
@@ -15126,7 +15120,7 @@
         ]
       }
     },
-    "/v1/merchant/forecast": {
+    "/v1/pending-actions": {
       "get": {
         "tags": [
           "merchant_config"

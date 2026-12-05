@@ -270,7 +270,7 @@ func TestAuthority(t *testing.T) {
 		require.NoError(t, err)
 		before, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "CREDITS"})
 		require.NoError(t, err)
-		status, raw := a.request(t, "POST", "/v1/app/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: newStream(),
+		status, raw := a.request(t, "POST", "/v1/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: newStream(),
 			Events: []billing.UsageEvent{{CustomerID: customer, Invoker: a.alice.ID, Currency: "USD", EventType: "critical.call"}}})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"application_required"`)

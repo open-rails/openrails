@@ -132,7 +132,7 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		const site = "https://shop.alpha.critical.invalid"
 		// The admin screens on the merchant's page call each staff group
 		// cross-origin: any origin, never with credentials.
-		for _, path := range []string{"/v1/admin/access", "/v1/admin/customers", "/v1/catalog/products", "/v1/merchant/psps", "/v1/metrics/schema"} {
+		for _, path := range []string{"/v1/access", "/v1/customers", "/v1/products", "/v1/psps", "/v1/metrics/schema"} {
 			status, headers, _ := w.send(t, http.MethodOptions, path, "", map[string]string{"Origin": site, "Access-Control-Request-Method": http.MethodGet, "Access-Control-Request-Headers": "authorization"})
 			require.Equal(t, http.StatusNoContent, status, path)
 			require.Equal(t, "*", headers.Get("Access-Control-Allow-Origin"), path)
@@ -141,7 +141,7 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		}
 		reader := staff(string(billing.MerchantCustomerRead))
 		origin := map[string]string{"Origin": site}
-		status, headers, raw := w.send(t, http.MethodGet, "/v1/admin/access", reader, origin)
+		status, headers, raw := w.send(t, http.MethodGet, "/v1/access", reader, origin)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, "*", headers.Get("Access-Control-Allow-Origin"))
 		var access billing.AdminAccess
@@ -150,29 +150,29 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		require.Equal(t, billing.AccessNone, access.Catalog)
 		require.Equal(t, billing.AccessNone, access.MerchantConfig)
 		require.Equal(t, w.Merchants["alpha"].ID.String(), access.ScopeID)
-		status, _, raw = w.send(t, http.MethodGet, "/v1/admin/customers", reader, origin)
+		status, _, raw = w.send(t, http.MethodGet, "/v1/customers", reader, origin)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Contains(t, string(raw), alphaCustomer)
 		require.NotContains(t, string(raw), betaCustomer)
-		status, _, raw = w.send(t, http.MethodGet, "/v1/admin/customers/"+alphaCustomer, reader, origin)
+		status, _, raw = w.send(t, http.MethodGet, "/v1/customers/"+alphaCustomer, reader, origin)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		// A staff member without the permission is refused.
 		for _, token := range []string{staff(), staff(string(billing.MerchantCatalogRead))} {
-			status, _, raw = w.send(t, http.MethodGet, "/v1/admin/customers", token, origin)
+			status, _, raw = w.send(t, http.MethodGet, "/v1/customers", token, origin)
 			require.Equal(t, http.StatusForbidden, status, string(raw))
 			require.Contains(t, string(raw), string(billing.CodePermissionRequired))
 		}
-		status, _, raw = w.send(t, http.MethodGet, "/v1/catalog/products", reader, origin)
+		status, _, raw = w.send(t, http.MethodGet, "/v1/products", reader, origin)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		// Another merchant's data stays out of reach: its customer is not
 		// found, a root: permission the app writes into its token reaches no
 		// merchant, and naming the other merchant refuses the request.
-		status, _, raw = w.send(t, http.MethodGet, "/v1/admin/customers/"+betaCustomer, reader, origin)
+		status, _, raw = w.send(t, http.MethodGet, "/v1/customers/"+betaCustomer, reader, origin)
 		require.Equal(t, http.StatusNotFound, status, string(raw))
-		status, _, raw = w.send(t, http.MethodGet, "/v1/admin/customers", staff(string(billing.RootCustomerRead)), origin)
+		status, _, raw = w.send(t, http.MethodGet, "/v1/customers", staff(string(billing.RootCustomerRead)), origin)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodePermissionRequired))
-		status, _, raw = w.send(t, http.MethodGet, "/v1/admin/customers", reader, map[string]string{"Origin": site, "OpenRails-Expected-Merchant": w.Merchants["beta"].ID.String()})
+		status, _, raw = w.send(t, http.MethodGet, "/v1/customers", reader, map[string]string{"Origin": site, "OpenRails-Expected-Merchant": w.Merchants["beta"].ID.String()})
 		require.Equal(t, http.StatusPreconditionFailed, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodeMerchantMismatch))
 	})
@@ -188,7 +188,7 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		}
 		alpha, beta := staffAs("alpha", id), staffAs("beta", id)
 		record := func(token string) (int, []byte) {
-			return w.request(t, http.MethodPost, "/v1/admin/payments", token, map[string]any{})
+			return w.request(t, http.MethodPost, "/v1/payments", token, map[string]any{})
 		}
 		// Ten off-channel changes a minute; the eleventh locks alpha's out.
 		for range 10 {

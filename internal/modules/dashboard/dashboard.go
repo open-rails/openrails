@@ -38,7 +38,7 @@ const (
 	// Funnel is the viz of a funnel.
 	Funnel = "funnel"
 	// Programs is the viz of the dispute program standings
-	// (GET /v1/metrics/dispute-programs).
+	// (GET /v1/dispute-programs).
 	Programs = "programs"
 	// Cohort is the viz of a cohort heatmap.
 	Cohort = "cohort"
@@ -67,7 +67,7 @@ type Dashboard = billing.Dashboard
 // MaxWidgets caps a layout; a dashboard is a page, not a database.
 const MaxWidgets = 80
 
-// DecodePut strictly decodes the PUT /v1/merchant/dashboard body
+// DecodePut strictly decodes the PUT /v1/dashboard body
 // {"widgets":[...]}: unknown keys anywhere (incl. inside widget queries) fail
 // loudly with corrective errors, like the metrics endpoint itself.
 func DecodePut(r io.Reader) ([]Widget, *metrics.ValidationError) {

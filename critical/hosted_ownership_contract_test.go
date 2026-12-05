@@ -57,7 +57,7 @@ func hostedCustomerAdmission(t *testing.T) {
 	w.command(t, map[string]string{"Op": "customer-policy", "ID": "allow"}, &policy)
 	status, raw = w.request(t, http.MethodGet, "/v1/me/invoices", token.AccessToken, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
-	status, raw = w.request(t, http.MethodGet, "/v1/admin/customers", token.AccessToken, nil)
+	status, raw = w.request(t, http.MethodGet, "/v1/customers", token.AccessToken, nil)
 	require.Equal(t, http.StatusForbidden, status, string(raw), "host override cannot broaden canonical self scope")
 	w.command(t, map[string]string{"Op": "legacy-account-fact", "Merchant": "alpha", "Account": "alice"}, &policy)
 	events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventMandateRevoked)}})

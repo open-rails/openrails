@@ -78,7 +78,7 @@ func unrecordedRenewals(t *testing.T) {
 	lost, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), client, "ListRenewals", billing.RenewalListParams{Outcome: []string{"lost"}})
 	require.NoError(t, err)
 	require.Empty(t, lost.Items)
-	status, raw := c.a.request(t, http.MethodGet, "/v1/admin/renewals?outcome=unobserved", c.a.alphaKey.Secret, nil)
+	status, raw := c.a.request(t, http.MethodGet, "/v1/renewals?outcome=unobserved", c.a.alphaKey.Secret, nil)
 	require.Equal(t, http.StatusBadRequest, status, "unobserved is no outcome: %s", raw)
 }
 

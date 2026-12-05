@@ -29,7 +29,7 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 
 ### Staff refunds
 
-1. `POST /v1/admin/payments/{id}/refunds` takes an `Idempotency-Key` and exactly
+1. `POST /v1/payments/{id}/refunds` takes an `Idempotency-Key` and exactly
    one of `amount` or `full`.
 2. `RefundCommand` checks the rail (`checkRefundRail`: a configured Stripe
    rail, an armed NMI account, or a CCBill charge `intents.CCBillRefundTarget`
@@ -114,13 +114,13 @@ A settled reversal moves no stored figure: revenue reads it on its settlement da
 
 ### Dispute monitoring
 
-Recording a chargeback or a fraud warning queues `openrails.dispute_monitor` for its PSP in the same transaction (`jobargs.QueueDisputeMonitor`, unique while queued), and so does a sale settling on a PSP with an open threshold incident (`jobargs.QueueDisputeMonitorIfFlagged`). Nothing stores the counts: the job reads them from the records over at most 62 days (`disputerules.Span`, `ListNetworkActivity`), settled card sales from `payments` by `occurred_at` and card brand, chargebacks from `disputes` by `chargeback_at` and fraud warnings by `disputed_at`, each on its own time index, and evaluates each program in `disputerules.Programs` (and `AcquirerProgram` for a PSP's `dispute_ratio_limit`) over the month so far, its ratio scaled to the whole month (the last 30 days before its 7th day); a level's minimum counts are met only by what was counted. Mastercard divides by the previous month's sales. A program at its warning level raises a `disputes.review` incident (high), at its excessive level (critical), subject `threshold:<psp>:<program>:<YYYY-MM>`, and an evaluation below the warning level resolves it. An incident of a month that has ended is settled on the whole month at the PSP's next evaluation. Each chargeback raises the customer's review under the same type. `GET /v1/metrics/dispute-programs` evaluates the same programs for any month.
+Recording a chargeback or a fraud warning queues `openrails.dispute_monitor` for its PSP in the same transaction (`jobargs.QueueDisputeMonitor`, unique while queued), and so does a sale settling on a PSP with an open threshold incident (`jobargs.QueueDisputeMonitorIfFlagged`). Nothing stores the counts: the job reads them from the records over at most 62 days (`disputerules.Span`, `ListNetworkActivity`), settled card sales from `payments` by `occurred_at` and card brand, chargebacks from `disputes` by `chargeback_at` and fraud warnings by `disputed_at`, each on its own time index, and evaluates each program in `disputerules.Programs` (and `AcquirerProgram` for a PSP's `dispute_ratio_limit`) over the month so far, its ratio scaled to the whole month (the last 30 days before its 7th day); a level's minimum counts are met only by what was counted. Mastercard divides by the previous month's sales. A program at its warning level raises a `disputes.review` incident (high), at its excessive level (critical), subject `threshold:<psp>:<program>:<YYYY-MM>`, and an evaluation below the warning level resolves it. An incident of a month that has ended is settled on the whole month at the PSP's next evaluation. Each chargeback raises the customer's review under the same type. `GET /v1/dispute-programs` evaluates the same programs for any month.
 
 A settled refund or chargeback of a credit purchase withdraws its share of the units from the grant that purchase bought, as far as that grant still holds them (a `refund` wallet transaction naming the reversal), in the same transaction, once: credit already spent stays spent, no other grant is drawn and nothing is owed. A dispute recovery restores the cash and the revenue it took, never units. An operator can compensate with a new grant.
 
 ### External payments
 
-`POST /v1/admin/payments` records money received outside OpenRails for one
+`POST /v1/payments` records money received outside OpenRails for one
 engine-collected invoice: any amount for a usage invoice (`RecordUsageRemittance`),
 which pays what it has due (the rest is the payer's, a `charge.unexpected` item for staff to refund), or exactly another invoice's total
 (`invoices.Service.RecordRemittance`). `transaction_id` is its identity
@@ -129,12 +129,12 @@ money at a rail, so it is never refundable through OpenRails.
 
 ## Interfaces
 
-- Go: `Payments.Refund` (`billing.RefundPaymentParams`), `Payments.Get`; HTTP: `GET /v1/admin/payments`, `GET /v1/admin/disputes`, `GET /v1/admin/disputes/{id}`, `GET /v1/metrics/dispute-programs`, `POST /v1/admin/payments` (`billing.RecordExternalPaymentParams`). `billing.PaymentKind` is `charge`, `refund`, `chargeback` or `dispute_reversal`; a charge with reversals reads `refunded` or `partially_refunded` by their net, so a won dispute gives back what its chargeback took. Sentinels: `billing.ErrRefundUnsupported`, `billing.ErrRefundRailUnavailable`.
-- HTTP: `POST /v1/admin/payments/{id}/refunds` and `POST /v1/admin/payments`
-  (`merchant:customer:manage`); `GET /v1/admin/payments` and
-  `GET /v1/admin/payments/{id}`, `GET /v1/admin/disputes` and
-  `GET /v1/admin/disputes/{id}` (`merchant:customer:read`);
-  `GET /v1/metrics/dispute-programs`; `GET /v1/me/payments`.
+- Go: `Payments.Refund` (`billing.RefundPaymentParams`), `Payments.Get`; HTTP: `GET /v1/payments`, `GET /v1/disputes`, `GET /v1/disputes/{id}`, `GET /v1/dispute-programs`, `POST /v1/payments` (`billing.RecordExternalPaymentParams`). `billing.PaymentKind` is `charge`, `refund`, `chargeback` or `dispute_reversal`; a charge with reversals reads `refunded` or `partially_refunded` by their net, so a won dispute gives back what its chargeback took. Sentinels: `billing.ErrRefundUnsupported`, `billing.ErrRefundRailUnavailable`.
+- HTTP: `POST /v1/payments/{id}/refunds` and `POST /v1/payments`
+  (`merchant:customer:manage`); `GET /v1/payments` and
+  `GET /v1/payments/{id}`, `GET /v1/disputes` and
+  `GET /v1/disputes/{id}` (`merchant:customer:read`);
+  `GET /v1/dispute-programs`; `GET /v1/me/payments`.
 - Error codes: `idempotency_key_required`, `idempotency_key_reused`,
   `invalid_param`, `payment_not_found`, `payment_not_refundable`,
   `refund_unsupported`, `refund_rail_unavailable`, `refund_failed`,
@@ -248,7 +248,7 @@ minute).
 Checks:
 - No customer route reaches `PaymentService.ReserveRefund` or
   `service.Service.RecordPayment`.
-- `POST /v1/admin/payments` refuses a `transaction_id` containing card data
+- `POST /v1/payments` refuses a `transaction_id` containing card data
   (`cardguard.ContainsPAN`).
 
 ### 9. Destructive-action safeguards

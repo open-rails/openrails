@@ -1127,7 +1127,7 @@ func (s *NMIWebhookService) refundAmount(ctx context.Context, body *NMITransacti
 	if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 		Provider:      s.Rail,
 		Operation:     "refund_amount_parse_failed",
-		Action:        fmt.Sprintf("The amount of NMI refund transaction %s could not be read: %v. If NMI's records show it in the charge's currency, read the PSP's transactions again over a window that holds the refund (Read now in the console's Data › Provider imports, or `POST /v1/merchant/provider-reads` with `psp`, `from` and `to`): the read records the refund from NMI's own records. If it is in another currency than the charge, no command books it; escalate it to engineering.", txnID, err),
+		Action:        fmt.Sprintf("The amount of NMI refund transaction %s could not be read: %v. If NMI's records show it in the charge's currency, read the PSP's transactions again over a window that holds the refund (Read now in the console's Data › Provider imports, or `POST /v1/provider-reads` with `psp`, `from` and `to`): the read records the refund from NMI's own records. If it is in another currency than the charge, no command books it; escalate it to engineering.", txnID, err),
 		TransactionID: txnID,
 		Err:           err,
 		Metadata: map[string]any{

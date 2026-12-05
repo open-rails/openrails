@@ -333,7 +333,7 @@ func TestAllowanceOverage(t *testing.T) {
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 hour"}, Overage: catalog.OverageCharge})
 		require.NoError(t, err)
 		require.Equal(t, catalog.OverageCharge, hourly.Overage)
-		status, raw := a.request(t, http.MethodGet, "/v1/catalog/allowances/hourly", a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/allowances/hourly", a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Contains(t, string(raw), `"overage":"charge"`)
 

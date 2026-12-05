@@ -27,7 +27,7 @@ import (
 
 // Call is one in-process operation: the route it is, and who calls it.
 type Call struct {
-	// Route is the route's key: "POST /v1/admin/subscriptions/{id}/cancel".
+	// Route is the route's key: "POST /v1/subscriptions/{id}/cancel".
 	Route    string
 	Merchant billing.MerchantID
 	// Invoker is the person the host acts for; nil is the host's own work.
@@ -136,7 +136,7 @@ var Send func(ctx context.Context, handle any, route string, args []string, idem
 // 2xx response; any other is its refusal. The root package sets it.
 var Stream func(ctx context.Context, handle any, method, path string, body io.Reader, header http.Header, consume func(*http.Response) error) error
 
-const billingArchivePath = "/v1/merchant/billing-archive"
+const billingArchivePath = "/v1/billing-archive"
 
 // ExportArchive writes handle's merchant's billing archive to dst, verified
 // by its integrity footer. dst may hold incomplete bytes after an error.

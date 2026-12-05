@@ -118,7 +118,7 @@ func TestDestructiveControls(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
 		// An application naming a person as its invoker is still refused.
-		path := "/v1/admin/product-access/" + grants[5].ID.String() + "/revoke"
+		path := "/v1/product-access/" + grants[5].ID.String() + "/revoke"
 		status, raw = a.request(t, "POST", path, a.alphaKey.Secret, billing.RevokeProductAccessParams{Reason: "operator correction"}, map[string]string{"X-Actor-ID": a.bob.ID, "X-Invoker-ID": a.bob.ID})
 		require.Equal(t, 429, status, string(raw))
 		require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, hold.ID).State)

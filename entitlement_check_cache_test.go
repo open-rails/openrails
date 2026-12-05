@@ -39,7 +39,7 @@ func newEntitlementServer(t *testing.T, answer func(billing.CheckEntitlementsPar
 	s := &entitlementServer{merchant: billing.MerchantID(uuid.New()), answer: answer}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests.Add(1)
-		if r.URL.Path != "/v1/app/entitlements/check" || r.Method != http.MethodPost {
+		if r.URL.Path != "/v1/entitlements/check" || r.Method != http.MethodPost {
 			t.Errorf("unexpected entitlement check: %s %s", r.Method, r.URL.Path)
 		}
 		if r.Header.Get("Authorization") != "Bearer test-key" {

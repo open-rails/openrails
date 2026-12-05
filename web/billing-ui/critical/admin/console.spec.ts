@@ -223,7 +223,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   page.on("request", (request) => {
     if (
       request.method() === "PUT" &&
-      request.url().includes("/v1/merchant/dashboard")
+      request.url().includes("/v1/dashboard")
     )
       saves.push(request.url())
   })
@@ -673,7 +673,7 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   // A PSP is armed (as another staff member adds one): the step is gone.
   await act(page, "arm")
   const listed = page.waitForResponse(
-    (r) => r.url().includes("/v1/merchant/psps") && r.ok()
+    (r) => r.url().includes("/v1/psps") && r.ok()
   )
   await open(page, "/")
   await listed
@@ -781,7 +781,7 @@ async function idle(page: Page) {
     seen.metrics += metricsReads(request).length
     const url = new URL(request.url())
     if (
-      url.pathname === "/v1/merchant/incidents" &&
+      url.pathname === "/v1/incidents" &&
       url.searchParams.get("needs_person") === "true" &&
       url.searchParams.get("acknowledged") === "false"
     )
@@ -1339,7 +1339,7 @@ test("console-import-polls-stop-after-a-failed-read", async ({ page }) => {
     )
   let reads = 0
   let failing = false
-  await page.route(`**/v1/merchant/psp-imports/${fx.import}`, (route) => {
+  await page.route(`**/v1/psp-imports/${fx.import}`, (route) => {
     reads++
     return failing ? route.abort("failed") : route.continue()
   })

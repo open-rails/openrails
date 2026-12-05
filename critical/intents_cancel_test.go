@@ -95,21 +95,21 @@ func TestIntentsCancel(t *testing.T) {
 
 		// Only a person with the merchant's configuration authority cancels.
 		body := billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(pending[0])}, Reason: "legacy void is no evidence"}
-		status, raw := a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.alphaKey.Secret, body)
+		status, raw := a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.alphaKey.Secret, body)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), billing.CodePersonRequired)
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.bobToken, body)
+		status, raw = a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.bobToken, body)
 		require.Equal(t, http.StatusForbidden, status, "a person outside the merchant: %s", raw)
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.aliceToken, map[string]any{"ids": []string{billing.ProviderIntentID(pending[0]).String()}, "reason": "x", "by": "me"})
+		status, raw = a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.aliceToken, map[string]any{"ids": []string{billing.ProviderIntentID(pending[0]).String()}, "reason": "x", "by": "me"})
 		require.Equal(t, http.StatusBadRequest, status, "an unknown field is refused: %s", raw)
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.aliceToken, billing.CancelProviderIntentsParams{Reason: "legacy void is no evidence"})
+		status, raw = a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.aliceToken, billing.CancelProviderIntentsParams{Reason: "legacy void is no evidence"})
 		require.Equal(t, http.StatusBadRequest, status, "a cancel names what it cancels: %s", raw)
 		require.Contains(t, string(raw), billing.CodeInvalidParam)
 		first, _ := state(pending[0])
 		require.Equal(t, "pending", first)
 
 		// The owner cancels one by id over HTTP.
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.aliceToken, body)
+		status, raw = a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.aliceToken, body)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var one billing.ProviderIntentCancelResult
 		require.NoError(t, json.Unmarshal(raw, &one))

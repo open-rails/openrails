@@ -36,68 +36,68 @@ var catalogRoutes = []Route{
 			"store it leaves out meters, limits and metered prices.",
 		Responses: []Reply{{200, catalog.Application{}}}, Handler: h(handlers.GetCatalogDocument)},
 
-	{Method: GET, Path: "/v1/catalog/units", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListUnits", Level: LevelRead,
+	{Method: GET, Path: "/v1/units", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListUnits", Level: LevelRead,
 		Doc: "ListUnits lists the merchant's own units (its configuration's currencies), which its prices, credit grants and " +
 			"limits may count: each one's code, name, symbol and scale. One page holds them all.",
 		Responses: []Reply{{200, billing.ListPage[billing.MerchantCurrency]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListUnits)},
-	{Method: GET, Path: "/v1/catalog/meters", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListMeters", Level: LevelRead,
+	{Method: GET, Path: "/v1/meters", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListMeters", Level: LevelRead,
 		Doc:   "ListMeters returns one page of the merchant's meters, by key.",
 		Query: billing.PageRequest{}, Responses: []Reply{{200, billing.ListPage[billing.Meter]{}}}, Handler: h(handlers.ListMeters)},
-	{Method: GET, Path: "/v1/catalog/meters/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetMeter", Level: LevelRead,
+	{Method: GET, Path: "/v1/meters/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetMeter", Level: LevelRead,
 		Doc:       "GetMeter reads one meter and the identity of its current metered price.",
 		Responses: []Reply{{200, billing.Meter{}}}, Errors: codes(meterErrors...), Handler: h(handlers.GetMeter)},
-	{Method: PUT, Path: "/v1/catalog/meters/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetMeter", Level: LevelUpdate,
+	{Method: PUT, Path: "/v1/meters/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetMeter", Level: LevelUpdate,
 		Doc: "SetMeter creates or edits the measurement definition under key. A meter with recorded usage " +
 			"keeps its definition (billing.ErrConflict, code meter_in_use).",
 		Request: billing.SetMeterParams{}, Responses: []Reply{{200, billing.Meter{}}}, Errors: codes(append([]billing.ErrorCode{"currency_unsupported"}, meterErrors...)...), Handler: h(handlers.SetMeter)},
 
-	{Method: POST, Path: "/v1/catalog/products", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreateProduct", Level: LevelUpdate,
+	{Method: POST, Path: "/v1/products", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreateProduct", Level: LevelUpdate,
 		Doc:     "CreateProduct creates a product.",
 		Request: billing.CreateProductParams{}, Responses: []Reply{{201, billing.Product{}}}, Errors: codes(append([]billing.ErrorCode{"currency_unsupported"}, productErrors...)...), Handler: h(handlers.CreateProduct)},
-	{Method: GET, Path: "/v1/catalog/products", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListProducts", Level: LevelRead,
+	{Method: GET, Path: "/v1/products", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListProducts", Level: LevelRead,
 		Doc: "ListProducts returns one page of products, newest first, each with its current prices. params.Keys " +
 			"reads products by key.",
 		Query: billing.ProductListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Product]{}}}, Errors: codes(productErrors...), Handler: h(handlers.ListProducts)},
-	{Method: GET, Path: "/v1/catalog/products/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetProduct", Level: LevelRead,
+	{Method: GET, Path: "/v1/products/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetProduct", Level: LevelRead,
 		Doc:       "GetProduct reads a product with its current prices.",
 		Responses: []Reply{{200, billing.Product{}}}, Errors: codes(productErrors...), Handler: h(handlers.GetProduct)},
-	{Method: PATCH, Path: "/v1/catalog/products/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "UpdateProduct", Level: LevelUpdate,
+	{Method: PATCH, Path: "/v1/products/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "UpdateProduct", Level: LevelUpdate,
 		Doc:     "UpdateProduct changes a product's fields; omitted ones keep their values.",
 		Request: billing.UpdateProductParams{}, Responses: []Reply{{200, billing.Product{}}}, Errors: codes(append([]billing.ErrorCode{"currency_unsupported"}, productErrors...)...), Handler: h(handlers.UpdateProduct)},
-	{Method: DELETE, Path: "/v1/catalog/products/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "DeleteProduct", Level: LevelUpdate,
+	{Method: DELETE, Path: "/v1/products/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "DeleteProduct", Level: LevelUpdate,
 		Doc: "DeleteProduct deletes a product nothing ever referred to, with its prices: reads leave it out, and " +
 			"creating its key again revives it. A product a purchase, subscription, grant, access, purchase, " +
 			"migration, provider write or PSP link refers to is refused (billing.ErrConflict, code " +
 			"product_in_use): archive it with UpdateProduct instead. A stale ExpectedRevision is refused with " +
 			"revision_mismatch.",
 		Query: billing.DeleteProductParams{}, Responses: []Reply{{204, nil}}, Errors: codes(billing.CodeProductInUse, "catalog_managed_by_file", "product_not_found", "revision_mismatch"), Handler: h(handlers.DeleteProduct)},
-	{Method: POST, Path: "/v1/catalog/prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreatePrice", Level: LevelUpdate,
+	{Method: POST, Path: "/v1/prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreatePrice", Level: LevelUpdate,
 		Doc: "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and " +
 			"ProductData. A fixed price defines checkout or renewal terms. A metered price defines how a meter's usage is charged: " +
 			"on a product in a tier group (a plan), its holders' usage; on a product outside any, as the meter's default, " +
 			"every other customer's. One that lets a customer hold two prices on one meter is refused with metered_price_overlap.",
 		Request: billing.CreatePriceParams{}, Responses: []Reply{{201, billing.Price{}}}, Errors: codes(append([]billing.ErrorCode{"currency_unsupported", billing.CodeEventStoreRequired, billing.CodeUsageMeterNotFound}, priceErrors...)...), Handler: h(handlers.CreatePrice)},
-	{Method: POST, Path: "/v1/catalog/provider-prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreateProviderPrice", Level: LevelUpdate,
+	{Method: POST, Path: "/v1/provider-prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreateProviderPrice", Level: LevelUpdate,
 		Doc: "CreateProviderPrice links a price a provider owns and runs to a product (a legacy NMI plan, a Stripe " +
 			"price, a CCBill FlexForm). Its terms are read from the provider, declared for CCBill, and for an " +
 			"NMI plan NMI does not answer for until it does; nothing is written to the provider.",
 		Request: billing.CreateProviderPriceParams{}, Responses: []Reply{{201, billing.Price{}}}, Errors: codes(append([]billing.ErrorCode{"provider_price_unreadable"}, priceErrors...)...), Handler: h(handlers.CreateProviderPrice)},
-	{Method: GET, Path: "/v1/catalog/prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListPrices", Level: LevelRead,
+	{Method: GET, Path: "/v1/prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListPrices", Level: LevelRead,
 		Doc: "ListPrices returns one page of prices, newest first. params.ProductKey and params.Key read prices by " +
 			"key: a key's current price is its one not archived.",
 		Query: billing.PriceListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Price]{}}}, Errors: codes(priceErrors...), Handler: h(handlers.ListPrices)},
-	{Method: GET, Path: "/v1/catalog/prices/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetPrice", Level: LevelRead,
+	{Method: GET, Path: "/v1/prices/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetPrice", Level: LevelRead,
 		Doc:       "GetPrice reads a price.",
 		Responses: []Reply{{200, billing.Price{}}}, Errors: codes(priceErrors...), Handler: h(handlers.GetPrice)},
-	{Method: GET, Path: "/v1/catalog/prices/{id}/verification", Group: CatalogAdmin, Auth: AuthMerchant, Name: "VerifyPrice", Level: LevelRead,
+	{Method: GET, Path: "/v1/prices/{id}/verification", Group: CatalogAdmin, Auth: AuthMerchant, Name: "VerifyPrice", Level: LevelRead,
 		Doc: "VerifyPrice reads a price and, for a provider price, its terms at its provider: Provider.SyncStatus " +
 			"and Drift say whether they still match. It never writes, and is never answered from memory.",
 		Responses: []Reply{{200, billing.Price{}}}, Errors: codes(priceErrors...), Handler: h(handlers.VerifyPrice)},
-	{Method: GET, Path: "/v1/catalog/prices/{id}/history", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListPriceHistory", Level: LevelRead,
+	{Method: GET, Path: "/v1/prices/{id}/history", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListPriceHistory", Level: LevelRead,
 		Doc: "ListPriceHistory returns one page of the history of a price's key, most recent first: when the key " +
 			"moved to which price, or was retired.",
 		Query: billing.PageRequest{}, Responses: []Reply{{200, billing.ListPage[billing.PriceKeyMovement]{}}}, Errors: codes(priceErrors...), Handler: h(handlers.ListPriceHistory)},
-	{Method: PATCH, Path: "/v1/catalog/prices/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "UpdatePrice", Level: LevelUpdate,
+	{Method: PATCH, Path: "/v1/prices/{id}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "UpdatePrice", Level: LevelUpdate,
 		Doc: "UpdatePrice archives or restores a price, or changes its PSP links. Omitted fields keep their " +
 			"values; the key and financial terms are immutable.",
 		Request: billing.UpdatePriceParams{}, Responses: []Reply{{200, billing.Price{}}}, Errors: codes(priceErrors...), Handler: h(handlers.UpdatePrice)},

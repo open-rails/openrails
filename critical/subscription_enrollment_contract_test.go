@@ -176,12 +176,12 @@ func TestEnrollmentContracts(t *testing.T) {
 			value any
 		}{{"trial_unit_amount", "0"}, {"trial_duration_hours", 48}} {
 			fixed := map[string]any{"unit_amount": "10", "billing_interval_hours": 168, trial.field: trial.value}
-			status, raw := a.request(t, http.MethodPost, "/v1/catalog/prices", a.alphaKey.Secret, map[string]any{"product_id": product.ID, "key": "weekly", "kind": "fixed", "currency": "USD", "fixed": fixed})
+			status, raw := a.request(t, http.MethodPost, "/v1/prices", a.alphaKey.Secret, map[string]any{"product_id": product.ID, "key": "weekly", "kind": "fixed", "currency": "USD", "fixed": fixed})
 			require.Equal(t, http.StatusBadRequest, status, string(raw))
 			require.Contains(t, string(raw), `"code":"unknown_field"`)
 			require.Contains(t, string(raw), `"param":"`+trial.field+`"`)
 		}
-		status, raw := a.request(t, http.MethodPost, "/v1/catalog/provider-prices", a.alphaKey.Secret, map[string]any{"product_id": product.ID, "key": "ccbill-intro", "psp": "ccbill",
+		status, raw := a.request(t, http.MethodPost, "/v1/provider-prices", a.alphaKey.Secret, map[string]any{"product_id": product.ID, "key": "ccbill-intro", "psp": "ccbill",
 			"recurring_billing_option_id": "0000000104", "currency": "USD", "unit_amount": "14.95", "billing_interval_hours": 720, "trial_unit_amount": "19.95", "trial_duration_hours": 720})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"unknown_field"`)

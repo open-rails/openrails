@@ -8,7 +8,7 @@ import type {
 } from "./credit-types"
 
 const customerPath = (id: string) =>
-  `/admin/customers/${encodeURIComponent(id)}`
+  `/customers/${encodeURIComponent(id)}`
 export function createCreditEndpoints(client: AdminClient) {
   const { api } = client
 
@@ -19,7 +19,7 @@ export function createCreditEndpoints(client: AdminClient) {
     cursor: string,
     signal?: AbortSignal
   ) =>
-    api<ListPage<WalletGrant>>("/admin/wallet-grants", {
+    api<ListPage<WalletGrant>>("/wallet-grants", {
       query: { customer_id: customer, currency, limit, cursor },
       signal,
     })
@@ -29,7 +29,7 @@ export function createCreditEndpoints(client: AdminClient) {
     customer: string,
     body: WalletGrantInput
   ) => {
-    const out = await api<{ items: WalletGrant[] }>("/admin/wallet-grants", {
+    const out = await api<{ items: WalletGrant[] }>("/wallet-grants", {
       method: "POST",
       body: { items: [{ customer_id: customer, ...body }] },
     })

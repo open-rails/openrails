@@ -7,8 +7,8 @@ Who signs in to OpenRails, with what, in each deployment mode: embedded (your Go
 | Party | Who | Routes |
 |---|---|---|
 | [Customers](#customers) | your app's users, who pay | `/v1/me` |
-| [Your backend](#your-backend) | your app's server | `/v1/admin`, `/v1/catalog`, `/v1/merchant`, `/v1/metrics` and `/v1/app` |
-| [Staff and operators](#staff-and-operators) | the people who run a merchant's billing, and the operators of the deployment | `/v1/admin`, `/v1/catalog`, `/v1/merchant` and `/v1/metrics`, from the `/admin` console (standalone, SaaS) or your own pages (embedded) |
+| [Your backend](#your-backend) | your app's server | resource-first `/v1/*` staff and programmatic routes |
+| [Staff and operators](#staff-and-operators) | the people who run a merchant's billing, and the operators of the deployment | resource-first `/v1/*` staff routes, from the `/admin` console (standalone, SaaS) or your own pages (embedded) |
 
 Every request acts at the one merchant its credential is bound to, by who issued it; the request never names one, and a valid credential bound to none is `403 merchant_unresolved`. A staff or programmatic route then checks its permission pair: its `merchant:` name in the bound merchant's scope, or its `root:` name in the root scope ([route reference](api/routes.md)). Staff routes never ask for a recent sign-in: their authority is the permission.
 
@@ -88,11 +88,11 @@ The hosted platform also offers its own customer sign-in to merchants' sites (**
 |---|---|---|---|---|
 | Embedded | none: `Engine.Merchant(id)` is the in-process `*Client` | nobody | no permission check: authorize your own request first | the handle's merchant id |
 | Standalone | an access token from your issuer (`client_credentials`, scope `openrails:merchant`), or a merchant API key | your issuer; the server's AuthKit for a key | the client's permissions at your issuer, within the application's role and the scope; a key, its role's | the issuer's merchant; the key's merchant |
-| SaaS | a merchant API key | the console's **API keys** page | its role's permissions | the key's merchant, which `GET /v1/admin/access` reports as `ScopeID` |
+| SaaS | a merchant API key | the console's **API keys** page | its role's permissions | the key's merchant, which `GET /v1/access` reports as `ScopeID` |
 
-Over HTTP, `NewRemote` takes one `RemoteCredential` per merchant and every call sends `OpenRails-Expected-Merchant`, so a credential bound to another merchant is `412 merchant_mismatch` before anything runs ([client: handles](client.md#handles)). A person's token is refused on `/v1/app` (`403 application_required`).
+Over HTTP, `NewRemote` takes one `RemoteCredential` per merchant and every call sends `OpenRails-Expected-Merchant`, so a credential bound to another merchant is `412 merchant_mismatch` before anything runs ([client: handles](client.md#handles)). A person's token is refused on programmatic routes (`403 application_required`).
 
-**Embedded.** Your server calls the engine in process and presents nothing. A backend in another process calls `/v1/app` (`RouteGroups.Programmatic`) with an application credential your `Routes.Auth` knows.
+**Embedded.** Your server calls the engine in process and presents nothing. A backend in another process calls programmatic routes (`RouteGroups.Programmatic`) with an application credential your `Routes.Auth` knows.
 
 **Standalone: client credentials.** Your issuer registers a confidential client with the `client_credentials` grant, OpenRails' resource and the permissions the backend needs, by OpenRails' names ([permissions](client.md#credentials)). The token's `sub` is its `client_id`: a client acting for itself. Its permissions count within the application's role (a manifest `remote_application` holds the merchant's owner role) and the `openrails:merchant` ceiling. The token source goes in `RemoteCredential.Token`:
 
@@ -134,7 +134,7 @@ No OpenRails login. Staff sign in to your app, and your roles hold OpenRails' pe
 
 ```text
 staff browser                your app (Routes.Auth)                  engine
-  | GET {Prefix}/v1/admin/…        |                                      |
+  | GET {Prefix}/v1/…              |                                      |
   | Authorization: <session>       |                                      |
   |------------------------------->| who; holds merchant:customer:read    |
   |                                | at M, or root:customer:read?         |
@@ -157,7 +157,7 @@ staff browser (your page)            your app (the merchant's issuer)        Ope
   | token for <public_url>, openrails:merchant|                                   |
   |------------------------------------------>| the person's merchant: permissions|
   |<------------------------------------------| access token (aud=<public_url>)   |
-  | OPTIONS, then GET /v1/admin/…  Authorization: Bearer <token> ---------------->| issuer → merchant M;
+  | OPTIONS, then GET /v1/…  Authorization: Bearer <token> ---------------------->| issuer → merchant M;
   |                                           |                                   | holds the route's permission?
 ```
 
@@ -185,7 +185,7 @@ staff browser (/admin)                server's AuthKit                     OpenR
   |   group_id=M, DPoP proof               |                                     |
   |--------------------------------------->| a role in M, or a root role?        |
   |<---------------------------------------| token bound to M                    |
-  | GET /v1/admin/…  Authorization: DPoP <token>, DPoP proof ------------------->| merchant M
+  | GET /v1/…  Authorization: DPoP <token>, DPoP proof ------------------------->| merchant M
 ```
 
 ### SaaS

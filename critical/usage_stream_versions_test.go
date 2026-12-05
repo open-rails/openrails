@@ -217,7 +217,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		random := billing.UsageStreamID(uuid.New())
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: random})
 		require.ErrorIs(t, err, billing.ErrInvalid)
-		status, raw := a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret, map[string]any{"stream_id": random.String()})
+		status, raw := a.request(t, http.MethodPost, "/v1/usage/sync", a.alphaKey.Secret, map[string]any{"stream_id": random.String()})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"invalid_param"`)
 
@@ -247,7 +247,7 @@ func TestUsageStreamVersions(t *testing.T) {
 
 		stream := newStream()
 		require.True(t, strings.HasPrefix(stream.String(), "ust_"), stream.String())
-		status, raw := a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret,
+		status, raw := a.request(t, http.MethodPost, "/v1/usage/sync", a.alphaKey.Secret,
 			map[string]any{"stream_id": stream.String(), "events": []billing.UsageEvent{walletInput(alice, "wire", 1)}})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var out struct {
@@ -262,17 +262,17 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.Empty(t, out.Refused)
 		walletBalance(t, a.alphaRemote, alice, 900, 100, 1000)
 		// The numbered spelling is gone too.
-		status, raw = a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret,
+		status, raw = a.request(t, http.MethodPost, "/v1/usage/sync", a.alphaKey.Secret,
 			map[string]any{"stream_id": stream.String(), "usage": []billing.UsageEvent{walletInput(alice, "numbered", 1)}})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"unknown_field"`)
 
 		// The lease spelling is gone: its route, its body field and its id prefix.
-		status, raw = a.request(t, http.MethodPost, "/v1/app/leases/sync", a.alphaKey.Secret, map[string]any{"stream_id": newStream().String()})
+		status, raw = a.request(t, http.MethodPost, "/v1/leases/sync", a.alphaKey.Secret, map[string]any{"stream_id": newStream().String()})
 		require.Equal(t, http.StatusNotFound, status, string(raw))
-		status, raw = a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret, map[string]any{"lease_id": newStream().String()})
+		status, raw = a.request(t, http.MethodPost, "/v1/usage/sync", a.alphaKey.Secret, map[string]any{"lease_id": newStream().String()})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
-		status, raw = a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret, map[string]any{"stream_id": "lse_" + newStream().UUID().String()})
+		status, raw = a.request(t, http.MethodPost, "/v1/usage/sync", a.alphaKey.Secret, map[string]any{"stream_id": "lse_" + newStream().UUID().String()})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"invalid_param"`)
 		walletBalance(t, a.alphaRemote, alice, 900, 100, 1000)
@@ -576,7 +576,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		w.clock.Advance(2 * time.Hour)
 		// The plan lapsed: every key is back at 0, still listed, and refuses
 		// what it counts.
-		page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
+		page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", customer)
 		require.NoError(t, err)
 		for _, line := range page.Items {
 			if slices.Contains(every, line.Allowance) {

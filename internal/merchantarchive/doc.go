@@ -1,6 +1,6 @@
 // Package merchantarchive moves a retained billing book between deployments
 // (Client.ExportBillingArchive and ImportBillingArchive,
-// GET and POST /v1/merchant/billing-archive, `openrails billing export` and
+// GET and POST /v1/billing-archive, `openrails billing export` and
 // `billing import`). It never resolves provider clients or invokes lifecycle
 // services; a restore queues only the wakes of the operations it moves.
 //

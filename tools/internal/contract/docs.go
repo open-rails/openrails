@@ -24,7 +24,7 @@ var groupTitles = []struct {
 	{routes.MerchantConfig, "Merchant configuration", "The merchant's own configuration, with `RouteGroups.MerchantConfig`."},
 	{routes.Metrics, "Business metrics", "Revenue, sales and the dashboard, read-only, with `RouteGroups.Metrics`."},
 	{routes.Access, "Access", "The caller's none/read/update access to staff areas and effective application permissions for mounted programmatic routes; any authenticated person or application, mounted with any staff or programmatic group."},
-	{routes.App, "Programmatic (`/v1/app`)", "The host backend's own calls, with `RouteGroups.Programmatic`: an application the host's Auth admits, never a person, holding the route's permission. Each operation owns its durable replay: invoices use `Idempotency-Key`, usage syncs use the stream's item numbers and running charges use `reference`."},
+	{routes.App, "Programmatic", "The host backend's own calls, with `RouteGroups.Programmatic`: an application the host's Auth admits, never a person, holding the route's permission. Each operation owns its durable replay: invoices use `Idempotency-Key`, usage syncs use the stream's item numbers and running charges use `reference`."},
 	{routes.Webhooks, "Provider webhooks", "Inbound provider callbacks."},
 }
 

@@ -857,7 +857,7 @@ func (e *Env) signedInGates(route Route) []router.Middleware {
 func adminAccess(e *Env) router.Handler {
 	return func(r *httprequest.Request) {
 		ctx := r.Request.Context()
-		route, _ := routeByKey("GET /v1/admin/access")
+		route, _ := routeByKey("GET /v1/access")
 		staff, _ := billingauth.StaffFromContext(ctx)
 		v, ok := billingauth.VerifiedFrom(ctx)
 		if !ok {

@@ -254,7 +254,7 @@ func wallet(ctx context.Context, c *openrails.Client, customer billing.CustomerI
 // walletGrant reads a grant over its route: the client has no operation for it.
 func walletGrant(ctx context.Context, c *openrails.Client, id billing.WalletGrantID) (*billing.WalletGrant, error) {
 	var out billing.WalletGrant
-	if err := engine.Send(ctx, c, "GET /v1/admin/wallet-grants/{id}", []string{id.String()}, "", nil, &out); err != nil {
+	if err := engine.Send(ctx, c, "GET /v1/wallet-grants/{id}", []string{id.String()}, "", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -266,7 +266,7 @@ func (e *env) sendAll(ctx context.Context, c *openrails.Client, events []billing
 	for batch := range slices.Chunk(events, billing.MaxUsageEvents) {
 		start := time.Now()
 		var res billing.CreateUsageEventsResult
-		if err := engine.Send(ctx, c, "POST /v1/app/usage/events", nil, "", billing.CreateUsageEventsParams{Events: batch}, &res); err != nil {
+		if err := engine.Send(ctx, c, "POST /v1/usage/events", nil, "", billing.CreateUsageEventsParams{Events: batch}, &res); err != nil {
 			return err
 		}
 		h.Add(time.Since(start))
@@ -284,7 +284,7 @@ func (e *env) syncAll(ctx context.Context, c *openrails.Client, stream billing.U
 	for batch := range slices.Chunk(events, billing.MaxUsageEvents) {
 		start := time.Now()
 		var res billing.SyncUsageResult
-		if err := engine.Send(ctx, c, "POST /v1/app/usage/sync", nil, "", billing.SyncUsageParams{StreamID: stream, Events: batch}, &res); err != nil {
+		if err := engine.Send(ctx, c, "POST /v1/usage/sync", nil, "", billing.SyncUsageParams{StreamID: stream, Events: batch}, &res); err != nil {
 			return err
 		}
 		h.Add(time.Since(start))

@@ -103,7 +103,7 @@ type incidentPosition struct {
 	ID   uuid.UUID `json:"i"`
 }
 
-// ListIncidents handles GET /v1/merchant/incidents: open incidents unless a
+// ListIncidents handles GET /v1/incidents: open incidents unless a
 // state is named, most severe first, then oldest.
 func ListIncidents(root RootCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
@@ -203,7 +203,7 @@ func optional(s string) *string {
 	return &s
 }
 
-// GetIncident handles GET /v1/merchant/incidents/{id}.
+// GetIncident handles GET /v1/incidents/{id}.
 func GetIncident(root RootCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
 		row, _, ok := loadIncident(r, root)
@@ -220,7 +220,7 @@ func GetIncident(root RootCan) func(r *httprequest.Request) {
 	}
 }
 
-// ListIncidentItems handles GET /v1/merchant/incidents/{id}/items: its items,
+// ListIncidentItems handles GET /v1/incidents/{id}/items: its items,
 // the open ones unless include_cleared, in key order.
 func ListIncidentItems(root RootCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
@@ -264,7 +264,7 @@ func ListIncidentItems(root RootCan) func(r *httprequest.Request) {
 	}
 }
 
-// AcknowledgeIncident handles POST /v1/merchant/incidents/{id}/acknowledge:
+// AcknowledgeIncident handles POST /v1/incidents/{id}/acknowledge:
 // someone is on the open incident.
 func AcknowledgeIncident(root RootCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
@@ -282,7 +282,7 @@ func AcknowledgeIncident(root RootCan) func(r *httprequest.Request) {
 	}
 }
 
-// SnoozeIncident handles POST /v1/merchant/incidents/{id}/snooze: the open
+// SnoozeIncident handles POST /v1/incidents/{id}/snooze: the open
 // incident hides until a time (null wakes it), unless it grows graver.
 func SnoozeIncident(root RootCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
@@ -308,7 +308,7 @@ func SnoozeIncident(root RootCan) func(r *httprequest.Request) {
 	}
 }
 
-// DismissIncident handles POST /v1/merchant/incidents/{id}/dismiss: a person
+// DismissIncident handles POST /v1/incidents/{id}/dismiss: a person
 // accepts the open incident, saying why; with item, dismisses that one item,
 // which is never raised again.
 func DismissIncident(root RootCan) func(r *httprequest.Request) {
@@ -376,7 +376,7 @@ func resetHold(row gen.BillingIncident) bool {
 	return row.Type == incidents.HoldBreaker || row.Type == incidents.HoldErasures
 }
 
-// ResolveIncident handles POST /v1/merchant/incidents/{id}/resolve: a person
+// ResolveIncident handles POST /v1/incidents/{id}/resolve: a person
 // handled the cause of the open (or dismissed) incident, or of one item. A
 // breaker trip or an erasure hold resolves only as its reset, for one hold
 // allows.

@@ -194,7 +194,7 @@ func incidentLink(consoleURL, path string, merchant *uuid.UUID) string {
 func actions(row gen.BillingIncident) []map[string]string {
 	id := billing.IncidentID(row.ID).String()
 	route := func(name, verb string) map[string]string {
-		return map[string]string{"name": name, "method": "POST", "path": "/v1/merchant/incidents/" + id + "/" + verb}
+		return map[string]string{"name": name, "method": "POST", "path": "/v1/incidents/" + id + "/" + verb}
 	}
 	t, _ := Lookup(row.Type)
 	out := []map[string]string{route("acknowledge", "acknowledge"), route("snooze", "snooze"), route("dismiss", "dismiss")}

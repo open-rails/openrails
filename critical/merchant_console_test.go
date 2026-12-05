@@ -234,9 +234,9 @@ func settleJobs(ctx context.Context, fleet *river.Client[pgx.Tx], kinds ...strin
 
 // postReads are reads sent as POST: their body is the question.
 var postReads = map[string]bool{
-	"POST /v1/metrics/query":                 true,
-	"POST /v1/metrics/batch":                 true,
-	"POST /v1/merchant/psps/routing-preview": true,
+	"POST /v1/metrics/query":        true,
+	"POST /v1/metrics/batch":        true,
+	"POST /v1/psps/routing-preview": true,
 }
 
 // writes are the requests that were not reads.
@@ -303,7 +303,7 @@ allowances:
   ai-weekly: {meter: ai-requests, amount: "10", usage_period: {interval: "1 week"}, max_rollover_amount: "20"}
 `)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, a)}}, nil, "console-allowance-edit-keeps-rollover")
-		require.Equal(t, 1, counts["PUT /v1/catalog/allowances/ai-weekly"])
+		require.Equal(t, 1, counts["PUT /v1/allowances/ai-weekly"])
 		limit, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "ai-weekly")
 		require.NoError(t, err)
 		require.Equal(t, catalog.AllowanceAmount("12"), limit.Amount)
@@ -336,7 +336,7 @@ allowances:
 			map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, iw.authorityWorld)}, "carol": carol.ID, "vault": vault, "gold": gold.ID},
 			map[string]consoleAction{"start": consoleStart(t, iw)},
 			"console-pull-link-map-apply-lands-once")
-		require.Equal(t, 1, counts["POST /v1/merchant/psp-imports"], "the console's Pull creates the import")
+		require.Equal(t, 1, counts["POST /v1/psp-imports"], "the console's Pull creates the import")
 		created, err := invoke[*billing.ListPage[billing.PSPImport]](t.Context(), iw.alpha, "ListPSPImports", billing.PSPImportListParams{})
 		require.NoError(t, err)
 		require.Len(t, created.Items, 1)
@@ -383,10 +383,10 @@ allowances:
 		require.Len(t, iw.nmi.Sales(), 3, "the seeded sales only: nothing was charged")
 		require.Empty(t, iw.nmi.Calls())
 		require.Empty(t, iw.nmi.Unexpected())
-		require.Equal(t, 2, counts["POST /v1/merchant/psp-imports/"+imp.ID.String()+"/apply"], "Apply and Apply again")
-		require.Equal(t, 1, counts["POST /v1/merchant/psp-imports/"+imp.ID.String()+"/link"], "the manual link")
-		require.Equal(t, 1, counts["POST /v1/catalog/provider-prices"])
-		require.Equal(t, 1, counts["GET /v1/catalog/prices/"+gold.ID.String()+"/verification"], "Verify reads the price's verification")
+		require.Equal(t, 2, counts["POST /v1/psp-imports/"+imp.ID.String()+"/apply"], "Apply and Apply again")
+		require.Equal(t, 1, counts["POST /v1/psp-imports/"+imp.ID.String()+"/link"], "the manual link")
+		require.Equal(t, 1, counts["POST /v1/provider-prices"])
+		require.Equal(t, 1, counts["GET /v1/prices/"+gold.ID.String()+"/verification"], "Verify reads the price's verification")
 		verified, err := invoke[*billing.Price](t.Context(), iw.alpha, "VerifyPrice", gold.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SyncStatusInSync, verified.Provider.SyncStatus)
@@ -435,7 +435,7 @@ allowances:
 		s.buy(t, gold["usd"], 20_000_000, "console-buy-gold")
 		staff := consoleStaff(t, s.a, "console-metrics", billing.MerchantMetricsRead, billing.MerchantConfigRead)
 		counts := consoleBrowser(t, s.a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil, "console-dashboard-shows-merchant-units")
-		require.NotZero(t, counts["GET /v1/merchant/configuration"], "the dashboard reads the declared units")
+		require.NotZero(t, counts["GET /v1/configuration"], "the dashboard reads the declared units")
 	})
 
 	t.Run("OR-J38-S99/console-overview-asks-for-a-payment-provider-until-one-is-armed", func(t *testing.T) {
@@ -446,8 +446,8 @@ allowances:
 				return invoke[*billing.PSP](ctx, a.alphaRemote, "CreatePSP", pspInput())
 			}},
 			"console-overview-asks-for-a-payment-provider-until-one-is-armed")
-		require.NotZero(t, counts["GET /v1/merchant/psps"], "the overview reads the PSPs")
-		status, raw := a.request(t, http.MethodGet, "/v1/merchant/psps", staff, nil)
+		require.NotZero(t, counts["GET /v1/psps"], "the overview reads the PSPs")
+		status, raw := a.request(t, http.MethodGet, "/v1/psps", staff, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var psps struct {
 			Data []struct{ Armed bool }
@@ -550,9 +550,9 @@ func TestMerchantConsoleActions(t *testing.T) {
 		missing := map[string]string{"customer": billing.CustomerID(uuid.New()).String(), "subscription": billing.SubscriptionID(uuid.New()).String(), "payment": billing.PaymentID(uuid.New()).String()}
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": a.aliceToken}, "subscription": sub.ID.String(), "customer": sub.CustomerID.String(), "who": who, "missing": missing},
 			nil, "console-cancel-says-what-ends-and-a-cleared-hold-confirms")
-		require.NotZero(t, counts["GET /v1/admin/subscriptions/"+sub.ID.String()+"/change/options"])
-		require.Equal(t, 1, counts["POST /v1/admin/subscriptions/"+sub.ID.String()+"/cancel"])
-		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+trip.ID.String()+"/resolve"])
+		require.NotZero(t, counts["GET /v1/subscriptions/"+sub.ID.String()+"/change/options"])
+		require.Equal(t, 1, counts["POST /v1/subscriptions/"+sub.ID.String()+"/cancel"])
+		require.Equal(t, 1, counts["POST /v1/incidents/"+trip.ID.String()+"/resolve"])
 		ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status)
@@ -592,7 +592,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 				if item.Key != w.subject() || len(item.Operations) == 0 {
 					continue
 				}
-				status, raw, err := w.a.do(ctx, http.MethodPost, "/v1/merchant/provider-intents/cancel", w.a.aliceToken,
+				status, raw, err := w.a.do(ctx, http.MethodPost, "/v1/provider-intents/cancel", w.a.aliceToken,
 					billing.CancelProviderIntentsParams{IDs: item.Operations, Reason: "not now"}, nil)
 				if err == nil && status != http.StatusOK {
 					err = fmt.Errorf("cancel: %d %s", status, raw)
@@ -605,8 +605,8 @@ func TestMerchantConsoleActions(t *testing.T) {
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, w.a, billing.MerchantCustomerManage)},
 			"incident": found[0].ID.String(), "approve": w.subject(), "dismiss": dismissed, "customer": w.kept.customer.String(), "kept": w.keptSub.String()},
 			map[string]consoleAction{"cancel": cancel}, "console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry-a-failed-one")
-		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/dismiss"], "a dismissal clears its record")
-		require.Equal(t, 2, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/actions/cancel_and_refund"], "the approval cancels and refunds the other; its retry stops and refunds anew")
+		require.Equal(t, 1, counts["POST /v1/incidents/"+found[0].ID.String()+"/dismiss"], "a dismissal clears its record")
+		require.Equal(t, 2, counts["POST /v1/incidents/"+found[0].ID.String()+"/actions/cancel_and_refund"], "the approval cancels and refunds the other; its retry stops and refunds anew")
 
 		dup := w.stored(t, claimed{schedule: w.second})
 		require.Equal(t, string(billing.SubscriptionCanceled), dup.Status, "canceled in OpenRails")
@@ -665,7 +665,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		var undone billing.ProviderIntentID
 		require.NoError(t, w.a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.a.schema, "provider_intents"}.Sanitize()+
 			" WHERE merchant_id = $1 AND id = ANY($2) AND intent_type = 'refund' ORDER BY id LIMIT 1", w.a.alpha.MerchantID().UUID(), ids).Scan(&undone))
-		status, raw := w.a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", w.a.aliceToken,
+		status, raw := w.a.request(t, http.MethodPost, "/v1/provider-intents/cancel", w.a.aliceToken,
 			billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{undone}, Reason: "refunded by hand"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		setWritePosture(t, w.a.world, "full", w.a.alpha.MerchantID())
@@ -696,7 +696,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, w.a, billing.MerchantCustomerManage)},
 			"incident": found[0].ID.String(), "record": records[0].Key, "failed": undone.String()},
 			nil, "console-incident-record-partly-done-names-what-did-not-succeed-and-is-dismissed")
-		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+found[0].ID.String()+"/dismiss"])
+		require.Equal(t, 1, counts["POST /v1/incidents/"+found[0].ID.String()+"/dismiss"])
 		resolved, items := w.duplicates(t, billing.IncidentResolved)
 		require.Len(t, resolved, 1, "its one record dismissed, it resolved")
 		require.NotNil(t, resolved[0].ResolvedBy, "as the person's")
@@ -714,7 +714,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		reader := consoleStaff(t, w.a, "console-reader", billing.MerchantConfigRead, billing.MerchantCustomerRead)
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": manager, "reader": reader},
 			"incident": found[0].ID.String(), "item": w.subject()}, nil, "console-incident-record-actions-need-their-own-permission")
-		require.NotZero(t, counts["GET /v1/merchant/incidents/"+found[0].ID.String()+"/items"])
+		require.NotZero(t, counts["GET /v1/incidents/"+found[0].ID.String()+"/items"])
 		require.Empty(t, writes(counts), "looking writes nothing")
 	})
 
@@ -737,7 +737,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "payment": id.String()},
 			map[string]consoleAction{"refuse-refunds": refuse(true), "allow-refunds": refuse(false)},
 			"console-refund-retried-after-a-lost-answer-refunds-once")
-		require.Equal(t, 11, counts["POST /v1/admin/payments/"+id.String()+"/refunds"])
+		require.Equal(t, 11, counts["POST /v1/payments/"+id.String()+"/refunds"])
 		// Each lost answer's retry refunded nothing again, after a reload or an
 		// edit; the declined refunds moved nothing and each retry was a refund
 		// of its own.
@@ -764,7 +764,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 
 		// A key sent again with other terms names the refund it made.
 		key := map[string]string{"Idempotency-Key": "s125-direct"}
-		status, raw := a.request(t, http.MethodPost, "/v1/admin/payments/"+id.String()+"/refunds", a.alphaKey.Secret, map[string]any{"amount": "0.5"}, key)
+		status, raw := a.request(t, http.MethodPost, "/v1/payments/"+id.String()+"/refunds", a.alphaKey.Secret, map[string]any{"amount": "0.5"}, key)
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		var made billing.Payment
 		require.NoError(t, json.Unmarshal(raw, &made))
@@ -793,7 +793,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 				},
 			},
 			"console-refund-still-processing-keeps-its-key")
-		require.Equal(t, 3, counts["POST /v1/admin/payments/"+id.String()+"/refunds"])
+		require.Equal(t, 3, counts["POST /v1/payments/"+id.String()+"/refunds"])
 		// The first try, once free, refunded; nothing else did.
 		payment, err := a.alpha.Payments().Get(t.Context(), id)
 		require.NoError(t, err)
@@ -816,7 +816,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		ctx, abandon := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() {
-			_, _, err := a.doWith(ctx, &client, http.MethodPost, "/v1/admin/payments/"+id.String()+"/refunds", a.alphaKey.Secret,
+			_, _, err := a.doWith(ctx, &client, http.MethodPost, "/v1/payments/"+id.String()+"/refunds", a.alphaKey.Secret,
 				map[string]any{"amount": "2"}, map[string]string{"Idempotency-Key": "s129-abandoned"})
 			done <- err
 		}()
@@ -866,7 +866,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		support := consoleStaff(t, a, "console-support", billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantCustomerManage)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": config, "support": support}, "hold": hold.ID.String()}, nil,
 			"console-erasure-hold-resolves-for-one-who-also-manages-customers")
-		require.Equal(t, 2, counts["POST /v1/merchant/incidents/"+hold.ID.String()+"/resolve"], "refused, then resolved")
+		require.Equal(t, 2, counts["POST /v1/incidents/"+hold.ID.String()+"/resolve"], "refused, then resolved")
 		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).State)
 		eventually(t, func() bool { return state(users[1]) == "succeeded" }, 30*time.Second, 100*time.Millisecond,
 			"the waiting erasure runs once the hold is resolved")
@@ -914,7 +914,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		_, err = a.alpha.Customers().Credit(t.Context(), grants)
 		require.NoError(t, err)
 		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
-		status, raw := a.request(t, http.MethodGet, "/v1/admin/customers?members=true", a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/customers?members=true", a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var members billing.ListPage[billing.Customer]
 		require.NoError(t, json.Unmarshal(raw, &members))
@@ -929,13 +929,13 @@ func TestMerchantConsoleLists(t *testing.T) {
 			"member": deref(alice.Contact.Username), "memberId": sub.CustomerID.String(), "spent": "$10.00",
 			"carol": map[string]string{"id": carol.String(), "username": "carol-" + tag, "email": "carol-" + tag + "@declared.invalid"}}, nil,
 			"console-customers-are-a-customer-book")
-		require.NotZero(t, counts["GET /v1/admin/customers"])
+		require.NotZero(t, counts["GET /v1/customers"])
 		require.Empty(t, writes(counts), "reading pages writes nothing")
 	})
 
 	t.Run("OR-J38-S126/console-subscription-dates-filter-the-days-the-list-shows", func(t *testing.T) {
 		a, _, _ := purchasedMembershipWith(t, 24)
-		status, raw := a.request(t, http.MethodGet, "/v1/admin/subscriptions", a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/subscriptions", a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var page struct {
 			Data []struct {
@@ -959,7 +959,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": staff},
 			"ann": person("ann"), "ben": person("ben"), "cat": person("cat"), "eve": person("eve")}, nil,
 			"console-shared-cards-name-each-account-on-a-card")
-		require.NotZero(t, counts["GET /v1/admin/shared-cards"])
+		require.NotZero(t, counts["GET /v1/shared-cards"])
 		require.Empty(t, writes(counts), "reading pages writes nothing")
 	})
 
@@ -988,7 +988,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		// The API names each one's product, state and terms.
 		listed := func(query string) []map[string]any {
 			t.Helper()
-			status, raw := c.a.request(t, http.MethodGet, "/v1/admin/subscriptions?"+query, c.a.alphaKey.Secret, nil)
+			status, raw := c.a.request(t, http.MethodGet, "/v1/subscriptions?"+query, c.a.alphaKey.Secret, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var page struct {
 				Data []map[string]any `json:"data"`
@@ -1046,7 +1046,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		_, _ = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, input, map[string]string{"Idempotency-Key": "declined-purchase"})
 		attempts := func(query string) []map[string]any {
 			t.Helper()
-			status, raw := a.request(t, http.MethodGet, "/v1/admin/payment-attempts?"+query, a.alphaKey.Secret, nil)
+			status, raw := a.request(t, http.MethodGet, "/v1/payment-attempts?"+query, a.alphaKey.Secret, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			var page struct {
 				Data []map[string]any `json:"data"`
@@ -1098,7 +1098,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		staff := consoleStaff(t, s.a, "console-support", billing.MerchantCustomerRead, billing.MerchantCustomerManage, billing.MerchantConfigRead, billing.MerchantCatalogRead)
 		counts := consoleBrowser(t, s.a, map[string]any{"tokens": map[string]string{"staff": staff}, "customer": s.alice.String()}, nil,
 			"console-customer-page-shows-spending-limits-where-credit-is-sold")
-		require.NotZero(t, counts["PATCH /v1/admin/customers/"+s.alice.String()], "the limit is set from her page")
+		require.NotZero(t, counts["PATCH /v1/customers/"+s.alice.String()], "the limit is set from her page")
 		customer, err := s.a.alpha.Customers().Get(t.Context(), s.alice)
 		require.NoError(t, err)
 		require.Contains(t, customer.Settings.CreditLimits, billing.CreditLimit{Currency: "USD", Amount: decUSD(25_000_000)})
@@ -1210,7 +1210,7 @@ func reusedRefundKey(t *testing.T, a *authorityWorld, payment billing.PaymentID,
 	RefundID *billing.PaymentID     `json:"refund_id"`
 }) {
 	t.Helper()
-	status, raw := a.request(t, http.MethodPost, "/v1/admin/payments/"+payment.String()+"/refunds", a.alphaKey.Secret,
+	status, raw := a.request(t, http.MethodPost, "/v1/payments/"+payment.String()+"/refunds", a.alphaKey.Secret,
 		map[string]any{"amount": amount}, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 	var refusal struct {

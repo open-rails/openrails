@@ -20,9 +20,9 @@ func declared(t *testing.T, key string) Route {
 // The catalog refuses a route on a tier that checks a permission but names
 // none, and a route naming one its tier never checks.
 func TestCatalogRefusesRouteWithoutPermission(t *testing.T) {
-	application := declared(t, "POST /v1/app/invoices")
+	application := declared(t, "POST /v1/invoices")
 	application.Permission = Pair{}
-	merchant := declared(t, "GET /v1/admin/invoices")
+	merchant := declared(t, "GET /v1/invoices")
 	merchant.Group, merchant.Level, merchant.Name, merchant.Doc = Customer, "", "", ""
 	customer := declared(t, "GET /v1/me/invoices")
 	customer.Permission = needInvoices
@@ -39,7 +39,7 @@ func TestCatalogRefusesRouteWithoutPermission(t *testing.T) {
 			t.Errorf("%s: %s: validate() = %v, want a refusal that %s", name, c.route.Key(), err, c.want)
 		}
 	}
-	unknown := declared(t, "GET /v1/admin/invoices")
+	unknown := declared(t, "GET /v1/invoices")
 	unknown.Auth = "optional"
 	if err := unknown.authority(); err == nil || !strings.Contains(err.Error(), "unknown auth tier") {
 		t.Errorf("an unknown tier: authority() = %v", err)
@@ -81,9 +81,9 @@ func TestIncidentActionsNeedTheirRoutes(t *testing.T) {
 // queryRoutes lists it, a sensitive route under a pay URL, and a provider
 // callback outside the webhooks group or a webhook checked otherwise.
 func TestCatalogRefusesMisdeclaredTiers(t *testing.T) {
-	unlisted := declared(t, "POST /v1/merchant/psps/routing-preview")
-	unlisted.Path = "/v1/merchant/psps/routing-dry-run"
-	readWrite := declared(t, "POST /v1/merchant/psps")
+	unlisted := declared(t, "POST /v1/psps/routing-preview")
+	unlisted.Path = "/v1/psps/routing-dry-run"
+	readWrite := declared(t, "POST /v1/psps")
 	readWrite.Level = LevelRead
 	sensitive := declared(t, "GET /v1/me/invoices/{id}")
 	sensitive.Sensitive = true
@@ -108,7 +108,7 @@ func TestCatalogRefusesMisdeclaredTiers(t *testing.T) {
 	}
 }
 
-// Every customer-support route (/v1/admin) takes customer support's pair.
+// Every customer-support route  takes customer support's pair.
 func TestAdminRoutesNeedTheCustomerPair(t *testing.T) {
 	for _, r := range Catalog() {
 		if r.Group != Admin {

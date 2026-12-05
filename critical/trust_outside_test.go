@@ -50,7 +50,7 @@ func refusedBecause(t *testing.T, a *authorityWorld) string {
 // customerChanges are the customer's recorded changes, newest first.
 func customerChanges(t *testing.T, a *authorityWorld, customer billing.CustomerID) []billing.LogEntry {
 	t.Helper()
-	status, raw := a.request(t, http.MethodGet, "/v1/admin/customers/"+customer.String()+"/changes", a.alphaKey.Secret, nil)
+	status, raw := a.request(t, http.MethodGet, "/v1/customers/"+customer.String()+"/changes", a.alphaKey.Secret, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var page billing.ListPage[billing.LogEntry]
 	require.NoError(t, json.Unmarshal(raw, &page))
@@ -84,7 +84,7 @@ func trustTiersRemoved(t *testing.T) {
 	status, raw := a.request(t, http.MethodPost, "/v1/catalog/apply", a.alphaKey.Secret, json.RawMessage(`{"schema_version": 1, "tier_entitlements": {"builder": ["perks"]}}`))
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	require.Contains(t, string(raw), "trust tiers are gone")
-	status, raw = a.request(t, http.MethodPatch, "/v1/admin/customers/"+uuid.NewString(), a.alphaKey.Secret, map[string]any{"trust_levels": []any{map[string]any{"currency": "USD", "trust_level": "builder"}}})
+	status, raw = a.request(t, http.MethodPatch, "/v1/customers/"+uuid.NewString(), a.alphaKey.Secret, map[string]any{"trust_levels": []any{map[string]any{"currency": "USD", "trust_level": "builder"}}})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	require.Contains(t, string(raw), "trust_levels")
 
@@ -177,7 +177,7 @@ func billingPolicyRemoved(t *testing.T) {
 	require.ErrorContains(t, err, "usage_billing.currencies sets each currency's credit_limit, collection_threshold, delinquency_grace_days and delinquency_floor")
 
 	a, _ := newPSPWorld(t)
-	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"billing_policy": map[string]any{"outstanding_cap_amount": "20000000"}})
+	status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"billing_policy": map[string]any{"outstanding_cap_amount": "20000000"}})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	require.Contains(t, string(raw), "billing_policy")
 
@@ -344,7 +344,7 @@ func limitDeclarations(t *testing.T) {
 	applyAllowances(t, a.alpha, "schema_version: 1\nmeters:\n  api-calls: {event_type: api-call, aggregation: count}\nallowances:\n  votes: {meter: api-calls, amount: \"10\", usage_period: {interval: \"1 week\"}}\n")
 	configure := func(limits map[string]any) (int, string) {
 		t.Helper()
-		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"limits": limits})
+		status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"limits": limits})
 		return status, string(raw)
 	}
 	for limit, refusal := range map[string]map[string]any{

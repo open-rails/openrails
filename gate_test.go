@@ -199,7 +199,7 @@ func (f *fakeViews) capacity(limit string) int64 {
 func (f *fakeViews) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(merchant.BoundHeader, f.merchant.String())
 	switch r.URL.Path {
-	case "/v1/app/usage/sync":
+	case "/v1/usage/sync":
 		f.sync(w, r)
 	default:
 		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)

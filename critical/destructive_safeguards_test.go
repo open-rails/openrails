@@ -136,7 +136,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 	t.Run("OR-J34-S42/an-archive-export-beside-a-pending-destructive-action-is-refused", func(t *testing.T) {
 		a, _, sub := nmiMembership(t)
 		armDestructive(t, a, true)
-		status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"})
+		status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Len(t, cancelActions(t, a, "started"), 1, "the staff cancel's NMI delete waits for its provider effect")
 		var out bytes.Buffer
@@ -220,7 +220,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 			return n
 		}
 		method := save()
-		status, raw := a.request(t, http.MethodDelete, "/v1/admin/customers/"+method.CustomerID.String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodDelete, "/v1/customers/"+method.CustomerID.String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		require.Equal(t, 1, removals(), "a staff removal is the staff member's admitted action")
 

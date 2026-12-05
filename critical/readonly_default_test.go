@@ -156,9 +156,9 @@ func TestReadonlyDefault(t *testing.T) {
 		var refused *billing.StatusError
 		require.ErrorAs(t, err, &refused)
 		require.Equal(t, billing.CodePersonRequired, refused.Code, "an API key does not turn writes on")
-		status, raw = a.request(t, http.MethodPatch, "/v1/merchant/controls", a.aliceToken, map[string]any{"writes": "full"})
+		status, raw = a.request(t, http.MethodPatch, "/v1/controls", a.aliceToken, map[string]any{"writes": "full"})
 		require.Equal(t, http.StatusBadRequest, status, "a change needs its reason: %s", raw)
-		status, raw = a.request(t, http.MethodPatch, "/v1/merchant/controls", a.aliceToken, map[string]any{"writes": "full", "rebills_held": false, "reason": "incident resolved"})
+		status, raw = a.request(t, http.MethodPatch, "/v1/controls", a.aliceToken, map[string]any{"writes": "full", "rebills_held": false, "reason": "incident resolved"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var console billing.MerchantControls
 		require.NoError(t, json.Unmarshal(raw, &console))

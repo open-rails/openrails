@@ -27,7 +27,7 @@ func TestTeamRoles(t *testing.T) {
 			Metrics                         bool
 		}
 		reach := func(role string) areas {
-			status, raw := w.request(t, http.MethodGet, "/v1/admin/access", keys[role], nil)
+			status, raw := w.request(t, http.MethodGet, "/v1/access", keys[role], nil)
 			require.Equal(t, http.StatusOK, status, "%s: %s", role, raw)
 			var a billing.AdminAccess
 			require.NoError(t, json.Unmarshal(raw, &a))

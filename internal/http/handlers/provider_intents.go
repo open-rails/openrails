@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 )
 
-// CancelProviderIntents handles POST /v1/merchant/provider-intents/cancel: a
+// CancelProviderIntents handles POST /v1/provider-intents/cancel: a
 // person cancels the merchant's queued provider operations that never ran.
 func CancelProviderIntents(r *httprequest.Request) {
 	if r.State == nil || r.State.DB == nil {

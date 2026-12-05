@@ -446,7 +446,7 @@ func TestNMIRecovery(t *testing.T) {
 
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+cardB.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusConflict, status, string(raw))
-		status, raw = a.request(t, http.MethodDelete, "/v1/admin/customers/"+sub.CustomerID.String()+"/payment-methods/"+cardB.ID.String(), a.alphaKey.Secret, nil)
+		status, raw = a.request(t, http.MethodDelete, "/v1/customers/"+sub.CustomerID.String()+"/payment-methods/"+cardB.ID.String(), a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.NotNil(t, p.core.Vault(vaultB))
 		updates := func() int {

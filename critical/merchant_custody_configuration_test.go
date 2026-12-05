@@ -60,7 +60,7 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 			_, err = client.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr(name)})
 			require.NoError(t, err)
 		}
-		status, raw := a.request(t, http.MethodGet, "/v1/merchant/custodians", a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/custodians", a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var page struct {
 			Data []struct {
@@ -76,14 +76,14 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 		require.True(t, page.Data[0].Credentials["api_key"].Configured)
 		require.NotContains(t, string(raw), "private-alpha")
 		require.NotContains(t, string(raw), "private-beta")
-		status, raw = a.request(t, http.MethodGet, "/v1/merchant/custodians", a.betaKey.Secret, nil)
+		status, raw = a.request(t, http.MethodGet, "/v1/custodians", a.betaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &page))
 		require.Len(t, page.Data, 1)
 		require.Equal(t, "tenant-beta", page.Data[0].AccountID)
-		status, raw = a.request(t, http.MethodGet, "/v1/merchant/custodians", a.bobToken, nil)
+		status, raw = a.request(t, http.MethodGet, "/v1/custodians", a.bobToken, nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
-		status, raw = a.request(t, http.MethodPut, "/v1/merchant/custodians/owned", a.alphaKey.Secret, map[string]any{
+		status, raw = a.request(t, http.MethodPut, "/v1/custodians/owned", a.alphaKey.Secret, map[string]any{
 			"expected_revision": 0, "kind": "basis_theory", "environment": "test",
 			"account_id":  "00000000-0000-4000-8000-000000000011",
 			"settings":    map[string]any{"public_api_key": "public-owned"},
@@ -162,7 +162,7 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 		raw, err = json.Marshal(rotated)
 		require.NoError(t, err)
 		require.NotContains(t, string(raw), "private-rotated")
-		status, raw = a.request(t, http.MethodPost, "/v1/merchant/psps", a.alphaKey.Secret, map[string]any{
+		status, raw = a.request(t, http.MethodPost, "/v1/psps", a.alphaKey.Secret, map[string]any{
 			"key": "nmi", "rail": "nmi", "environment": "test", "gateway_id": "gateway-config-alpha",
 			"custodian": "owned", "tokenization_key": "collect-alpha",
 			"credentials": map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"},

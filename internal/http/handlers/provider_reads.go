@@ -20,7 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// ListProviderReads handles GET /v1/merchant/provider-reads: each PSP still
+// ListProviderReads handles GET /v1/provider-reads: each PSP still
 // carrying work and how far it is read at its provider.
 func ListProviderReads(r *httprequest.Request) {
 	_, id, ok := pspContext(r)
@@ -108,7 +108,7 @@ func readable(reg *rails.Registry, rail billing.Rail) bool {
 	return ok
 }
 
-// CreateProviderRead handles POST /v1/merchant/provider-reads: the console's Read
+// CreateProviderRead handles POST /v1/provider-reads: the console's Read
 // now, of subscriptions or customers named, or of a window of transactions.
 func CreateProviderRead(r *httprequest.Request) {
 	svc, id, ok := pspContext(r)

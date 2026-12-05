@@ -290,10 +290,10 @@ func threeReasons(t *testing.T, c *claimWorld, m claimed) billing.Subscription {
 }
 
 // connectionQueued is how many subscriptions wait for a read of alpha's PSP
-// key, as GET /v1/merchant/connections says.
+// key, as GET /v1/connections says.
 func connectionQueued(t *testing.T, a *authorityWorld, key string) int64 {
 	t.Helper()
-	status, raw := a.request(t, http.MethodGet, "/v1/merchant/connections", a.alphaKey.Secret, nil)
+	status, raw := a.request(t, http.MethodGet, "/v1/connections", a.alphaKey.Secret, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var page billing.ListPage[billing.Connection]
 	require.NoError(t, json.Unmarshal(raw, &page))

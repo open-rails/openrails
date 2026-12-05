@@ -289,7 +289,7 @@ func TestDunningSchedule(t *testing.T) {
 			if policy != nil {
 				body["dunning_policy"] = policy
 			}
-			return a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, body)
+			return a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, body)
 		}
 		for _, tc := range []struct {
 			name, refusal string

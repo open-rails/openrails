@@ -25,7 +25,7 @@ func TestCreditLifecycleSurface(t *testing.T) {
 		a := newAuthorityWorld(t)
 		_, grant := fundedCustomer(t, a.world)
 		for _, action := range []string{"revoke", "reinstate"} {
-			status, raw := a.request(t, "POST", "/v1/admin/wallet-grants/"+grant.ID.String()+"/"+action, a.alphaKey.Secret, map[string]string{"reason": "fixture"})
+			status, raw := a.request(t, "POST", "/v1/wallet-grants/"+grant.ID.String()+"/"+action, a.alphaKey.Secret, map[string]string{"reason": "fixture"})
 			require.Equal(t, http.StatusNotFound, status, string(raw))
 		}
 		current, err := invoke[*billing.WalletGrant](t.Context(), a.alphaRemote, "GetWalletGrant", grant.ID)

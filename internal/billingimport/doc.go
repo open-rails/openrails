@@ -1,5 +1,5 @@
 // Package billingimport lands a host's book (billing.DeclaredBilling, POST
-// /v1/merchant/billing-import, Client.ImportBilling) and a roster import's
+// /v1/billing-import, Client.ImportBilling) and a roster import's
 // linked records: what a provider cannot state. A book is a delta keyed by
 // source ids, posted as often as the host likes; import_records keeps each
 // source id's outcome and what it landed as.

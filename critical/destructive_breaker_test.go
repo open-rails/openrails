@@ -160,7 +160,7 @@ func requireTrip(t *testing.T, trip billing.Incident, scope, window string, obse
 
 // resolveHoldPath is the route that resolves a hold's incident.
 func resolveHoldPath(id billing.IncidentID) string {
-	return "/v1/merchant/incidents/" + id.String() + "/resolve"
+	return "/v1/incidents/" + id.String() + "/resolve"
 }
 
 // incidentEvents counts client's host events of eventType about incident.
@@ -497,7 +497,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		manager, managerToken := configManager(t, a)
 
 		// Dismissing a hold is refused: it is resolved, saying why.
-		status, raw := a.request(t, "POST", "/v1/merchant/incidents/"+trip.ID.String()+"/dismiss", managerToken, billing.DismissIncidentParams{Reason: "not ours"})
+		status, raw := a.request(t, "POST", "/v1/incidents/"+trip.ID.String()+"/dismiss", managerToken, billing.DismissIncidentParams{Reason: "not ours"})
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), `"code":"incident_not_actionable"`)
 		status, raw = a.request(t, "POST", resolveHoldPath(trip.ID), managerToken, billing.ResolveIncidentParams{})
@@ -520,7 +520,7 @@ func TestDestructiveBreaker(t *testing.T) {
 			grants := destructiveAccesses(t, a, 5, "reset-access")
 			// Alice, who holds the merchant's configuration authority, trips it.
 			revoke := func(g billing.ProductAccessGrant) (int, []byte) {
-				return a.request(t, "POST", "/v1/admin/product-access/"+g.ID.String()+"/revoke", a.aliceToken, billing.RevokeProductAccessParams{Reason: "operator correction"})
+				return a.request(t, "POST", "/v1/product-access/"+g.ID.String()+"/revoke", a.aliceToken, billing.RevokeProductAccessParams{Reason: "operator correction"})
 			}
 			for _, g := range grants[:2] {
 				status, raw := revoke(g)

@@ -29,8 +29,8 @@ func TestCheckoutConsole(t *testing.T) {
 			"checkoutID":  checkout.ID.String(),
 			"description": checkout.Lines[0].Description,
 		}, nil, "console-checkout-is-separate-from-invoices")
-		require.NotZero(t, counts["GET /v1/admin/checkout-sessions"])
-		require.NotZero(t, counts["GET /v1/admin/checkout-sessions/"+checkout.ID.String()])
+		require.NotZero(t, counts["GET /v1/checkout-sessions"])
+		require.NotZero(t, counts["GET /v1/checkout-sessions/"+checkout.ID.String()])
 		require.Empty(t, writes(counts))
 		require.Empty(t, p.effects(t))
 	})

@@ -50,11 +50,6 @@ type SetAllowanceParams struct {
 	ExpectedRevision       *int64                   `json:"expected_revision,omitempty"`
 }
 
-// CustomerAllowanceListParams names the customer whose allowances are listed.
-type CustomerAllowanceListParams struct {
-	CustomerID CustomerID `form:"customer_id"`
-}
-
 // CustomerAllowance is where one customer stands on one allowance in its
 // current window, at the amount its levels give it (one at 0 is listed: it
 // refuses what it counts), and its balance in each currency. For

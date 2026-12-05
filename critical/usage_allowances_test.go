@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,7 +64,7 @@ func grantAllowanceProduct(t *testing.T, client *openrails.Client, customer bill
 
 func customerAllowance(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string) billing.CustomerAllowance {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), client, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
+	page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), client, "ListCustomerAllowances", customer)
 	require.NoError(t, err)
 	require.Empty(t, page.Next, "one page holds every limit")
 	for _, line := range page.Items {
@@ -109,7 +108,7 @@ func setProductQuotaCapacity(t *testing.T, client *openrails.Client, key string,
 
 func mustAllowances(t *testing.T, client *openrails.Client, customer billing.CustomerID) []billing.CustomerAllowance {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), client, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
+	page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), client, "ListCustomerAllowances", customer)
 	require.NoError(t, err)
 	return page.Items
 }
@@ -223,7 +222,7 @@ func TestUsageAllowances(t *testing.T) {
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}, MaxRolloverAmount: "20"})
 		require.NoError(t, err)
 		require.Equal(t, catalog.AllowanceAmount("20"), banked.MaxRolloverAmount)
-		status, raw := a.request(t, http.MethodGet, "/v1/catalog/allowances/banked", a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/allowances/banked", a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Contains(t, string(raw), `"max_rollover_amount":"20"`, "amounts travel as decimal strings")
 		require.Contains(t, string(raw), `"usage_period":{"interval":"1 week","kind":"fixed"}`, "the period reads back with its defaults")
@@ -338,17 +337,17 @@ products:
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, allowancesCatalog)
 		customer := billing.CustomerID(uuid.New())
-		none, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
+		none, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", customer)
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{"five_hour": 0, "weekly": 0}, allowanceCapacities(none.Items), "a base of zero with no level gives none, and binds")
 		boosted := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, boosted, "boost", 24)
-		only, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: boosted})
+		only, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", boosted)
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{"five_hour": 0, "weekly": qty("1500")}, allowanceCapacities(only.Items), "boost's level gives the week alone")
 		pro := grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
 		grantAllowanceProduct(t, w.alpha, customer, "boost", 24)
-		page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
+		page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", customer)
 		require.NoError(t, err)
 		require.Equal(t, []string{"five_hour", "weekly"}, allowanceKeys(page.Items), "pro's levels give both keys")
 		weekly := customerAllowance(t, w.alpha, customer, "weekly")
@@ -359,7 +358,7 @@ products:
 		w.clock.Advance(25 * time.Hour)
 		require.Equal(t, decQty(5000*catalog.Unit), customerAllowance(t, w.alpha, customer, "weekly").Capacity, "a lapsed product gives nothing")
 		require.NoError(t, w.alpha.Access().Revoke(t.Context(), pro.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
-		ended, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
+		ended, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", customer)
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{"five_hour": 0, "weekly": 0}, allowanceCapacities(ended.Items), "a revoked product gives nothing: each line refuses what it counts")
 		other := billing.CustomerID(uuid.New())
@@ -372,7 +371,7 @@ products:
 		applyAllowances(t, a.alphaRemote, allowancesCatalog)
 		customer := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, a.alphaRemote, customer, "pro", 24*30)
-		path := "/v1/admin/customers/" + customer.String()
+		path := "/v1/customers/" + customer.String()
 		status, raw := a.request(t, http.MethodPatch, path, a.alphaKey.Secret,
 			json.RawMessage(`{"allowances":[{"allowance":"weekly","capacity":"9000"}]}`))
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
@@ -384,7 +383,7 @@ products:
 		applyAllowances(t, a.alphaRemote, allowancesCatalog)
 		customer := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, a.alphaRemote, customer, "pro", 24*30)
-		path := "/v1/admin/customers/" + customer.String() + "/allowance-adjustments"
+		path := "/v1/customers/" + customer.String() + "/allowance-adjustments"
 		status, raw := a.request(t, http.MethodPost, path, a.alphaKey.Secret,
 			json.RawMessage(`{"allowance":"weekly","amount":"50","source_id":"extra"}`))
 		require.Equal(t, http.StatusNotFound, status, string(raw))
@@ -409,7 +408,7 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, decQty(5000*catalog.Unit), alpha.Capacity)
 
-		foreign, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.betaRemote, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: alice})
+		foreign, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.betaRemote, "ListCustomerAllowances", alice)
 		require.NoError(t, err)
 		require.Equal(t, []string{"spend", "weekly"}, allowanceKeys(foreign.Items), "the other merchant lists its own allowances")
 		for _, line := range foreign.Items {
@@ -437,7 +436,7 @@ products:
 
 		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
 		require.NoError(t, err)
-		list := "/v1/app/allowances?" + url.Values{"customer_id": {alice.String()}}.Encode()
+		list := "/v1/customers/" + alice.String() + "/allowances"
 		for _, check := range []struct {
 			token  string
 			status int
@@ -445,7 +444,7 @@ products:
 			status, raw := a.request(t, http.MethodGet, list, check.token, nil)
 			require.Equal(t, check.status, status, string(raw))
 		}
-		reset := "/v1/admin/customers/" + alice.String() + "/allowance-refills"
+		reset := "/v1/customers/" + alice.String() + "/allowance-refills"
 		for _, check := range []struct {
 			token  string
 			status int
@@ -461,7 +460,7 @@ products:
 		applyAllowances(t, a.alphaRemote, allowancesCatalog)
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
 		grantAllowanceProduct(t, a.alphaRemote, alice, "pro", 24*30)
-		staff, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.alphaRemote, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: alice})
+		staff, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.alphaRemote, "ListCustomerAllowances", alice)
 		require.NoError(t, err)
 
 		status, raw := a.request(t, http.MethodGet, "/v1/me/allowances", a.aliceToken, nil)
@@ -544,7 +543,7 @@ allowances:
 		heldLease := newStream()
 		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: heldLease, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "week", Unit: "work", Amount: decQty(9 * catalog.Unit)}}})
 		a.clock.Advance(10 * time.Microsecond)
-		path := "/v1/admin/customers/" + customer.String() + "/allowance-refills"
+		path := "/v1/customers/" + customer.String() + "/allowance-refills"
 		params := billing.RefillCustomerAllowanceParams{Allowance: "week", SourceID: "new-allowance", Reason: "outage credit"}
 		reset := func() billing.CustomerAllowance {
 			status, raw := a.request(t, http.MethodPost, path, a.alphaKey.Secret, params)

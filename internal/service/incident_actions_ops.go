@@ -722,7 +722,7 @@ func (s *Service) executeGrantProduct(ctx context.Context, incident gen.BillingI
 }
 
 // refundPaymentForIncident refunds through the admin refund producer, as POST
-// /v1/admin/payments/{id}/refunds does, keyed by the incident and attempt
+// /v1/payments/{id}/refunds does, keyed by the incident and attempt
 // (incidentRefundKey).
 func (s *Service) refundPaymentForIncident(ctx context.Context, incident gen.BillingIncident, paymentID uuid.UUID, attempt string, params map[string]any, reason string, result map[string]any) error {
 	if s.rt.PaymentService == nil {

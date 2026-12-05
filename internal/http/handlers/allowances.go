@@ -60,21 +60,13 @@ func SetAllowance(r *httprequest.Request) {
 	r.JSON(http.StatusOK, out)
 }
 
-// ListCustomerAllowances is where ?customer_id= stands on every allowance.
+// ListCustomerAllowances is where {customer_id} stands on every allowance.
 func ListCustomerAllowances(r *httprequest.Request) {
-	var query billing.CustomerAllowanceListParams
-	if !r.BindQuery(&query) {
+	id, ok := customerParam(r)
+	if !ok {
 		return
 	}
-	id := query.CustomerID
-	if id.IsZero() {
-		r.APIError(api.Coded(billing.CodeInvalidCustomerID, "").WithParam("customer_id"))
-		return
-	}
-	if !requireServiceCustomerScope(r, id) {
-		return
-	}
-	listCustomerAllowances(r, billing.CustomerID(id))
+	listCustomerAllowances(r, id)
 }
 
 // ListMyAllowances is where the signed-in customer stands on every allowance:

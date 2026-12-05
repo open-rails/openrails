@@ -178,7 +178,7 @@ func TestBillingArchive(t *testing.T) {
 			require.NoError(t, err)
 			defer conn.Close()
 			require.NoError(t, conn.SetDeadline(time.Now().Add(8*time.Second)))
-			_, err = fmt.Fprintf(conn, "POST /v1/merchant/billing-archive HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/x-ndjson\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", server.Listener.Addr(), source.alphaKey.Secret, len(archive))
+			_, err = fmt.Fprintf(conn, "POST /v1/billing-archive HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/x-ndjson\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", server.Listener.Addr(), source.alphaKey.Secret, len(archive))
 			require.NoError(t, err)
 			started := time.Now()
 			chunk := (len(archive) + 11) / 12
@@ -238,7 +238,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		defer conn.Close()
 		require.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
-		_, err = fmt.Fprintf(conn, "POST /v1/merchant/billing-archive HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/x-ndjson\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", server.Listener.Addr(), source.alphaKey.Secret, len(archive))
+		_, err = fmt.Fprintf(conn, "POST /v1/billing-archive HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/x-ndjson\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", server.Listener.Addr(), source.alphaKey.Secret, len(archive))
 		require.NoError(t, err)
 		half := len(archive) / 2
 		require.Greater(t, half, bytes.IndexByte(archive, '\n'), "the first half carries the archive's header")
@@ -326,7 +326,7 @@ func TestBillingArchive(t *testing.T) {
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 		a.clock.Advance(8 * 24 * time.Hour)
-		status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Cut access immediately", "revoke_access": true})
+		status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Cut access immediately", "revoke_access": true})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		rt := embedded.Graph(a.engine).Runtime
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {

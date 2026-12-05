@@ -219,7 +219,7 @@ func dollarCreditThenOwed(t *testing.T) {
 // balanceLine is the customer's balance line in unit.
 func balanceLine(t *testing.T, a *authorityWorld, customer billing.CustomerID, unit string) billing.CustomerAllowance {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
+	page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.alpha, "ListCustomerAllowances", customer)
 	require.NoError(t, err)
 	for _, line := range page.Items {
 		if line.Allowance == catalog.BalanceAllowance && line.Unit == unit {

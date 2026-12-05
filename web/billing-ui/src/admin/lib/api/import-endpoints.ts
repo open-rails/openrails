@@ -39,13 +39,13 @@ export function createImportEndpoints(client: AdminClient) {
   const { api } = client
 
   const previewBillingImport = (book: DeclaredBilling) =>
-    api<BillingImportResult>("/merchant/billing-import/preview", {
+    api<BillingImportResult>("/billing-import/preview", {
       method: "POST",
       body: book,
     })
 
   const applyBillingImport = (book: DeclaredBilling) =>
-    api<BillingImportResult>("/merchant/billing-import", {
+    api<BillingImportResult>("/billing-import", {
       method: "POST",
       body: book,
     })
@@ -55,19 +55,19 @@ export function createImportEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<PSPImport>>("/merchant/psp-imports", {
+    api<ListPage<PSPImport>>("/psp-imports", {
       query: { ...filters, ...page },
       signal,
     })
 
   const getPSPImport = (id: string, signal?: AbortSignal) =>
-    api<PSPImport>(`/merchant/psp-imports/${encodeURIComponent(id)}`, {
+    api<PSPImport>(`/psp-imports/${encodeURIComponent(id)}`, {
       signal,
     })
 
   // createPSPImport queues a manual pull; the server picks its rules.
   const createPSPImport = (params: CreatePSPImportParams) =>
-    api<PSPImport>("/merchant/psp-imports", { method: "POST", body: params })
+    api<PSPImport>("/psp-imports", { method: "POST", body: params })
 
   const listPSPImportRecords = (
     id: string,
@@ -76,21 +76,21 @@ export function createImportEndpoints(client: AdminClient) {
     signal?: AbortSignal
   ) =>
     api<ListPage<PSPImportRecord>>(
-      `/merchant/psp-imports/${encodeURIComponent(id)}/records`,
+      `/psp-imports/${encodeURIComponent(id)}/records`,
       { query: { ...filters, ...page }, signal }
     )
 
   // linkPSPImport stores links and price picks, then decides every record not
   // yet landed again; empty params only re-link.
   const linkPSPImport = (id: string, params: LinkPSPImportParams) =>
-    api<PSPImport>(`/merchant/psp-imports/${encodeURIComponent(id)}/link`, {
+    api<PSPImport>(`/psp-imports/${encodeURIComponent(id)}/link`, {
       method: "POST",
       body: params,
     })
 
   // applyPSPImport queues the landing of the linked records.
   const applyPSPImport = (id: string) =>
-    api<PSPImport>(`/merchant/psp-imports/${encodeURIComponent(id)}/apply`, {
+    api<PSPImport>(`/psp-imports/${encodeURIComponent(id)}/apply`, {
       method: "POST",
     })
 
@@ -102,7 +102,7 @@ export function createImportEndpoints(client: AdminClient) {
     signal?: AbortSignal
   ) =>
     api<ListPage<PSPImportPlan>>(
-      `/merchant/psp-imports/${encodeURIComponent(id)}/plans`,
+      `/psp-imports/${encodeURIComponent(id)}/plans`,
       { query: { ...page }, signal }
     )
 
@@ -112,29 +112,29 @@ export function createImportEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<ProviderCatalogPrice>>("/merchant/provider-catalog", {
+    api<ListPage<ProviderCatalogPrice>>("/provider-catalog", {
       query: { ...filters, ...page },
       signal,
     })
 
   const createProviderPrice = (params: CreateProviderPriceParams) =>
-    api<Price>("/catalog/provider-prices", { method: "POST", body: params })
+    api<Price>("/provider-prices", { method: "POST", body: params })
 
   // listProviderReads is how far each PSP is read at its provider.
   const listProviderReads = (signal?: AbortSignal) =>
-    api<ListPage<ProviderRead>>("/merchant/provider-reads", { signal })
+    api<ListPage<ProviderRead>>("/provider-reads", { signal })
 
   // createProviderRead is Read now: subscriptions or customers named, or a window
   // of transactions; the whole account is a new import.
   const createProviderRead = (params: CreateProviderReadParams) =>
-    api<ProviderReadRequest>("/merchant/provider-reads", {
+    api<ProviderReadRequest>("/provider-reads", {
       method: "POST",
       body: params,
     })
 
   // customersByIds reads named customers: only those with billing rows exist.
   const customersByIds = (ids: string[], signal?: AbortSignal) =>
-    api<ListPage<Customer>>("/admin/customers", {
+    api<ListPage<Customer>>("/customers", {
       query: { ids: ids.join(",") },
       signal,
     })

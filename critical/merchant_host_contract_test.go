@@ -192,9 +192,9 @@ func TestMerchantHost(t *testing.T) {
 			w.command(t, map[string]any{"Op": "host-complete-group-deletions"}, &completed)
 			require.Zero(t, completed)
 		}
-		status, raw := w.request(t, "GET", "/v1/admin/customers", key.Secret, nil)
+		status, raw := w.request(t, "GET", "/v1/customers", key.Secret, nil)
 		require.Contains(t, []int{401, 403}, status, string(raw))
-		status, raw = w.request(t, "GET", "/v1/admin/customers", freshKey.Secret, nil)
+		status, raw = w.request(t, "GET", "/v1/customers", freshKey.Secret, nil)
 		require.Equal(t, 200, status, string(raw))
 		var found billing.MerchantName
 		w.command(t, map[string]any{"Op": "host-find", "ID": "unused-shop"}, &found)
@@ -539,7 +539,7 @@ products:
 		require.True(t, deletion.Deleted)
 		require.NotNil(t, groupDeletedAt(unused.MerchantID), "its group's deletion is recorded")
 		require.NotNil(t, group(unused.MerchantID).DeletedAt, "its AuthKit group is deleted")
-		status, raw := w.request(t, "GET", "/v1/admin/customers", key.Secret, nil)
+		status, raw := w.request(t, "GET", "/v1/customers", key.Secret, nil)
 		require.Contains(t, []int{401, 403}, status, string(raw))
 
 		// A merchant staff delete queues its group's deletion; restored

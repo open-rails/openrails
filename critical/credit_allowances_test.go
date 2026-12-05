@@ -865,7 +865,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 		require.NoError(t, err, "GetWallet")
 		_, err = invoke[*billing.ListPage[billing.WalletGrant]](ctx, w.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: walletUnit})
 		require.NoError(t, err, "ListWalletGrants")
-		_, err = invoke[*billing.ListPage[billing.CustomerAllowance]](ctx, w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
+		_, err = invoke[*billing.ListPage[billing.CustomerAllowance]](ctx, w.alpha, "ListCustomerAllowances", customer)
 		require.NoError(t, err, "ListCustomerAllowances")
 		require.Less(t, time.Since(started), 2*time.Second, "the reads waited on no lock")
 		require.NoError(t, tx.Rollback(t.Context()))
@@ -907,7 +907,7 @@ func TestCreditAllowanceReaders(t *testing.T) {
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		grantAllowanceProduct(t, a.alphaRemote, alice, "pro", 24*60)
 
-		status, raw := a.request(t, http.MethodGet, "/v1/admin/customers/"+alice.String()+"/wallet?currency="+walletUnit, a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/customers/"+alice.String()+"/wallet?currency="+walletUnit, a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var wallet billing.Wallet
 		require.NoError(t, json.Unmarshal(raw, &wallet))
@@ -1119,7 +1119,7 @@ func creditInvoiceLines(t *testing.T, w *world, customer billing.CustomerID) []l
 // list it.
 func creditsAllowance(t *testing.T, w *world, customer billing.CustomerID) billing.CustomerAllowance {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
+	page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", customer)
 	require.NoError(t, err)
 	for _, line := range page.Items {
 		if line.Allowance == catalog.BalanceAllowance && line.Unit == walletUnit {

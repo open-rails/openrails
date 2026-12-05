@@ -45,26 +45,26 @@ export function createInvoiceEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<Invoice>>("/admin/invoices", {
+    api<ListPage<Invoice>>("/invoices", {
       query: { ...filters, ...page },
       signal,
     })
 
   const getInvoice = (id: string, signal?: AbortSignal) =>
-    api<Invoice>(`/admin/invoices/${id}`, { signal })
+    api<Invoice>(`/invoices/${id}`, { signal })
 
   const listCheckoutSessions = (
     filters: CheckoutFilters,
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<CheckoutSession>>("/admin/checkout-sessions", {
+    api<ListPage<CheckoutSession>>("/checkout-sessions", {
       query: { ...filters, ...page },
       signal,
     })
 
   const getCheckoutSession = (id: string, signal?: AbortSignal) =>
-    api<CheckoutSession>(`/admin/checkout-sessions/${encodeURIComponent(id)}`, { signal })
+    api<CheckoutSession>(`/checkout-sessions/${encodeURIComponent(id)}`, { signal })
 
   // An invoice's payments are payments naming it.
   const listInvoicePayments = (
@@ -72,7 +72,7 @@ export function createInvoiceEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<Payment>>("/admin/payments", {
+    api<ListPage<Payment>>("/payments", {
       query: { invoice_id: id, ...page },
       signal,
     })
@@ -86,13 +86,13 @@ export function createInvoiceEndpoints(client: AdminClient) {
         amount: request.amount ?? "",
         transaction_id: request.reference ?? "",
       }
-      return api<Payment>("/admin/payments", { method: "POST", body })
+      return api<Payment>("/payments", { method: "POST", body })
     }
     const path = {
       waive_balance: "waive-balance",
       mark_uncollectible: "mark-uncollectible",
     }[request.action]
-    return api<Invoice>(`/admin/invoices/${request.id}/${path}`, {
+    return api<Invoice>(`/invoices/${request.id}/${path}`, {
       method: "POST",
     })
   }

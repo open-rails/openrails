@@ -31,7 +31,7 @@ type entitlementWire struct {
 }
 
 func (w *entitlementWire) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Path != "/v1/app/entitlements/check" {
+	if r.URL.Path != "/v1/entitlements/check" {
 		return w.RoundTripper.RoundTrip(r)
 	}
 	w.requests.Add(1)

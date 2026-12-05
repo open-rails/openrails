@@ -36,7 +36,7 @@ func refundIncident(t *testing.T) (*authorityWorld, *nmiJournal, billing.Inciden
 	t.Helper()
 	a, p, sub := nmiEngineMembership(t)
 	armDestructive(t, a, true)
-	status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
+	status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 	require.NoError(t, err)
@@ -86,7 +86,7 @@ func subscriptionAccess(t *testing.T, a *authorityWorld, sub *billing.Subscripti
 
 // refundAction approves incident's refund_charge as person.
 func refundAction(t *testing.T, a *authorityWorld, person string, incident billing.IncidentID) (int, []byte, error) {
-	return a.do(t.Context(), http.MethodPost, "/v1/merchant/incidents/"+incident.String()+"/actions/refund_charge", person,
+	return a.do(t.Context(), http.MethodPost, "/v1/incidents/"+incident.String()+"/actions/refund_charge", person,
 		billing.IncidentActionParams{Reason: "charged after the cancel"}, nil)
 }
 
@@ -158,7 +158,7 @@ func TestFindingTenancy(t *testing.T) {
 		// Each incident route naming one: the merchant's own staff reach it,
 		// another merchant's find nothing.
 		for _, id := range ids {
-			path := "/v1/merchant/incidents/" + id.String()
+			path := "/v1/incidents/" + id.String()
 			for _, read := range []string{path, path + "/items"} {
 				status, raw := a.request(t, http.MethodGet, read, alphaStaff, nil)
 				require.Equal(t, http.StatusOK, status, "%s: %s", read, raw)
@@ -183,7 +183,7 @@ func TestFindingTenancy(t *testing.T) {
 			requireCode(t, err, billing.CodeResourceNotFound)
 		}
 		// Nor do its lists name them.
-		for _, list := range []string{"/v1/merchant/incidents?limit=100", "/v1/merchant/incidents?limit=100&type=pull.*"} {
+		for _, list := range []string{"/v1/incidents?limit=100", "/v1/incidents?limit=100&type=pull.*"} {
 			status, raw := a.request(t, http.MethodGet, list, betaStaff, nil)
 			require.Equal(t, http.StatusOK, status, "%s: %s", list, raw)
 			for _, id := range ids {
@@ -220,7 +220,7 @@ func TestIncidentScopes(t *testing.T) {
 		staff := consoleStaff(t, a, "incident-reader", billing.MerchantConfigRead)
 		// ids reads named records and takes no other parameter.
 		list := func(token, query string) (int, []byte) {
-			return a.request(t, http.MethodGet, "/v1/merchant/incidents?"+query, token, nil)
+			return a.request(t, http.MethodGet, "/v1/incidents?"+query, token, nil)
 		}
 
 		// The route's root: permission in the root scope reads the
@@ -232,7 +232,7 @@ func TestIncidentScopes(t *testing.T) {
 		require.Len(t, page.Items, 1)
 		require.Equal(t, id, page.Items[0].ID)
 		require.True(t, page.Items[0].Deployment)
-		status, raw = a.request(t, http.MethodGet, "/v1/merchant/incidents/"+id.String(), root, nil)
+		status, raw = a.request(t, http.MethodGet, "/v1/incidents/"+id.String(), root, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		status, raw = list(root, "limit=100")
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -247,7 +247,7 @@ func TestIncidentScopes(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, "%s: %s", query, raw)
 			require.NotContains(t, string(raw), id.String(), "a merchant's list never names the deployment's: %s", query)
 		}
-		for _, path := range []string{"/v1/merchant/incidents/" + id.String(), "/v1/merchant/incidents/" + id.String() + "/items"} {
+		for _, path := range []string{"/v1/incidents/" + id.String(), "/v1/incidents/" + id.String() + "/items"} {
 			status, raw = a.request(t, http.MethodGet, path, staff, nil)
 			require.Equal(t, http.StatusNotFound, status, "%s: %s", path, raw)
 			require.Contains(t, string(raw), `"code":"resource_not_found"`)
@@ -266,7 +266,7 @@ func TestIncidentScopes(t *testing.T) {
 		// A person's sign-in binds to the merchant declaring its issuer,
 		// alpha here: beta's staff are its owner key.
 		betaStaff := a.betaKey.Secret
-		path := "/v1/merchant/incidents/" + incident.ID.String()
+		path := "/v1/incidents/" + incident.ID.String()
 		status, raw := a.request(t, http.MethodGet, path, alphaStaff, nil)
 		require.Equal(t, http.StatusOK, status, "its own merchant's staff reach it: %s", raw)
 
@@ -290,7 +290,7 @@ func TestIncidentScopes(t *testing.T) {
 		}
 		// ids reads named records and takes no other parameter.
 		for _, query := range []string{"limit=100", "limit=100&state=resolved", "limit=100&state=dismissed", "limit=100&include_snoozed=true", "limit=100&type=" + incidents.OperationUnsettled, "ids=" + incident.ID.String()} {
-			status, raw := a.request(t, http.MethodGet, "/v1/merchant/incidents?"+query, betaStaff, nil)
+			status, raw := a.request(t, http.MethodGet, "/v1/incidents?"+query, betaStaff, nil)
 			require.Equal(t, http.StatusOK, status, "%s: %s", query, raw)
 			require.NotContains(t, string(raw), incident.ID.String(), "beta's list never names alpha's incident: %s", query)
 		}
@@ -412,7 +412,7 @@ func TestRefundApprovals(t *testing.T) {
 		item := "ownership:" + dup.CustomerID.String() + ":owned"
 		incident := raiseRecommendation(t, a, item, recommend.RefundChargeRec(subscriptionPayment(t, a, dup).ID, 0, billing.RefundDuplicate).Keeping(subscriptionAccess(t, a, kept).UUID().String()))
 		// The purchase the item keeps ends with its access before anyone acts.
-		status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+kept.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
+		status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+kept.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		person := consoleStaff(t, a, "refunding-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
 		status, raw = actOn(t, a, person, incident, incidents.ActionRefundCharge, billing.IncidentActionParams{Reason: "bought twice"})
@@ -523,7 +523,7 @@ func TestRefundApprovals(t *testing.T) {
 			a, p, _, payment := refundIncident(t)
 			issue := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(payment.ID, 0, billing.RefundDuplicate))
 			twice(t, a, func(person string) (int, []byte, error) {
-				return a.do(t.Context(), http.MethodPost, "/v1/merchant/incidents/"+issue.String()+"/actions/refund_charge", person,
+				return a.do(t.Context(), http.MethodPost, "/v1/incidents/"+issue.String()+"/actions/refund_charge", person,
 					billing.IncidentActionParams{Items: []string{"ownership:refund"}, Reason: "charged twice"}, nil)
 			})
 			refundsRun(t, a, p, 1000)

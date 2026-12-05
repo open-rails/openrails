@@ -15,7 +15,7 @@ import (
 // dunningPlan reads the merchant's resumed backlog as staff do.
 func dunningPlan(t *testing.T, n *nmiEnds) (perDay int, cases []planCase) {
 	t.Helper()
-	status, raw := n.a.request(t, http.MethodGet, "/v1/admin/subscriptions/dunning-plan", n.a.alphaKey.Secret, nil)
+	status, raw := n.a.request(t, http.MethodGet, "/v1/subscriptions/dunning-plan", n.a.alphaKey.Secret, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var plan struct {
 		AttemptsPerDay int        `json:"attempts_per_day"`
@@ -40,7 +40,7 @@ func TestDunningPage(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, n.a, n.sub.ID, "past_due")
 		armDestructive(t, n.a, false)
-		status, raw := n.a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+n.sub.ID.String()+"/cancel", n.a.alphaKey.Secret,
+		status, raw := n.a.request(t, http.MethodPost, "/v1/subscriptions/"+n.sub.ID.String()+"/cancel", n.a.alphaKey.Secret,
 			map[string]any{"reason": "audited backlog", "stop_dunning": true})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
