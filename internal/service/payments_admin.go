@@ -26,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -279,7 +278,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	}
 	var stripeRefundTargetID string
 	if payment.Rail == models.RailStripe {
-		refundTargetID, err := subscriptions.ResolveStripeRefundTarget(payment)
+		refundTargetID, err := rails.ResolveStripeRefundTarget(payment)
 		if err != nil {
 			return nil, api.Coded(billing.CodePaymentNotRefundable, "payment cannot be refunded: "+err.Error())
 		}

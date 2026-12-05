@@ -194,7 +194,7 @@ func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispa
 	if !ok || d == nil {
 		return fmt.Errorf("ccbill webhook dispatcher is required")
 	}
-	service, err := newWebhookService(ctx, d, msg.PspID, webhooks.CCBillWebhookEvent{EventType: webhooks.CCBillWebhookEventType(msg.EventType), EventBody: json.RawMessage(msg.Payload)}, d.Log)
+	service, err := newWebhookService(ctx, d, msg.PspID, CCBillWebhookEvent{EventType: CCBillWebhookEventType(msg.EventType), EventBody: json.RawMessage(msg.Payload)}, d.Log)
 	if err != nil {
 		return err
 	}
@@ -211,14 +211,14 @@ func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, _ st
 	if err != nil {
 		return err
 	}
-	service, err := newWebhookService(ctx, d, account, webhooks.CCBillWebhookEvent{EventType: webhooks.CCBillWebhookEventType(eventType), EventBody: body}, d.Log)
+	service, err := newWebhookService(ctx, d, account, CCBillWebhookEvent{EventType: CCBillWebhookEventType(eventType), EventBody: body}, d.Log)
 	if err != nil {
 		return err
 	}
 	return service.handleCCBillWebhookDispatch(ctx)
 }
 
-func newWebhookService(ctx context.Context, d *webhooks.WebhookDispatcher, accountID string, data webhooks.CCBillWebhookEvent, log *slog.Logger) (*CCBillWebhookService, error) {
+func newWebhookService(ctx context.Context, d *webhooks.WebhookDispatcher, accountID string, data CCBillWebhookEvent, log *slog.Logger) (*CCBillWebhookService, error) {
 	if d.RailConfigs == nil {
 		return nil, fmt.Errorf("ccbill webhook rejected: rail resolution is not configured")
 	}

@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -398,38 +397,4 @@ func usageGroups(rows []eventstore.UsageBucket, by billing.UsageGroupBy) []usage
 		return strings.Compare(a.key, b.key)
 	})
 	return out
-}
-
-// SetCreditAccountSettings upserts a customer's spend policy in one currency.
-func (s *Service) SetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string, in ledger.AccountSettingsInput) error {
-	if customer.IsZero() {
-		return fmt.Errorf("customer required")
-	}
-	currency, err := s.registryCurrency(ctx, "currency", currency)
-	if err != nil {
-		return err
-	}
-	return s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		_, err := s.ledgerService().UpsertAccountSettings(ctx, customer, currency, in)
-		return err
-	})
-}
-
-// GetCreditAccountSettings returns a customer's stored account settings in one
-// currency (billing mode, default card, credit limit).
-func (s *Service) GetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.ReceivableTerms, error) {
-	ctx, release, pinErr := s.pin(ctx)
-	if pinErr != nil {
-		return nil, pinErr
-	}
-	defer release()
-
-	if customer.IsZero() {
-		return nil, fmt.Errorf("customer required")
-	}
-	currency, err := s.registryCurrency(ctx, "currency", currency)
-	if err != nil {
-		return nil, err
-	}
-	return s.ledgerService().GetAccountSettingsForCustomer(ctx, customer, currency)
 }

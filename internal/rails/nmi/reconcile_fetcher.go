@@ -334,12 +334,6 @@ func ChangedTransactions(ctx context.Context, client *nmiint.NMIClient, since, u
 	return NewFetcher(client).readTransactions(ctx, filter, asOf, nil)
 }
 
-// SubscriptionTransactions reads one subscription's transactions dated
-// since since, normalized as the pull reads them.
-func SubscriptionTransactions(ctx context.Context, client *nmiint.NMIClient, subscriptionID string, since time.Time) ([]reconcile.RemoteTransaction, error) {
-	return NewFetcher(client).fetchTransactions(ctx, reconcile.FetchParams{Since: since}, nmiint.QueryFilter{SubscriptionID: subscriptionID})
-}
-
 // TransactionsByID reads transactions by id, nmiint.MaxQueryIDs per Query API
 // request, each as its charge action (chargeAction). An id NMI does not
 // report, or reports unreadably, is absent from the result.

@@ -791,7 +791,7 @@ func (s *CollectionService) prepareNewCard(ctx context.Context, purchase *Purcha
 		out.reuse = payments.KeepsNewCard(in.Card.Reusable, billingCountry, "")
 		return out, nil
 	}
-	vaultAdapter, ok := rails.As[rails.CardVaultAdapter](sale.RailsRegistry, models.RailStripe)
+	setupAdapter, ok := rails.As[rails.CardSetupAdapter](sale.RailsRegistry, models.RailStripe)
 	if !ok {
 		return nil, errors.New("Stripe card sales are not configured")
 	}
@@ -804,14 +804,14 @@ func (s *CollectionService) prepareNewCard(ctx context.Context, purchase *Purcha
 			return nil, errors.New("Stripe sale account unavailable")
 		}
 	}
-	method, found, err := vaultAdapter.ReadVaultedCard(ctx, target, token)
+	method, found, err := setupAdapter.ReadPaymentMethodCard(ctx, target, token)
 	if err != nil {
 		return nil, err
 	}
 	if !found || !method.HasCard {
 		return nil, fmt.Errorf("%w: Stripe has no card %s", ErrPaymentMethodStale, token)
 	}
-	customerRef, err := resolveStripeCustomerWith(ctx, s.db, vaultAdapter, target, in.User)
+	customerRef, err := resolveStripeCustomerWith(ctx, s.db, setupAdapter, target, in.User)
 	if err != nil {
 		return nil, err
 	}

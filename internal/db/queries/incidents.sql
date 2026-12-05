@@ -353,12 +353,6 @@ WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND n.type = sqlc.arg(type)::t
   AND i.cleared_at IS NULL
 ORDER BY i.key;
 
--- name: ListOpenIncidentsOfType :many
-SELECT * FROM billing.incidents
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = sqlc.arg(type)::text AND state = 'open'
-ORDER BY subject, id
-LIMIT sqlc.arg(row_limit)::int;
-
 -- name: IncidentGroup :one
 -- The open incidents of a type on a PSP that need a person: how many, and the
 -- gravest severity among them ('' when none). A grouped type's notice.

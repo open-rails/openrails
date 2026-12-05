@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"context"
@@ -10,14 +10,31 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
+
+// BillSubscriptionID implements reconcile.ProviderBill.
+func (b *StripeBill) BillSubscriptionID() string { return b.SubscriptionID }
+
+// Observe implements reconcile.ProviderBill.
+func (b *StripeBill) Observe(ctx context.Context, d *db.DB, sub *models.Subscription) (observed.Bill, []*models.Payment, error) {
+	return StripeBillObservation(ctx, d, sub, *b)
+}
+
+// Record implements reconcile.ProviderBill.
+func (b *StripeBill) Record(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (observed.Result, error) {
+	return RecordStripeBill(ctx, d, sub, *b, now)
+}
+
+var _ reconcile.ProviderBill = (*StripeBill)(nil)
 
 // StripeBillObservation translates an invoice's immutable lines and verified
 // settlements. Catalog entries supply identities only: amounts, quantities and

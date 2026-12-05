@@ -40,9 +40,6 @@ var (
 		"PSPs storing cards in the hosted vault mix live and test").WithParam("custodian")
 )
 
-// PlatformVaultAvailable reports whether the deployment has a hosted vault.
-func (s *Service) PlatformVaultAvailable() bool { return s != nil && s.platformVault != nil }
-
 // liveCardPSPs are the merchant's live PSPs whose rail charges saved cards.
 func liveCardPSPs(psps map[string]merchantdocs.Doc[merchantdocs.PSP]) map[string]merchantdocs.PSP {
 	out := map[string]merchantdocs.PSP{}

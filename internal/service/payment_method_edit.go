@@ -119,13 +119,13 @@ func (s *Service) pushCardEdit(ctx context.Context, method gen.BillingPaymentMet
 		if method.Custodian == models.CustodianStripe {
 			rail = models.RailStripe
 		}
-		vault, ok := rails.As[rails.CardVaultAdapter](s.rt.Rails, rail)
+		editor, ok := rails.As[rails.CardEditAdapter](s.rt.Rails, rail)
 		if !ok {
 			return payments.ErrPaymentMethodProviderUnavailable
 		}
 		target := methodPSPTarget(method, rail)
 		key := "pmedit:" + uuidutil.NewV7().String()
-		if err := vault.EditVaultedCard(ctx, target, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef), expMonth, expYear, details, key); err != nil {
+		if err := editor.EditVaultedCard(ctx, target, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef), expMonth, expYear, details, key); err != nil {
 			if errors.Is(err, rails.ErrAccountNotArmed) {
 				return fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
 			}
@@ -259,8 +259,8 @@ func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMetho
 		return out, nil
 	case method.Custodian == models.CustodianStripe:
 		engine, ok := rails.As[rails.CardEngineAdapter](s.rt.Rails, models.RailStripe)
-		vault, vaultOK := rails.As[rails.CardVaultAdapter](s.rt.Rails, models.RailStripe)
-		if !ok || !vaultOK {
+		setup, setupOK := rails.As[rails.CardSetupAdapter](s.rt.Rails, models.RailStripe)
+		if !ok || !setupOK {
 			return nil, payments.ErrPaymentMethodProviderUnavailable
 		}
 		target := methodPSPTarget(method, models.RailStripe)
@@ -286,7 +286,7 @@ func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMetho
 		if verified.Status != "succeeded" {
 			// The issuer asked for authentication, which this route cannot
 			// run; the setup is canceled so nothing is left waiting.
-			_ = vault.CancelCardSetup(ctx, target, verified.ID, key+":cancel")
+			_ = setup.CancelCardSetup(ctx, target, verified.ID, key+":cancel")
 			return nil, &payments.PaymentMethodError{Err: fmt.Errorf("stripe setup %s is %s", verified.ID, verified.Status), Rail: "stripe", Reason: billing.DeclineAuthenticationRequired}
 		}
 		lineage := charge.Mandate{Kind: charge.AgreementUnscheduled, InitialTransactionID: verified.ID}

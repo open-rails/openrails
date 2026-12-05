@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -128,7 +129,7 @@ func (r *Rail) AttachChargeback(ctx context.Context, dispatcher any, disputeID u
 			return err
 		}
 	}
-	entry := webhooks.NMIChargebackEntry{ID: webhooks.Stringish(dispute.ProviderRef), Reason: dispute.Reason}
+	entry := NMIChargebackEntry{ID: rails.Stringish(dispute.ProviderRef), Reason: dispute.Reason}
 	if dispute.ReasonCode != nil {
 		entry.ReasonCode = *dispute.ReasonCode
 	}
