@@ -158,19 +158,3 @@ func (r *Rail) EditVaultedCard(ctx context.Context, target rails.PSPTarget, cust
 	}
 	return client.UpdateCustomerVault(ctx, update)
 }
-
-func (r *Rail) ConfirmCardSetup(context.Context, rails.PSPTarget, rails.CardSetupParams, string) (rails.CardSetupResult, error) {
-	return rails.CardSetupResult{}, errors.New("nmi does not support off-session card setup intents")
-}
-
-func (r *Rail) ReadCardSetup(context.Context, rails.PSPTarget, rails.CardSetupParams, string) (rails.CardSetupResult, bool, error) {
-	return rails.CardSetupResult{}, false, errors.New("nmi does not support off-session card setup intents")
-}
-
-func (r *Rail) CancelCardSetup(context.Context, rails.PSPTarget, string, string) error {
-	return errors.New("nmi does not support off-session card setup intents")
-}
-
-func (r *Rail) EnsureRemoteCustomer(context.Context, rails.PSPTarget, string, string, string) (string, error) {
-	return "", errors.New("nmi has no person-level remote customer")
-}
