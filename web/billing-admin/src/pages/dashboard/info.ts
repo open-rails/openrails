@@ -1,5 +1,5 @@
-// What a tile's info says: what its number is, the window it covers, what
-// it assumes, and why a value it cannot know reads "—".
+// Concise 1-sentence tile tooltips: definition, window, supporting figures,
+// and essential freshness/product/caveat notes.
 import {
   absDecimal,
   isAmount,
@@ -7,6 +7,7 @@ import {
   isPositiveDecimal,
 } from "#orba/lib/format"
 import type {
+  MetricsCell,
   MetricsResult,
   QueryMetricsParams,
   Widget,
@@ -37,84 +38,103 @@ import { measureLabel, type Registry } from "./registry"
 export interface TileInfo {
   what: string
   window?: string
-  // figures are the numbers behind the headline: how it is reached, or its
-  // parts.
   figures: { key: string; label: string; value: string; tip?: string }[]
   notes: string[]
 }
 
-// MEASURE_INFO says what the overview's measures are, in plain words.
 const MEASURE_INFO: Record<string, string> = {
   expected_renewal_revenue:
-    "What existing subscribers' renewals are expected to bring: what is due, less the cancels and downgrades already scheduled, less the cancels and failed payments expected. New sales are left out.",
-  mrr: "Monthly recurring revenue: each live subscription's price as a monthly amount.",
-  cmrr: "MRR less the cancels and downgrades already scheduled.",
-  renewals_due:
-    "What existing subscribers' renewals in the window would charge at their current price.",
+    "Expected renewal revenue after scheduled changes and projected churn.",
+  mrr: "Monthly recurring revenue from active subscriptions.",
+  cmrr: "Committed MRR after scheduled cancellations and downgrades.",
+  renewals_due: "Total renewal charges due in the window at current prices.",
   scheduled_renewal_loss:
-    "What the cancels and downgrades already scheduled take off the renewals due.",
+    "Renewal revenue lost to scheduled cancels and downgrades.",
   expected_renewal_loss:
-    "What expected cancels and failed payments take off the rest.",
-  mrr_at_risk:
-    "MRR of subscriptions in dunning (a renewal declined or needs a new card), of delinquent customers, or whose card expires before the renewal.",
+    "Projected renewal revenue lost to churn and failed payments.",
+  mrr_at_risk: "MRR in dunning, delinquent accounts, or with expiring cards.",
   unconfirmed_mrr:
-    "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.",
+    "MRR from subscriptions not yet confirmed by their provider.",
   mrr_movements:
-    "How much MRR changed: new, expansion and reactivation, less contraction and churn.",
+    "Net MRR change across new, expansion, reactivation, contraction, and churn.",
   net_expansion_mrr:
-    "What customers already paying as the window began added or gave up without leaving: upgrades less downgrades, between plans or products, seat changes and price changes, and products added or dropped while others stay. New customers, comebacks and cancels are left out. Negative when downgrades outweigh upgrades.",
+    "Net MRR change from upgrades, downgrades, and seat or price changes.",
   net_expansion_rate:
-    "Net expansion MRR as a share of what those customers paid as the window began: the part of net revenue retention that is not churn. Negative when downgrades outweigh upgrades.",
-  entry_arpa:
-    "The average MRR a new customer began with: their first subscriptions' monthly amount over the new customers. Comebacks are left out.",
-  entries: "New customers by the plan they began on. Comebacks are left out.",
-  first_upgrade_days:
-    "The median days from a customer's first payment to their first upgrade, of the customers who first upgraded in the window.",
+    "Net expansion MRR as a share of starting MRR from existing customers.",
+  entry_arpa: "Average starting MRR per new customer, excluding reactivations.",
+  entries: "New customers by starting plan, excluding reactivations.",
+  first_upgrade_days: "Median days from first payment to first upgrade.",
   plan_move_rate:
-    "Of the subscriptions on each plan as the window began, the share that moved to another plan in it: upgrades and downgrades, between a product's prices or between products. A new subscription's move and a cancel are left out.",
-  plan_moves:
-    "Subscriptions that moved to another plan in the window, of those on a plan as it began.",
-  nrr: "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.",
-  recognized_revenue: "Revenue earned in the window.",
-  cash: "Cash collected in the window, less refunds and chargebacks.",
+    "Share of starting subscriptions on each plan that switched plans.",
+  plan_moves: "Existing subscriptions that switched plans in the window.",
+  nrr: "Share of starting recurring revenue retained from existing customers.",
+  recognized_revenue: "Revenue earned during the window.",
+  cash: "Net cash collected after refunds and chargebacks.",
   members:
-    "Everyone holding access: from a subscription, a grant or comp, or a purchase. Each person counts once, in the first state that holds.",
+    "Unique customers with active access from a subscription, grant, comp, or purchase.",
   subscriber_churn_rate:
-    "Customers who stopped paying, of those subscribed as the window began.",
+    "Share of starting subscribers who stopped paying in the window.",
   first_try_rebill_approval_rate:
-    "Renewals whose first attempt was approved, of those attempted.",
-  rebill_rate: "Renewals paid, of those that came due and closed.",
-  authorization_rate: "Charges approved, of those the issuer answered.",
+    "Share of attempted renewals approved on the first try.",
+  rebill_rate: "Share of due and closed renewals that were paid.",
+  authorization_rate: "Share of issuer-answered charges that were approved.",
   issuer_discretion_decline_rate:
-    "Declines at the issuer's discretion, of the charges the issuer answered.",
-  vamp_ratio:
-    "Visa's fraud and dispute ratio, as its monitoring program counts it.",
+    "Share of issuer-answered charges declined by the bank.",
+  vamp_ratio: "Visa's fraud and dispute monitoring ratio.",
   refund_rate: "Refunds as a share of sales.",
-  checkout_conversion_rate: "Checkouts paid, of those started.",
+  checkout_conversion_rate: "Share of started checkouts that were paid.",
 }
 
 const MOVEMENT_INFO: Record<string, string> = {
-  new: "Customers whose first subscription began in the window.",
-  reactivation:
-    "Customers who came back: a subscription began after a time with none.",
+  new: "Customers who started their first subscription in the window.",
+  reactivation: "Returning customers who started a subscription after a gap.",
 }
 
 const CHURN_INFO: Record<string, string> = {
   voluntary:
-    "Customers who canceled (their own decision or the merchant's), of those subscribed as the window began.",
-  involuntary:
-    "Customers lost to failed payments, of those subscribed as the window began.",
+    "Share of starting subscribers who canceled voluntarily or by merchant action.",
+  involuntary: "Share of starting subscribers lost to failed payments.",
 }
 
-// day is an instant's date in the result's timezone; last is a range's last
-// instant before its exclusive end.
-function dates(result?: MetricsResult) {
-  const zone = result?.timezone ?? "UTC"
+const UNSPLIT_CHARGE = new Set([
+  "attempts",
+  "authorization_rate",
+  "issuer_discretion_decline_rate",
+])
+const UNSPLIT_NETWORK = new Set([
+  "vamp_count",
+  "vamp_sales",
+  "ecm_count",
+  "ecm_prior_sales",
+])
+const UNSPLIT_USAGE = new Set([
+  "usage_charged",
+  "usage_units",
+  "active_customers",
+  "customers_at_depletion_risk",
+])
+
+function unsplitReason(measures: string[], registry: Registry): string {
+  if (measures.some((m) => UNSPLIT_CHARGE.has(m)))
+    return "one charge may cover several products."
+  if (
+    measures.some(
+      (m) => UNSPLIT_NETWORK.has(m) || Boolean(registry.measure(m)?.program)
+    )
+  )
+    return "card network monitors count the whole merchant."
+  if (measures.some((m) => UNSPLIT_USAGE.has(m)))
+    return "usage is metered per customer, not per product."
+  return "it covers every product."
+}
+
+function dates(result: MetricsResult) {
+  const timeZone = result.timezone ?? "UTC"
   const day = (iso: string) =>
     new Date(iso).toLocaleDateString(undefined, {
       month: "short",
       day: "numeric",
-      timeZone: zone,
+      timeZone,
     })
   const last = (iso: string) => new Date(Date.parse(iso) - 1).toISOString()
   return {
@@ -124,8 +144,6 @@ function dates(result?: MetricsResult) {
   }
 }
 
-// tileInfo explains a widget as its result reads; collected is a
-// forecast's comparison, products those it covers. text translates.
 export function tileInfo(
   widget: Widget,
   result: MetricsResult | undefined,
@@ -143,9 +161,11 @@ export function tileInfo(
 ): TileInfo {
   const measures = widget.query.measures
   const first = measures[0] ?? ""
-  const churn = widget.query.filters?.churn_type
-  const movement = widget.query.filters?.movement
-  const state = widget.query.filters?.member_state
+  const {
+    churn_type: churn,
+    movement,
+    member_state: state,
+  } = widget.query.filters ?? {}
   const described =
     first === "subscriber_churn_rate" && churn?.length === 1
       ? CHURN_INFO[churn[0]]
@@ -154,10 +174,10 @@ export function tileInfo(
         : first === "members" && state?.length === 1
           ? dimValue("member_state", state[0])?.tip
           : MEASURE_INFO[first]
+  const meta = registry.measure(first)
   const what = described
     ? text(described)
-    : (registry.measure(first)?.description.split(/[;:]/)[0] ??
-      measureLabel(first))
+    : (meta?.description.split(/[;:]/)[0] ?? measureLabel(first))
   const info: TileInfo = { what, figures: [], notes: [] }
   if (!result) return info
 
@@ -166,41 +186,48 @@ export function tileInfo(
     (m) => registry.measure(m)?.class === "snapshot"
   )
   const series = result.columns.some((c) => c.kind === "time")
-  const unit = registry.measure(first)?.unit
+  const unit = meta?.unit
+
   if (widget.viz === "forecast") {
     const days = Math.round(
       (Date.parse(result.range.to) - Date.parse(result.range.from)) / 86_400_000
     )
     info.window = `${text("Next")} ${days} ${text("days")}: ${text("renewals due")} ${d.span(result.range)}.`
-  } else if (snapshot && !series)
+  } else if (snapshot && !series) {
     info.window = `${text("At")} ${d.at(result.range.to)}.`
-  else if (series) info.window = `${text("Window:")} ${d.span(result.range)}.`
-  else if (registry.measure(first)?.class === "median")
-    info.window = `${text("The median over")} ${d.span(result.range)}.`
-  else if (unit === "ratio")
-    info.window = `${text("The rate over")} ${d.span(result.range)}${
-      first === "subscriber_churn_rate" ? `, ${text("as a monthly rate")}` : ""
-    }.`
-  else info.window = `${text("The total over")} ${d.span(result.range)}.`
+  } else if (series) {
+    info.window = `${text("Window:")} ${d.span(result.range)}.`
+  } else if (meta?.class === "median") {
+    info.window = `${text("Median over")} ${d.span(result.range)}.`
+  } else if (unit === "ratio") {
+    const suffix =
+      first === "subscriber_churn_rate" ? `, ${text("monthly")}` : ""
+    info.window = `${text("Rate over")} ${d.span(result.range)}${suffix}.`
+  } else {
+    info.window = `${text("Total over")} ${d.span(result.range)}.`
+  }
 
   const idx = indexColumns(result.columns)
   const row = result.rows[0]
-  const cell = (name: string) => {
+  const cell = (name: string): MetricsCell => {
     const m = idx.measures.find((x) => x.name === name)
     return m && row ? row[m.index] : null
   }
+  const has = (name: string) => idx.measures.some((m) => m.name === name)
+  const pushFig = (key: string, label: string, value: string, tip?: string) =>
+    info.figures.push({ key, label: text(label), value, tip })
+
   if (widget.viz === "forecast") {
     const period = idx.measures
       .map((m) => result.columns[m.index]?.period)
       .find(Boolean)
     const months = period ? d.span(period) : ""
-    const money = (v: MetricsResult["rows"][number][number]) =>
+    const money = (v: MetricsCell) =>
       formatMeasure(v, "money", rowCurrency(row ?? [], idx, currency))
-    // What comes off reads as minus, an upgrade's gain as plus.
-    const less = (name: string) => {
+    const deduct = (name: string) => {
       const v = cell(name)
       if (v === null) return "—"
-      const raw = typeof v === "string" ? v : String(v)
+      const raw = String(v)
       if (isAmount(raw)) {
         const sign = isPositiveDecimal(raw)
           ? "−"
@@ -212,86 +239,85 @@ export function tileInfo(
       const n = Number(v)
       return `${n > 0 ? "−" : n < 0 ? "+" : ""}${money(Math.abs(n))}`
     }
-    const steps: [string, string, string, string?][] = [
-      [
+
+    if (has("renewals_due"))
+      pushFig(
         "renewals_due",
         "Due",
         money(cell("renewals_due")),
-        text("Renewals with a date, at their current price."),
-      ],
-      [
+        text("Dated renewals at current prices.")
+      )
+    if (has("scheduled_renewal_loss"))
+      pushFig(
         "scheduled_renewal_loss",
         "Scheduled cancels and downgrades",
-        less("scheduled_renewal_loss"),
-      ],
-      [
+        deduct("scheduled_renewal_loss")
+      )
+    if (has("expected_renewal_loss"))
+      pushFig(
         "expected_renewal_loss",
         "Expected cancels and failed payments",
-        less("expected_renewal_loss"),
-      ],
-      [
+        deduct("expected_renewal_loss")
+      )
+    if (has("expected_renewal_revenue"))
+      pushFig(
         "expected_renewal_revenue",
         "Expected",
-        money(cell("expected_renewal_revenue")),
-      ],
-    ]
-    for (const [key, label, value, tip] of steps)
-      if (idx.measures.some((m) => m.name === key))
-        info.figures.push({ key, label: text(label), value, tip })
+        money(cell("expected_renewal_revenue"))
+      )
+
     const cancels = cell("expected_cancel_rate")
     const paid = cell("expected_rebill_rate")
-    const lost = cell("expected_involuntary_rate")
-    if (idx.measures.some((m) => m.name === "expected_cancel_rate"))
-      info.figures.push({
-        key: "expected_cancel_rate",
-        label: text("Cancel rate"),
-        value: `${formatMeasure(cancels, "ratio")} ${text("a month")}`,
-        tip: `${text("Voluntary churn, cancels already scheduled left out,")} ${months}`,
-      })
+    if (has("expected_cancel_rate"))
+      pushFig(
+        "expected_cancel_rate",
+        "Cancel rate",
+        `${formatMeasure(cancels, "ratio")} ${text("a month")}`,
+        `${text("Unscheduled voluntary churn,")} ${months}`
+      )
     if (paid !== null)
-      info.figures.push({
-        key: "expected_rebill_rate",
-        label: text("Renewals paid"),
-        value: formatMeasure(paid, "ratio"),
-        tip: `${text("Renewal outcomes,")} ${months}`,
-      })
-    else if (idx.measures.some((m) => m.name === "expected_involuntary_rate"))
-      info.figures.push({
-        key: "expected_involuntary_rate",
-        label: text("Failed payments"),
-        value: `${formatMeasure(lost, "ratio")} ${text("a month")}`,
-        tip: `${text("Involuntary churn,")} ${months}: ${text("no renewal outcome is known yet")}`,
-      })
+      pushFig(
+        "expected_rebill_rate",
+        "Renewals paid",
+        formatMeasure(paid, "ratio"),
+        `${text("Renewal outcomes,")} ${months}`
+      )
+    else if (has("expected_involuntary_rate"))
+      pushFig(
+        "expected_involuntary_rate",
+        "Failed payments",
+        `${formatMeasure(cell("expected_involuntary_rate"), "ratio")} ${text("a month")}`,
+        `${text("Involuntary churn,")} ${months}`
+      )
     if (collected) {
       const brought = collectedRevenue(collected)
-      info.figures.push({
-        key: "collected",
-        label: text("Collected over the range"),
-        value: brought === null ? "—" : money(brought),
-        tip:
-          brought === null && collected.known_through
-            ? `${text("Its provider's record runs to")} ${d.at(collected.known_through)}: ${text("no comparison yet")}`
-            : `${text("Renewals paid")} ${d.span(collected.range)}`,
-      })
+      pushFig(
+        "collected",
+        "Collected over the range",
+        brought === null ? "—" : money(brought),
+        brought === null && collected.known_through
+          ? `${text("Provider data ends")} ${d.at(collected.known_through)}.`
+          : `${text("Renewals paid")} ${d.span(collected.range)}`
+      )
     }
     info.notes.push(
       text(
-        "Expected = due − scheduled − expected: each renewal kept at the cancel rate for the months until it, and paid at the renewals-paid rate (else one less the failed-payment rate)."
+        "Expected = due − scheduled − expected, projected from recent cancel and renewal rates."
       )
     )
     if (!row) info.notes.push(text("Nothing is due in this window."))
     else if (cancels === null)
       info.notes.push(
-        `${text("Unknown until there is subscriber history: nobody was subscribed as")} ${months} ${text("began.")}`
+        `${text("Needs subscriber history from the start of")} ${months}.`
       )
     else if (cell(first) === null)
-      info.notes.push(text("Unknown: a rate it assumes has no history."))
+      info.notes.push(text("Unknown: missing historical rate data."))
     return info
   }
+
   if (widget.viz === "breakdown") {
-    // Split by product, each product's parts in turn, named by it.
     const product = productDim(idx.dims)
-    const dim = idx.dims.find((d) => !isProductDim(d.name))
+    const dim = idx.dims.find((x) => !isProductDim(x.name))
     const measure = idx.measures[0]
     if (dim && measure) {
       const counts = new Map<string, Map<string, number>>()
@@ -302,8 +328,6 @@ export function tileInfo(
         own.set(key, (own.get(key) ?? 0) + Number(r[measure.index] ?? 0))
         counts.set(p, own)
       }
-      const order = (own: Map<string, number>) =>
-        registry.values([measure.name], dim.name) ?? [...own.keys()]
       const ids = [
         ...(products ?? []).map((p) => p.id).filter((id) => counts.has(id)),
         ...[...counts.keys()].filter(
@@ -312,97 +336,71 @@ export function tileInfo(
       ]
       for (const id of ids) {
         const own = counts.get(id)!
-        const named = product && counts.size > 1
-        for (const v of order(own))
-          if ((own.get(v) ?? 0) > 0)
+        const order = registry.values([measure.name], dim.name) ?? [
+          ...own.keys(),
+        ]
+        for (const v of order)
+          if ((own.get(v) ?? 0) > 0) {
+            const name = text(dimValueLabel(dim.name, v))
             info.figures.push({
               key: `${id}:${v}`,
-              label: named
-                ? `${productName(products, id)}: ${text(dimValueLabel(dim.name, v))}`
-                : text(dimValueLabel(dim.name, v)),
+              label:
+                product && counts.size > 1
+                  ? `${productName(products, id)}: ${name}`
+                  : name,
               value: formatMeasure(own.get(v) ?? 0, measure.unit),
               tip: dimValue(dim.name, v)?.tip
                 ? text(dimValue(dim.name, v)!.tip)
                 : undefined,
             })
+          }
       }
     }
     info.notes.push(
       text(
         product
-          ? "Each product's states add up to its total, each member in the first that holds."
-          : "The states add up to the total, each member in the first that holds."
+          ? "States sum to each product's total, counting each member once."
+          : "States sum to the total, counting each member once."
       )
     )
   }
+
   if (
     first === "mrr_at_risk" &&
     widget.query.filters?.risk_reason &&
     !widget.query.filters.risk_reason.includes("unverified")
   )
+    info.notes.push(text("Excludes subscriptions not yet confirmed by a PSP."))
+  if (widget.chart) {
+    const label = text(widget.chart.label)
     info.notes.push(
-      text(
-        "Subscriptions their provider hasn't confirmed are not counted here."
-      )
+      `${text("Chart:")} ${label.charAt(0).toLowerCase()}${label.slice(1)}.`
     )
-  if (widget.chart)
-    info.notes.push(
-      `${text("Its chart:")} ${lowerFirst(text(widget.chart.label))}.`
-    )
+  }
   if (first === "subscriber_churn_rate" && churn)
     info.notes.push(
-      text(
-        "Churn with no recorded reason and chargebacks show beneath, when there are any."
-      )
+      text("Unattributed and chargeback churn appear below when present.")
     )
   const term = termOf(first)
   if (term) info.notes.push(`${text("Its standard name:")} ${text(term)}.`)
+
   if (widget.viz === "kpi" || widget.viz === "stat") {
     if (widget.query.compare && !series)
       info.notes.push(
         snapshot
-          ? text(
-              "Its change: the net movement over the range, what an import opened left out; the percentage is of the level less it."
-            )
-          : text("Its change: from the same window just before.")
+          ? text("Change is net movement over the range, excluding imports.")
+          : text("Change compared with the prior window.")
       )
-    if (
-      registry.measure(first)?.class === "median" &&
-      (!row || cell(first) === null)
-    )
-      info.notes.push(text("Unknown: nothing in this window to measure."))
+    if (meta?.class === "median" && (!row || cell(first) === null))
+      info.notes.push(text("No observations in this window."))
     else if (unit === "ratio" && (!row || cell(first) === null))
-      info.notes.push(
-        text("Unknown: nothing in this window to measure it against.")
-      )
+      info.notes.push(text("No denominator in this window."))
     else if (!row && unit === "money")
       info.notes.push(text("Nothing recorded in this window."))
   }
   return info
 }
 
-// UNSPLIT says why a measure has no product: one charge may pay for
-// several, a network's monitor counts the merchant whole, usage is metered
-// per customer.
-const UNSPLIT: Record<string, string> = {
-  attempts: "one charge may cover several products.",
-  authorization_rate: "one charge may cover several products.",
-  issuer_discretion_decline_rate: "one charge may cover several products.",
-  vamp_count: "the card networks' monitors count the merchant's whole.",
-  vamp_sales: "the card networks' monitors count the merchant's whole.",
-  ecm_count: "the card networks' monitors count the merchant's whole.",
-  ecm_prior_sales: "the card networks' monitors count the merchant's whole.",
-  usage_charged: "usage is metered per customer, not per product.",
-  usage_units: "usage is metered per customer, not per product.",
-  active_customers: "usage is metered per customer, not per product.",
-  customers_at_depletion_risk:
-    "usage is metered per customer, not per product.",
-}
-
-// productNotes say how a tile reads the page's products: per product, its
-// own customers; summed across those picked; or not split at all, and why.
-// A widget whose saved query names a product keeps to it; a per-product tile
-// pinned to a product states which product it counts.
 export function productNotes(
   saved: QueryMetricsParams,
   result: MetricsResult | undefined,
@@ -417,6 +415,9 @@ export function productNotes(
   const pinned = saved.filters?.[GROUP_DIM]?.length
     ? saved.filters[GROUP_DIM]
     : saved.filters?.[PRODUCT_DIM]
+  const perProductNote = text(
+    "Counted per product: a customer holding two products counts in each."
+  )
   if (Object.keys(saved.filters ?? {}).some(names)) {
     if (!pinned?.length || !registry.perProduct(measures)) return []
     const label = pinned
@@ -426,40 +427,22 @@ export function productNotes(
             ?.name ?? productName(products, id)
       )
       .join(", ")
-    const notes = [`${text("For")} ${label} ${text("only.")}`]
-    if ((view.offered?.length ?? 0) > 1)
-      notes.push(
-        text(
-          "Each product's own customers: a customer holding two products counts in each."
-        )
-      )
-    return notes
+    return (view.offered?.length ?? 0) > 1
+      ? [`${text("For")} ${label} ${text("only.")}`, perProductNote]
+      : [`${text("For")} ${label} ${text("only.")}`]
   }
   const split = !!result && !!productDim(indexColumns(result.columns).dims)
   if (split && registry.perProduct(measures) && products.length > 1)
-    return [
-      text(
-        "Each product's own customers: a customer holding two products counts in each; a move from one product to another is churn on the first and a new customer on the second."
-      ),
-    ]
+    return [perProductNote]
   if (!pickedEntries(view).length) return []
-  if (!takesProduct(measures, registry)) {
-    const reason =
-      measures.map((m) => UNSPLIT[m]).find(Boolean) ??
-      (measures.some((m) => registry.measure(m)?.program)
-        ? "the card networks' monitors count the merchant's whole."
-        : "it covers every product.")
-    return [`${text("Not split by product:")} ${text(reason)}`]
-  }
+  if (!takesProduct(measures, registry))
+    return [
+      `${text("Not split by product:")} ${text(unsplitReason(measures, registry))}`,
+    ]
   const picked = products.map((p) => p.name).join(", ")
   return [
     products.length === 1
       ? `${text("For")} ${picked} ${text("only.")}`
-      : `${text("Summed across the selected products:")} ${picked}.`,
+      : `${text("Summed across selected products:")} ${picked}.`,
   ]
-}
-
-// lowerFirst starts a label mid-sentence, its acronyms kept (MRR).
-function lowerFirst(label: string): string {
-  return label.charAt(0).toLowerCase() + label.slice(1)
 }

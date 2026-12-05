@@ -37,13 +37,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "#orba/components/ui/dialog"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "#orba/components/ui/select"
 import { ApiError } from "#orba/lib/api/client"
 import { errorText } from "#orba/lib/error-text"
 import {
@@ -87,21 +80,14 @@ import {
 } from "./range"
 import { productNotes, tileInfo, type TileInfo } from "./info"
 import type { Registry } from "./registry"
-import { useWidgetPSP } from "./use-range"
 import { WidgetVizView } from "./widget-viz"
-
-// PSPChoice is a PSP a widget's picker narrows to.
-export interface PSPChoice {
-  psp_id: string
-  key: string
-}
 
 interface TileProps {
   widget: Widget
   view: DashboardView
   registry: Registry
-  // psps are the merchant's PSPs, as the dashboard's reads report them.
-  psps?: PSPChoice[]
+  // psp is the toolbar PSP filter (?psp=<id>), applied to narrowable widgets.
+  psp?: string
   // empty: the merchant has no activity yet; tiles read "—" and run nothing.
   empty?: boolean
   // page is what the dashboard's reads are batched under: the server applies
@@ -188,15 +174,24 @@ function ProgramsTile({
   )
 }
 
-// ALL_PSPS is the PSP picker's choice of every PSP.
-const ALL_PSPS = "all"
-
 // CHURN_WORDS name the churn types a churn tile's row counts: a short label
 // and its definition.
 const CHURN_WORDS: Record<string, [string, string]> = {
   unknown: ["Unknown cause", "Customers lost with no recorded reason."],
   chargeback: ["Chargebacks", "Customers lost to a chargeback."],
 }
+
+const formatAsOfDate = (iso: string) =>
+  new Date(iso).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  })
+
+const queryErrorText = (err: unknown) =>
+  err instanceof ApiError && err.isPermissionDenied
+    ? "Your role can't see metrics."
+    : errorText(err).text
 
 // isTile: a widget drawn as one figure (a kpi, forecast, or stat).
 export const isTile = (widget: Widget) =>
@@ -222,7 +217,7 @@ function QueryTile({
   widget,
   view,
   registry,
-  psps = [],
+  psp: toolbarPSP,
   empty = false,
   page,
   editable = true,
@@ -232,11 +227,14 @@ function QueryTile({
   const { adminQueries } = useAdminServices()
   const { text: adminText } = useAdminUI()
 
-  // A widget whose measures all take psp narrows to one PSP from its tile.
+  // Apply the toolbar PSP filter to widgets whose measures accept psp and
+  // neither filter nor group by it.
+  const psp = toolbarPSP ?? view.psp
   const narrowable = pspNarrowable(widget.query, registry.dims)
-  const [psp, setPSP] = useWidgetPSP(widget.id)
   const narrowed = (q: QueryMetricsParams) =>
-    narrowable && psp ? { ...q, filters: { ...q.filters, psp: [psp] } } : q
+    narrowable && psp && pspNarrowable(q, registry.dims)
+      ? { ...q, filters: { ...q.filters, psp: [psp] } }
+      : q
   // What it reads: on a page, the page applies the currency and products;
   // and what it shows: in the page's currency, once settled, its products
   // as its result is split.
@@ -306,11 +304,13 @@ function QueryTile({
   const forecast = widget.viz === "forecast" && !widget.fixed_range
   const collected = useQuery({
     ...adminQueries.widgetMetrics(
-      productNarrowed(
-        collectedQuery(view, filteredCurrency(read)),
-        view,
-        registry,
-        onPage
+      narrowed(
+        productNarrowed(
+          collectedQuery(view, filteredCurrency(read)),
+          view,
+          registry,
+          onPage
+        )
       ),
       page
     ),
@@ -338,8 +338,6 @@ function QueryTile({
     }
   })
   const link = deepLinkFor(widget.query, widget.viz)
-  const showPSP = !empty && narrowable && psps.length > 1
-  const showActions = showPSP || editable || Boolean(link)
 
   return (
     <Card
@@ -374,47 +372,12 @@ function QueryTile({
               />
             )}
           </div>
-          {showActions ? (
-            <div className="flex shrink-0 items-center gap-1.5">
-              {showPSP ? (
-                <Select
-                  items={[
-                    { value: ALL_PSPS, label: adminText("All PSPs") },
-                    ...psps.map((p) => ({ value: p.psp_id, label: p.key })),
-                  ]}
-                  value={psp ?? ALL_PSPS}
-                  onValueChange={(next) =>
-                    setPSP(next && next !== ALL_PSPS ? next : undefined)
-                  }
-                >
-                  <SelectTrigger
-                    size="sm"
-                    className="h-6 w-auto shrink-0 gap-1 px-2 text-xs"
-                    aria-label={adminText("PSP")}
-                    data-psp-picker
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ALL_PSPS}>
-                      <AdminMessage id={"All PSPs"} />
-                    </SelectItem>
-                    {psps.map((p) => (
-                      <SelectItem key={p.psp_id} value={p.psp_id}>
-                        {p.key}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : null}
-              <Toolbar
-                editable={editable}
-                link={link}
-                onEdit={onEdit}
-                onDelete={onDelete}
-              />
-            </div>
-          ) : null}
+          <Toolbar
+            editable={editable}
+            link={link}
+            onEdit={onEdit}
+            onDelete={onDelete}
+          />
         </div>
         <div className="min-h-0 flex-1">
           {empty ? (
@@ -542,9 +505,7 @@ function ExpandedTile({
               className="flex h-full items-center justify-center text-center text-xs text-destructive"
               role="alert"
             >
-              {sparkError instanceof ApiError && sparkError.isPermissionDenied
-                ? "Your role can't see metrics."
-                : errorText(sparkError).text}
+              {queryErrorText(sparkError)}
             </div>
           ) : (
             <Skeleton className="h-full w-full" />
@@ -627,11 +588,7 @@ function InfoButton({
         {asOf ? (
           <p className="mt-1.5 text-muted-foreground">
             <AdminMessage id={"Its provider's record runs to "} />
-            {new Date(asOf).toLocaleDateString(undefined, {
-              month: "short",
-              day: "numeric",
-              year: "numeric",
-            })}
+            {formatAsOfDate(asOf)}
             <AdminMessage id={": this is the figure as of then."} />
           </p>
         ) : null}
@@ -743,16 +700,12 @@ function TileBody({
     )
   }
   if (error) {
-    const msg =
-      error instanceof ApiError && error.isPermissionDenied
-        ? "Your role can't see metrics."
-        : errorText(error).text
     return (
       <div
         className="flex h-full items-center justify-center text-center text-xs text-destructive"
         role="alert"
       >
-        {msg}
+        {queryErrorText(error)}
       </div>
     )
   }
@@ -791,11 +744,7 @@ function TileBody({
       <div className="min-h-0 flex-1">{view}</div>
       <span className="text-xs text-muted-foreground" data-as-of={asOf}>
         <AdminMessage id={"As of "} />
-        {new Date(asOf).toLocaleDateString(undefined, {
-          month: "short",
-          day: "numeric",
-          year: "numeric",
-        })}
+        {formatAsOfDate(asOf)}
       </span>
     </div>
   )

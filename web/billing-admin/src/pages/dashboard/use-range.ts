@@ -33,12 +33,35 @@ export function useDashboardProducts(): [string[], (ids: string[]) => void] {
   ]
 }
 
+export function pspFromParams(params: URLSearchParams): string | undefined {
+  const value = params.get("psp")?.trim()
+  return value && value !== "all" ? value : undefined
+}
+
+// useDashboardPSP reads the toolbar PSP filter (?psp=<id>) from the URL and
+// replaces it there without mutating saved widget configs.
+export function useDashboardPSP(): [
+  string | undefined,
+  (psp: string | undefined) => void,
+] {
+  const [params, setParams] = useSearchParams()
+  return [
+    pspFromParams(params),
+    (psp) => {
+      const next = new URLSearchParams(params)
+      if (psp && psp !== "all") next.set("psp", psp)
+      else next.delete("psp")
+      setParams(next, { replace: true })
+    },
+  ]
+}
+
 // useDashboardView is the range, currency (?currency=EUR), comparison
-// (?compare=previous_year) and products (?product=prod_…) the page shows,
-// kept in the URL; the same view while the URL holds.
+// (?compare=previous_year), products (?product=prod_…), and PSP (?psp=psp_…)
+// the page shows, kept in the URL; the same view while the URL holds.
 export function useDashboardView(): [
   DashboardView,
-  (change: { currency?: string; compare?: Compare }) => void,
+  (change: { currency?: string; compare?: Compare; psp?: string }) => void,
 ] {
   const [params, setParams] = useSearchParams()
   const view = React.useMemo<DashboardView>(() => {
@@ -48,6 +71,7 @@ export function useDashboardView(): [
       currency: params.get("currency") ?? undefined,
       compare: compare === "previous_year" ? compare : undefined,
       products: productsFromParams(params),
+      psp: pspFromParams(params),
     }
   }, [params])
   return [
@@ -57,25 +81,6 @@ export function useDashboardView(): [
       for (const [key, value] of Object.entries(change))
         if (value) next.set(key, value)
         else next.delete(key)
-      setParams(next, { replace: true })
-    },
-  ]
-}
-
-// useWidgetPSP is the PSP one widget is narrowed to (?psp.<widget>=psp_…),
-// kept in the URL beside the page's view: a drill-down, never the saved
-// layout.
-export function useWidgetPSP(
-  widget: string
-): [string | undefined, (psp: string | undefined) => void] {
-  const [params, setParams] = useSearchParams()
-  const key = `psp.${widget}`
-  return [
-    params.get(key) ?? undefined,
-    (psp) => {
-      const next = new URLSearchParams(params)
-      if (psp) next.set(key, psp)
-      else next.delete(key)
       setParams(next, { replace: true })
     },
   ]

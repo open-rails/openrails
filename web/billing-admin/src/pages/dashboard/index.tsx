@@ -38,11 +38,12 @@ import { metricsRange, resolvedDates } from "./range"
 import { FreshnessNote } from "./freshness-note"
 import { ProductPicker } from "./product-picker"
 import { pickedEntries, widgetMatchesProducts } from "./products"
+import { PSPPicker, type PSPChoice } from "./psp-picker"
 import { RangePicker } from "./range-picker"
 import { useRegistry } from "./registry"
 import { useDashboardView } from "./use-range"
 import { WidgetEditor, type WidgetDraft } from "./widget-editor"
-import { isTile, WidgetTile, type PSPChoice } from "./widget-tile"
+import { isTile, WidgetTile } from "./widget-tile"
 import { PaymentSetup } from "./payment-setup"
 
 const COLS = 12
@@ -486,6 +487,7 @@ function MetricsDashboard() {
             </Select>
           ) : null}
           <ProductPicker products={products} />
+          <PSPPicker psps={psps} />
           <Select
             items={COMPARES}
             value={view.compare ?? "previous_period"}
@@ -598,7 +600,7 @@ function MetricsDashboard() {
       view={shown}
       page={page}
       registry={registry}
-      psps={psps}
+      psp={view.psp}
       empty={empty}
       editable={editable}
       onEdit={() => setEditing({ widget: w, added: false })}
