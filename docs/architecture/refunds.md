@@ -81,7 +81,7 @@ when the refund completes) and an invoice paid after it closed
 ### Provider-side reversals
 
 - Refunds made at the provider arrive by webhook (Stripe `refund.created`,
-  `refund.updated`, `charge.refunded`; NMI; CCBill), refresh and import
+  `refund.updated`, `refund.failed`, `charge.refunded`; NMI; CCBill), refresh and import
   (`RecordObservedRefund`, `recordDeclaredRefunds`). `recordRefund` takes the
   customer, subscription and payment locks, replays a known provider transaction
   id with the same facts and refuses one with other facts, defers while an
@@ -89,6 +89,7 @@ when the refund completes) and an invoice paid after it closed
   applies the merchant's `provider_refund_access` (`ApplyRefundAccessPolicy`) to
   that payment's access only. No refund, voids and refresh reads included,
   cancels a membership; cancelling is a separate action. An engine Stripe renewal whose charge reads back refunded in full renews its period and then takes the same policy (`refundedRenewalAccess`); one read back disputed ends the membership as a chargeback.
+- A Stripe refund booked as succeeded that Stripe later reports `failed` or `canceled` returned its money to the merchant. OpenRails changes no payment, wallet or access for it and raises one `ledger.unbooked` item keyed by the refund, naming the payment, the reversal, the amount, whether the payment's refunds revoked its access and whether the refund withdrew units; a person corrects the book. A resolved item is never raised again.
 
 ### Dispute cases and payment protection
 
@@ -272,6 +273,7 @@ Checks:
   chargeback); OR-J38-S43 (a late CCBill sale held for refund).
 - CCBill refunds through DataLink: OR-J38-S145 a duplicate FlexForm sale refunded and canceled once and booked from CCBill's notice; OR-J38-S146 a rebilled one refused with its repair; OR-J38-S147 a `-7` read back, never resent; OR-J20-S210 a staff refund of a one-charge subscription, a partial or rebilled one unsupported; OR-J15-S32 a duplicate subscription's one charge (`TestCCBillDuplicateRefund`, `TestCCBillAdminRefund`). OR-J38-S150 a stalled claim's late fence sends nothing; S151 a refused refund made in CCBill's admin clears its repair; S152 a notice naming no recorded charge books by subscription, and a day unbooked raises the repair; S153 an operator releases or confirms a refund the reads never showed, and the reads stop after three days (`TestCCBillRefundRecovery`).
 - OR-J20-S211: a refund the posture gate held is released by a chargeback and never sent once armed (`TestRefundSendFence`).
+- OR-J20-S213: a Stripe refund booked as succeeded that Stripe then fails changes no payment, wallet or access and raises one `ledger.unbooked` item naming it, which no repeated notice adds to or reopens once resolved (`TestRefundRecovery`).
 - No Go package test covers this system; `sqlc vet` prepares its queries.
 
 Gaps:

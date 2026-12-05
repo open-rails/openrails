@@ -390,6 +390,73 @@ func TestRefundRecovery(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, charges.Items, 2)
 	})
+	t.Run("OR-J20-S213/a-stripe-refund-that-fails-after-it-settled-raises-one-repair-item-and-changes-nothing", func(t *testing.T) {
+		a, p, invoice := purchasedSale(t)
+		payment := *invoice.Payment.PaymentID
+		var charge string
+		for _, effect := range p.effects(t) {
+			if effect.Kind == "charge" {
+				charge = effect.ID
+			}
+		}
+		require.NotEmpty(t, charge)
+		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
+		owned := func() bool {
+			access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"sale:owned"}})
+			require.NoError(t, err)
+			return access.Entitlements["sale:owned"]
+		}
+		// Staff refund the sale at Stripe; its notice revokes the access.
+		settled, err := p.core.Refund(charge, 0)
+		require.NoError(t, err)
+		_, err = p.core.SendEvent(t.Context(), "refund.created", settled)
+		require.NoError(t, err)
+		read, err := a.alpha.Payments().Get(t.Context(), payment)
+		require.NoError(t, err)
+		require.EqualValues(t, 30_000_000, read.AmountRefunded)
+		require.Len(t, read.Refunds, 1)
+		reversal := read.Refunds[0].ID
+		require.False(t, owned())
+
+		// The refund fails at the bank; Stripe tells it twice.
+		returned, err := p.core.ReturnRefund(settled["id"].(string))
+		require.NoError(t, err)
+		for _, kind := range []string{"refund.updated", "refund.failed", "refund.updated"} {
+			_, err = p.core.SendEvent(t.Context(), kind, returned)
+			require.NoError(t, err, "a returned refund never fails its notice")
+		}
+		read, err = a.alpha.Payments().Get(t.Context(), payment)
+		require.NoError(t, err)
+		require.EqualValues(t, 30_000_000, read.AmountRefunded, "no money record changes")
+		got, err := a.alpha.Payments().Get(t.Context(), reversal)
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentSucceeded, got.Status)
+		require.False(t, owned(), "no access record changes")
+		items := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen)
+		require.Len(t, items, 1, "one item however many notices")
+		item := items[0]
+		require.Equal(t, "stripe_refund_returned:"+settled["id"].(string), item.ItemKey)
+		require.Contains(t, *item.Action, settled["id"].(string))
+		meta, ok := item.Evidence["metadata"].(map[string]any)
+		require.True(t, ok, "%v", item.Evidence)
+		require.Equal(t, settled["id"], meta["refund_id"])
+		require.Equal(t, "failed", meta["status"])
+		require.Equal(t, payment.String(), meta["payment_id"])
+		require.Equal(t, reversal.String(), meta["reversal_id"])
+		require.Equal(t, "30000000", meta["amount"])
+		require.Equal(t, "USD", meta["currency"])
+		require.Equal(t, true, meta["payment_access_revoked_by_refunds"])
+		require.Equal(t, false, meta["units_withdrawn"])
+
+		// A person corrects the book and resolves it; a late notice never
+		// reopens it.
+		_, err = invoke[*billing.Incident](t.Context(), a.remote(t, a.alpha.MerchantID(), a.aliceToken), "ResolveIncident", item.ID, billing.ResolveIncidentParams{Reason: "booked the returned refund by hand"})
+		require.NoError(t, err)
+		_, err = p.core.SendEvent(t.Context(), "refund.updated", returned)
+		require.NoError(t, err)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen), "a resolved repair stays resolved")
+		require.Len(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentResolved), 1)
+	})
 	t.Run("OR-J20-S07/an-nmi-refund-nmi-refuses-is-released-not-held", func(t *testing.T) {
 		for _, profile := range []string{"already-refunded", "gateway-refusal", "duplicate", "unparsed-4xx", "redirect", "rate-limited"} {
 			t.Run(profile, func(t *testing.T) {
