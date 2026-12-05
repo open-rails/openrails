@@ -636,9 +636,9 @@ products:
 		t0 := nextWeekday(w, time.Wednesday)
 		w.clock.advanceTo(t0)
 		applyAllowances(t, w.alpha, aiPlans)
-		// Their weeks start on Sunday (04:00, 19:00, 16:00): Wednesday to
-		// Thursday is one week for each.
-		banked, rolled, downgraded := sundayMorning, sundayEvening, the28th
+		// Their weeks start Sunday 04:00, Saturday 19:00 and Sunday 16:00:
+		// Wednesday to Thursday is one week for each.
+		banked, rolled, downgraded := sundayMorning, saturdayEvening, the28th
 		grantAllowanceProduct(t, w.alpha, banked, "basic", 24*60)
 		grantAllowanceProduct(t, w.alpha, rolled, "premium", 24*60)
 		grantAllowanceProduct(t, w.alpha, downgraded, "basic", 24*60)

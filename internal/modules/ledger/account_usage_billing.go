@@ -534,8 +534,8 @@ func (s *Service) GetAdmissionBillingMode(ctx context.Context, customer billing.
 // the customer can be collected from, else prepaid. Without terms the
 // customer's own mode stands, and a prepaid customer's line is unread. A
 // customer that revoked collection is prepaid in every currency. Its balance
-// counts what its credit allowances owe it this window. In a merchant's unit
-// nothing is owed: it is prepaid.
+// counts what its credit allowances hold beside it (allowanceCredit). In a
+// merchant's unit nothing is owed: it is prepaid.
 func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, customer billing.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -547,7 +547,7 @@ func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, cu
 // admissionCapacity is usageAdmissionCapacity over reads, the sync's batched
 // receivable and collection-agreement reads.
 func (s *Service) admissionCapacity(ctx context.Context, q *gen.Queries, reads *lineReads, customer billing.CustomerID, currency string, capacity AdmissionCapacity) (AdmissionCapacity, error) {
-	credit, err := reads.unissued(ctx, s, q, customer.UUID(), currency)
+	credit, err := reads.allowanceCredit(ctx, s, q, customer.UUID(), currency)
 	if err != nil {
 		return capacity, err
 	}

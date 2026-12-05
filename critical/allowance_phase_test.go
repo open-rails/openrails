@@ -24,9 +24,9 @@ import (
 // phases the allowances package's vectors pin, so these scenarios read
 // their resets from the calendar, not from the code under test.
 var (
-	// sundayEvening's weeks start Sunday 19:00, its hours at :31 and its
+	// saturdayEvening's weeks start Saturday 19:00, its hours at :31 and its
 	// minutes at :31.
-	sundayEvening = billing.CustomerID(uuid.MustParse("00000000-0000-0000-0000-000000000001"))
+	saturdayEvening = billing.CustomerID(uuid.MustParse("00000000-0000-0000-0000-000000000001"))
 	// sundayMorning's weeks start Sunday 04:00, its hours at :04.
 	sundayMorning = billing.CustomerID(uuid.MustParse("0193a5b2-7c4e-7d1a-9f3b-2c5d6e7f8a90"))
 	// the28th's months start on the 28th at 16:00.
@@ -64,10 +64,10 @@ func TestAllowancePhases(t *testing.T) {
 		applyAllowances(t, w.alpha, phaseCatalog)
 		w.clock.advanceTo(nextWeekday(w, time.Saturday))
 		weeks := map[billing.CustomerID]time.Time{
-			sundayEvening: shifted(w.clock.Now(), mondays, 139*time.Hour, week),
-			sundayMorning: shifted(w.clock.Now(), mondays, 148*time.Hour, week),
+			saturdayEvening: shifted(w.clock.Now(), mondays, 139*time.Hour, week),
+			sundayMorning:   shifted(w.clock.Now(), mondays, 148*time.Hour, week),
 		}
-		require.False(t, weeks[sundayEvening].Equal(weeks[sundayMorning]), "their weeks start apart")
+		require.False(t, weeks[saturdayEvening].Equal(weeks[sundayMorning]), "their weeks start apart")
 		for customer, start := range weeks {
 			line := customerAllowance(t, w.alpha, customer, "votes")
 			sameInstant(t, start, *line.WindowStartsAt)
@@ -79,12 +79,13 @@ func TestAllowancePhases(t *testing.T) {
 			sameInstant(t, start.Add(week), *refused.ResetsAt)
 		}
 
-		// Sunday 04:00 resets one customer; the other waits for 19:00.
+		// Saturday 19:00 resets one customer; the other waits for Sunday
+		// 04:00.
+		w.clock.advanceTo(weeks[saturdayEvening].Add(week + time.Second))
+		require.Nil(t, consumeOne(t, w.alpha, saturdayEvening, uuid.NewString(), "vote").Refusal)
+		require.NotNil(t, consumeOne(t, w.alpha, sundayMorning, uuid.NewString(), "vote").Refusal)
 		w.clock.advanceTo(weeks[sundayMorning].Add(week + time.Second))
 		require.Nil(t, consumeOne(t, w.alpha, sundayMorning, uuid.NewString(), "vote").Refusal)
-		require.NotNil(t, consumeOne(t, w.alpha, sundayEvening, uuid.NewString(), "vote").Refusal)
-		w.clock.advanceTo(weeks[sundayEvening].Add(week + time.Second))
-		require.Nil(t, consumeOne(t, w.alpha, sundayEvening, uuid.NewString(), "vote").Refusal)
 
 		// Twenty weeks and three days idle: each comes back to its own
 		// week, full, though its grant was stored months ago.
@@ -146,7 +147,7 @@ func TestAllowancePhases(t *testing.T) {
 		at := w.clock.Now().UTC().Truncate(time.Minute).Add(time.Minute + 29*time.Second)
 		w.clock.advanceTo(at)
 		call := func() *billing.Refusal {
-			return consumeOne(t, w.alpha, sundayEvening, uuid.NewString(), "call").Refusal
+			return consumeOne(t, w.alpha, saturdayEvening, uuid.NewString(), "call").Refusal
 		}
 		require.Nil(t, call())
 		require.Nil(t, call())
@@ -154,7 +155,7 @@ func TestAllowancePhases(t *testing.T) {
 		require.NotNil(t, refused)
 		require.Equal(t, billing.DenyAllowanceExhausted, refused.DenyCode)
 		sameInstant(t, at.Add(2*time.Second), *refused.ResetsAt)
-		line := customerAllowance(t, w.alpha, sundayEvening, "calls")
+		line := customerAllowance(t, w.alpha, saturdayEvening, "calls")
 		sameInstant(t, at.Add(-58*time.Second), *line.WindowStartsAt)
 
 		w.clock.advanceTo(at.Add(2 * time.Second))
@@ -171,7 +172,7 @@ func TestAllowancePhases(t *testing.T) {
 		at := w.clock.Now().UTC().Truncate(time.Hour).Add(time.Hour + 3*time.Minute + 30*time.Second)
 		w.clock.advanceTo(at)
 		limit := "limit:calls-per-hour"
-		resets := map[billing.CustomerID]time.Time{sundayMorning: at.Add(30 * time.Second), sundayEvening: at.Add(27*time.Minute + 30*time.Second)}
+		resets := map[billing.CustomerID]time.Time{sundayMorning: at.Add(30 * time.Second), saturdayEvening: at.Add(27*time.Minute + 30*time.Second)}
 		for customer, reset := range resets {
 			require.Nil(t, consumeOne(t, w.alpha, customer, uuid.NewString(), "api-call").Refusal)
 			refused := consumeOne(t, w.alpha, customer, uuid.NewString(), "api-call").Refusal
@@ -183,7 +184,7 @@ func TestAllowancePhases(t *testing.T) {
 
 		w.clock.advanceTo(at.Add(time.Minute))
 		require.Nil(t, consumeOne(t, w.alpha, sundayMorning, uuid.NewString(), "api-call").Refusal, "its hour turned at :04")
-		require.Equal(t, &limit, consumeOne(t, w.alpha, sundayEvening, uuid.NewString(), "api-call").Refusal.Allowance, "its hour turns at :31")
+		require.Equal(t, &limit, consumeOne(t, w.alpha, saturdayEvening, uuid.NewString(), "api-call").Refusal.Allowance, "its hour turns at :31")
 	})
 
 	t.Run("OR-J23-S178/a-document-naming-a-usage-period-anchor-is-refused-as-removed", func(t *testing.T) {

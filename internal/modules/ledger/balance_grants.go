@@ -509,12 +509,13 @@ func (b *Book) issueCredit(ctx context.Context, customer uuid.UUID, currency str
 }
 
 // settleBefore posts the customer's usage before at: each grant that lapsed
-// by then once what came before its lapse posted, then the rest.
-func (b *Book) settleBefore(ctx context.Context, customer uuid.UUID, currency string, at time.Time) error {
-	if _, err := b.expireLapsedBy(ctx, customer, currency, at, true); err != nil {
+// by then once what came before its lapse posted, then the rest. Without
+// post (an idle account) the lapsed grants expire with nothing posted.
+func (b *Book) settleBefore(ctx context.Context, customer uuid.UUID, currency string, at time.Time, post bool) error {
+	if _, err := b.expireLapsedBy(ctx, customer, currency, at, post); err != nil {
 		return err
 	}
-	if !at.Before(b.now()) {
+	if !post || !at.Before(b.now()) {
 		return nil
 	}
 	_, err := b.settleUsage(ctx, customer, currency, at, at)

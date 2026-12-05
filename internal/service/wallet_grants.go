@@ -152,8 +152,10 @@ func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGra
 // issueWalletCredit issues, in a transaction of its own, what the customer's
 // credit allowances in unit ("": every unit one names) owe it now: the
 // customer's own read of its wallet uses the window now falls in
-// (ledger.Book.IssueCredit). What is owed is read first without writing or
-// locking, so a read that owes nothing, as most do, takes no spend lock and
+// (ledger.Book.IssueCredit). An ended window's credit past its lapse lapses
+// first, as the expiry pass would, so the read never counts it beside the
+// next window's. What is due is read first without writing or locking, so a
+// read that owes and lapses nothing, as most do, takes no spend lock and
 // queues behind no posting. The units lock comes before the customer's.
 func (s *Service) issueWalletCredit(ctx context.Context, customer billing.CustomerID, unit string) error {
 	mid, err := merchant.Require(ctx)
@@ -172,27 +174,33 @@ func (s *Service) issueWalletCredit(ctx context.Context, customer billing.Custom
 	}
 	slices.Sort(units)
 	now := s.now()
-	var owed []string
+	var due []string
+	lapse := map[string]bool{}
 	for _, u := range units {
-		amount, err := s.ledgerService().OwedCredit(ctx, customer, u, now)
+		owed, lapsed, err := s.ledgerService().CreditDue(ctx, customer, u, now)
 		if err != nil {
 			return err
 		}
-		if amount > 0 {
-			owed = append(owed, u)
+		if owed > 0 || lapsed {
+			due, lapse[u] = append(due, u), lapsed
 		}
 	}
-	if len(owed) == 0 {
+	if len(due) == 0 {
 		return nil
 	}
 	return s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		book := ledger.NewBook(gen.New(tx), mid.UUID(), s.now)
-		for _, u := range owed {
+		for _, u := range due {
 			if _, err := book.UnitScale(ctx, u); err != nil {
 				return err
 			}
 		}
-		for _, u := range owed {
+		for _, u := range due {
+			if lapse[u] {
+				if _, err := book.ExpireLapsed(ctx, customer.UUID(), u); err != nil {
+					return err
+				}
+			}
 			if err := book.IssueCredit(ctx, customer.UUID(), u, true); err != nil {
 				return err
 			}

@@ -24,7 +24,7 @@ type lineReads struct {
 	accounts    map[uuid.UUID][]string
 	receivables map[account]gen.BillingReceivable
 	collections map[uuid.UUID]CustomerCollection
-	credit      map[string]map[uuid.UUID]int64
+	credit      map[string]map[uuid.UUID]windowCredit
 }
 
 func (s *Service) newLineReads(merchantID uuid.UUID, customers []uuid.UUID) *lineReads {
@@ -98,26 +98,25 @@ func (r *lineReads) usageAccounts(ctx context.Context, q *gen.Queries) (map[uuid
 	return r.accounts, nil
 }
 
-// unissued is what the customer's credit allowances in currency owe it for
-// the window now falls in and have not issued (Service.unissuedCredit):
-// every customer's in one read.
-func (r *lineReads) unissued(ctx context.Context, s *Service, q *gen.Queries, customer uuid.UUID, currency string) (int64, error) {
+// allowanceCredit is what the customer's credit allowances in currency hold
+// beside its balance (Service.allowanceCredit): every customer's in one read.
+func (r *lineReads) allowanceCredit(ctx context.Context, s *Service, q *gen.Queries, customer uuid.UUID, currency string) (int64, error) {
 	if !r.named(customer) {
-		out, err := s.unissuedCredit(ctx, q, r.merchant, []uuid.UUID{customer}, currency, s.now())
-		return out[customer], err
+		out, err := s.allowanceCredit(ctx, q, r.merchant, []uuid.UUID{customer}, currency, s.now())
+		return out[customer].held(), err
 	}
 	credit, ok := r.credit[currency]
 	if !ok {
 		var err error
-		if credit, err = s.unissuedCredit(ctx, q, r.merchant, r.customers, currency, s.now()); err != nil {
+		if credit, err = s.allowanceCredit(ctx, q, r.merchant, r.customers, currency, s.now()); err != nil {
 			return 0, err
 		}
 		if r.credit == nil {
-			r.credit = map[string]map[uuid.UUID]int64{}
+			r.credit = map[string]map[uuid.UUID]windowCredit{}
 		}
 		r.credit[currency] = credit
 	}
-	return credit[customer], nil
+	return credit[customer].held(), nil
 }
 
 // MerchantLimits are the limits of the merchant in context; none without

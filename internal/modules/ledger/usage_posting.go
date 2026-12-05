@@ -607,7 +607,7 @@ func (s *Service) usageBefore(ctx context.Context, q *gen.Queries, a *usageAccou
 // before its cut costs and no posting took: per period, the price of what
 // occurred before the cut (never less than what posted) less the price of
 // what posted, as a posting with that cut would take it. Read only, for every
-// customer at once: one store read per distinct cut.
+// customer at once: one store read whatever their cuts.
 func (s *Service) pendingBefore(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, cuts map[uuid.UUID]time.Time, now time.Time) (map[uuid.UUID]int64, error) {
 	out := make(map[uuid.UUID]int64, len(cuts))
 	if len(cuts) == 0 {
@@ -618,8 +618,8 @@ func (s *Service) pendingBefore(ctx context.Context, q *gen.Queries, merchantID 
 	if err != nil {
 		return nil, err
 	}
-	// Each cut's customers with usage before it, read together.
-	groups := map[time.Time][]uuid.UUID{}
+	// The customers with usage before their cuts, read together.
+	before := map[uuid.UUID]time.Time{}
 	var ids []uuid.UUID
 	for c, cut := range cuts {
 		u := usage[c]
@@ -627,17 +627,13 @@ func (s *Service) pendingBefore(ctx context.Context, q *gen.Queries, merchantID 
 			continue
 		}
 		if from, ok := u.earliest(); ok && from.Before(cut) {
-			groups[cut] = append(groups[cut], c)
+			before[c] = cut
 		}
 		ids = append(ids, u.versionIDs()...)
 	}
-	occurred := map[uuid.UUID]periodTotals{}
-	for cut, group := range groups {
-		read, err := s.usageBeforeOf(ctx, q, merchantID, currency, group, usage, cut, now)
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(occurred, read)
+	occurred, err := s.usageBeforeEach(ctx, q, merchantID, currency, before, usage, now)
+	if err != nil {
+		return nil, err
 	}
 	slices.SortFunc(ids, compareUUID)
 	versions, err := loadVersions(ctx, q, merchantID, slices.Compact(ids))
@@ -683,29 +679,33 @@ func (s *Service) pendingBefore(ctx context.Context, q *gen.Queries, merchantID 
 	return out, nil
 }
 
-// usageBeforeOf is usageBefore for customers at one cut, read together:
-// what of their usage in the periods that began before cut occurred before
-// it, from the oldest unposted period of any of them on.
-func (s *Service) usageBeforeOf(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, usage map[uuid.UUID]*customerUsage,
-	cut, now time.Time) (map[uuid.UUID]periodTotals, error) {
-	var from time.Time
-	read := make([]billing.CustomerID, 0, len(customers))
-	for _, c := range customers {
-		if at, ok := usage[c].earliest(); ok && (from.IsZero() || at.Before(from)) {
-			from = at
-		}
-		read = append(read, billing.CustomerID(c))
+// usageBeforeEach is usageBefore for customers each at its own cut, read
+// together: what of their usage in the periods that began before their cuts
+// occurred before them, from the oldest unposted period of any of them on.
+func (s *Service) usageBeforeEach(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, cuts map[uuid.UUID]time.Time, usage map[uuid.UUID]*customerUsage,
+	now time.Time) (map[uuid.UUID]periodTotals, error) {
+	if len(cuts) == 0 {
+		return map[uuid.UUID]periodTotals{}, nil
 	}
 	store := s.eventStore(q)
 	if store == nil {
 		return nil, eventstore.Required("usage posting")
 	}
-	// The raw events of cut's quarter hour are kept EventsKept after they
-	// arrived: a cut older than that takes its quarter hour from its start.
-	if bucket := cut.Truncate(eventstore.HistoryBucket); bucket.Before(now.Add(-store.EventsKept())) {
-		cut = bucket
+	var from time.Time
+	read := make(map[billing.CustomerID]time.Time, len(cuts))
+	for c, cut := range cuts {
+		if at, ok := usage[c].earliest(); ok && (from.IsZero() || at.Before(from)) {
+			from = at
+		}
+		// The raw events of a cut's quarter hour are kept EventsKept after
+		// they arrived: a cut older than that takes its quarter hour from its
+		// start.
+		if bucket := cut.Truncate(eventstore.HistoryBucket); bucket.Before(now.Add(-store.EventsKept())) {
+			cut = bucket
+		}
+		read[billing.CustomerID(c)] = cut
 	}
-	rows, err := store.UsageBeforeOf(merchant.WithID(ctx, billing.MerchantID(merchantID)), read, currency, from, cut)
+	rows, err := store.UsageBeforeEach(merchant.WithID(ctx, billing.MerchantID(merchantID)), read, currency, from)
 	if err != nil {
 		return nil, err
 	}

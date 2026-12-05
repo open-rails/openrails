@@ -34,8 +34,9 @@ import (
 // lapsing a few minutes after the window ends. The customer's own read or a
 // spend of the wallet issues the current window; usage priced in the unit
 // issues the window it fell in when it posts, which falls due as the window
-// ends. Views, gates and staff or host reads count the credit still owed and
-// write nothing; a customer that never uses its wallet has no rows.
+// ends. Views, gates and staff or host reads count the credit still owed,
+// and an ended window's only for its usage, and write nothing; a customer
+// that never uses its wallet has no rows.
 
 // apiCredits is 100 credits of API calls a week with Pro, 300 with Max; a
 // call costs a credit.
@@ -275,6 +276,46 @@ func TestCreditAllowanceWindows(t *testing.T) {
 		require.EqualValues(t, 30*credit, issued[0].spent, "the week's calls drew its grant")
 		require.EqualValues(t, 70*credit, issued[0].expired, "the rest lapsed at its end")
 		requireWeek(t, issued[1], week.AddDate(0, 0, 7), 100*credit)
+		booksAudited(t, w)
+	})
+
+	t.Run("OR-J23-S184/a-read-after-a-week-ends-never-counts-its-leftover-credit-beside-the-next-weeks", func(t *testing.T) {
+		w, week := creditsWorld(t, apiCredits)
+		unread, early := creditCustomer(), creditCustomer()
+		for _, c := range []billing.CustomerID{unread, early} {
+			grantAllowanceProduct(t, w.alpha, c, "pro", 24*60)
+			ownRead(t, w, c)
+			settleUsage(t, w.alpha, newStream(), callUse(c, "s184-"+c.String(), 30))
+		}
+
+		// A minute into the next week early's own read issues it and posts
+		// the first week's calls against the first week's grant, which keeps
+		// its 70 until its fold delay passes.
+		second := week.AddDate(0, 0, 7)
+		w.clock.advanceTo(second.Add(time.Minute))
+		ownRead(t, w, early)
+		require.Len(t, issuedCredits(t, w, early), 2)
+
+		// An hour in no pass has run. Staff and gate reads count the first
+		// week only for the calls it still pays (unread's 30, early's none)
+		// beside the new week's 100.
+		w.clock.advanceTo(second.Add(time.Hour))
+		walletBalance(t, w.alpha, unread, 100*credit, 30*credit, 130*credit)
+		walletBalance(t, w.alpha, early, 100*credit, 0, 100*credit)
+		for _, c := range []billing.CustomerID{unread, early} {
+			require.EqualValues(t, 100*credit, creditsLineOf(t, w, c).Remaining, "a view counts the same")
+			require.Zero(t, issuedCredits(t, w, c)[0].expired, "the reads wrote nothing")
+		}
+
+		// Each one's own read lapses the 70, though early owes nothing.
+		for _, c := range []billing.CustomerID{unread, early} {
+			ownRead(t, w, c)
+			walletBalance(t, w.alpha, c, 100*credit, 0, 100*credit)
+			issued := issuedCredits(t, w, c)
+			require.Len(t, issued, 2)
+			require.EqualValues(t, 30*credit, issued[0].spent)
+			require.EqualValues(t, 70*credit, issued[0].expired)
+		}
 		booksAudited(t, w)
 	})
 
@@ -655,7 +696,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 
 	t.Run("OR-J23-S173/a-dollar-credit-allowance-pays-dollar-calls-and-the-rest-is-owed", func(t *testing.T) {
 		w, week := creditsWorld(t, dollarCredits)
-		customer := billing.CustomerID(uuid.New())
+		customer := creditCustomer()
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		fleet := quietFleet(t, w)
 		use := callUse(customer, "s173-calls", 40)

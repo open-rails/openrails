@@ -136,11 +136,13 @@ func TestAllowanceChargeHistory(t *testing.T) {
 
 		// Nine weeks of four uses of 80 tokens six hours apart: each fits its
 		// five hours, and the fourth only 10 of the week's 250, so 70 are paid.
+		// The last weeks lie past the replay horizon of a stream minted at the
+		// wall, so each stream is minted at the world's clock.
 		const weeks = 9
 		for week := range weeks {
 			for i := range 4 {
 				w.clock.advanceTo(start.AddDate(0, 0, 7*week).Add(time.Duration(6*i) * time.Hour))
-				settleUsage(t, w.alpha, newStream(), tokenUse(customer, fmt.Sprintf("week-%d-%d", week, i), 80))
+				settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), tokenUse(customer, fmt.Sprintf("week-%d-%d", week, i), 80))
 			}
 			w.clock.advanceTo(start.AddDate(0, 0, 7*week+1).Add(8 * time.Hour))
 			runRegistered(t, fleet, "openrails.allowance_folds", 1)
