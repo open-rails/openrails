@@ -118,66 +118,113 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 // StoredSince are those of the events the store took at or after since, each
 // as its earliest copy holds it, by event id: an earlier attempt of a resend,
 // or an earlier copy of the event by any path. The first copy wins whichever
-// customer it names: intake answers such an event as stored. Each event is
-// looked up by its id within the merchant through the by_event bloom filter
-// on event_id, so a lookup reads about one granule per id; since,
-// the earliest such a copy could have been, keeps the read to recent
-// partitions. The ids are asked for storedChunk at a time, so no query
-// outgrows ClickHouse's max_query_size.
+// customer it names: intake answers such an event as stored. Lookups resolve
+// (event_id, customer_id) pairs first by primary key in usage_events_by_id,
+// skipping usage_events completely on misses and reading only matched
+// (customer_id, event_id) tuples by primary key on hits. since, the earliest
+// such a copy could have been, keeps both reads to recent partitions. The ids
+// are asked for storedChunk at a time, so no query outgrows ClickHouse's
+// max_query_size.
 func (s *Store) StoredSince(ctx context.Context, since time.Time, ids []uuid.UUID) (map[uuid.UUID]UsageEvent, error) {
 	out := map[uuid.UUID]UsageEvent{}
 	mid, err := s.merchant(ctx)
 	if err != nil || len(ids) == 0 {
 		return out, err
 	}
+	sinceLit := timeLiteral(since)
 	for chunk := range slices.Chunk(ids, storedChunk) {
 		keys := make([]string, 0, len(chunk))
 		for _, id := range chunk {
 			keys = append(keys, "'"+id.String()+"'")
 		}
-		sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), toString(refusal), source, id, stream_id, occurred_at,
+		lookupSQL := fmt.Sprintf(`SELECT DISTINCT event_id, customer_id
+FROM {database}.usage_events_by_id
+WHERE merchant_id = %s AND event_id IN (%s) AND ingested_at >= %s`,
+			mid, strings.Join(keys, ", "), sinceLit)
+		type storedPair struct {
+			event    uuid.UUID
+			customer uuid.UUID
+		}
+		var pairs []storedPair
+		if err := s.query(ctx, "lookup stored usage", lookupSQL, func(rows interface{ Scan(...any) error }) error {
+			var eventID, customerID uuid.UUID
+			if err := rows.Scan(&eventID, &customerID); err != nil {
+				return err
+			}
+			pairs = append(pairs, storedPair{event: eventID, customer: customerID})
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		if len(pairs) == 0 {
+			continue
+		}
+		slices.SortFunc(pairs, func(a, b storedPair) int {
+			if c := strings.Compare(a.event.String(), b.event.String()); c != 0 {
+				return c
+			}
+			return strings.Compare(a.customer.String(), b.customer.String())
+		})
+		for start := 0; start < len(pairs); {
+			end := min(start+storedPairChunk, len(pairs))
+			// Keep all customer copies of the same event_id in one query so
+			// LIMIT 1 BY event_id always resolves the earliest copy across customers.
+			for end < len(pairs) && pairs[end].event == pairs[end-1].event {
+				end++
+			}
+			tuples := make([]string, 0, end-start)
+			for _, p := range pairs[start:end] {
+				tuples = append(tuples, fmt.Sprintf("('%s', '%s')", p.customer.String(), p.event.String()))
+			}
+			sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), toString(refusal), source, id, stream_id, occurred_at,
        admitted_at, period_starts_at, properties, stated, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
        limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
 FROM {database}.usage_events
-WHERE merchant_id = %s AND event_id IN (%s) AND ingested_at >= %s
+WHERE merchant_id = %s AND (customer_id, event_id) IN (%s) AND ingested_at >= %s
 ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
-			mid, strings.Join(keys, ", "), timeLiteral(since))
-		err := s.query(ctx, "read stored usage", sql, func(rows interface{ Scan(...any) error }) error {
-			var e UsageEvent
-			var customer uuid.UUID
-			var outcome, refusal string
-			var meter, cell []string
-			var price []uuid.UUID
-			var quantity, stated []int64
-			var keys []string
-			var starts []time.Time
-			var ends []*time.Time
-			var units []int64
-			if err := rows.Scan(&e.EventID, &customer, &e.Currency, &e.EventType, &e.Invoker, &outcome, &refusal, &e.Source, &e.ID, &e.StreamID, &e.OccurredAt,
-				&e.AdmittedAt, &e.PeriodStartsAt, &e.Properties, &e.Stated, &meter, &cell, &price, &quantity, &stated, &keys, &starts, &ends, &units); err != nil {
-				return err
+				mid, strings.Join(tuples, ", "), sinceLit)
+			err := s.query(ctx, "read stored usage", sql, func(rows interface{ Scan(...any) error }) error {
+				var e UsageEvent
+				var customer uuid.UUID
+				var outcome, refusal string
+				var meter, cell []string
+				var price []uuid.UUID
+				var quantity, stated []int64
+				var keys []string
+				var starts []time.Time
+				var ends []*time.Time
+				var units []int64
+				if err := rows.Scan(&e.EventID, &customer, &e.Currency, &e.EventType, &e.Invoker, &outcome, &refusal, &e.Source, &e.ID, &e.StreamID, &e.OccurredAt,
+					&e.AdmittedAt, &e.PeriodStartsAt, &e.Properties, &e.Stated, &meter, &cell, &price, &quantity, &stated, &keys, &starts, &ends, &units); err != nil {
+					return err
+				}
+				e.CustomerID, e.Outcome, e.Refusal = billing.CustomerID(customer), UsageOutcome(outcome), billing.ErrorCode(refusal)
+				e.OccurredAt, e.AdmittedAt, e.PeriodStartsAt = e.OccurredAt.UTC(), e.AdmittedAt.UTC(), e.PeriodStartsAt.UTC()
+				for i := range meter {
+					e.Charges = append(e.Charges, UsageCharge{Meter: meter[i], Cell: cell[i], PriceID: price[i], Quantity: quantity[i], Stated: stated[i]})
+				}
+				for i := range keys {
+					e.Limits = append(e.Limits, UsageLimit{Key: keys[i], WindowStartsAt: starts[i].UTC(), WindowEndsAt: ends[i], Units: units[i]})
+				}
+				out[e.EventID] = e
+				return nil
+			})
+			if err != nil {
+				return nil, err
 			}
-			e.CustomerID, e.Outcome, e.Refusal = billing.CustomerID(customer), UsageOutcome(outcome), billing.ErrorCode(refusal)
-			e.OccurredAt, e.AdmittedAt, e.PeriodStartsAt = e.OccurredAt.UTC(), e.AdmittedAt.UTC(), e.PeriodStartsAt.UTC()
-			for i := range meter {
-				e.Charges = append(e.Charges, UsageCharge{Meter: meter[i], Cell: cell[i], PriceID: price[i], Quantity: quantity[i], Stated: stated[i]})
-			}
-			for i := range keys {
-				e.Limits = append(e.Limits, UsageLimit{Key: keys[i], WindowStartsAt: starts[i].UTC(), WindowEndsAt: ends[i], Units: units[i]})
-			}
-			out[e.EventID] = e
-			return nil
-		})
-		if err != nil {
-			return nil, err
+			start = end
 		}
 	}
 	return out, nil
 }
 
-// storedChunk bounds the ids one StoredSince query names: each adds about 40
-// bytes of query.
-const storedChunk = 1500
+// storedChunk bounds the ids one StoredSince lookup query names: each adds
+// about 40 bytes of query. storedPairChunk bounds the (customer_id, event_id)
+// tuples per follow-up read (~80 bytes each).
+const (
+	storedChunk     = 1500
+	storedPairChunk = 750
+)
 
 // Ping checks the connection for a caller without changing shared health.
 func (s *Store) Ping(ctx context.Context) error {

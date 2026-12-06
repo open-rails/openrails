@@ -243,7 +243,7 @@ func storeMigrationsAndIdentity(t *testing.T) {
 		require.NoError(t, rows.Err())
 		return names
 	}
-	installed := []string{"limit_usage", "limit_usage_tail", "limit_usage_tail_mv", "schema_migrations", "store", "usage_events", "usage_history", "usage_periods", "usage_periods_tail", "usage_periods_tail_mv"}
+	installed := []string{"limit_usage", "limit_usage_tail", "limit_usage_tail_mv", "schema_migrations", "store", "usage_events", "usage_events_by_id", "usage_events_by_id_mv", "usage_history", "usage_periods", "usage_periods_tail", "usage_periods_tail_mv"}
 	require.Equal(t, installed, tables())
 
 	// A restart and an explicit migration change nothing.
@@ -281,14 +281,16 @@ func rawEventsKept(t *testing.T) {
 	w := newWorld(t)
 	ctx := t.Context()
 	conn := w.deps.ClickHouse
-	ttl := func() string {
+	ttl := func(table string) string {
 		t.Helper()
 		var engine string
-		require.NoError(t, conn.QueryRow(ctx, "SELECT engine_full FROM system.tables WHERE database = ? AND name = 'usage_events'", w.schema).Scan(&engine))
+		require.NoError(t, conn.QueryRow(ctx, "SELECT engine_full FROM system.tables WHERE database = ? AND name = ?", w.schema, table).Scan(&engine))
 		return engine
 	}
-	require.Contains(t, ttl(), "PARTITION BY toDate(ingested_at)")
-	require.Contains(t, ttl(), "TTL toDateTime(ingested_at) + toIntervalDay(7) ")
+	for _, table := range []string{"usage_events", "usage_events_by_id"} {
+		require.Contains(t, ttl(table), "PARTITION BY toDate(ingested_at)", table)
+		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", table)
+	}
 
 	require.NoError(t, w.engine.Close(context.Background()))
 	w.engine = nil
@@ -297,7 +299,9 @@ func rawEventsKept(t *testing.T) {
 	engine, err := openrails.New(ctx, cfg, w.deps)
 	require.NoError(t, err)
 	w.engine = engine
-	require.Contains(t, ttl(), "TTL toDateTime(ingested_at) + toIntervalDay(30) ")
+	for _, table := range []string{"usage_events", "usage_events_by_id"} {
+		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", table)
+	}
 	client, err := declaredMerchant(engine, "alpha")
 	require.NoError(t, err)
 	walletMeter(t, client, 100)
@@ -314,7 +318,9 @@ func rawEventsKept(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, billing.CodeUsageEventsExpired, code)
 	require.NoError(t, openrails.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse))
-	require.Contains(t, ttl(), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", "a migration takes the deployment's setting it is given")
+	for _, table := range []string{"usage_events", "usage_events_by_id"} {
+		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", "a migration takes the deployment's setting it is given (%s)", table)
+	}
 }
 
 // openrailsNewErr is New's refusal; an engine it opens is closed.

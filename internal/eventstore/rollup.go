@@ -44,8 +44,8 @@ func (w window) end() time.Time { return (w + 1).start() }
 // at or after from, and before to unless it is zero, refused ones left out:
 // an event with a copy stored before from, however long before and in
 // whichever partition, counts in that copy's window, not here. The earlier
-// copies are looked up by the sort key of the copies in range, so the read
-// stays on their keys.
+// copies are looked up by primary key in usage_events_by_id, so the anti-join
+// avoids scanning usage_events across every customer.
 func dedupedEvents(where string, from, to time.Time) string {
 	in := where + ` AND ingested_at >= ` + timeLiteral(from)
 	if !to.IsZero() {
@@ -55,9 +55,9 @@ func dedupedEvents(where string, from, to time.Time) string {
 ORDER BY merchant_id, customer_id, event_id, ingested_at LIMIT 1 BY merchant_id, customer_id, event_id)
 SELECT * FROM tail
 WHERE outcome != 'refused' AND (merchant_id, customer_id, event_id) NOT IN (
-    SELECT merchant_id, customer_id, event_id FROM {database}.usage_events
+    SELECT merchant_id, customer_id, event_id FROM {database}.usage_events_by_id
     WHERE ` + where + ` AND ingested_at < ` + timeLiteral(from) + `
-      AND event_id IN (SELECT event_id FROM tail)
+      AND (merchant_id, event_id) IN (SELECT merchant_id, event_id FROM tail)
       AND (merchant_id, customer_id, event_id) IN (SELECT merchant_id, customer_id, event_id FROM tail))`
 }
 

@@ -10,8 +10,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// usageTables are the usage family's tables: raw events, rollups, and view tails.
-var usageTables = []string{"usage_events", "usage_periods", "usage_history", "limit_usage", "usage_periods_tail", "limit_usage_tail"}
+// usageTables are the usage family's tables: raw events, lookup index, rollups, and view tails.
+var usageTables = []string{"usage_events", "usage_events_by_id", "usage_periods", "usage_history", "limit_usage", "usage_periods_tail", "limit_usage_tail"}
 
 // exec runs a statement that names the context's merchant, waiting for a
 // mutation to finish.
