@@ -40,3 +40,49 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND origin = 'system' AND approved_at IS NULL
   AND status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
 RETURNING *;
+
+-- name: ApprovePendingAction :one
+-- Approves one waiting system action, optionally binding a single-action
+-- destructive_actions admission that clears a 'disarmed' control hold.
+-- NEVER clears a 'readonly' control hold.
+UPDATE billing.actions
+SET approved_at = COALESCE(approved_at, sqlc.arg(now)::timestamptz),
+    approved_by = COALESCE(approved_by, sqlc.arg(approved_by)::text),
+    approval_reason = COALESCE(approval_reason, sqlc.arg(approval_reason)::text),
+    destructive_action_id = COALESCE(destructive_action_id, sqlc.narg(destructive_action_id)::uuid),
+    next_attempt_at = CASE WHEN last_failure_reason IS NOT NULL AND status IN ('pending', 'unknown_needs_verify')
+                           THEN LEAST(next_attempt_at, sqlc.arg(now)::timestamptz) ELSE next_attempt_at END,
+    blocked_by = CASE
+        WHEN sqlc.arg(clear_holds)::boolean AND blocked_by IN (
+            SELECT h.id FROM billing.incidents h
+            WHERE h.merchant_id = sqlc.arg(merchant_id)::uuid
+              AND h.type = 'hold.controls'
+              AND (h.subject IN ('limited', 'rebills')
+                   OR (sqlc.arg(clear_disarmed)::boolean AND h.subject = 'disarmed'))
+        ) THEN NULL
+        ELSE blocked_by
+    END,
+    updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND origin = 'system'
+  AND status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
+  AND (approved_at IS NULL OR (sqlc.arg(clear_disarmed)::boolean AND destructive_action_id IS NULL AND sqlc.narg(destructive_action_id)::uuid IS NOT NULL))
+RETURNING *;
+
+-- name: ListPendingActionItems :many
+-- Lists a merchant's live/held billing.actions directly from indexed columns
+-- (without decoding JSONB payloads), joined with whether a live processing
+-- payment_collections row currently binds the action.
+SELECT sqlc.embed(i),
+       EXISTS (
+           SELECT 1 FROM billing.payment_collections pc
+           WHERE pc.merchant_id = i.merchant_id AND pc.action_id = i.id AND pc.status = 'processing'
+       )::boolean AS has_live_collection
+FROM billing.actions i
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND i.status IN ('pending', 'failed_retryable', 'unknown_needs_verify', 'in_flight')
+  AND (sqlc.narg(category)::text IS NULL OR i.category = sqlc.narg(category)::text)
+  AND i.id > sqlc.arg(after_id)::uuid
+ORDER BY i.id
+LIMIT sqlc.arg(row_limit)::int;

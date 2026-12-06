@@ -28,13 +28,11 @@ import (
 	"github.com/open-rails/openrails/internal/notificationinbox"
 )
 
-// Why a fact sends no message (Fate).
+// Why a fact sends no message.
 const (
-	skipDisabled        = "disabled"
 	skipTestEnvironment = "test_environment"
 	skipNoSender        = "no_sender"
 	skipNoContact       = "no_contact"
-	skipReadOnly        = "readonly"
 )
 
 // ErrHeld is a notice that waits and is tried again with backoff, never
@@ -378,48 +376,6 @@ func (s *Service) recipient(ctx context.Context, merchantID, customerID uuid.UUI
 		return skipNoContact, nil
 	}
 	return "", nil
-}
-
-// Fate is why the notice job would tell nothing of a fact of eventType with
-// data about customerID; "" tells it (but for the rate cap of a direct send).
-// It writes nothing.
-func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, eventType string, data models.NotificationData) (string, error) {
-	settings, err := s.Profiles.Messages(ctx)
-	if err != nil {
-		return "", err
-	}
-	_, changesNotice := notice.Of(eventType, data, "")
-	if !Published(settings, eventType, data, changesNotice) {
-		return skipDisabled, nil
-	}
-	if notice.OneTimeFact(eventType, changesNotice) {
-		posture, err := (controls.View{DB: s.DB}).Read(ctx, merchantID)
-		if err != nil {
-			return "", err
-		}
-		if posture.ReadOnly() {
-			return skipReadOnly, nil
-		}
-	}
-	issuer := ""
-	row, err := s.DB.Gen(ctx).GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customerID})
-	switch {
-	case err == nil && row.Issuer != nil:
-		issuer = *row.Issuer
-	case err != nil && !errors.Is(err, pgx.ErrNoRows):
-		return "", err
-	}
-	publishes, err := s.Destinations.Publishes(ctx, billing.MerchantID(merchantID), issuer)
-	if err != nil {
-		return "", err
-	}
-	if publishes {
-		return "", nil
-	}
-	if !Enabled(settings, eventType, data) {
-		return skipDisabled, nil
-	}
-	return s.recipient(ctx, merchantID, customerID, data)
 }
 
 // compose is the fact's message to customer, from the merchant's profile.

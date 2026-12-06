@@ -444,6 +444,74 @@ func (q *Queries) InsertWebhookDeliveryIfAbsent(ctx context.Context, arg InsertW
 	return i, err
 }
 
+const listPendingWebhookDeliveries = `-- name: ListPendingWebhookDeliveries :many
+SELECT d.merchant_id, d.id, d.endpoint_id, d.event_id, d.event_type, d.is_test, d.status, d.attempts,
+       d.last_error_detail, d.next_retry_at, d.created_at, e.url AS endpoint_url
+FROM billing.webhook_deliveries d
+JOIN billing.webhook_endpoints e ON e.merchant_id = d.merchant_id AND e.id = d.endpoint_id
+WHERE d.merchant_id = $1::uuid
+  AND d.status = 'pending'
+  AND e.deleted_at IS NULL
+  AND e.status = 'enabled'
+  AND d.id > $2::uuid
+ORDER BY d.id
+LIMIT $3::int
+`
+
+type ListPendingWebhookDeliveriesParams struct {
+	MerchantID uuid.UUID
+	AfterID    uuid.UUID
+	RowLimit   int32
+}
+
+type ListPendingWebhookDeliveriesRow struct {
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+	EndpointID      uuid.UUID
+	EventID         string
+	EventType       string
+	IsTest          bool
+	Status          string
+	Attempts        int32
+	LastErrorDetail *string
+	NextRetryAt     *time.Time
+	CreatedAt       time.Time
+	EndpointUrl     string
+}
+
+func (q *Queries) ListPendingWebhookDeliveries(ctx context.Context, arg ListPendingWebhookDeliveriesParams) ([]ListPendingWebhookDeliveriesRow, error) {
+	rows, err := q.db.Query(ctx, listPendingWebhookDeliveries, arg.MerchantID, arg.AfterID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPendingWebhookDeliveriesRow
+	for rows.Next() {
+		var i ListPendingWebhookDeliveriesRow
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.EndpointID,
+			&i.EventID,
+			&i.EventType,
+			&i.IsTest,
+			&i.Status,
+			&i.Attempts,
+			&i.LastErrorDetail,
+			&i.NextRetryAt,
+			&i.CreatedAt,
+			&i.EndpointUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingWebhookDispatchEndpoints = `-- name: ListPendingWebhookDispatchEndpoints :many
 SELECT id
 FROM billing.webhook_endpoints
@@ -651,6 +719,30 @@ func (q *Queries) LockWebhookEndpoint(ctx context.Context, arg LockWebhookEndpoi
 		&i.DeletedAt,
 	)
 	return i, err
+}
+
+const markWebhookDeliveryDiscarded = `-- name: MarkWebhookDeliveryDiscarded :execrows
+UPDATE billing.webhook_deliveries
+SET status = 'failed',
+    last_error_detail = $1::text,
+    next_retry_at = NULL
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND status = 'pending'
+`
+
+type MarkWebhookDeliveryDiscardedParams struct {
+	LastErrorDetail string
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+}
+
+func (q *Queries) MarkWebhookDeliveryDiscarded(ctx context.Context, arg MarkWebhookDeliveryDiscardedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markWebhookDeliveryDiscarded, arg.LastErrorDetail, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const markWebhookDeliverySkipped = `-- name: MarkWebhookDeliverySkipped :exec

@@ -1105,7 +1105,14 @@ FROM billing.invoices
 WHERE origin IN ('usage', 'merchant') AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing' AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at <= $1::timestamptz
   AND ($2::uuid IS NULL OR merchant_id = $2::uuid)
-  AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = invoices.merchant_id AND NOT c.rebills_held)
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.actions a
+      WHERE a.merchant_id = invoices.merchant_id
+        AND a.invoice_id = invoices.id
+        AND a.intent_type = 'invoice_collection'
+        AND a.origin = 'system'
+        AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'discarded')
+  )
   AND ($3::timestamptz IS NULL
        OR (next_collection_attempt_at, merchant_id, id) > ($3::timestamptz, $4::uuid, $5::uuid))
 ORDER BY next_collection_attempt_at, merchant_id, id
@@ -1130,9 +1137,9 @@ type ListDueUsageCollectionsRow struct {
 }
 
 // CROSS-MERCHANT: open usage and merchant invoices collected automatically
-// whose next charge is due, in due order; none of a merchant whose rebills are
-// held. merchant_id names one merchant (a forecast's). An idle pass reads no
-// row.
+// whose next charge is due, in due order, excluding invoices that already have
+// a live or operator-discarded scheduled collection action. An idle pass reads
+// no row.
 func (q *Queries) ListDueUsageCollections(ctx context.Context, arg ListDueUsageCollectionsParams) ([]ListDueUsageCollectionsRow, error) {
 	rows, err := q.db.Query(ctx, listDueUsageCollections,
 		arg.Now,

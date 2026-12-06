@@ -268,20 +268,16 @@ func RebillTypes() []string {
 }
 
 // WaitsOnArming reports an intent the merchant's destructive arming holds: a
-// delete convergence or an operator queues, but a customer's own accepted
-// cancel or the stop a provider's chargeback notice requires.
+// delete, local ending or reconcile retraction convergence or an operator
+// queues, except a customer's own accepted cancel, the stop a provider's
+// chargeback notice requires, or a single system action explicitly approved
+// with destructive confirmation (bound to its own destructive_actions receipt).
 func WaitsOnArming(in gen.BillingAction) bool {
-	return isArmedIntent(in) && !isAcceptedCustomerCancel(in) && !isChargebackStop(in)
+	return isArmedIntent(in) && !isAcceptedCustomerCancel(in) && !isChargebackStop(in) && !isApprovedDestructiveAction(in)
 }
 
-// Preview is the runner's gates for intent under the merchant controls c:
-// what would hold it, read without a claim and without writing. The
-// breaker's budget, checked after them, is not.
-func (r *Runner) Preview(ctx context.Context, intent gen.BillingAction, c controls.Controls) Hold {
-	ctx = merchant.WithID(ctx, billing.MerchantID(intent.MerchantID))
-	ctx = pinIntentAddress(ctx, intent)
-	_, _, hold := r.gates(ctx, intent, c, nil, r.now())
-	return hold
+func isApprovedDestructiveAction(in gen.BillingAction) bool {
+	return Origin(in.Origin) == OriginSystem && in.ApprovedAt != nil && in.DestructiveActionID != nil
 }
 
 // record persists what the handler did — the ledger transition — on a context

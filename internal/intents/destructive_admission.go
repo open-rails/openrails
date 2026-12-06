@@ -191,7 +191,7 @@ func (r *Runner) CompleteTerminalAction(ctx context.Context, in gen.BillingActio
 	switch in.Status {
 	case StatusSucceeded:
 		outcome = destructive.OutcomeSucceeded
-	case StatusSuperseded, StatusExpired:
+	case StatusSuperseded, StatusExpired, StatusDiscarded:
 		if action.State == destructive.StateReserved {
 			outcome = destructive.OutcomeNoEffect
 		} else if cancelIntent(in.IntentType) {

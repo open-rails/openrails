@@ -280,7 +280,7 @@ var allRoutes, index = func() ([]Route, map[string]Route) {
 	for _, resource := range [][]Route{
 		metaRoutes, configRoutes, invoicesRoutes, creditNotesRoutes, checkoutSessionRoutes, catalogRoutes, discountRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes, customerSessionsRoutes,
 		creditsRoutes, meteringRoutes, allowancesRoutes, paymentsRoutes, paymentMethodsRoutes, mandatesRoutes, pspsRoutes,
-		webhookEndpointsRoutes, merchantRoutes, opsRoutes, forecastRoutes,
+		webhookEndpointsRoutes, merchantRoutes, opsRoutes, pendingActionsRoutes,
 	} {
 		all = append(all, resource...)
 	}

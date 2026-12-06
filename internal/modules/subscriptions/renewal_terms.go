@@ -64,16 +64,6 @@ type RenewalTerms struct {
 	PriceMigrationID *uuid.UUID `json:"price_migration_id,omitempty"`
 }
 
-// RenewalQuote is one charge a due renewal or retry would make: its terms,
-// the card it charges, the PSP it goes through and which attempt it is.
-type RenewalQuote struct {
-	Terms           RenewalTerms
-	PaymentMethodID uuid.UUID
-	PSPID           uuid.UUID
-	Rail            string
-	Attempt         int
-}
-
 // GrossAmount is the pre-discount renewal subtotal.
 func (t RenewalTerms) GrossAmount() int64 {
 	if t.Subtotal > 0 {

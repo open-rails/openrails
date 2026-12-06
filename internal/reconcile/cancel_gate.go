@@ -79,6 +79,16 @@ func evaluateCancelPass(ctx context.Context, database *db.DB, mid billing.Mercha
 
 // cancelHeld is ApplyDecision's brake on one cancel.
 func cancelHeld(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision, now time.Time) (bool, error) {
+	if isStagedApplyBypass(ctx) {
+		// Staged reconcile_apply already passed the action runner's controls
+		// gate (ReadOnly/Limited/DestructiveArmed or per-action confirmation);
+		// still enforce StaleRecord.
+		hold, err := subscriptions.StaleRecord(ctx, database.Gen(ctx), sub, now)
+		if err != nil {
+			return false, err
+		}
+		return hold.Reason != "", nil
+	}
 	pass, _ := ctx.Value(cancelPassKey{}).(cancelPass)
 	if !pass.held {
 		if v := destructive.New(database).Check(ctx, sub.MerchantID); !v.Allowed {

@@ -17718,15 +17718,22 @@
         "tags": [
           "merchant_config"
         ],
-        "operationId": "GetForecast",
-        "description": "GetForecast is everything OpenRails would do for the merchant at params.At (now when none) were its writes full, its rebills released and its destructive actions armed, computed from its current data without writing anything: the charges, ends, provider writes, messages and changes the billing pass would decide and the provider operations already queued, each with what would still hold it and the controls that hold it now, and totals per category and currency.",
+        "operationId": "ListPendingActions",
+        "description": "ListPendingActions returns the merchant's concrete staged/held actions across billing.actions, held outbound webhook deliveries (while readonly), and held customer notice jobs (while readonly), along with current controls, per-item blockers and capabilities, and totals by category and currency.",
         "parameters": [
           {
-            "name": "at",
+            "name": "category",
             "in": "query",
             "schema": {
               "type": "string",
-              "format": "date-time"
+              "enum": [
+                "charge",
+                "end",
+                "message",
+                "provider_write",
+                "reconcile",
+                "webhook"
+              ]
             }
           },
           {
@@ -17745,7 +17752,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Forecast"
+                  "$ref": "#/components/schemas/PendingActions"
                 }
               }
             }
@@ -17766,6 +17773,131 @@
         },
         "x-openrails-errors": [
           "invalid_query",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/pending-actions/approve": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ApprovePendingActions",
+        "description": "ApprovePendingActions records operator approval on named waiting system actions. Per-action approval NEVER bypasses readonly writes or a disarmed book; under readonly it records pre-approval only. Under limited writes it wakes only the approved actions immediately (and with destructive_confirmed=true records a single-action destructive admission to clear disarmed for that action alone).",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovePendingActionsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovePendingActionsResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:pending-actions:manage",
+          "root": "root:pending-actions:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/pending-actions/discard": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "DiscardPendingActions",
+        "description": "DiscardPendingActions permanently discards named unsubmitted staged actions, pending webhook deliveries, or held customer notice jobs under any write posture including readonly.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscardPendingActionsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscardPendingActionsResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:pending-actions:manage",
+          "root": "root:pending-actions:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -18757,6 +18889,44 @@
         },
         "required": [
           "psp"
+        ]
+      },
+      "ApprovePendingActionsParams": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "type": "string"
+          },
+          "destructive_confirmed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ApprovePendingActionsResult": {
+        "type": "object",
+        "properties": {
+          "approved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingActionSkip"
+            }
+          }
+        },
+        "required": [
+          "approved",
+          "skipped"
         ]
       },
       "Attribution": {
@@ -22743,6 +22913,55 @@
           "deleted"
         ]
       },
+      "DiscardPendingActionsParams": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "action",
+              "message",
+              "webhook"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingActionRef"
+            }
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "DiscardPendingActionsResult": {
+        "type": "object",
+        "properties": {
+          "discarded": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingActionRef"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingActionSkip"
+            }
+          }
+        },
+        "required": [
+          "discarded",
+          "skipped"
+        ]
+      },
       "Discount": {
         "type": "object",
         "properties": {
@@ -24366,305 +24585,6 @@
           "billing_interval_hours",
           "billing_interval_months",
           "sell_via"
-        ]
-      },
-      "Forecast": {
-        "type": "object",
-        "properties": {
-          "at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "controls": {
-            "$ref": "#/components/schemas/ForecastControls"
-          },
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ForecastItem"
-            }
-          },
-          "totals": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ForecastTotal"
-            }
-          }
-        },
-        "required": [
-          "at",
-          "controls",
-          "items",
-          "totals"
-        ]
-      },
-      "ForecastControls": {
-        "type": "object",
-        "properties": {
-          "writes": {
-            "type": "string"
-          },
-          "rebills_held": {
-            "type": "boolean"
-          },
-          "destructive_armed": {
-            "type": "boolean"
-          },
-          "book_armed": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "writes",
-          "rebills_held",
-          "destructive_armed",
-          "book_armed"
-        ]
-      },
-      "ForecastItem": {
-        "type": "object",
-        "properties": {
-          "category": {
-            "type": "string",
-            "enum": [
-              "change",
-              "charge",
-              "end",
-              "message",
-              "provider_write"
-            ]
-          },
-          "kind": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string"
-          },
-          "at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "customer_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "subscription_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "psp_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "rail": {
-            "oneOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "ccbill",
-                  "nmi",
-                  "solana",
-                  "stripe"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "currency": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "payment_method": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ForecastPaymentMethod"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "intent": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "held": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "blockers": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "destructive_disarmed",
-                "rebills_held",
-                "writes_limited",
-                "writes_readonly"
-              ]
-            }
-          }
-        },
-        "required": [
-          "category",
-          "kind",
-          "reason",
-          "at",
-          "customer_id",
-          "subscription_id",
-          "psp_id",
-          "rail",
-          "amount",
-          "currency",
-          "payment_method",
-          "intent",
-          "held",
-          "blockers"
-        ]
-      },
-      "ForecastPaymentMethod": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "brand": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "last4": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "wallet": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "id",
-          "brand",
-          "last4",
-          "wallet"
-        ]
-      },
-      "ForecastTotal": {
-        "type": "object",
-        "properties": {
-          "category": {
-            "type": "string",
-            "enum": [
-              "change",
-              "charge",
-              "end",
-              "message",
-              "provider_write"
-            ]
-          },
-          "count": {
-            "type": "integer"
-          },
-          "currency": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "category",
-          "count",
-          "currency",
-          "amount"
         ]
       },
       "GateSession": {
@@ -29882,6 +29802,434 @@
           "last_payment_error",
           "payment_method_id",
           "payment_id"
+        ]
+      },
+      "PendingActionControls": {
+        "type": "object",
+        "properties": {
+          "writes": {
+            "type": "string"
+          },
+          "rebills_held": {
+            "type": "boolean"
+          },
+          "destructive_armed": {
+            "type": "boolean"
+          },
+          "book_armed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "writes",
+          "rebills_held",
+          "destructive_armed",
+          "book_armed"
+        ]
+      },
+      "PendingActionItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "action",
+              "message",
+              "webhook"
+            ]
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "charge",
+              "end",
+              "message",
+              "provider_write",
+              "reconcile",
+              "webhook"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "next_attempt_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "customer_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscription_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "invoice_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "psp_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rail": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ccbill",
+                  "nmi",
+                  "solana",
+                  "stripe"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "payment_method_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "payment_method": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PendingActionPaymentMethod"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "approved": {
+            "type": "boolean"
+          },
+          "approved_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "approved_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "destructive_disarmed",
+                "rebills_held",
+                "writes_limited",
+                "writes_readonly"
+              ]
+            }
+          },
+          "can_approve": {
+            "type": "boolean"
+          },
+          "can_discard": {
+            "type": "boolean"
+          },
+          "requires_destructive_confirm": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "category",
+          "kind",
+          "status",
+          "origin",
+          "reason",
+          "at",
+          "next_attempt_at",
+          "customer_id",
+          "subscription_id",
+          "invoice_id",
+          "psp_id",
+          "rail",
+          "amount",
+          "currency",
+          "payment_method_id",
+          "payment_method",
+          "approved",
+          "approved_at",
+          "approved_by",
+          "blocked_by",
+          "blockers",
+          "can_approve",
+          "can_discard",
+          "requires_destructive_confirm"
+        ]
+      },
+      "PendingActionPaymentMethod": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "brand": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last4": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "wallet": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "brand",
+          "last4",
+          "wallet"
+        ]
+      },
+      "PendingActionRef": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "action",
+              "message",
+              "webhook"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "source"
+        ]
+      },
+      "PendingActionSkip": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "action",
+              "message",
+              "webhook"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "reason"
+        ]
+      },
+      "PendingActionTotal": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "charge",
+              "end",
+              "message",
+              "provider_write",
+              "reconcile",
+              "webhook"
+            ]
+          },
+          "count": {
+            "type": "integer"
+          },
+          "currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "category",
+          "count",
+          "currency",
+          "amount"
+        ]
+      },
+      "PendingActions": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "controls": {
+            "$ref": "#/components/schemas/PendingActionControls"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingActionItem"
+            }
+          },
+          "totals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingActionTotal"
+            }
+          }
+        },
+        "required": [
+          "at",
+          "controls",
+          "items",
+          "totals"
         ]
       },
       "PerUnitPrice": {

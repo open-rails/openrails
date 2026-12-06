@@ -57,7 +57,12 @@ ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
         ELSE billing.actions.origin_reason
     END,
     destructive_action_id = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.destructive_action_id
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status IN ('superseded', 'expired') THEN EXCLUDED.destructive_action_id
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status = 'pending' AND billing.actions.attempts = 0 THEN
+            CASE WHEN (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload)
+                 THEN EXCLUDED.destructive_action_id
+                 ELSE COALESCE(EXCLUDED.destructive_action_id, billing.actions.destructive_action_id)
+            END
         ELSE billing.actions.destructive_action_id
     END,
     actor = CASE
@@ -314,10 +319,20 @@ SET status = 'superseded',
     blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
-WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
-  AND claim_token = sqlc.arg(claim_token)::int
-  AND NOT (intent_type='initial_membership' AND coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted')
-  AND intent_type <> 'subscription_collection';
+WHERE billing.actions.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND billing.actions.id = sqlc.arg(id)::uuid
+  AND billing.actions.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+  AND billing.actions.claim_token = sqlc.arg(claim_token)::int
+  AND NOT (billing.actions.intent_type = 'initial_membership' AND coalesce(billing.actions.result_evidence, '{}'::jsonb) ? 'initial_submitted')
+  AND (billing.actions.intent_type <> 'subscription_collection'
+       OR (billing.actions.sent_attempt IS NULL AND NOT (coalesce(billing.actions.result_evidence, '{}'::jsonb) ? 'submitted_at')))
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.payment_collections pc
+      WHERE billing.actions.intent_type = 'subscription_collection'
+        AND pc.merchant_id = billing.actions.merchant_id
+        AND pc.action_id = billing.actions.id
+        AND pc.status = 'processing'
+  );
 
 -- Keeps the answer of a claim the row no longer carries beside the row's own
 -- outcome, never in place of it. No row: the claim still holds.
@@ -363,8 +378,7 @@ SET status = 'superseded',
 WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
   AND status IN ('pending', 'failed_retryable')
   AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| sqlc.arg(fences)::text[])
-  AND intent_type <> 'subscription_collection'
-  AND invoice_id IS NULL
+  AND intent_type NOT IN ('subscription_collection', 'invoice_collection', 'nmi_sale', 'initial_membership')
   AND NOT EXISTS (
       SELECT 1 FROM billing.payment_collections pc
       WHERE pc.merchant_id = billing.actions.merchant_id AND pc.action_id = billing.actions.id AND pc.status = 'processing'
@@ -1027,7 +1041,9 @@ ORDER BY id DESC
 LIMIT 1;
 
 -- Discards unsubmitted actions permanently: unlike superseded, a discarded
--- action is never revived by re-enqueuing the same idempotency_key.
+-- action is never revived by re-enqueuing the same idempotency_key. Unsubmitted
+-- staged charges (sent_attempt IS NULL and no active payment_collections lock)
+-- can be discarded cleanly while held.
 -- name: DiscardActions :many
 UPDATE billing.actions
 SET status = 'discarded',
@@ -1043,8 +1059,7 @@ WHERE billing.actions.merchant_id = sqlc.arg(merchant_id)::uuid
   AND sent_attempt IS NULL
   AND status IN ('pending', 'failed_retryable')
   AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| sqlc.arg(fences)::text[])
-  AND intent_type NOT IN ('subscription_collection', 'invoice_collection', 'nmi_sale', 'initial_membership')
-  AND invoice_id IS NULL
+  AND intent_type NOT IN ('nmi_sale', 'initial_membership')
   AND NOT EXISTS (
       SELECT 1 FROM billing.payment_collections pc
       WHERE pc.merchant_id = billing.actions.merchant_id AND pc.action_id = billing.actions.id AND pc.status = 'processing'
@@ -1052,6 +1067,90 @@ WHERE billing.actions.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (intent_type <> 'solana_pull' OR NOT (coalesce(result_evidence, '{}'::jsonb) ? 'transaction_id'))
   AND (intent_type <> 'tier_change' OR rail <> 'solana' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
 RETURNING *;
+
+-- Latest live or operator-discarded scheduled invoice_collection for an invoice.
+-- name: GetLatestSystemInvoiceCollection :one
+SELECT * FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND invoice_id = sqlc.arg(invoice_id)::uuid
+  AND intent_type = 'invoice_collection'
+  AND origin = 'system'
+  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'discarded')
+ORDER BY created_at DESC, id DESC
+LIMIT 1;
+
+-- Bumps last_seen_at on an open holding incident when a periodic pass observes
+-- the held work again.
+-- name: TouchOpenIncidentLastSeen :exec
+UPDATE billing.incidents
+SET last_seen_at = GREATEST(last_seen_at, sqlc.arg(now)::timestamptz),
+    updated_at = GREATEST(updated_at, sqlc.arg(now)::timestamptz)
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND state = 'open';
+
+-- CROSS-MERCHANT: bumps last_seen_at on open hold.controls/disarmed incidents
+-- that hold pending subscription_end actions when the periodic dunning pass runs.
+-- name: TouchHeldSubscriptionEndIncidents :exec
+UPDATE billing.incidents h
+SET last_seen_at = GREATEST(h.last_seen_at, sqlc.arg(now)::timestamptz),
+    updated_at = GREATEST(h.updated_at, sqlc.arg(now)::timestamptz)
+WHERE h.state = 'open'
+  AND h.type = 'hold.controls'
+  AND h.subject = 'disarmed'
+  AND EXISTS (
+      SELECT 1 FROM billing.actions a
+      WHERE a.merchant_id = h.merchant_id
+        AND a.blocked_by = h.id
+        AND a.intent_type = 'subscription_end'
+        AND a.status = 'pending'
+  );
+
+-- CROSS-MERCHANT: reports whether a pending subscription_end action has been
+-- parked on hold.controls/disarmed since at or before cutoff (for dunning job progress).
+-- name: HasOverdueHeldSubscriptionEnd :one
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.actions a
+    JOIN billing.incidents h ON h.merchant_id = a.merchant_id AND h.id = a.blocked_by
+    WHERE a.intent_type = 'subscription_end'
+      AND a.status = 'pending'
+      AND a.next_attempt_at <= sqlc.arg(cutoff)::timestamptz
+      AND h.state = 'open'
+      AND h.type = 'hold.controls'
+      AND h.subject = 'disarmed'
+)::boolean;
+
+-- Binds a deferred renewal invoice_id onto an action when execution opens it.
+-- name: SetActionInvoiceID :exec
+UPDATE billing.actions
+SET invoice_id = sqlc.arg(invoice_id)::uuid,
+    updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND invoice_id IS NULL;
+
+-- Supersedes an unsubmitted held system action under subscription lock when a
+-- verified customer self-service retry takes over.
+-- name: SupersedeUnsubmittedSystemAction :execrows
+UPDATE billing.actions
+SET status = 'superseded',
+    last_failure_reason = sqlc.arg(reason)::text,
+    blocked_by = NULL,
+    lease_expires_at = NULL,
+    updated_at = now()
+WHERE billing.actions.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND billing.actions.id = sqlc.arg(id)::uuid
+  AND billing.actions.origin = 'system'
+  AND billing.actions.status = 'pending'
+  AND billing.actions.sent_attempt IS NULL
+  AND NOT (coalesce(billing.actions.result_evidence, '{}'::jsonb) ? 'submitted_at')
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.payment_collections pc
+      WHERE pc.merchant_id = billing.actions.merchant_id
+        AND pc.action_id = billing.actions.id
+        AND pc.status = 'processing'
+  );
 
 -- Multi-replica per-PSP concurrency count for the in_flight cap
 -- (actions_in_flight_psp_idx).

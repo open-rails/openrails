@@ -51,7 +51,7 @@ writes nothing; "openrails intents cancel" cancels queued ones that never ran.
 EXECUTES UNDER is the lowest merchant writes control that runs a row: limited
 for user- and admin-origin rows, full for system-origin ones; nothing runs
 under readonly. Under limited or readonly the pending rows, and the drain
-forecast printed after them, are exactly what "openrails merchant writes full"
+summary printed after them, are what "openrails merchant writes full"
 will send. Read it before restoring the merchant's writes, and resolve
 anything you did not expect first.
 
@@ -469,7 +469,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 			return err
 		}
 		if byMode["limited"] > 0 || byMode["full"] > 0 {
-			fmt.Printf("\nPending drain forecast: %d execute under a limited (or full) write posture, %d require full; nothing executes under readonly.\n",
+			fmt.Printf("\nPending drain summary: %d execute under a limited (or full) write posture, %d require full; nothing executes under readonly.\n",
 				byMode["limited"], byMode["full"])
 		}
 		return nil

@@ -160,6 +160,17 @@ export type ApplyProviderPrice = {
   archived?: boolean | null
 }
 
+export type ApprovePendingActionsParams = {
+  ids?: string[]
+  reason?: string
+  destructive_confirmed?: boolean
+}
+
+export type ApprovePendingActionsResult = {
+  approved: string[]
+  skipped: PendingActionSkip[]
+}
+
 export type Attribution = {
   source: string | null
   medium: string | null
@@ -1060,6 +1071,18 @@ export type DeleteResult = {
   deleted: boolean
 }
 
+export type DiscardPendingActionsParams = {
+  ids?: string[]
+  source?: "action" | "message" | "webhook"
+  items?: PendingActionRef[]
+  reason?: string
+}
+
+export type DiscardPendingActionsResult = {
+  discarded: PendingActionRef[]
+  skipped: PendingActionSkip[]
+}
+
 export type Discount = {
   id: string
   name: string
@@ -1306,51 +1329,6 @@ export type FixedPriceTerms = {
   billing_interval_hours: number | null
   billing_interval_months: number | null
   sell_via: ("card" | "solana")[]
-}
-
-export type Forecast = {
-  at: string
-  controls: ForecastControls
-  items: ForecastItem[]
-  totals: ForecastTotal[]
-}
-
-export type ForecastControls = {
-  writes: string
-  rebills_held: boolean
-  destructive_armed: boolean
-  book_armed: boolean
-}
-
-export type ForecastItem = {
-  category: "change" | "charge" | "end" | "message" | "provider_write"
-  kind: string
-  reason: string
-  at: string
-  customer_id: string | null
-  subscription_id: string | null
-  psp_id: string | null
-  rail: "ccbill" | "nmi" | "solana" | "stripe" | null
-  amount: string | null
-  currency: string | null
-  payment_method: ForecastPaymentMethod | null
-  intent: string | null
-  held: string | null
-  blockers: ("destructive_disarmed" | "rebills_held" | "writes_limited" | "writes_readonly")[]
-}
-
-export type ForecastPaymentMethod = {
-  id: string | null
-  brand: string | null
-  last4: string | null
-  wallet: string | null
-}
-
-export type ForecastTotal = {
-  category: "change" | "charge" | "end" | "message" | "provider_write"
-  count: number
-  currency: string | null
-  amount: string | null
 }
 
 export type GateSession = {
@@ -2280,6 +2258,74 @@ export type PaymentState = {
   last_payment_error: PaymentFailure | null
   payment_method_id: string | null
   payment_id: string | null
+}
+
+export type PendingActionControls = {
+  writes: string
+  rebills_held: boolean
+  destructive_armed: boolean
+  book_armed: boolean
+}
+
+export type PendingActionItem = {
+  id: string
+  source: "action" | "message" | "webhook"
+  category: "charge" | "end" | "message" | "provider_write" | "reconcile" | "webhook"
+  kind: string
+  status: string
+  origin: string
+  reason: string
+  at: string
+  next_attempt_at: string | null
+  customer_id: string | null
+  subscription_id: string | null
+  invoice_id: string | null
+  psp_id: string | null
+  rail: "ccbill" | "nmi" | "solana" | "stripe" | null
+  amount: string | null
+  currency: string | null
+  payment_method_id: string | null
+  payment_method: PendingActionPaymentMethod | null
+  approved: boolean
+  approved_at: string | null
+  approved_by: string | null
+  blocked_by: string | null
+  blockers: ("destructive_disarmed" | "rebills_held" | "writes_limited" | "writes_readonly")[]
+  can_approve: boolean
+  can_discard: boolean
+  requires_destructive_confirm: boolean
+}
+
+export type PendingActionPaymentMethod = {
+  id: string | null
+  brand: string | null
+  last4: string | null
+  wallet: string | null
+}
+
+export type PendingActionRef = {
+  id: string
+  source: "action" | "message" | "webhook"
+}
+
+export type PendingActionSkip = {
+  id: string
+  source: "action" | "message" | "webhook"
+  reason: string
+}
+
+export type PendingActionTotal = {
+  category: "charge" | "end" | "message" | "provider_write" | "reconcile" | "webhook"
+  count: number
+  currency: string | null
+  amount: string | null
+}
+
+export type PendingActions = {
+  at: string
+  controls: PendingActionControls
+  items: PendingActionItem[]
+  totals: PendingActionTotal[]
 }
 
 export type PerUnitPrice = {

@@ -411,6 +411,11 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// A declined card's vault, removed on the breaker's cleanup allowance.
 		nmirail.NewNMIVaultDiscardHandler(nmiClients),
 		nmirail.NewNMICardVaultHandler(r.DB, nmiClients, intents.NewStore(r.DB), r.Posture(), clock),
+		// Staged local actions (rail='local'): subscription ends, period-end
+		// cancels, and reconciliation overwrites/retractions.
+		intents.NewSubscriptionEndHandler(r.DB, r.SubscriptionLifecycleService, clock),
+		intents.NewPeriodEndCancelHandler(r.DB, r.SubscriptionLifecycleService, clock),
+		intents.NewReconcileApplyHandler(r.DB, &reconcile.StagedApplyAdapter{DB: r.DB, Lifecycle: r.SubscriptionLifecycleService}, clock),
 	)
 	// An account-updater request is billed and may mint a vault token.
 	if r.CollectionResolver != nil {
@@ -457,7 +462,7 @@ func (r *Runtime) Posture() controls.View {
 // DunningWorker is the billing pass's due scan, as the fleet runs it.
 func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker {
 	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, Rails: r.Rails, EngineCollections: r.Collector, Lifecycle: r.SubscriptionLifecycleService,
-		DeferDelete: r.DeferredDeletes, Log: r.Log}
+		DeferDelete: r.DeferredDeletes, Intents: r.IntentRunner(), Log: r.Log}
 	if r.Verifier != nil {
 		w.Readers = &r.Verifier.Builder
 	}

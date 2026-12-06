@@ -474,9 +474,13 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	if err != nil {
 		return nil, err
 	}
+	custID := payment.CustomerID
+	refundAmt := amount
 	intent, err := intents.NewStore(txDB).Enqueue(ctx, intents.EnqueueParams{
 		MerchantID: mid.UUID(), Provider: provider, IntentType: intentType,
-		SubscriptionID: payment.SubscriptionID, PaymentID: &payment.ID, PspID: *payment.PspID,
+		SubscriptionID: payment.SubscriptionID, PaymentID: &payment.ID,
+		CustomerID: &custID, InvoiceID: payment.InvoiceID, PaymentMethodID: payment.PaymentMethodID,
+		Amount: &refundAmt, Currency: payment.Currency, PspID: *payment.PspID,
 		Payload: intents.RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID,
 			AmountCents: amountCents, Currency: payment.Currency, Reason: strings.TrimSpace(req.Reason), RevokeAccess: revoke,
 			ProviderTarget: providerTarget, ProviderTransactionID: providerTransaction},

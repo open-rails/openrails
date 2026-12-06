@@ -156,8 +156,11 @@ var cancelFences = []string{
 // fence, never a collection (a renewal's, or one bound to an invoice), and
 // never a Solana plan change the wallet's transaction may still settle.
 func Cancelable(in gen.BillingAction) bool {
-	if in.Status != StatusPending && in.Status != StatusFailedRetryable || in.IntentType == subscriptions.TypeSubscriptionCollection ||
-		in.InvoiceID != nil {
+	if in.Status != StatusPending && in.Status != StatusFailedRetryable {
+		return false
+	}
+	switch in.IntentType {
+	case subscriptions.TypeSubscriptionCollection, TypeInvoiceCollection, "nmi_sale", "initial_membership":
 		return false
 	}
 	var evidence map[string]json.RawMessage

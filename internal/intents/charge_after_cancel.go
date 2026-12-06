@@ -199,9 +199,13 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *m
 	if err != nil {
 		return "", uuid.Nil, err
 	}
+	custID := payment.CustomerID
+	refundAmt := amount
 	_, err = NewStore(d).Enqueue(ctx, EnqueueParams{
 		MerchantID: merchantID, Provider: provider, IntentType: intentType,
-		SubscriptionID: payment.SubscriptionID, PaymentID: &payment.ID, PspID: *payment.PspID,
+		SubscriptionID: payment.SubscriptionID, PaymentID: &payment.ID,
+		CustomerID: &custID, InvoiceID: payment.InvoiceID, PaymentMethodID: payment.PaymentMethodID,
+		Amount: &refundAmt, Currency: payment.Currency, PspID: *payment.PspID,
 		Payload: RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID, AmountCents: cents,
 			Currency: payment.Currency, Reason: reason, RefundReason: why, ProviderTarget: target, ProviderTransactionID: transaction},
 		IdempotencyKey: key, NextAttemptAt: clock.Now(), Origin: OriginSystem, OriginReason: reason,

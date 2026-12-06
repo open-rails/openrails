@@ -393,3 +393,13 @@ func TestDefaultCard(t *testing.T) {
 		require.Equal(t, &kept.ID, defaultCard(t, a.alpha, alice), "the customer kept their default")
 	})
 }
+
+func approvedSales(p *nmiJournal, last4 string) int {
+	n := 0
+	for _, sale := range p.core.Sales() {
+		if sale.Card.Last4 == last4 && sale.Declined == "" {
+			n++
+		}
+	}
+	return n
+}

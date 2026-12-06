@@ -103,6 +103,28 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 	}
 }
 
+// StageProviderCancel enqueues the concrete TypeProviderCancel action into
+// billing.actions WITHOUT mutating billing.subscriptions.deletion_scheduled_at
+// or superseding other actions — safe under ReadOnly and BookArmed=false.
+func (s *ProviderCancelScheduler) StageProviderCancel(ctx context.Context, sub *models.Subscription, now time.Time) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("intent ledger unavailable for staging provider cancel")
+	}
+	if _, ok := ProviderCancelType(sub); !ok {
+		return nil
+	}
+	switch {
+	case rails.RemoteDeleteOnTerminalCancel(sub.Rail):
+		return s.ScheduleNMIDelete(ctx, sub.CustomerID.String(), sub.ID, now)
+	case sub.Rail == models.RailCCBill:
+		return s.enqueue(ctx, sub, TypeProviderCancel, CCBillCancelIdempotencyKey(sub.ID),
+			CCBillCancelPayload{UserID: sub.CustomerID.String(), RailSubscriptionID: sub.RailSubscriptionID}, now)
+	default:
+		return s.enqueue(ctx, sub, TypeProviderCancel, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt),
+			StripeCancelPayload{RailSubscriptionID: sub.RailSubscriptionID}, now)
+	}
+}
+
 // ProviderCancelType is the intent ScheduleProviderCancel queues to stop
 // sub's provider schedule (TypeProviderCancel); ok is false when no provider
 // schedule bills it.
@@ -140,17 +162,24 @@ func (s *ProviderCancelScheduler) enqueue(ctx context.Context, sub *models.Subsc
 	if err != nil {
 		return err
 	}
+	var custID *uuid.UUID
+	if sub.CustomerID != uuid.Nil {
+		id := sub.CustomerID
+		custID = &id
+	}
 	_, err = s.store.Enqueue(ctx, EnqueueParams{
-		MerchantID:     scope.UUID(),
-		Provider:       strings.ToLower(string(sub.Rail)),
-		IntentType:     intentType,
-		SubscriptionID: &sub.ID,
-		PspID:          sub.PspID,
-		Payload:        payload,
-		IdempotencyKey: cancelActionKey(ctx, key),
-		NextAttemptAt:  due.UTC(),
-		Origin:         s.origin,
-		OriginReason:   s.reason,
+		MerchantID:      scope.UUID(),
+		Provider:        strings.ToLower(string(sub.Rail)),
+		IntentType:      intentType,
+		SubscriptionID:  &sub.ID,
+		CustomerID:      custID,
+		PaymentMethodID: sub.PaymentMethodID,
+		PspID:           sub.PspID,
+		Payload:         payload,
+		IdempotencyKey:  cancelActionKey(ctx, key),
+		NextAttemptAt:   due.UTC(),
+		Origin:          s.origin,
+		OriginReason:    s.reason,
 	})
 	return err
 }
@@ -174,12 +203,15 @@ func (s *ProviderCancelScheduler) ScheduleNMIDelete(ctx context.Context, userID 
 	if err != nil {
 		return fmt.Errorf("load subscription for deferred delete intent: %w", err)
 	}
+	custID := sub.CustomerID
 	_, err = s.store.Enqueue(ctx, EnqueueParams{
-		MerchantID:     sub.MerchantID,
-		Provider:       strings.ToLower(sub.Rail),
-		IntentType:     TypeProviderCancel,
-		SubscriptionID: &subscriptionID,
-		PspID:          sub.PspID,
+		MerchantID:      sub.MerchantID,
+		Provider:        strings.ToLower(sub.Rail),
+		IntentType:      TypeProviderCancel,
+		SubscriptionID:  &subscriptionID,
+		CustomerID:      &custID,
+		PaymentMethodID: sub.PaymentMethodID,
+		PspID:           sub.PspID,
 		Payload: NMIDeletePayload{
 			UserID:             userID,
 			RailSubscriptionID: models.DerefStr(sub.RailSubscriptionID),

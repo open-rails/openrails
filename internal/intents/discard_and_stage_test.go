@@ -63,16 +63,21 @@ func TestDiscardableSemantics(t *testing.T) {
 		require.False(t, Discardable(row), "fence %s must refuse discard", key)
 	}
 
-	// Commercial-obligation collection types and invoice-bound actions are refused.
-	for _, typ := range []string{"subscription_collection", TypeInvoiceCollection, "nmi_sale", "initial_membership"} {
+	// Interactive checkout direct charge types are refused; unsubmitted staged
+	// charges (subscription_collection, invoice_collection, manual_rebill) ARE
+	// discardable while held (no active payment_collections lock).
+	for _, typ := range []string{"nmi_sale", "initial_membership"} {
 		row := pending
 		row.IntentType = typ
-		require.False(t, Discardable(row), "collection type %s must not be discardable", typ)
+		require.False(t, Discardable(row), "interactive charge type %s must not be discardable", typ)
 	}
 	invID := uuid.New()
-	withInv := pending
-	withInv.InvoiceID = &invID
-	require.False(t, Discardable(withInv), "invoice-bound action must not be discardable")
+	for _, typ := range []string{"subscription_collection", TypeInvoiceCollection, "manual_rebill"} {
+		row := pending
+		row.IntentType = typ
+		row.InvoiceID = &invID
+		require.True(t, Discardable(row), "unsubmitted staged charge %s must be discardable", typ)
+	}
 
 	// Signed solana_pull (result_evidence.transaction_id) is neither cancelable nor discardable.
 	signedPull := gen.BillingAction{

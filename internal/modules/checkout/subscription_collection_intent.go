@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -55,7 +56,37 @@ func (*SubscriptionCollectionHandler) Backoff(n int32) time.Duration {
 }
 func (*SubscriptionCollectionHandler) PrunePolicy() (bool, bool)    { return true, true }
 func (*SubscriptionCollectionHandler) CommitsTerminalOutcome() bool { return true }
-func (*SubscriptionCollectionHandler) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
+func (h *SubscriptionCollectionHandler) CheckRelevance(ctx context.Context, in gen.BillingAction) (intents.Relevance, error) {
+	// Any submitted or receipt-bearing operation must reconcile rather than supersede.
+	if in.SentAttempt != nil || intents.EvidenceString(in, "submitted_at") != "" {
+		return intents.StillRelevant(), nil
+	}
+	p, err := subscriptions.DecodeSubscriptionCollectionPayload(in)
+	if err != nil {
+		return intents.StillRelevant(), nil
+	}
+	if h.DB == nil {
+		return intents.StillRelevant(), nil
+	}
+	sub, err := subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, p.Renewal.SubscriptionID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return intents.SupersededBy("subscription no longer exists"), nil
+		}
+		return intents.Relevance{}, err
+	}
+	if sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd || sub.CanceledAt != nil || sub.DeletionScheduledAt != nil {
+		return intents.SupersededBy("subscription was canceled before renewal submission"), nil
+	}
+	if sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
+		return intents.SupersededBy("subscription period already moved before renewal submission"), nil
+	}
+	if invID := resolveRenewalInvoiceID(ctx, h.DB.Gen(ctx), in, p); invID != uuid.Nil {
+		inv, err := h.DB.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: in.MerchantID, ID: invID})
+		if err == nil && inv.Status != string(billing.InvoiceOpen) {
+			return intents.SupersededBy("renewal invoice is already " + inv.Status), nil
+		}
+	}
 	return intents.StillRelevant(), nil
 }
 func (h *SubscriptionCollectionHandler) now() time.Time { return h.Clock.Now() }
@@ -349,6 +380,48 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 			return err
 		}
 		if fence != nil {
+			// Open the renewal invoice (if deferred at stage time), bind the
+			// live payment_collections lock, and mark invoices.payment_status =
+			// 'processing' atomically as execution fences submission so held
+			// staged charges create zero live invoices and can be discarded cleanly.
+			var inv gen.BillingInvoice
+			if p.InvoiceID != uuid.Nil {
+				var invErr error
+				inv, invErr = q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: in.MerchantID, ID: p.InvoiceID})
+				if invErr != nil {
+					return invErr
+				}
+				if inv.Status != string(billing.InvoiceOpen) {
+					return errEngineObligationChanged
+				}
+			} else if in.InvoiceID != nil && *in.InvoiceID != uuid.Nil {
+				var invErr error
+				inv, invErr = q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: in.MerchantID, ID: *in.InvoiceID})
+				if invErr != nil {
+					return invErr
+				}
+				if inv.Status != string(billing.InvoiceOpen) {
+					return errEngineObligationChanged
+				}
+			} else {
+				var invErr error
+				inv, invErr = invoices.OpenRenewal(ctx, q, in.MerchantID, RenewalInvoiceOf(p.Renewal), h.now())
+				if invErr != nil {
+					return invErr
+				}
+				if err := q.SetActionInvoiceID(ctx, gen.SetActionInvoiceIDParams{
+					MerchantID: in.MerchantID,
+					ID:         in.ID,
+					InvoiceID:  inv.ID,
+				}); err != nil {
+					return err
+				}
+			}
+			if inv.CollectionID == nil || *inv.CollectionID != in.ID {
+				if err := invoices.StartRenewalCollection(ctx, q, inv, in.ID, p.Instrument.PSPID, &p.PaymentMethodID, h.now()); err != nil {
+					return err
+				}
+			}
 			proof, first, err = fence(ctx, intents.NewStore(d))
 			return err
 		}
@@ -758,8 +831,8 @@ func recordEngineAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p 
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
 	a.Renewal = &payments.RenewalAttempt{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.PreviousPeriodEnd}
 	// Each try names the renewal invoice its case runs on.
-	if p.InvoiceID != uuid.Nil {
-		a.InvoiceID = &p.InvoiceID
+	if invID := resolveRenewalInvoiceID(ctx, d.Gen(ctx), in, p); invID != uuid.Nil {
+		a.InvoiceID = &invID
 	}
 	a.TokenType = payments.DefaultTokenType(in.Rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate

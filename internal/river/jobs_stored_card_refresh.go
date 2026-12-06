@@ -115,12 +115,6 @@ func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args payments.Sto
 	if err != nil {
 		return fmt.Errorf("stored card refresh: resolve holder: %w", err)
 	}
-	if armed {
-		if blocked, reason := intents.GateExecution(ctx, w.Intents.Controls, args.MerchantID, intents.OriginSystem); blocked {
-			w.Log.DebugContext(ctx, "stored card refresh: provider writes are held", "payment_method_id", method.ID, "reason", reason)
-			armed = false
-		}
-	}
 	if !armed {
 		if !args.Declined {
 			return nil
@@ -131,6 +125,11 @@ func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args payments.Sto
 	if err != nil || !args.Declined {
 		return err
 	}
+	// If parked on hold.controls (ReadOnly/Limited), leave the staged action
+	// parked rather than escalating or notifying while held.
+	if intent.BlockedBy != nil {
+		return nil
+	}
 	// A declined card's customer is asked unless the request reissued it. A
 	// request still running is waited on, never past the job's attempts.
 	if !intents.OperationTerminal(intent.Status) && !final {
@@ -140,7 +139,7 @@ func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args payments.Sto
 }
 
 // request records the card's account-updater request and runs its first
-// attempt. One attempted already runs on its own backoff.
+// attempt unless parked on hold.controls at stage time.
 func (w *StoredCardRefreshWorker) request(ctx context.Context, method gen.BillingPaymentMethod, declined bool, now time.Time) (gen.BillingAction, error) {
 	ref := models.DerefStr(method.RailMethodRef)
 	checked := "never"
@@ -151,12 +150,16 @@ func (w *StoredCardRefreshWorker) request(ctx context.Context, method gen.Billin
 	if declined {
 		cause = "decline"
 	}
+	pmID := method.ID
+	custID := method.CustomerID
 	row, err := w.Intents.Store.Enqueue(ctx, intents.EnqueueParams{
-		MerchantID:  method.MerchantID,
-		Provider:    method.Custodian,
-		CustodianID: method.CustodianID,
-		IntentType:  TypeAccountUpdater,
-		Payload:     accountUpdaterPayload{PaymentMethodID: method.ID, RailMethodRef: ref},
+		MerchantID:      method.MerchantID,
+		Provider:        method.Custodian,
+		CustodianID:     method.CustodianID,
+		IntentType:      TypeAccountUpdater,
+		PaymentMethodID: &pmID,
+		CustomerID:      &custID,
+		Payload:         accountUpdaterPayload{PaymentMethodID: method.ID, RailMethodRef: ref},
 		// One request per card, handle, last check and day: a retried job, a
 		// re-queued card or a decline beside a renewal check share it, and a
 		// request that expired unanswered does not block the next day's.
@@ -167,7 +170,7 @@ func (w *StoredCardRefreshWorker) request(ctx context.Context, method gen.Billin
 		OriginReason:   "stored card refresh: " + cause,
 		Inline:         true,
 	})
-	if err != nil {
+	if err != nil || row.BlockedBy != nil || row.Status == intents.StatusDiscarded {
 		return row, err
 	}
 	return w.Intents.ExecuteFirstByID(ctx, row.ID)
@@ -581,11 +584,6 @@ type vaultPlan struct {
 func (w StoredCardRefreshDueWorker) vault(ctx context.Context, mid, custodianID uuid.UUID, now time.Time) vaultPlan {
 	logger := w.Log.With("merchant_id", mid, "custodian_id", custodianID)
 	later := func(d time.Duration) vaultPlan { at := now.Add(d); return vaultPlan{retryAt: &at} }
-	if w.Posture != nil {
-		if blocked, _ := intents.GateExecution(ctx, w.Posture, mid, intents.OriginSystem); blocked {
-			return later(storedCardVaultRetry)
-		}
-	}
 	custody, err := w.Merchants().CustodianConfig(ctx, billing.MerchantID(mid), custodianID)
 	switch {
 	case errors.Is(err, merchants.ErrCustodianNotDeclared) || errors.Is(err, merchants.ErrPlatformVaultUnavailable):
@@ -649,7 +647,11 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 			return queued, err
 		}
 		if len(renewals) > 0 && v.networkTokens && m.NetworkTokenID == nil {
-			w.provisionNetworkToken(ctx, m, now)
+			if w.Posture != nil {
+				if blocked, _ := intents.GateExecution(ctx, w.Posture, mid, intents.OriginSystem); !blocked {
+					w.provisionNetworkToken(ctx, m, now)
+				}
+			}
 		}
 		if !v.armed || !payments.AsksForUpdates(m) || len(renewals) == 0 {
 			// Unarmed or paying nothing: the next renewal change marks it again.

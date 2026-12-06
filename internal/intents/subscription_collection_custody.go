@@ -40,6 +40,12 @@ func ValidateSubscriptionCollectionTerminal(in gen.BillingAction) error {
 		}
 		return nil
 	}
+	if in.Status == StatusDiscarded || in.Status == StatusSuperseded {
+		if paid || declined || stripeDeclined || in.SentAttempt != nil || EvidenceString(in, "submitted_at") != "" {
+			return errors.New("submitted or settled engine operation cannot be discarded or superseded")
+		}
+		return nil
+	}
 	if in.Status != StatusFailedTerminal || paid {
 		return errors.New("engine operation has no qualified terminal outcome")
 	}
