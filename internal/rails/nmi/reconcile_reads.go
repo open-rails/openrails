@@ -53,6 +53,11 @@ type nmiPSPReader struct {
 	// vaults is NMI's vault roster, for a bootstrap's run: nil reads each
 	// vault alone.
 	vaults func(context.Context) (map[string][]vaultCard, error)
+	// subs is NMI's live subscription roster, for a bootstrap's run: nil reads
+	// each schedule alone.
+	subs func(context.Context) (map[string]nmiint.V5Subscription, error)
+	// vaultLookup overrides vaultsOf in unit tests without a database.
+	vaultLookup func(context.Context, []*models.Subscription) (map[uuid.UUID]string, error)
 	// roster is NMI's live schedules, read once a run (rosterOnce).
 	roster []nmiint.V5Subscription
 	// onVault is the roster's schedules by the vault each charges.
@@ -212,6 +217,17 @@ type nmiRead struct {
 
 func (r *nmiRead) schedule() string { return strings.TrimSpace(r.sub.RailSubscriptionID) }
 
+// shouldAbortRead reports whether a batch loop should stop immediately rather
+// than hammering the account pacer for remaining items: either the caller's
+// context is done or NMI's pacer returned a Backoff hold.
+func shouldAbortRead(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	_, backoff := reconcile.BackoffUntil(err)
+	return backoff
+}
+
 // nmiReadCounts are one batch's NMI requests, by kind, as the batch logs them.
 type nmiReadCounts struct{ records, searches, alone, vaultCards int }
 
@@ -222,7 +238,13 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 	if len(subs) == 0 {
 		return out
 	}
-	cards, err := vaultsOf(ctx, n.db, subs)
+	var cards map[uuid.UUID]string
+	var err error
+	if n.vaultLookup != nil {
+		cards, err = n.vaultLookup(ctx, subs)
+	} else if n.db != nil {
+		cards, err = vaultsOf(ctx, n.db, subs)
+	}
 	reads := make([]*nmiRead, 0, len(subs))
 	for _, sub := range subs {
 		r := &nmiRead{sub: sub, vault: cards[sub.ID], out: &reconcile.PSPRead{}}
@@ -234,27 +256,19 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 		reads = append(reads, r)
 	}
 	var counts nmiReadCounts
-	var held []*nmiRead
-	for _, r := range reads {
-		counts.records++
-		rec, found, err := n.client.GetSubscription(ctx, r.schedule())
-		switch {
-		case err != nil:
-			r.out.Err = fmt.Errorf("nmi schedule read: %w", err)
-			continue
-		case strings.TrimSpace(rec.ID) == "":
-			// E_NOT_FOUND: NMI never held it under this key.
-			r.out.Unheld = true
-			continue
-		}
-		r.record = rec
-		if v := strings.TrimSpace(rec.CustomerVaultID); v != "" {
-			r.vault = v
-		}
-		r.out.Terms = nmiTerms(rec, found, now)
-		held = append(held, r)
+	held, aborted := n.readRecords(ctx, reads, now, &counts)
+	if aborted {
+		return out
 	}
 	n.readTransactions(ctx, held, &counts)
+	if ctx.Err() != nil {
+		return out
+	}
+	for _, r := range held {
+		if shouldAbortRead(ctx, r.out.Err) {
+			return out
+		}
+	}
 	for _, r := range held {
 		if r.out.Err != nil {
 			continue
@@ -279,10 +293,79 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 		}
 		r.out.Snapshot = snap
 	}
-	n.readCards(ctx, held, &counts)
-	n.db.Log.InfoContext(ctx, "psp reads: NMI batch", "schedules", len(subs), "records_read_alone", counts.records,
-		"schedule_searches", counts.searches, "schedules_searched_alone", counts.alone, "vaults_read_alone", counts.vaultCards)
+	if n.db != nil {
+		n.readCards(ctx, held, &counts)
+		n.db.Log.InfoContext(ctx, "psp reads: NMI batch", "schedules", len(subs), "records_read_alone", counts.records,
+			"schedule_searches", counts.searches, "schedules_searched_alone", counts.alone, "vaults_read_alone", counts.vaultCards)
+	}
 	return out
+}
+
+// readRecords resolves each schedule's NMI record. In bootstrap mode it pages
+// GET /v5/subscriptions once and satisfies live rows from memory, skipping
+// per-subscription GETs for already-canceled rows whose price, start date, and
+// vault are already known when the exhaustive live roster is non-empty.
+// Locally non-canceled rows absent from the roster, rows missing price/start/vault,
+// empty rosters, and non-bootstrap runs fall back to GetSubscription so
+// tombstone vs E_NOT_FOUND and metadata-recovery invariants hold.
+func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now time.Time, counts *nmiReadCounts) ([]*nmiRead, bool) {
+	var subRoster map[string]nmiint.V5Subscription
+	if n.subs != nil {
+		var err error
+		subRoster, err = n.subs(ctx)
+		if err != nil {
+			for _, r := range reads {
+				r.out.Err = err
+			}
+			return nil, true
+		}
+	}
+	var held []*nmiRead
+	for _, r := range reads {
+		if ctx.Err() != nil {
+			return held, true
+		}
+		if rec, ok := subRoster[r.schedule()]; ok {
+			live := !strings.EqualFold(strings.TrimSpace(rec.DelayedCondition), "inactive")
+			r.record = rec
+			if v := strings.TrimSpace(rec.CustomerVaultID); v != "" {
+				r.vault = v
+			}
+			r.out.Terms = nmiTerms(rec, live, now)
+			held = append(held, r)
+			continue
+		}
+		if len(subRoster) > 0 && r.sub.Status == models.StatusCanceled && r.sub.PriceID != uuid.Nil && r.sub.StartedAt != nil && r.vault != "" {
+			r.out.Terms = &reconcile.RemoteSubscription{
+				RailSubscriptionID: r.schedule(),
+				Status:             reconcile.SubscriptionStatusExpired,
+				CustomerID:         r.vault,
+			}
+			held = append(held, r)
+			continue
+		}
+		counts.records++
+		rec, found, err := n.client.GetSubscription(ctx, r.schedule())
+		switch {
+		case err != nil:
+			r.out.Err = fmt.Errorf("nmi schedule read: %w", err)
+			if shouldAbortRead(ctx, err) {
+				return held, true
+			}
+			continue
+		case strings.TrimSpace(rec.ID) == "":
+			// E_NOT_FOUND: NMI never held it under this key.
+			r.out.Unheld = true
+			continue
+		}
+		r.record = rec
+		if v := strings.TrimSpace(rec.CustomerVaultID); v != "" {
+			r.vault = v
+		}
+		r.out.Terms = nmiTerms(rec, found, now)
+		held = append(held, r)
+	}
+	return held, false
 }
 
 // nmiTerms is NMI's record of a schedule: ended when NMI deleted it (its
@@ -357,7 +440,22 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 		}
 		into.ids, into.vaults[ref.Vault] = append(into.ids, ref.ID), ref.ID
 	}
+	completed := map[string]bool{}
+	failRemaining := func(abortErr error) {
+		if abortErr == nil {
+			abortErr = ctx.Err()
+		}
+		for _, ref := range refs {
+			if !completed[ref.ID] && failed[ref.ID] == nil {
+				failed[ref.ID] = abortErr
+			}
+		}
+	}
 	for _, b := range batches {
+		if err := ctx.Err(); err != nil {
+			failRemaining(err)
+			return out, failed
+		}
 		from := time.Time{}
 		named := map[string]bool{}
 		for _, id := range b.ids {
@@ -372,6 +470,10 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 			for _, id := range b.ids {
 				failed[id] = err
 			}
+			if shouldAbortRead(ctx, err) {
+				failRemaining(err)
+				return out, failed
+			}
 			continue
 		}
 		unplaced := false
@@ -385,22 +487,31 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 				unplaced = true
 			}
 		}
-		if unplaced {
-			for _, id := range b.ids {
-				if len(out[id]) == 0 {
-					alone = append(alone, id)
-				}
+		for _, id := range b.ids {
+			if unplaced && len(out[id]) == 0 {
+				alone = append(alone, id)
+			} else {
+				completed[id] = true
 			}
 		}
 	}
 	for _, id := range alone {
+		if err := ctx.Err(); err != nil {
+			failRemaining(err)
+			return out, failed
+		}
 		counts.alone++
 		txns, err := client.ScheduleTransactions(ctx, []string{id}, since(id))
 		if err != nil {
 			failed[id] = err
+			if shouldAbortRead(ctx, err) {
+				failRemaining(err)
+				return out, failed
+			}
 			continue
 		}
 		out[id] = txns
+		completed[id] = true
 	}
 	return out, failed
 }
@@ -449,24 +560,25 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 		err   error
 	}
 	done := map[string]*vaultRead{}
-	var roster map[string][]vaultCard
-	if n.vaults != nil {
-		var err error
-		if roster, err = n.vaults(ctx); err != nil {
-			for _, r := range reads {
-				if r.out.Err == nil && r.vault != "" {
-					r.out.Err = err
-				}
-			}
-			return
-		}
-	}
+	var (
+		roster       map[string][]vaultCard
+		rosterLoaded bool
+		rosterErr    error
+	)
 	read := func(vault string) *vaultRead {
 		if v := done[vault]; v != nil {
 			return v
 		}
 		v := &vaultRead{}
 		done[vault] = v
+		if n.vaults != nil && !rosterLoaded {
+			rosterLoaded = true
+			roster, rosterErr = n.vaults(ctx)
+		}
+		if rosterErr != nil {
+			v.err = rosterErr
+			return v
+		}
 		if cards, ok := roster[vault]; ok {
 			v.cards, v.found = cards, true
 			return v
@@ -482,6 +594,9 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 		return v
 	}
 	for _, r := range reads {
+		if ctx.Err() != nil {
+			return
+		}
 		if r.out.Err != nil || r.vault == "" {
 			continue
 		}
@@ -496,6 +611,9 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 		v := read(r.vault)
 		if v.err != nil {
 			r.out.Err = v.err
+			if shouldAbortRead(ctx, v.err) {
+				return
+			}
 			continue
 		}
 		if !v.found {
@@ -527,53 +645,103 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 }
 
 // NewPSPReader constructs the NMI batch reconcile.PSPReader for a PSP. When bootstrap
-// is true and vaults is non-nil, vault cards are read from NMI's paged vault
-// roster cache rather than one vault per request.
+// is true and vaults is non-nil, live schedules and vault cards are read from
+// NMI's paged roster caches rather than one object per request.
 func NewPSPReader(client *nmiint.NMIClient, database *db.DB, vaults *vaultRosters, merchantID, psp uuid.UUID, bootstrap bool, now func() time.Time) reconcile.PSPReader {
 	if client == nil {
 		return nil
 	}
+	clock := func() time.Time {
+		if now != nil {
+			return now()
+		}
+		return time.Now().UTC() //openrails:clock fallback only when caller omits clock
+	}
+	if vaults != nil {
+		vaults.evictExpired(clock())
+	}
 	r := &nmiPSPReader{client: client, db: database}
 	if bootstrap && vaults != nil {
 		r.vaults = func(ctx context.Context) (map[string][]vaultCard, error) {
-			at := time.Now().UTC() //openrails:clock fallback only when caller omits clock
-			if now != nil {
-				at = now()
-			}
-			return vaults.nmi(ctx, client, merchantID, psp, at)
+			return vaults.nmi(ctx, client, merchantID, psp, clock())
+		}
+		r.subs = func(ctx context.Context) (map[string]nmiint.V5Subscription, error) {
+			return vaults.nmiSubs(ctx, client, merchantID, psp, clock())
 		}
 	}
 	return r
 }
 
-// vaultRosterTTL is how long a paged vault roster serves a bootstrap: its
-// runs follow each other, and a vault NMI adds later is read alone.
-const vaultRosterTTL = 6 * time.Hour
+const (
+	// vaultRosterTTL is how long an actively used paged bootstrap roster serves
+	// a drain: each hit slides the idle deadline forward up to
+	// vaultRosterMaxAge so multi-hour drains avoid re-paging mid-flight while
+	// idle entries expire naturally.
+	vaultRosterTTL = 12 * time.Hour
+	// vaultRosterMaxAge caps the total lifetime of a paged bootstrap roster
+	// even under continuous sliding hits.
+	vaultRosterMaxAge = 24 * time.Hour
+)
 
-// vaultRosters keeps, per merchant and PSP, the vault roster a bootstrap
-// paged: each vault's cards only, nothing of their holders.
+// vaultRosters keeps, per merchant and PSP, the vault and live subscription
+// rosters a bootstrap paged.
 type vaultRosters struct {
-	mu   sync.Mutex
-	byID map[[2]uuid.UUID]*vaultRoster
+	mu       sync.Mutex
+	byID     map[[2]uuid.UUID]*vaultRoster
+	subsByID map[[2]uuid.UUID]*subRoster
 }
 
 type vaultRoster struct {
-	at    time.Time
-	cards map[string][]vaultCard
+	created time.Time
+	at      time.Time
+	cards   map[string][]vaultCard
+}
+
+type subRoster struct {
+	created time.Time
+	at      time.Time
+	subs    map[string]nmiint.V5Subscription
+}
+
+func rosterExpired(created, lastHit, now time.Time) bool {
+	return now.Sub(lastHit) >= vaultRosterTTL || now.Sub(created) >= vaultRosterMaxAge
+}
+
+func (r *vaultRosters) evictExpired(now time.Time) {
+	r.mu.Lock()
+	r.evictExpiredLocked(now)
+	r.mu.Unlock()
+}
+
+func (r *vaultRosters) evictExpiredLocked(now time.Time) {
+	for k, v := range r.byID {
+		if rosterExpired(v.created, v.at, now) {
+			delete(r.byID, k)
+		}
+	}
+	for k, v := range r.subsByID {
+		if rosterExpired(v.created, v.at, now) {
+			delete(r.subsByID, k)
+		}
+	}
 }
 
 // nmi is the PSP's NMI vault roster, paged whole (GET /v5/customers, 100 a
-// page, NMI's most) when none younger than vaultRosterTTL is kept. The lock
-// guards the map only: paging holds none, so another PSP's read never waits
-// on it past its own context. One job reads a PSP, so a PSP pages alone.
+// page, NMI's most) when none younger than vaultRosterTTL / vaultRosterMaxAge
+// is kept. The lock guards the map only: paging holds none, so another PSP's
+// read never waits on it past its own context. One job reads a PSP, so a PSP
+// pages alone.
 func (r *vaultRosters) nmi(ctx context.Context, client *nmiint.NMIClient, merchantID, psp uuid.UUID, now time.Time) (map[string][]vaultCard, error) {
 	key := [2]uuid.UUID{merchantID, psp}
 	r.mu.Lock()
-	kept := r.byID[key]
-	r.mu.Unlock()
-	if kept != nil && now.Sub(kept.at) < vaultRosterTTL {
-		return kept.cards, nil
+	r.evictExpiredLocked(now)
+	if kept := r.byID[key]; kept != nil {
+		kept.at = now
+		cards := kept.cards
+		r.mu.Unlock()
+		return cards, nil
 	}
+	r.mu.Unlock()
 	cards := map[string][]vaultCard{}
 	cursor, seen := "", map[string]bool{}
 	for {
@@ -595,11 +763,46 @@ func (r *vaultRosters) nmi(ctx context.Context, client *nmiint.NMIClient, mercha
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.evictExpiredLocked(now)
 	if r.byID == nil {
 		r.byID = map[[2]uuid.UUID]*vaultRoster{}
 	}
-	r.byID[key] = &vaultRoster{at: now, cards: cards}
+	r.byID[key] = &vaultRoster{created: now, at: now, cards: cards}
 	return cards, nil
+}
+
+// nmiSubs is the PSP's live NMI subscription roster, paged whole
+// (GET /v5/subscriptions, 100 a page, NMI's most) when none younger than
+// vaultRosterTTL / vaultRosterMaxAge is kept.
+func (r *vaultRosters) nmiSubs(ctx context.Context, client *nmiint.NMIClient, merchantID, psp uuid.UUID, now time.Time) (map[string]nmiint.V5Subscription, error) {
+	key := [2]uuid.UUID{merchantID, psp}
+	r.mu.Lock()
+	r.evictExpiredLocked(now)
+	if kept := r.subsByID[key]; kept != nil {
+		kept.at = now
+		subs := kept.subs
+		r.mu.Unlock()
+		return subs, nil
+	}
+	r.mu.Unlock()
+	roster, err := readNMIRoster(nmiint.Bulk(ctx), client)
+	if err != nil {
+		return nil, fmt.Errorf("nmi schedule roster: %w", err)
+	}
+	subs := make(map[string]nmiint.V5Subscription, len(roster))
+	for _, s := range roster {
+		if id := strings.TrimSpace(s.ID); id != "" {
+			subs[id] = s
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.evictExpiredLocked(now)
+	if r.subsByID == nil {
+		r.subsByID = map[[2]uuid.UUID]*subRoster{}
+	}
+	r.subsByID[key] = &subRoster{created: now, at: now, subs: subs}
+	return subs, nil
 }
 
 // NMIReader is the merchant's armed NMI client and the PSP it reads.

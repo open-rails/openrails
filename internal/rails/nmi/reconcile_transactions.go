@@ -19,6 +19,7 @@ import (
 // now) and records them, advancing the PSP's transactions watermark once all
 // are recorded.
 func ReadNewTransactions(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, merchantID, psp uuid.UUID, now time.Time) error {
+	ctx = nmiint.Bulk(ctx)
 	q := d.Gen(ctx)
 	setMark := func(at time.Time, rows *int32) error {
 		return q.UpsertPSPTransactionsMark(ctx, gen.UpsertPSPTransactionsMarkParams{MerchantID: merchantID, PspID: psp, WatermarkAt: at, RowsRead: rows})
@@ -51,6 +52,7 @@ func ReadNewTransactions(ctx context.Context, d *db.DB, lc *subscriptions.Subscr
 // ReadNMITransactionsWindow reads NMI's transactions changed in [from, to) and
 // records them without moving the daily watermark.
 func ReadTransactionsWindow(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, merchantID, psp uuid.UUID, from, to, now time.Time) error {
+	ctx = nmiint.Bulk(ctx)
 	filter := nmiint.QueryFilter{StartDate: from.Format(nmiint.QueryTimeFormat), EndDate: to.Add(-time.Second).Format(nmiint.QueryTimeFormat)}
 	var txns []nmiint.QueryTransaction
 	if err := client.PageTransactions(ctx, filter, time.Time{}, func(page []nmiint.QueryTransaction) error {

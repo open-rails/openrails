@@ -163,18 +163,32 @@ func (c *NMIClient) PageTransactions(ctx context.Context, filter QueryFilter, as
 			}
 		}
 	}
-	// The probes only find the last page; every page is handed once, by the
-	// last-to-first pass.
+	// Cache only the terminal partial page returned by lastPage (0 < len <
+	// QueryPageLimit): it is the most recently fetched page, so every earlier
+	// page n < last is read fresh afterwards, preserving
+	// time(last) <= time(last-1) <= ... <= time(0) so shrinking windows never
+	// skip a shifted transaction.
+	lastPartialPage := -1
+	var lastPartial []QueryTransaction
 	last, err := lastPage(func(n int) (int, error) {
 		txns, err := fetch(n, true)
-		return len(txns), err
+		if err != nil {
+			return 0, err
+		}
+		if len(txns) > 0 && len(txns) < QueryPageLimit {
+			lastPartialPage = n
+			lastPartial = txns
+		}
+		return len(txns), nil
 	})
 	if err != nil {
 		return err
 	}
 	for n := last; n >= 0; n-- {
-		txns, err := fetch(n, false)
-		if err != nil {
+		var txns []QueryTransaction
+		if n == lastPartialPage {
+			txns, lastPartial = lastPartial, nil
+		} else if txns, err = fetch(n, false); err != nil {
 			return err
 		}
 		if err := page(txns); err != nil {
@@ -396,12 +410,48 @@ func flagSet(v string) bool {
 	return false
 }
 
+// RefundScope narrows ReadRefundTransactions to a single vault or order so
+// checking one sale never scans every refund on the account.
+type RefundScope struct {
+	CustomerVaultID string
+	OrderID         string
+}
+
 // ReadRefundTransactions lists successful refunds of the original sale since since.
-func (c *NMIClient) ReadRefundTransactions(ctx context.Context, originalTransactionID string, since time.Time) ([]string, error) {
+// When scopes names a customer vault or order id, it runs that narrowed query
+// first as a positive-hit fast path: if matching refunds are found, it returns
+// immediately without scanning account-wide refunds. If the narrowed query
+// finds none, it falls back to the unfiltered refund query so manual or portal
+// refunds with a different order_id or deleted vault are never missed.
+func (c *NMIClient) ReadRefundTransactions(ctx context.Context, originalTransactionID string, since time.Time, scopes ...RefundScope) ([]string, error) {
 	c = c.scoped()
+	base := QueryFilter{ActionType: "refund", StartDate: since.UTC().Truncate(time.Second).Format(QueryTimeFormat)}
+	scoped := base
+	narrowed := false
+	for _, s := range scopes {
+		if v := strings.TrimSpace(s.CustomerVaultID); v != "" {
+			scoped.CustomerVaultID = v
+			narrowed = true
+			break
+		}
+		if o := strings.TrimSpace(s.OrderID); o != "" {
+			scoped.OrderID = o
+			narrowed = true
+			break
+		}
+	}
+	if narrowed {
+		ids, err := c.readRefundTransactionsWithFilter(ctx, originalTransactionID, scoped)
+		if err != nil || len(ids) > 0 {
+			return ids, err
+		}
+	}
+	return c.readRefundTransactionsWithFilter(ctx, originalTransactionID, base)
+}
+
+func (c *NMIClient) readRefundTransactionsWithFilter(ctx context.Context, originalTransactionID string, filter QueryFilter) ([]string, error) {
 	var ids []string
 	seen := map[string]bool{}
-	filter := QueryFilter{ActionType: "refund", StartDate: since.UTC().Truncate(time.Second).Format(QueryTimeFormat)}
 	err := c.PageTransactions(ctx, filter, time.Now(), func(page []QueryTransaction) error {
 		for _, txn := range page {
 			if txn.OriginalTransactionID != originalTransactionID || seen[txn.TransactionID] {
