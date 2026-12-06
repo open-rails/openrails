@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
@@ -264,7 +265,7 @@ func quantizationStep(currency string, lines []LineTarget, eligibleIndices []int
 // intermediate arithmetic so int64 multiplication never overflows.
 // Callers must pass a >= 0, b >= 0, d > 0 with result <= math.MaxInt64.
 func mulDivRem(a, b, d int64) (int64, uint64) {
-	hi, lo := bits.Mul64(uint64(a), uint64(b))
-	q, r := bits.Div64(hi, lo, uint64(d))
-	return int64(q), r
+	hi, lo := bits.Mul64(safecast.MustConvert[uint64](a), safecast.MustConvert[uint64](b))
+	q, r := bits.Div64(hi, lo, safecast.MustConvert[uint64](d))
+	return safecast.MustConvert[int64](q), r
 }

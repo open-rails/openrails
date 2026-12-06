@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
@@ -985,12 +986,18 @@ func AttachSubscriptionDiscount(ctx context.Context, q *gen.Queries, merchantID,
 	}
 	var percentBps *int32
 	if snap.PercentBps != nil {
-		v := int32(*snap.PercentBps)
+		v, err := safecast.Convert[int32](*snap.PercentBps)
+		if err != nil {
+			return fmt.Errorf("convert discount percent_bps: %w", err)
+		}
 		percentBps = &v
 	}
 	var durationCycles *int32
 	if snap.DurationCycles != nil {
-		v := int32(*snap.DurationCycles)
+		v, err := safecast.Convert[int32](*snap.DurationCycles)
+		if err != nil {
+			return fmt.Errorf("convert discount duration_cycles: %w", err)
+		}
 		durationCycles = &v
 	}
 	status := string(billing.SubscriptionDiscountActive)

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -381,17 +382,25 @@ func insertInvoiceTaxLines(ctx context.Context, q *gen.Queries, merchantID, invo
 			id := lineIDs[*tl.LinePosition]
 			invLineID = &id
 		}
+		position, err := safecast.Convert[int32](tl.Position)
+		if err != nil {
+			return err
+		}
+		ratePPM, err := safecast.Convert[int32](tl.RatePPM)
+		if err != nil {
+			return err
+		}
 		if err := q.CreateInvoiceTaxLine(ctx, gen.CreateInvoiceTaxLineParams{
 			MerchantID:       merchantID,
 			ID:               uuidutil.NewV7(),
 			InvoiceID:        invoiceID,
-			Position:         int32(tl.Position),
+			Position:         position,
 			InvoiceLineID:    invLineID,
 			TaxRateID:        tl.TaxRateID,
 			DisplayName:      tl.DisplayName,
 			Jurisdiction:     tl.Jurisdiction,
 			TaxType:          string(tl.TaxType),
-			RatePpm:          int32(tl.RatePPM),
+			RatePpm:          ratePPM,
 			Inclusive:        tl.Inclusive,
 			TaxableAmount:    tl.TaxableAmount,
 			TaxAmount:        tl.TaxAmount,

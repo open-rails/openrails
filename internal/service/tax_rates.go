@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
@@ -27,6 +28,10 @@ var (
 // CreateTaxRate creates a manual merchant tax rate and logs the change.
 func (s *Service) CreateTaxRate(ctx context.Context, p billing.CreateTaxRateParams) (*billing.TaxRate, error) {
 	norm, err := tax.ValidateCreateTaxRate(p)
+	if err != nil {
+		return nil, err
+	}
+	ratePPM, err := safecast.Convert[int32](norm.RatePPM)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +57,7 @@ func (s *Service) CreateTaxRate(ctx context.Context, p billing.CreateTaxRatePara
 			State:            norm.State,
 			PostalCodePrefix: norm.PostalCodePrefix,
 			TaxType:          string(norm.TaxType),
-			RatePpm:          int32(norm.RatePPM),
+			RatePpm:          ratePPM,
 			Inclusive:        norm.Inclusive,
 			Active:           norm.Active,
 			Now:              now,

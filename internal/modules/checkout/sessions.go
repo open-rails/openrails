@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -507,21 +508,28 @@ func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSess
 		}
 	}
 	for _, tl := range quote.TaxLines {
-		var lp *int32
-		if tl.LinePosition != nil {
-			v := int32(*tl.LinePosition)
-			lp = &v
+		lp, err := invoices.LineInt32(tl.LinePosition)
+		if err != nil {
+			return err
+		}
+		position, err := safecast.Convert[int32](tl.Position)
+		if err != nil {
+			return err
+		}
+		ratePPM, err := safecast.Convert[int32](tl.RatePPM)
+		if err != nil {
+			return err
 		}
 		if err := q.CreateCheckoutSessionTaxLine(ctx, gen.CreateCheckoutSessionTaxLineParams{
 			MerchantID:        row.MerchantID,
 			CheckoutSessionID: row.ID,
-			Position:          int32(tl.Position),
+			Position:          position,
 			LinePosition:      lp,
 			TaxRateID:         tl.TaxRateID,
 			DisplayName:       tl.DisplayName,
 			Jurisdiction:      tl.Jurisdiction,
 			TaxType:           string(tl.TaxType),
-			RatePpm:           int32(tl.RatePPM),
+			RatePpm:           ratePPM,
 			Inclusive:         tl.Inclusive,
 			TaxableAmount:     tl.TaxableAmount,
 			TaxAmount:         tl.TaxAmount,

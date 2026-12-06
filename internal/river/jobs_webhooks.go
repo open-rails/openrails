@@ -444,13 +444,14 @@ func (w *WebhookDeliverWorker) Work(ctx context.Context, job *river.Job[jobargs.
 		statusCodePtr = &sc
 	}
 
-	if res.StatusCode >= 200 && res.StatusCode <= 299 {
+	if res.StatusCode >= 200 && res.StatusCode <= 299 && statusCodePtr != nil {
+		statusCode := *statusCodePtr
 		return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			q := gen.New(tx)
 			rows, err := q.MarkWebhookDeliverySucceeded(ctx, gen.MarkWebhookDeliverySucceededParams{
 				MerchantID:          mid.UUID(),
 				ID:                  delivery.ID,
-				LastStatusCode:      int32(res.StatusCode),
+				LastStatusCode:      statusCode,
 				LastResponseExcerpt: excerpt,
 				AttemptedAt:         now,
 			})

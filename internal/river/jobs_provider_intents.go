@@ -2,10 +2,11 @@ package riverjobs
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"time"
 
 	"github.com/google/uuid"
@@ -66,7 +67,9 @@ func (w ProviderOperationWorker) maxInFlightPerPSP() int {
 }
 
 func pspCapSnooze() time.Duration {
-	return pspCapBaseSnooze + time.Duration(rand.Int64N(int64(pspCapJitterMax)))
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return pspCapBaseSnooze + time.Duration(binary.LittleEndian.Uint32(b[:]))%pspCapJitterMax
 }
 
 // unresolvedNoted is each operation's unresolved cause last logged.

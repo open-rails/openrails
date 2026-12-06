@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -162,17 +163,25 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 			id := lineIDs[*tl.LinePosition]
 			invLineID = &id
 		}
+		position, err := safecast.Convert[int32](tl.Position)
+		if err != nil {
+			return invoice, false, err
+		}
+		ratePPM, err := safecast.Convert[int32](tl.RatePPM)
+		if err != nil {
+			return invoice, false, err
+		}
 		if err := q.CreateInvoiceTaxLine(ctx, gen.CreateInvoiceTaxLineParams{
 			MerchantID:       merchantID,
 			ID:               uuidutil.NewV7(),
 			InvoiceID:        invoice.ID,
-			Position:         int32(tl.Position),
+			Position:         position,
 			InvoiceLineID:    invLineID,
 			TaxRateID:        tl.TaxRateID,
 			DisplayName:      tl.DisplayName,
 			Jurisdiction:     tl.Jurisdiction,
 			TaxType:          string(tl.TaxType),
-			RatePpm:          int32(tl.RatePPM),
+			RatePpm:          ratePPM,
 			Inclusive:        tl.Inclusive,
 			TaxableAmount:    tl.TaxableAmount,
 			TaxAmount:        tl.TaxAmount,
