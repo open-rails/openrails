@@ -62,8 +62,9 @@ type custView struct {
 	// tickets counts its open tickets, whose takes may sit in a window an
 	// answer has since moved its line out of: evict keeps the view while any
 	// is open.
-	tickets int
-	used    time.Time
+	tickets     int
+	used        time.Time
+	lastRefresh time.Time
 	// malformed is why the last answer could not be read: it decides nothing
 	// until an answer reads.
 	malformed error
@@ -73,7 +74,8 @@ type custView struct {
 // internal native units for hot-path admission decisions.
 type parsedAllowanceSet struct {
 	billing.AllowanceSet
-	creditLine int64
+	creditLine  int64
+	lastRefresh time.Time
 }
 
 // parseAllowanceSet reads a set's credit line, refusing one it cannot read
@@ -503,6 +505,7 @@ func (v *custView) apply(view parsedView, sent time.Time) {
 		return
 	}
 	v.malformed = nil
+	v.lastRefresh = sent
 	v.visible = v.visible[:0]
 	for _, nl := range view.lines {
 		key := quotaKey{allowance: nl.Allowance, unit: nl.Unit, meter: nl.Meter}

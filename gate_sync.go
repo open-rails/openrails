@@ -1,11 +1,14 @@
 package openrails
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -29,9 +32,28 @@ const (
 	admitShards    = 64
 )
 
-// evictEvery is how often evict sweeps for views no request used within
-// viewKeep; a gate past maxGateViews evicts after every sync.
-const evictEvery = time.Minute
+// Eviction and warm-refresh pacing bounds.
+const (
+	// evictEvery is how often evict sweeps for views no request used within
+	// viewKeep.
+	evictEvery = time.Minute
+	// evictMinInterval rate-limits overflow evictions unless evictHardCap is
+	// exceeded.
+	evictMinInterval = 5 * time.Second
+	// evictHighWater and evictLowWater add 10% hysteresis around maxGateViews
+	// so overflow eviction does not run on every sync.
+	evictHighWater = maxGateViews + maxGateViews/10
+	evictLowWater  = maxGateViews - maxGateViews/10
+	// evictHardCap bypasses evictMinInterval when views grow past 2x maxGateViews.
+	evictHardCap = maxGateViews * 2
+	// warmRefreshInterval is the minimum age of a view, allowance set, or
+	// pricing entry before a warm decision asks to refresh it again, keeping
+	// 3,000+ active views inside viewFresh (2s) while collapsing redundant asks.
+	warmRefreshInterval = allowances.SyncInterval / 4
+	// warmPaceInterval paces follow-up syncs for warm-only wanted leftovers
+	// when no request is waiting and no event backlog needs immediate draining.
+	warmPaceInterval = 100 * time.Millisecond
+)
 
 // gateState is a gate in process memory: one stream for its life, the views
 // of the customers it serves, and its usage queue.
@@ -73,9 +95,10 @@ type gateState struct {
 	// evict; evicted is when evict last swept. scales are the unit scales
 	// syncs answered, the sync loop's alone, replaced whole so each customer
 	// keeps the map its answers were read at.
-	amu     sync.Mutex
-	evicted time.Time
-	scales  map[string]int
+	amu                 sync.Mutex
+	evicted             time.Time
+	hardCapBackoffUntil time.Time
+	scales              map[string]int
 
 	mu sync.Mutex
 	// gates is the last answer's live streams.
@@ -83,7 +106,8 @@ type gateState struct {
 	// wanted are the views the next sync asks for, by attributes key,
 	// waiters the waits of requests for them, carried the views the sync in
 	// flight asks for, and refusals the last answer's refused views.
-	wanted    map[string]billing.ViewParams
+	wanted    map[string]wantedView
+	wantedSeq uint64
 	waiters   map[string]*viewWait
 	carried   map[string]bool
 	refusals  map[string]error
@@ -142,6 +166,14 @@ type admitShard struct {
 	tickets map[*Ticket]struct{}
 }
 
+// wantedView is one view queued for a future sync, ordered oldest-wanted first
+// so warm customers in excess of viewLimit cannot starve past viewFresh under
+// randomized map iteration.
+type wantedView struct {
+	params billing.ViewParams
+	seq    uint64
+}
+
 // viewWait is a sync's answer to one view a request waits on, and how many
 // syncs deferred it.
 type viewWait struct {
@@ -153,7 +185,7 @@ type viewWait struct {
 
 func newGateState(c *Client, outbox UsageOutbox) *gateState {
 	g := &gateState{c: c, outbox: outbox, stream: newStreamID(), scales: map[string]int{},
-		wanted: map[string]billing.ViewParams{}, waiters: map[string]*viewWait{}, carried: map[string]bool{}, viewLimit: billing.MaxSyncViews, eventLimit: billing.MaxUsageEvents,
+		wanted: map[string]wantedView{}, waiters: map[string]*viewWait{}, carried: map[string]bool{}, viewLimit: billing.MaxSyncViews, eventLimit: billing.MaxUsageEvents,
 		queues: map[billing.UsageStreamID]*usageQueue{}, synced: make(chan struct{}), recovered: outbox == nil,
 		kick: make(chan struct{}, 1), wkick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
 	for i := range g.customers {
@@ -217,6 +249,9 @@ func (g *gateState) customer(id billing.CustomerID) *customerViews {
 
 // customerAmuLocked is the customer's views, made when the gate holds none.
 func (g *gateState) customerAmuLocked(id billing.CustomerID) *customerViews {
+	if c := g.customer(id); c != nil {
+		return c
+	}
 	s := g.customerShard(id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -280,45 +315,49 @@ func (v *custView) claimedLocked(set *parsedAllowanceSet) []*lineState {
 // tryAdmit decides a request on its customer's view under that customer's
 // lock alone, so evict cannot drop the view before the decision holds its
 // takes there and no sync's answer lands part way through it.
-func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, now time.Time, down outage) (*parsedAllowanceSet, *custView, decision, error) {
+func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, now time.Time, down outage) (*parsedAllowanceSet, *custView, decision, bool, error) {
 	c := g.customer(p.CustomerID)
 	if c == nil {
-		return nil, nil, decision{}, nil
+		return nil, nil, decision{}, true, nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	set, v, pr := c.lookupLocked(attrs, p)
 	if set != nil && set.Refusal != nil {
-		return set, nil, decision{}, nil
+		needsRefresh := now.Sub(set.lastRefresh) >= warmRefreshInterval
+		return set, nil, decision{}, needsRefresh, nil
 	}
 	if set == nil || v == nil {
-		return nil, nil, decision{}, nil
+		return nil, nil, decision{}, true, nil
 	}
 	if v.malformed != nil {
-		return nil, nil, decision{}, v.malformed
+		return nil, nil, decision{}, true, v.malformed
 	}
+	needsRefresh := now.Sub(v.lastRefresh) >= warmRefreshInterval ||
+		now.Sub(set.lastRefresh) >= warmRefreshInterval ||
+		(pr != nil && now.Sub(pr.lastRefresh) >= warmRefreshInterval)
 	scale, known := gateUnitScale(c.scales, string(p.Currency))
 	if !known {
-		return nil, nil, decision{}, fmt.Errorf("openrails: gate: no scale for currency %q", p.Currency)
+		return nil, nil, decision{}, true, fmt.Errorf("openrails: gate: no scale for currency %q", p.Currency)
 	}
 	r, err := admitRequest(p, scale)
 	if err != nil {
-		return nil, nil, decision{}, err
+		return nil, nil, decision{}, true, err
 	}
 	lines := v.claimedLocked(set)
 	if lines != nil && pr.free(r) {
 		set, lines = unmetered(set, lines)
 	}
 	if lines == nil {
-		return nil, nil, decision{}, nil
+		return nil, nil, decision{}, true, nil
 	}
 	d := v.decideLocked(*set, func(included free) ([]int64, error) {
 		return pr.costs(lines, r, string(p.Currency), set.SpendRates, included)
 	}, now, down)
 	if d.err != nil {
-		return nil, nil, decision{}, d.err
+		return nil, nil, decision{}, true, d.err
 	}
-	return set, v, d, nil
+	return set, v, d, needsRefresh, nil
 }
 
 func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams) (*Ticket, error) {
@@ -327,22 +366,22 @@ func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams
 	for round := 0; ; round++ {
 		now := time.Now()
 		seen := g.answered.Load()
-		set, v, d, err := g.tryAdmit(attrs, p, now, g.offline())
+		set, v, d, needsRefresh, err := g.tryAdmit(attrs, p, now, g.offline())
 		if err != nil {
-			g.decided(attrs, p, nil)
+			g.recordDecision(attrs, p, nil, true)
 			return nil, err
 		}
 		if set != nil && set.Refusal != nil {
-			return g.decided(attrs, p, refusedTicket(gate, p, set.Refusal)), nil
+			return g.recordDecision(attrs, p, refusedTicket(gate, p, set.Refusal), needsRefresh), nil
 		}
 		if set != nil && v != nil {
 			switch d.verdict {
 			case verdictLocal:
-				return g.decided(attrs, p, &Ticket{gate: gate, params: p, view: v, takes: d.takes, spendRates: set.SpendRates, admittedAt: now}), nil
+				return g.recordDecision(attrs, p, &Ticket{gate: gate, params: p, view: v, takes: d.takes, spendRates: set.SpendRates, admittedAt: now}, needsRefresh), nil
 			case verdictRefuse:
-				return g.decided(attrs, p, refusedTicket(gate, p, d.refusal)), nil
+				return g.recordDecision(attrs, p, refusedTicket(gate, p, d.refusal), needsRefresh), nil
 			case verdictShort:
-				g.decided(attrs, p, nil)
+				g.recordDecision(attrs, p, nil, true)
 				return nil, unavailable(g.lastFailure())
 			}
 		}
@@ -363,14 +402,24 @@ func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams
 // when it was: it is reported as a usage hold once a sync built after it has
 // passed.
 func (g *gateState) decided(attrs string, p billing.AdmitParams, t *Ticket) *Ticket {
+	return g.recordDecision(attrs, p, t, true)
+}
+
+func (g *gateState) recordDecision(attrs string, p billing.AdmitParams, t *Ticket, ask bool) *Ticket {
 	g.markActive()
+	keepTicket := t.Allowed() && t.view != nil
+	if !ask && !keepTicket {
+		return t
+	}
 	s := g.admitShard(p.CustomerID)
 	s.mu.Lock()
-	if _, ok := s.asks[attrs]; !ok && g.asked.Load() < maxGateViews {
-		s.asks[attrs] = viewParams(p)
-		g.asked.Add(1)
+	if ask {
+		if _, ok := s.asks[attrs]; !ok && g.asked.Load() < maxGateViews {
+			s.asks[attrs] = viewParams(p)
+			g.asked.Add(1)
+		}
 	}
-	if t.Allowed() && t.view != nil {
+	if keepTicket {
 		t.shard = s
 		t.build = g.builds.Load()
 		s.tickets[t] = struct{}{}
@@ -443,7 +492,7 @@ func (g *gateState) await(ctx context.Context, attrs string, p billing.AdmitPara
 	}
 	ask := !g.carried[attrs]
 	if ask {
-		g.wanted[attrs] = viewParams(p)
+		g.wantLocked(attrs, viewParams(p))
 	}
 	g.markActive()
 	g.mu.Unlock()
@@ -623,7 +672,7 @@ func (g *gateState) enqueue(ctx context.Context, item billing.UsageEvent, v *cus
 // enqueueSent is enqueue for an event sends syncs already carried.
 func (g *gateState) enqueueSent(ctx context.Context, item billing.UsageEvent, v *custView, takes []take, t *Ticket, sends int) error {
 	g.ensureStarted()
-	e := &queued{item: item, size: itemSize(item), view: v, takes: takes, sends: sends}
+	e := &queued{item: item, size: estimateItemSize(item), view: v, takes: takes, sends: sends}
 	if t != nil && v != nil {
 		e.attrs, e.ask = attrsKey(t.params), viewParams(t.params)
 	}
@@ -736,22 +785,43 @@ func (g *gateState) run() {
 	defer close(g.done)
 	ticker := time.NewTicker(allowances.SyncInterval)
 	defer ticker.Stop()
+	var paceTimer *time.Timer
+	defer func() {
+		if paceTimer != nil {
+			paceTimer.Stop()
+		}
+	}()
 	kicked := true
 	for {
 		g.recover()
+		var pace time.Duration
 		if kicked || !g.idle() {
 			// An earlier process's usage settles first, so the views this
 			// sync answers include it.
 			g.resendEarlier()
-			g.syncOnce()
+			pace = g.syncOnce()
+		}
+		var paceC <-chan time.Time
+		if pace > 0 {
+			if paceTimer == nil {
+				paceTimer = time.NewTimer(pace)
+			} else {
+				paceTimer.Reset(pace)
+			}
+			paceC = paceTimer.C
 		}
 		select {
 		case <-g.stop:
 			return
 		case <-ticker.C:
 			kicked = false
+		case <-paceC:
+			kicked = true
 		case <-g.kick:
 			kicked = true
+		}
+		if paceTimer != nil {
+			paceTimer.Stop()
 		}
 	}
 }
@@ -795,7 +865,7 @@ func (g *gateState) recover() {
 	items = slices.DeleteFunc(items, func(it billing.OutboxItem) bool { return it.StreamID == g.stream || it.StreamID.IsZero() })
 	earlier := make([]*queued, len(items))
 	for i, it := range items {
-		earlier[i] = &queued{item: it.Event, size: itemSize(it.Event), sends: 1}
+		earlier[i] = &queued{item: it.Event, size: estimateItemSize(it.Event), sends: 1}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -827,13 +897,111 @@ func headLocked(q *usageQueue, limit int) []*queued {
 	return q.items[:n]
 }
 
-// itemSize is an event's length as JSON.
-func itemSize(item billing.UsageEvent) int {
+// estimateItemSize returns a conservative upper bound on an event's JSON
+// length without allocating on the common scalar-property path. It falls back
+// to json.Marshal when Properties has more than 16 entries or nested/non-scalar
+// values, guaranteeing estimateItemSize(item) >= len(json.Marshal(item)).
+func estimateItemSize(item billing.UsageEvent) int {
+	const maxFastProperties = 16
+	// Fixed "{}" envelope plus always-present "event_type": field and comma.
+	n := 2 + 14 + jsonStringBound(item.EventType)
+	if item.ID != "" {
+		n += 6 + jsonStringBound(item.ID)
+	}
+	if item.Source != "" {
+		n += 10 + jsonStringBound(item.Source)
+	}
+	if !item.CustomerID.IsZero() {
+		// ,"customer_id":"xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+		n += 15 + 38
+	}
+	if item.CustomerKey != "" {
+		n += 16 + jsonStringBound(item.CustomerKey)
+	}
+	if !item.Timestamp.IsZero() {
+		// ,"timestamp":"9999-12-31T23:59:59.999999999+23:59" (max 37 bytes)
+		n += 13 + 38
+	}
+	if item.Currency != "" {
+		n += 12 + jsonStringBound(string(item.Currency))
+	}
+	if item.Invoker != "" {
+		n += 11 + jsonStringBound(item.Invoker)
+	}
+	if item.Amount != nil {
+		n += 10 + jsonStringBound(string(*item.Amount))
+	}
+	if item.AdmittedAt != nil {
+		// ,"admitted_at":"9999-12-31T23:59:59.999999999+23:59" (max 37 bytes)
+		n += 15 + 38
+	}
+	if len(item.Properties) > 0 {
+		if len(item.Properties) > maxFastProperties {
+			return marshalItemSize(item)
+		}
+		// ,"properties":{}
+		n += 16
+		for k, v := range item.Properties {
+			n += jsonStringBound(k) + 2 // key + ':' + ','
+			switch val := v.(type) {
+			case nil:
+				n += 4 // null
+			case bool:
+				n += 5 // false
+			case string:
+				n += jsonStringBound(val)
+			case json.Number:
+				n += jsonStringBound(string(val))
+			case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+				n += 20 // max 64-bit integer decimal length
+			case float32:
+				if math.IsNaN(float64(val)) || math.IsInf(float64(val), 0) {
+					return billing.MaxUsageEventBytes
+				}
+				n += 25
+			case float64:
+				if math.IsNaN(val) || math.IsInf(val, 0) {
+					return billing.MaxUsageEventBytes
+				}
+				n += 25
+			default:
+				return marshalItemSize(item)
+			}
+		}
+	}
+	return n
+}
+
+// jsonStringBound returns an upper bound on len(json.Marshal(s)) with zero
+// allocations. Plain printable ASCII bytes outside JSON/HTML escape characters
+// marshal 1:1; any byte that may expand (control chars, quotes, backslashes,
+// HTML escapes, or non-ASCII bytes) adds at most 5 bytes (\u00xx).
+func jsonStringBound(s string) int {
+	n := len(s) + 2
+	for i := range len(s) {
+		c := s[i]
+		if c < 0x20 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' || c >= 0x80 {
+			n += 5
+		}
+	}
+	return n
+}
+
+func marshalItemSize(item billing.UsageEvent) int {
 	raw, err := json.Marshal(item)
 	if err != nil {
 		return billing.MaxUsageEventBytes
 	}
 	return len(raw)
+}
+
+// rawHold is an unformatted usage hold total aggregated under g.mu; decimals
+// are formatted after g.mu is released.
+type rawHold struct {
+	customer        billing.CustomerID
+	allowance, unit string
+	amount          int64
+	scale           int
 }
 
 // holdsLocked is the gate's usage holds: the takes of tickets open since
@@ -846,18 +1014,41 @@ func itemSize(item billing.UsageEvent) int {
 // settle is carried again by the next sync, at once. A capture queues its
 // event and lets its ticket go under mu, so one or the other is read here.
 func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.UsageHold {
+	return formatHolds(g.rawHoldsLocked(carried, prev))
+}
+
+func (g *gateState) rawHoldsLocked(carried map[*queued]bool, prev int64) []rawHold {
 	type key struct {
 		customer        billing.CustomerID
 		allowance, unit string
 	}
-	sum := map[key]int64{}
-	scales := map[key]int{}
+	type ticketSnap struct {
+		view  *custView
+		takes []take
+	}
+	var snaps []ticketSnap
+	for i := range g.shards {
+		s := &g.shards[i]
+		s.mu.Lock()
+		for t := range s.tickets {
+			if t.build < prev && t.view != nil {
+				snaps = append(snaps, ticketSnap{view: t.view, takes: t.takes})
+			}
+		}
+		s.mu.Unlock()
+	}
+	var sum map[key]int64
+	var scales map[key]int
 	var order []key
 	add := func(v *custView, takes []take) {
 		if v == nil {
 			return
 		}
 		for _, t := range takes {
+			if sum == nil {
+				sum = map[key]int64{}
+				scales = map[key]int{}
+			}
 			k := key{v.key.customer, t.allowance, t.unit}
 			if _, ok := sum[k]; !ok {
 				order = append(order, k)
@@ -866,26 +1057,35 @@ func (g *gateState) holdsLocked(carried map[*queued]bool, prev int64) []billing.
 			sum[k] = satAdd(sum[k], t.cost)
 		}
 	}
-	for i := range g.shards {
-		s := &g.shards[i]
-		s.mu.Lock()
-		for t := range s.tickets {
-			if t.build < prev {
-				add(t.view, t.takes)
-			}
-		}
-		s.mu.Unlock()
+	for _, sn := range snaps {
+		add(sn.view, sn.takes)
 	}
 	for _, e := range g.queues[g.stream].itemsOrNil() {
 		if !carried[e] && (e.held || e.build < prev) {
 			add(e.view, e.takes)
 		}
 	}
-	out := make([]billing.UsageHold, 0, len(order))
+	if len(order) == 0 {
+		return nil
+	}
+	out := make([]rawHold, 0, min(len(order), billing.MaxSyncHolds))
 	for _, k := range order {
 		if sum[k] > 0 && len(out) < billing.MaxSyncHolds {
-			out = append(out, billing.UsageHold{CustomerID: k.customer, Allowance: k.allowance, Unit: k.unit, Amount: catalog.FormatDecimal(sum[k], scales[k])})
+			out = append(out, rawHold{customer: k.customer, allowance: k.allowance, unit: k.unit, amount: sum[k], scale: scales[k]})
 		}
+	}
+	return out
+}
+
+func formatHolds(raw []rawHold) []billing.UsageHold {
+	out := make([]billing.UsageHold, 0, len(raw))
+	for _, h := range raw {
+		out = append(out, billing.UsageHold{
+			CustomerID: h.customer,
+			Allowance:  h.allowance,
+			Unit:       h.unit,
+			Amount:     catalog.FormatDecimal(h.amount, h.scale),
+		})
 	}
 	return out
 }
@@ -897,6 +1097,13 @@ func (q *usageQueue) itemsOrNil() []*queued {
 	return q.items
 }
 
+func (g *gateState) wantLocked(k string, vp billing.ViewParams) {
+	if _, ok := g.wanted[k]; !ok {
+		g.wantedSeq++
+		g.wanted[k] = wantedView{params: vp, seq: g.wantedSeq}
+	}
+}
+
 // asksLocked moves the views decisions asked for into wanted, while it holds
 // fewer than the gate keeps.
 func (g *gateState) asksLocked() {
@@ -905,7 +1112,7 @@ func (g *gateState) asksLocked() {
 		s.mu.Lock()
 		for k, vp := range s.asks {
 			if _, ok := g.wanted[k]; !ok && len(g.wanted) < maxGateViews {
-				g.wanted[k] = vp
+				g.wantLocked(k, vp)
 			}
 		}
 		g.asked.Add(-int64(len(s.asks)))
@@ -915,8 +1122,10 @@ func (g *gateState) asksLocked() {
 }
 
 // syncOnce is one sync of the stream, then the usage of earlier streams. A
-// closing gate's sync closes its stream.
-func (g *gateState) syncOnce() {
+// closing gate's sync closes its stream. It returns a non-zero pacing delay
+// when warm-only wanted leftovers remain so the loop drains them without
+// tight-loop spinning.
+func (g *gateState) syncOnce() time.Duration {
 	g.mu.Lock()
 	closing := g.closing
 	build := g.builds.Add(1)
@@ -939,12 +1148,10 @@ func (g *gateState) syncOnce() {
 		usage[i] = e.item
 		// The view of usage this sync settles comes back with it.
 		if e.attrs != "" && len(g.wanted) < maxGateViews {
-			if _, ok := g.wanted[e.attrs]; !ok {
-				g.wanted[e.attrs] = e.ask
-			}
+			g.wantLocked(e.attrs, e.ask)
 		}
 	}
-	holds := g.holdsLocked(carried, build-1)
+	rawHolds := g.rawHoldsLocked(carried, build-1)
 	// An event sent before and not acknowledged may be in the store: the
 	// server looks for its copy only when told.
 	resend := false
@@ -958,6 +1165,7 @@ func (g *gateState) syncOnce() {
 	g.active.Store(false)
 	g.mu.Unlock()
 
+	holds := formatHolds(rawHolds)
 	params := billing.SyncUsageParams{StreamID: g.stream, Events: usage, Holds: holds, Views: views, Close: closing, Resend: resend}
 	sent := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
@@ -974,26 +1182,37 @@ func (g *gateState) syncOnce() {
 	for _, k := range keys {
 		asked[k] = true
 	}
-	fresh := false
+	freshWaiter, freshWarm := false, false
 	for k := range g.wanted {
-		if !asked[k] {
-			fresh = true
+		if asked[k] {
+			continue
+		}
+		if g.waiters[k] != nil {
+			freshWaiter = true
 			break
 		}
+		freshWarm = true
 	}
 	// An answer too long to read is asked again at once, smaller.
 	smaller := limits != [2]int{g.viewLimit, g.eventLimit} && errors.Is(err, billing.ErrResponseTooLarge)
-	more := fresh && err == nil || smaller || len(headLocked(g.queues[g.stream], 1)) > 0 && (coldOnly || full)
+	more := freshWaiter && err == nil || smaller || len(headLocked(g.queues[g.stream], 1)) > 0 && (coldOnly || full)
+	warmMore := !more && freshWarm && err == nil
 	g.mu.Unlock()
 	if more {
 		g.poke()
+		return 0
 	}
+	if warmMore {
+		return warmPaceInterval
+	}
+	return 0
 }
 
 // askLocked takes the views a sync asks for off wanted, at most viewLimit:
-// first those requests wait on, longest waiting first, then the rest. They
-// are the sync's in flight until its answer.
+// first those requests wait on, longest waiting first, then the rest in
+// oldest-wanted order. They are the sync's in flight until its answer.
 func (g *gateState) askLocked() ([]string, []billing.ViewParams) {
+	limit := min(g.viewLimit, billing.MaxSyncViews)
 	var waited, rest []string
 	for k := range g.wanted {
 		if g.waiters[k] != nil {
@@ -1003,11 +1222,14 @@ func (g *gateState) askLocked() ([]string, []billing.ViewParams) {
 		}
 	}
 	slices.SortFunc(waited, func(a, b string) int { return g.waiters[a].since.Compare(g.waiters[b].since) })
+	if len(waited) < limit && len(waited)+len(rest) > limit {
+		slices.SortFunc(rest, func(a, b string) int { return cmp.Compare(g.wanted[a].seq, g.wanted[b].seq) })
+	}
 	keys := slices.Concat(waited, rest)
-	keys = keys[:min(len(keys), g.viewLimit, billing.MaxSyncViews)]
+	keys = keys[:min(len(keys), limit)]
 	views := make([]billing.ViewParams, len(keys))
 	for i, k := range keys {
-		views[i] = g.wanted[k]
+		views[i] = g.wanted[k].params
 		delete(g.wanted, k)
 		g.carried[k] = true
 	}
@@ -1038,9 +1260,7 @@ func (g *gateState) liftLocked(views, events int) {
 // requeueLocked asks a failed sync's views again.
 func (g *gateState) requeueLocked(keys []string, views []billing.ViewParams) {
 	for i, k := range keys {
-		if _, ok := g.wanted[k]; !ok {
-			g.wanted[k] = views[i]
-		}
+		g.wantLocked(k, views[i])
 	}
 }
 
@@ -1105,9 +1325,7 @@ func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys [
 		case refused[k] == nil:
 			// Out of time: asked again.
 			deferred = append(deferred, k)
-			if _, ok := g.wanted[k]; !ok {
-				g.wanted[k] = params.Views[i]
-			}
+			g.wantLocked(k, params.Views[i])
 		}
 	}
 	g.refusals = refused
@@ -1157,11 +1375,19 @@ func (g *gateState) swap(params billing.SyncUsageParams, keys []string, res *bil
 		}
 		return a
 	}
-	for _, data := range res.Views {
+	for i, data := range res.Views {
+		if i > 0 && i&63 == 0 {
+			runtime.Gosched()
+		}
 		of(data.CustomerID).views[normalizeCurrency(string(data.Currency))] = parseView(data, scales)
 	}
-	for _, p := range res.Pricing {
-		of(p.CustomerID).prices[priceKey{normalizeCurrency(string(p.Currency)), p.EventType}] = newPricing(p, scales)
+	for i, p := range res.Pricing {
+		if i > 0 && i&63 == 0 {
+			runtime.Gosched()
+		}
+		pr := newPricing(p, scales)
+		pr.lastRefresh = sent
+		of(p.CustomerID).prices[priceKey{normalizeCurrency(string(p.Currency)), p.EventType}] = pr
 	}
 	// A refused request's attributes decide nothing locally until a view
 	// answers them again.
@@ -1179,6 +1405,9 @@ func (g *gateState) swap(params billing.SyncUsageParams, keys []string, res *bil
 	}
 	added := 0
 	for i, ls := range res.AllowanceSets {
+		if i > 0 && i&63 == 0 {
+			runtime.Gosched()
+		}
 		if ls == nil {
 			continue
 		}
@@ -1189,6 +1418,7 @@ func (g *gateState) swap(params billing.SyncUsageParams, keys []string, res *bil
 			of(params.Views[i].CustomerID).sets[keys[i]] = nil
 			continue
 		}
+		parsed.lastRefresh = sent
 		of(params.Views[i].CustomerID).sets[keys[i]] = &parsed
 		added++
 	}
@@ -1220,7 +1450,12 @@ func (g *gateState) swap(params billing.SyncUsageParams, keys []string, res *bil
 		}
 		a.settled = append(a.settled, takes...)
 	}
+	applied := 0
 	for c, a := range updates {
+		if applied > 0 && applied&63 == 0 {
+			runtime.Gosched()
+		}
+		applied++
 		c.mu.Lock()
 		for _, t := range a.settled {
 			t.span.unsent = satAdd(t.span.unsent, -t.cost)
@@ -1253,7 +1488,12 @@ func (g *gateState) swap(params billing.SyncUsageParams, keys []string, res *bil
 		}
 		c.mu.Unlock()
 	}
-	if g.views.Load() > maxGateViews || time.Since(g.evicted) >= evictEvery {
+	views := g.views.Load()
+	now := time.Now()
+	sinceEvict := now.Sub(g.evicted)
+	hardOverflow := views > evictHardCap && !now.Before(g.hardCapBackoffUntil)
+	overflow := hardOverflow || (views > evictHighWater && sinceEvict >= evictMinInterval)
+	if overflow || sinceEvict >= evictEvery {
 		g.evictAmuLocked()
 	}
 	return refused
@@ -1336,7 +1576,12 @@ func (g *gateState) evictAmuLocked() {
 		at   time.Time
 	}
 	var all []used
+	scanned := 0
 	g.eachCustomer(func(c *customerViews) {
+		if scanned > 0 && scanned&255 == 0 {
+			runtime.Gosched()
+		}
+		scanned++
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		for _, v := range c.currencies {
@@ -1352,13 +1597,23 @@ func (g *gateState) evictAmuLocked() {
 			g.dropCustomerLocked(c)
 		}
 	})
-	if over := len(all) - maxGateViews; over > 0 {
+	if total := g.views.Load(); total > evictHighWater {
+		over := int(total) - evictLowWater
 		sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
-		for _, u := range all[:over] {
+		dropped := 0
+		for i, u := range all {
+			if dropped >= over {
+				break
+			}
+			if i > 0 && i&255 == 0 {
+				runtime.Gosched()
+			}
 			c := u.view.customerViews
 			c.mu.Lock()
 			if !u.view.busyLocked() {
-				g.dropLocked(u.view)
+				if g.dropLocked(u.view) {
+					dropped++
+				}
 				if len(c.currencies) == 0 {
 					g.dropCustomerLocked(c)
 				}
@@ -1366,14 +1621,19 @@ func (g *gateState) evictAmuLocked() {
 			c.mu.Unlock()
 		}
 	}
+	if g.views.Load() > evictHardCap {
+		g.hardCapBackoffUntil = now.Add(evictMinInterval)
+	} else {
+		g.hardCapBackoffUntil = time.Time{}
+	}
 }
 
 // dropLocked drops a view with its pricing and allowance sets; amu and its
-// customer's lock are held.
-func (g *gateState) dropLocked(v *custView) {
+// customer's lock are held. It reports whether v was removed.
+func (g *gateState) dropLocked(v *custView) bool {
 	c := v.customerViews
 	if c.currencies[v.key.currency] != v {
-		return
+		return false
 	}
 	delete(c.currencies, v.key.currency)
 	g.views.Add(-1)
@@ -1388,6 +1648,7 @@ func (g *gateState) dropLocked(v *custView) {
 			g.sets--
 		}
 	}
+	return true
 }
 
 // dropCustomerLocked lets a customer with no view go: a decision holding it

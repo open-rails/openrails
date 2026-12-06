@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -56,6 +57,8 @@ type pricing struct {
 	meters   map[string]allowances.Meter
 	money    []moneyCard
 	bounds   map[boundKey]parsedPriceBound
+	// lastRefresh is when the sync that answered this pricing was sent.
+	lastRefresh time.Time
 	// err is why the answer's bounds could not be read: it prices nothing.
 	err error
 }

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/allowances"
 )
 
 // fakeViews speaks the view protocol: limits count the event's "units"
@@ -54,6 +57,8 @@ type fakeViews struct {
 	// maxViews, when set, answers a sync asking for more views past
 	// billing.MaxSyncResponseBytes, as a server that answered them all.
 	maxViews int
+	// refuseResource attaches a policy refusal to AllowanceSets matching that resource.
+	refuseResource map[string]*billing.Refusal
 	// hold keeps the next request in flight until it closes; held closes
 	// once it is held (holdNext).
 	hold, held chan struct{}
@@ -278,6 +283,10 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		set := &billing.AllowanceSet{CustomerID: vp.CustomerID, Currency: vp.Currency, Allowances: f.keys(), BalanceDenyCode: billing.DenyInsufficientBalance}
+		if vp.Resource != nil && f.refuseResource[*vp.Resource] != nil {
+			r := *f.refuseResource[*vp.Resource]
+			set.Refusal = &r
+		}
 		res.AllowanceSets = append(res.AllowanceSets, set)
 		if !viewed[vp.CustomerID] {
 			viewed[vp.CustomerID] = true
@@ -1846,4 +1855,613 @@ func TestGateEvictNeverStrandsAdmittedHolds(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+}
+
+func TestGateEstimateItemSizeMatchesOrExceedsJSON(t *testing.T) {
+	now := time.Date(2026, 12, 5, 23, 59, 59, 999_999_999, time.FixedZone("UTC+5:30", 5*3600+30*60))
+	admitted := now.Add(-123 * time.Millisecond)
+	amt := catalog.Decimal("12345.678901")
+	emptyAmt := catalog.Decimal("")
+	cust := billing.CustomerID(uuid.New())
+
+	manyProps := billing.UsageProperties{}
+	for i := range 20 {
+		manyProps[fmt.Sprintf("k%02d", i)] = fmt.Sprintf("val-%d", i)
+	}
+
+	cases := []struct {
+		name string
+		item billing.UsageEvent
+	}{
+		{
+			name: "minimal",
+			item: billing.UsageEvent{EventType: "work"},
+		},
+		{
+			name: "typical capture",
+			item: billing.UsageEvent{
+				ID:         uuid.NewString(),
+				Source:     "admit",
+				CustomerID: cust,
+				EventType:  "work",
+				Timestamp:  now.UTC(),
+				Properties: billing.UsageProperties{"units": int64(42), "model": "gpt-4o"},
+				Currency:   "USD",
+				Invoker:    cust.String(),
+				AdmittedAt: &admitted,
+			},
+		},
+		{
+			name: "all fields and scalar property types",
+			item: billing.UsageEvent{
+				ID:          "req-1",
+				Source:      "api",
+				CustomerID:  cust,
+				CustomerKey: "cust-key-1",
+				EventType:   "tokens.used",
+				Timestamp:   now,
+				Currency:    "USD",
+				Invoker:     "invoker-1",
+				Amount:      &amt,
+				AdmittedAt:  &admitted,
+				Properties: billing.UsageProperties{
+					"nil":   nil,
+					"t":     true,
+					"f":     false,
+					"s":     "plain",
+					"num":   json.Number("9007199254740992.123456"),
+					"num0":  json.Number(""),
+					"i64":   int64(math.MinInt64),
+					"u64":   uint64(math.MaxUint64),
+					"f64":   -1.7976931348623157e+308,
+					"f64s":  -0.00012345678901234568,
+					"f32":   float32(-3.4028235e+38),
+					"i8":    int8(-128),
+					"u16":   uint16(65535),
+					"zero":  0,
+					"small": math.SmallestNonzeroFloat64,
+				},
+			},
+		},
+		{
+			name: "escaped html control and utf8 strings",
+			item: billing.UsageEvent{
+				ID:          "id<>&\"\\\x00\x1f\n\r\t",
+				Source:      "src\u2028\u2029",
+				CustomerKey: "日本語🚀\xff\xfe",
+				EventType:   "<script>&\"\\</script>",
+				Currency:    "USD",
+				Invoker:     "inv\x01\x02\"\\",
+				Amount:      &emptyAmt,
+				Properties: billing.UsageProperties{
+					"k<>&\"\\\x00": "v<>&\"\\\x00\x1f\u2028\u2029\xff",
+				},
+			},
+		},
+		{
+			name: "more than 16 properties falls back to json.Marshal",
+			item: billing.UsageEvent{
+				ID:         "many-props",
+				CustomerID: cust,
+				EventType:  "work",
+				Properties: manyProps,
+			},
+		},
+		{
+			name: "nested property falls back to json.Marshal",
+			item: billing.UsageEvent{
+				ID:         "nested-props",
+				CustomerID: cust,
+				EventType:  "work",
+				Properties: billing.UsageProperties{
+					"nested": map[string]any{"a": []int{1, 2, 3}, "b": "x"},
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.item)
+			if err != nil {
+				t.Fatalf("json.Marshal: %v", err)
+			}
+			got := estimateItemSize(tc.item)
+			if got < len(raw) {
+				t.Fatalf("estimateItemSize = %d < len(json.Marshal) = %d (json=%s)", got, len(raw), raw)
+			}
+		})
+	}
+
+	t.Run("nan and inf return max batch bytes", func(t *testing.T) {
+		for _, v := range []any{math.NaN(), math.Inf(1), math.Inf(-1), float32(math.NaN()), float32(math.Inf(1))} {
+			ev := billing.UsageEvent{EventType: "work", Properties: billing.UsageProperties{"x": v}}
+			if got := estimateItemSize(ev); got != billing.MaxUsageEventBytes {
+				t.Fatalf("estimateItemSize(%v) = %d, want %d", v, got, billing.MaxUsageEventBytes)
+			}
+		}
+	})
+}
+
+func FuzzGateEstimateItemSize(f *testing.F) {
+	f.Add("id-1", "admit", "work", "key", "val", int64(42), 1.5)
+	f.Add("<>&\"\\\x00\x1f", "\u2028\u2029", "\xff\xfe", "\"k\"", "v<>&", int64(math.MinInt64), -0.00012345678901234568)
+	f.Fuzz(func(t *testing.T, id, src, eventType, pk, pv string, iv int64, fv float64) {
+		if math.IsNaN(fv) || math.IsInf(fv, 0) {
+			return
+		}
+		now := time.Date(2026, 12, 5, 12, 0, 0, 123456789, time.UTC)
+		ev := billing.UsageEvent{
+			ID:         id,
+			Source:     src,
+			CustomerID: billing.CustomerID(uuid.Nil),
+			EventType:  eventType,
+			Timestamp:  now,
+			Properties: billing.UsageProperties{pk: pv, "i": iv, "f": fv},
+		}
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			return
+		}
+		if got := estimateItemSize(ev); got < len(raw) {
+			t.Fatalf("estimateItemSize = %d < len(json.Marshal) = %d", got, len(raw))
+		}
+	})
+}
+
+func TestGateWarmAsksThrottleAndRefreshWithinSyncInterval(t *testing.T) {
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 10_000}})
+	f.pool(t, 1)
+	synctest.Test(t, func(t *testing.T) {
+		g := newTestGate(t, f, GateDeps{})
+		defer closeGate(t, g)
+		customer := billing.CustomerID(uuid.New())
+		warm(t, g, customer)
+		synctest.Wait()
+
+		c := g.g.customer(customer)
+		c.mu.Lock()
+		initialRefresh := c.currencies["USD"].lastRefresh
+		c.mu.Unlock()
+		if initialRefresh.IsZero() {
+			t.Fatal("lastRefresh was not set after warm")
+		}
+
+		// Decisions well inside warmRefreshInterval do not churn s.asks.
+		for i := range 20 {
+			time.Sleep(10 * time.Millisecond)
+			mustAdmit(t, g, work(customer, fmt.Sprintf("fresh-%d", i), 1))
+		}
+		if asked := g.g.asked.Load(); asked != 0 {
+			t.Fatalf("asked = %d within warmRefreshInterval, want 0", asked)
+		}
+
+		// Past warmRefreshInterval, a warm decision enqueues one refresh ask
+		// and the next interval sync refreshes the view well before viewFresh.
+		time.Sleep(warmRefreshInterval)
+		mustAdmit(t, g, work(customer, "due-refresh", 1))
+		if asked := g.g.asked.Load(); asked != 1 {
+			t.Fatalf("asked = %d past warmRefreshInterval, want 1", asked)
+		}
+		time.Sleep(allowances.SyncInterval)
+		synctest.Wait()
+
+		c.mu.Lock()
+		refreshedAt := c.currencies["USD"].lastRefresh
+		c.mu.Unlock()
+		if !refreshedAt.After(initialRefresh) {
+			t.Fatalf("view did not refresh within SyncInterval: initial=%v after=%v", initialRefresh, refreshedAt)
+		}
+		if age := time.Since(refreshedAt); age >= viewFresh {
+			t.Fatalf("refreshed view age %v >= viewFresh %v", age, viewFresh)
+		}
+	})
+}
+
+func TestGateWarmWantedLeftoversArePaced(t *testing.T) {
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 1000}})
+	f.pool(t, 1)
+	synctest.Test(t, func(t *testing.T) {
+		g := newTestGate(t, f, GateDeps{})
+		defer closeGate(t, g)
+
+		// Warm 1,200 customers (> MaxSyncViews=1,000), then let the gate settle.
+		const n = billing.MaxSyncViews + 200
+		ids := make([]billing.CustomerID, n)
+		var wg sync.WaitGroup
+		for i := range n {
+			ids[i] = billing.CustomerID(uuid.New())
+			wg.Go(func() {
+				tk := mustAdmit(t, g, work(ids[i], fmt.Sprintf("w-%d", i), 1))
+				_ = tk.Release(t.Context())
+			})
+		}
+		wg.Wait()
+		// Let all warmup syncs settle and advance past warmRefreshInterval.
+		time.Sleep(2 * allowances.SyncInterval)
+		synctest.Wait()
+
+		// Hold the next sync so we can verify leftover pacing deterministically.
+		// Warm-admit all 1,200 customers (refused/open without capture/release poke).
+		for i, id := range ids {
+			mustAdmit(t, g, work(id, fmt.Sprintf("r-%d", i), 1))
+		}
+		before := syncCount(f)
+		// Trigger one sync via the 1s interval ticker.
+		time.Sleep(allowances.SyncInterval)
+		synctest.Wait()
+		// Exactly 1 sync ran for the first 1,000 views; the 200 warm-only
+		// leftovers must NOT immediately spin a 0ms follow-up sync.
+		afterFirst := syncCount(f)
+		if got := afterFirst - before; got != 1 {
+			t.Fatalf("after first interval sync got %d syncs, want 1 (no 0ms warm spin)", got)
+		}
+		// After warmPaceInterval, the paced follow-up sync drains the 200 leftovers.
+		time.Sleep(warmPaceInterval)
+		synctest.Wait()
+		if got := syncCount(f) - afterFirst; got < 1 {
+			t.Fatalf("warm leftovers were not drained after warmPaceInterval (syncs=%d)", got)
+		}
+	})
+}
+
+func TestGateEvictHysteresisRateLimitAndOpenTicketProtection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGateState(nil, nil)
+		now := time.Now()
+		g.evicted = now.Add(-10 * time.Second)
+
+		addViews := func(count, busyCount int, baseUsed time.Time) []billing.CustomerID {
+			ids := make([]billing.CustomerID, count)
+			g.amu.Lock()
+			defer g.amu.Unlock()
+			for i := range count {
+				id := billing.CustomerID(uuid.New())
+				ids[i] = id
+				c := g.customerAmuLocked(id)
+				c.mu.Lock()
+				v := c.view(viewKey{id, "USD"})
+				v.used = baseUsed.Add(time.Duration(i) * time.Microsecond)
+				if i < busyCount {
+					v.tickets = 1
+				}
+				c.mu.Unlock()
+				g.views.Add(1)
+			}
+			return ids
+		}
+
+		emptySync := func() {
+			g.swap(billing.SyncUsageParams{}, nil, &billing.SyncUsageResult{}, nil, time.Now())
+		}
+
+		// 1. Hysteresis band: 10,500 views (> maxGateViews, <= evictHighWater) must not evict.
+		const openTickets = 500
+		protected := addViews(maxGateViews+500, openTickets, now.Add(-time.Minute))[:openTickets]
+		emptySync()
+		if got := g.views.Load(); got != maxGateViews+500 {
+			t.Fatalf("views in hysteresis band = %d, want %d (no eviction below evictHighWater)", got, maxGateViews+500)
+		}
+
+		// 2. Above evictHighWater (11,100) but inside evictMinInterval (2s < 5s): rate-limited.
+		g.evicted = time.Now().Add(-2 * time.Second)
+		addViews(600, 0, now.Add(-30*time.Second))
+		emptySync()
+		if got := g.views.Load(); got != maxGateViews+1100 {
+			t.Fatalf("views inside evictMinInterval = %d, want %d (rate limited)", got, maxGateViews+1100)
+		}
+
+		// 3. Past evictMinInterval: evicts down to evictLowWater (9,000) and keeps all open tickets.
+		time.Sleep(evictMinInterval)
+		emptySync()
+		if got := g.views.Load(); got != evictLowWater {
+			t.Fatalf("views after overflow eviction = %d, want %d (evictLowWater)", got, evictLowWater)
+		}
+		for i, id := range protected {
+			if g.customer(id) == nil {
+				t.Fatalf("protected open-ticket customer %d was evicted", i)
+			}
+		}
+
+		// 4. Hard cap bypasses evictMinInterval even 1s after previous eviction.
+		time.Sleep(time.Second)
+		addViews(evictHardCap-evictLowWater+100, 0, time.Now().Add(-10*time.Second))
+		emptySync()
+		if got := g.views.Load(); got != evictLowWater {
+			t.Fatalf("views after hard-cap eviction = %d, want %d", got, evictLowWater)
+		}
+		for i, id := range protected {
+			if g.customer(id) == nil {
+				t.Fatalf("protected open-ticket customer %d was evicted on hard cap", i)
+			}
+		}
+	})
+}
+
+func TestGateWarmLatencyUnderConcurrentLargeSwap(t *testing.T) {
+	prevProcs := runtime.GOMAXPROCS(2)
+	defer runtime.GOMAXPROCS(prevProcs)
+
+	const nCustomers = 1000
+	g := newGateState(nil, nil)
+	ids := make([]billing.CustomerID, nCustomers)
+	params := billing.SyncUsageParams{Views: make([]billing.ViewParams, nCustomers)}
+	keys := make([]string, nCustomers)
+	res := &billing.SyncUsageResult{
+		Views:         make([]billing.View, nCustomers),
+		AllowanceSets: make([]*billing.AllowanceSet, nCustomers),
+		Pricing:       make([]billing.ViewPricing, nCustomers),
+	}
+	big := catalog.FormatDecimal(1_000_000_000_000, 6)
+	now := time.Now().UTC()
+	for i := range nCustomers {
+		id := billing.CustomerID(uuid.New())
+		ids[i] = id
+		p := work(id, "seed", 1)
+		keys[i] = attrsKey(p)
+		params.Views[i] = viewParams(p)
+		res.AllowanceSets[i] = &billing.AllowanceSet{
+			CustomerID:      id,
+			Currency:        "USD",
+			Allowances:      []string{catalog.BalanceAllowance},
+			SpendRates:      map[string]float64{},
+			CreditLine:      "0",
+			BalanceDenyCode: billing.DenyInsufficientBalance,
+		}
+		res.Views[i] = billing.View{
+			CustomerID: id,
+			Currency:   "USD",
+			AsOf:       now,
+			Allowances: []billing.ViewAllowance{{
+				Allowance: catalog.BalanceAllowance,
+				Unit:      "USD",
+				Overage:   catalog.OverageRefuse,
+				Overrun:   catalog.OverrunRequireEstimate,
+				Capacity:  big,
+				Used:      "0",
+				Held:      "0",
+				Remaining: big,
+			}},
+		}
+		res.Pricing[i] = billing.ViewPricing{
+			CustomerID: id,
+			Currency:   "USD",
+			EventType:  "work",
+			MeteredPrices: []billing.ViewMeteredPrice{{
+				Currency:      "USD",
+				Meter:         "work",
+				EventType:     "work",
+				ValueProperty: "units",
+				Aggregation:   catalog.AggregationSum,
+				Price:         catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: catalog.FormatDecimal(1000, 6), DivideBy: 1}},
+			}},
+			PriceBounds: []billing.PriceBound{{
+				Meter:       "work",
+				UnitAmount:  catalog.FormatDecimal(1000, 6),
+				DivideBy:    catalog.FormatQuantity(catalog.Unit),
+				PackageSize: catalog.FormatQuantity(1),
+			}},
+		}
+	}
+	// Seed all 1,000 views.
+	g.swap(params, keys, res, nil, time.Now())
+
+	// Concurrently apply repeated 1,000-view swaps while measuring warm decision latencies.
+	stop := make(chan struct{})
+	var swapWg sync.WaitGroup
+	swapWg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				g.swap(params, keys, res, nil, time.Now())
+			}
+		}
+	})
+
+	const workers = 4
+	const perWorker = 500
+	lats := make([]time.Duration, workers*perWorker)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			for i := range perWorker {
+				idx := (w*perWorker + i) % nCustomers
+				p := work(ids[idx], fmt.Sprintf("r-%d-%d", w, i), 5)
+				start := time.Now()
+				set, v, d, ask, err := g.tryAdmit(keys[idx], p, start, outage{})
+				if err != nil || set == nil || v == nil || d.verdict != verdictLocal {
+					t.Errorf("warm tryAdmit failed: set=%v v=%v d=%+v err=%v", set != nil, v != nil, d, err)
+					return
+				}
+				tk := g.recordDecision(keys[idx], p, &Ticket{params: p, view: v, takes: d.takes, spendRates: set.SpendRates, admittedAt: start}, ask)
+				lats[w*perWorker+i] = time.Since(start)
+				g.forget(tk)
+				v.mu.Lock()
+				for _, ttake := range tk.takes {
+					ttake.span.open = satAdd(ttake.span.open, -ttake.cost)
+				}
+				v.tickets--
+				v.mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	close(stop)
+	swapWg.Wait()
+
+	slices.Sort(lats)
+	p99 := lats[int(0.99*float64(len(lats)))]
+	t.Logf("concurrent 1000-view swap warm decision p50=%v p99=%v max=%v", lats[len(lats)/2], p99, lats[len(lats)-1])
+	if p99 > 25*time.Millisecond {
+		t.Fatalf("warm decision p99=%v under concurrent 1000-view swap exceeds 25ms bound", p99)
+	}
+}
+
+func TestGateSiblingAttrsRefreshNotStarvedBySharedView(t *testing.T) {
+	f := newFakeViews(map[string]fakeAllowance{"quota": {capacity: 10_000}})
+	f.pool(t, 1)
+	synctest.Test(t, func(t *testing.T) {
+		g := newTestGate(t, f, GateDeps{})
+		defer closeGate(t, g)
+		customer := billing.CustomerID(uuid.New())
+
+		hotReq := func(id string) billing.AdmitParams {
+			p := work(customer, id, 1)
+			p.Resource = "hot"
+			return p
+		}
+		coldReq := func(id string) billing.AdmitParams {
+			p := work(customer, id, 1)
+			p.Resource = "cold"
+			return p
+		}
+		altReq := func(id string) billing.AdmitParams {
+			p := work(customer, id, 1)
+			p.Usage.EventType = "alt"
+			return p
+		}
+
+		// Initially resource "cold" is refused by policy while "hot" and "alt" are allowed.
+		f.set(func(f *fakeViews) {
+			f.refuseResource = map[string]*billing.Refusal{
+				"cold": {DenyCode: billing.DenyAllowanceNotGranted},
+			}
+		})
+
+		tkHot := mustAdmit(t, g, hotReq("init-hot"))
+		if err := tkHot.Capture(t.Context(), new(capture(1))); err != nil {
+			t.Fatal(err)
+		}
+		tkCold, err := g.Admit(t.Context(), coldReq("init-cold"))
+		if err != nil || tkCold.Allowed() {
+			t.Fatalf("initial cold request: err=%v allowed=%v", err, tkCold.Allowed())
+		}
+		tkAlt := mustAdmit(t, g, altReq("init-alt"))
+		if err := tkAlt.Release(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		flush(t, g)
+		synctest.Wait()
+
+		// Flip server policy so "cold" is now allowed, and capture initial alt set refresh time.
+		f.set(func(f *fakeViews) {
+			delete(f.refuseResource, "cold")
+		})
+		c := g.g.customer(customer)
+		c.mu.Lock()
+		altInitialRefresh := c.sets[attrsKey(altReq("x"))].lastRefresh
+		c.mu.Unlock()
+
+		// Keep "hot" refreshing the shared (customer, USD) view every 100ms
+		// (< warmRefreshInterval = 250ms) so v.lastRefresh is ALWAYS fresh.
+		coldAdmitted := false
+		for i := range 20 {
+			time.Sleep(100 * time.Millisecond)
+			tk := mustAdmit(t, g, hotReq(fmt.Sprintf("hot-%d", i)))
+			if err := tk.Capture(t.Context(), new(capture(1))); err != nil {
+				t.Fatal(err)
+			}
+			flush(t, g)
+
+			// Probe sibling attrs ("cold" policy refusal and "alt" event type).
+			tkC, err := g.Admit(t.Context(), coldReq(fmt.Sprintf("cold-%d", i)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tkC.Allowed() {
+				coldAdmitted = true
+				_ = tkC.Release(t.Context())
+			}
+			tkA := mustAdmit(t, g, altReq(fmt.Sprintf("alt-%d", i)))
+			_ = tkA.Release(t.Context())
+		}
+		flush(t, g)
+		synctest.Wait()
+
+		if !coldAdmitted {
+			t.Fatal("sibling refused attrs2 never refreshed to observe server policy update while attrs1 kept v.lastRefresh fresh")
+		}
+		c.mu.Lock()
+		altAfterRefresh := c.sets[attrsKey(altReq("x"))].lastRefresh
+		altPricingRefresh := c.prices[priceKey{"USD", "alt"}].lastRefresh
+		c.mu.Unlock()
+		if !altAfterRefresh.After(altInitialRefresh) {
+			t.Fatalf("sibling alt AllowanceSet was starved of refresh: initial=%v after=%v", altInitialRefresh, altAfterRefresh)
+		}
+		if !altPricingRefresh.After(altInitialRefresh) {
+			t.Fatalf("sibling alt pricing was starved of refresh: initial=%v after=%v", altInitialRefresh, altPricingRefresh)
+		}
+	})
+}
+
+func TestGateHardCapEvictionBacksOffWhenViewsAreBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGateState(nil, nil)
+		now := time.Now()
+		g.evicted = now.Add(-10 * time.Second)
+
+		total := evictHardCap + 200
+		views := make([]*custView, 0, total)
+		g.amu.Lock()
+		for i := range total {
+			id := billing.CustomerID(uuid.New())
+			c := g.customerAmuLocked(id)
+			c.mu.Lock()
+			v := c.view(viewKey{id, "USD"})
+			v.used = now.Add(-time.Minute + time.Duration(i)*time.Microsecond)
+			v.tickets = 1
+			views = append(views, v)
+			c.mu.Unlock()
+			g.views.Add(1)
+		}
+		g.amu.Unlock()
+
+		emptySync := func() {
+			g.swap(billing.SyncUsageParams{}, nil, &billing.SyncUsageResult{}, nil, time.Now())
+		}
+
+		// First swap hits evictHardCap and runs one sweep, dropping 0 views and arming backoff.
+		emptySync()
+		firstEvict := g.evicted
+		if got := g.views.Load(); got != int64(total) {
+			t.Fatalf("busy views dropped: got %d, want %d", got, total)
+		}
+		if g.hardCapBackoffUntil.IsZero() {
+			t.Fatal("hardCapBackoffUntil was not armed after futile hard-cap sweep")
+		}
+
+		// Consecutive swaps within evictMinInterval must NOT re-run full hard-cap scans.
+		for range 3 {
+			time.Sleep(time.Second)
+			emptySync()
+			if !g.evicted.Equal(firstEvict) {
+				t.Fatalf("hard-cap eviction re-ran during backoff: first=%v now=%v", firstEvict, g.evicted)
+			}
+		}
+
+		// Once evictMinInterval passes, one sweep runs again.
+		time.Sleep(evictMinInterval)
+		emptySync()
+		secondEvict := g.evicted
+		if !secondEvict.After(firstEvict) {
+			t.Fatalf("hard-cap eviction did not resume after backoff: first=%v second=%v", firstEvict, secondEvict)
+		}
+
+		// Release tickets; after backoff, sweep shrinks down to evictLowWater and clears backoff.
+		for _, v := range views {
+			v.mu.Lock()
+			v.tickets = 0
+			v.mu.Unlock()
+		}
+		time.Sleep(evictMinInterval)
+		emptySync()
+		if got := g.views.Load(); got != evictLowWater {
+			t.Fatalf("views after releasing tickets = %d, want %d", got, evictLowWater)
+		}
+		if !g.hardCapBackoffUntil.IsZero() {
+			t.Fatalf("hardCapBackoffUntil = %v, want zero once below evictHardCap", g.hardCapBackoffUntil)
+		}
+	})
 }
