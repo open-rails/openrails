@@ -97,7 +97,9 @@ type Service struct {
 	platformVault  *billing.CardVaultConfig
 	platformKV     *vault.KVv2Adapter
 	platformPrefix string
-	Log            *slog.Logger
+	// directCard is true when deployment pci_compliance is saq_d.
+	directCard bool
+	Log        *slog.Logger
 }
 
 // WithDestructivePolicy wires the destructive-action gate the merchant purge
@@ -131,6 +133,7 @@ func NewService(logger *slog.Logger, pool *db.Pool, configuration *merchantdocs.
 		service.platformVault = &v
 	}
 	service.platformPrefix = cfg.Vault.ScopePrefix
+	service.directCard = config.DirectCardEnabled(cfg)
 	return service, nil
 }
 

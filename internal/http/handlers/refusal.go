@@ -68,6 +68,8 @@ func Refusal(err error) *api.APIError {
 		return cardAttemptsBlocked(blocked.RetryAfter)
 	case errors.As(err, &refused):
 		return railPaymentRefusalError(refused.Rail, strings.TrimSpace(refused.LocalizationID), refused.Reason)
+	case errors.Is(err, payments.ErrDirectCardNotEnabled):
+		return api.Coded(billing.CodeDirectCardNotEnabled, payments.ErrDirectCardNotEnabled.Error())
 	case errors.Is(err, checkout.ErrPaymentMethodStale):
 		return paymentMethodStale()
 	case errors.Is(err, ledger.ErrIdempotencyKeyReused):

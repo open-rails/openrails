@@ -78,7 +78,7 @@ type LineRefusal struct {
 }
 
 // PaymentParams names how to pay: exactly one of a saved card
-// (PaymentMethodID), a card just entered (Token), a Solana wallet
+// (PaymentMethodID), a card just entered (Token or Card), a Solana wallet
 // (TokenSymbol, the token it pays in) or the PSP's hosted page (ReturnURL).
 type PaymentParams struct {
 	PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
@@ -86,8 +86,12 @@ type PaymentParams struct {
 	// pm_ from Elements, an NMI Collect.js payment_token. The card is saved and
 	// charged in the same call; the charge is its storing transaction.
 	Token string `json:"token,omitempty"`
-	// PSPID is the PSP whose fields made Token; optional while one payment
-	// option takes new cards.
+	// Card is a payment card entered directly, accepted only when deployment
+	// pci_compliance is saq_d on a supported non-custodial card PSP (NMI).
+	// Mutually exclusive with PaymentMethodID, Token, TokenSymbol and ReturnURL.
+	Card *Card `json:"card,omitempty"`
+	// PSPID is the PSP whose fields made Token or that charges Card; optional
+	// while one payment option takes new cards.
 	PSPID          *PSPID          `json:"psp_id,omitempty"`
 	BillingDetails *BillingDetails `json:"billing_details,omitempty"`
 	// TokenSymbol pays from a Solana wallet in this token (one of GET

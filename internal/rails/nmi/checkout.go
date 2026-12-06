@@ -101,8 +101,9 @@ func (r *Rail) ProxyTarget(ctx context.Context, target rails.PSPTarget) (rails.P
 	}, nil
 }
 
-// SubmitCardSale submits one direct NMI sale (token or saved vault card).
+// SubmitCardSale submits one direct NMI sale (token, raw card, or saved vault card).
 func (r *Rail) SubmitCardSale(ctx context.Context, target rails.PSPTarget, params rails.CardSaleParams) (rails.CardSaleResult, error) {
+	defer params.Card.Zero()
 	scope, err := r.resolveScope(ctx, target)
 	if err != nil {
 		return rails.CardSaleResult{}, err
@@ -117,6 +118,7 @@ func (r *Rail) SubmitCardSale(ctx context.Context, target rails.PSPTarget, param
 	}
 	saleParams := nmiint.SaleParams{
 		PaymentToken:     strings.TrimSpace(params.PaymentToken),
+		Card:             params.Card,
 		CustomerVaultID:  strings.TrimSpace(params.CustomerRef),
 		BillingID:        strings.TrimSpace(params.MethodRef),
 		Amount:           params.AmountMinor,

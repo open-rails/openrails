@@ -139,7 +139,11 @@ func writeInvoice(r *httprequest.Request, invoice *billing.Invoice) {
 // PayMyInvoice handles POST /v1/me/invoices/{id}/pay.
 func PayMyInvoice(r *httprequest.Request) {
 	body, ok := readPaymentRequest(r)
-	if !ok || !payURLPayment(r, body) {
+	if !ok {
+		return
+	}
+	defer body.Payment.Card.Zero()
+	if !payURLPayment(r, body) {
 		return
 	}
 	actor := invoiceActor(r, true)
@@ -169,7 +173,19 @@ func readPaymentRequest(r *httprequest.Request) (billing.PayParams, bool) {
 		billing.PayParams
 		ExpectedTotal *catalog.Decimal `json:"expected_total"`
 	}
-	if !r.BindJSON(&input) || refuseCardNumber(r, input) {
+	ok := false
+	defer func() {
+		if !ok {
+			input.Payment.Card.Zero()
+		}
+	}()
+	if !r.BindJSON(&input) {
+		return billing.PayParams{}, false
+	}
+	if refuseCardNumber(r, input) {
+		return billing.PayParams{}, false
+	}
+	if !cardPaymentAdmitted(r, input.Payment) {
 		return billing.PayParams{}, false
 	}
 	if input.ExpectedTotal == nil {
@@ -178,6 +194,7 @@ func readPaymentRequest(r *httprequest.Request) (billing.PayParams, bool) {
 	}
 	body := input.PayParams
 	body.ExpectedTotal = *input.ExpectedTotal
+	ok = true
 	return body, true
 }
 

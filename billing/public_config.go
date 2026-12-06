@@ -107,10 +107,16 @@ type PSPPaymentConfig struct {
 	CardVault   string `json:"card_vault"`
 	DisplayName string `json:"display_name"`
 	// Flow is how a browser drives this PSP: tokenize, card, elements, redirect
-	// or wallet. card: the page posts the card to OpenRails, which vaults it.
+	// or wallet. card: the page posts the card to OpenRails, which forwards it
+	// ephemerally to the gateway (requires deployment pci_compliance: saq_d).
 	// elements: the page saves the card with the PSP's own fields and purchase
 	// charges the saved card, with authentication in the page.
 	Flow string `json:"flow"`
+	// DirectCard is true when this deployment opts into pci_compliance: saq_d
+	// and this non-custodial PSP supports ephemeral direct-card pass-through
+	// (the frontend may submit the typed card field in addition to or instead
+	// of Flow's tokenized flow).
+	DirectCard bool `json:"direct_card,omitempty"`
 	// Routed is true when new purchases and newly entered cards use this PSP:
 	// it takes new payments and the merchant's PSP routing can pick it. Other
 	// armed PSPs stay listed so their existing cards and agreements keep

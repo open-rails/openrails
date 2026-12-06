@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -23,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -125,10 +128,14 @@ func readInvoicePayment(p *billing.PaymentParams, reusable *bool, keepDefault bo
 }
 
 func readPaymentParams(p *billing.PaymentParams, reusable *bool) (invoicePayment, error) {
-	saved, token, wallet, hosted := p.PaymentMethodID != nil && !p.PaymentMethodID.IsZero(), strings.TrimSpace(p.Token) != "", strings.TrimSpace(p.TokenSymbol) != "", strings.TrimSpace(p.ReturnURL) != ""
+	saved := p.PaymentMethodID != nil && !p.PaymentMethodID.IsZero()
+	token := strings.TrimSpace(p.Token) != ""
+	directCard := p.Card != nil
+	wallet := strings.TrimSpace(p.TokenSymbol) != ""
+	hosted := strings.TrimSpace(p.ReturnURL) != ""
 	switch {
-	case btoi(saved)+btoi(token)+btoi(wallet)+btoi(hosted) != 1:
-		return invoicePayment{}, apperr.Invalidf("payment names exactly one of payment_method_id, token, token_symbol or return_url").WithParam("payment")
+	case btoi(saved)+btoi(token)+btoi(directCard)+btoi(wallet)+btoi(hosted) != 1:
+		return invoicePayment{}, apperr.Invalidf("payment names exactly one of payment_method_id, token, card, token_symbol or return_url").WithParam("payment")
 	case saved && (reusable != nil || p.PSPID != nil || p.BillingDetails != nil):
 		return invoicePayment{}, apperr.Invalidf("psp_id, billing_details and reusable describe a new card").WithParam("payment")
 	case saved:
@@ -148,7 +155,7 @@ func readPaymentParams(p *billing.PaymentParams, reusable *bool) (invoicePayment
 		}
 		return invoicePayment{solana: pay}, nil
 	}
-	card := &checkout.InvoiceCard{Token: p.Token, Billing: p.BillingDetails, Reusable: reusable}
+	card := &checkout.InvoiceCard{Token: p.Token, Card: (*cardguard.Card)(p.Card), Billing: p.BillingDetails, Reusable: reusable}
 	if p.PSPID != nil {
 		card.PSPID = p.PSPID.UUID()
 	}
@@ -215,6 +222,7 @@ func (s *Service) settleInvoiceClaim(ctx context.Context, claim *idempotency.Cla
 
 // PayInvoice pays the customer's open invoice. One key is one attempt.
 func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing.InvoiceID, params billing.PayParams, key string) (InvoiceAnswer, error) {
+	defer params.Payment.Card.Zero()
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return InvoiceAnswer{}, err
@@ -223,6 +231,9 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	rt, err := s.invoiceRuntime()
 	if err != nil {
 		return InvoiceAnswer{}, err
+	}
+	if params.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.Config)) {
+		return InvoiceAnswer{}, payments.ErrDirectCardNotEnabled
 	}
 	pay, err := readInvoicePayment(&params.Payment, params.Reusable, params.KeepDefault)
 	if err != nil {
@@ -676,8 +687,27 @@ func (s *Service) invoiceRuntime() (*invoiceRuntime, error) {
 	return &invoiceRuntime{Invoices: rt.Invoices, Attempts: rt.Collector, Idempotency: rt.Idempotency, DB: rt.DB}, nil
 }
 
+// cardDisplayDigestSuffix encodes non-PCI display metadata for a direct card
+// so idempotency digests distinguish different cards without ever touching PAN
+// or CVV.
+func cardDisplayDigestSuffix(c *billing.Card) []byte {
+	if c == nil {
+		return nil
+	}
+	month, year := c.ExpiryMonthYear()
+	return []byte(fmt.Sprintf("\x00card:%s:%s:%02d:%04d", c.Brand(), c.LastFour(), month, year))
+}
+
 func invoiceDigest(v any) []byte {
 	raw, _ := json.Marshal(v)
+	switch p := v.(type) {
+	case billing.PayParams:
+		raw = append(raw, cardDisplayDigestSuffix(p.Payment.Card)...)
+	case *billing.PayParams:
+		if p != nil {
+			raw = append(raw, cardDisplayDigestSuffix(p.Payment.Card)...)
+		}
+	}
 	sum := sha256.Sum256(raw)
 	return sum[:]
 }

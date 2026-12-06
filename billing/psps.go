@@ -125,7 +125,7 @@ func (a PSPAccount) Fields() map[string]string {
 }
 
 // PSPFields are a PSP's own non-secret fields. A rail takes its own:
-// gateway_id, card_vault, tokenization_key, tokenization_url, card_entry and
+// gateway_id, card_vault, tokenization_key, tokenization_url and
 // webhook_overlap_expires_at on nmi; account_id, publishable_key and
 // webhook_overlap_expires_at on stripe; client_accnum and client_subacc on
 // ccbill; treasury on solana.
@@ -139,8 +139,6 @@ type PSPFields struct {
 	// overrides the script URL.
 	TokenizationKey string `json:"tokenization_key,omitempty"`
 	TokenizationURL string `json:"tokenization_url,omitempty"`
-	// CardEntry is browser or server.
-	CardEntry string `json:"card_entry,omitempty"`
 	// PublishableKey is Stripe's public key for embedded Elements.
 	PublishableKey string `json:"publishable_key,omitempty"`
 	// WebhookOverlapExpiresAt is when a rotated-out webhook signing secret

@@ -75,11 +75,10 @@ func isPlatform(custodian string) bool {
 }
 
 // platformReaches reports whether the hosted vault can hold p's cards: its
-// proxy presents a card to p's rail, and p's own server does not take it.
+// proxy presents a card to p's rail.
 func platformReaches(p merchantdocs.PSP) bool {
 	proxy, _ := custodians.DescriptorOf(models.CustodianPlatform)
-	entry, err := config.CardEntry(p.Rail, p.Settings, false)
-	return proxy.SupportsRail(models.Rail(p.Rail)) && err == nil && entry != config.CardEntryServer
+	return proxy.SupportsRail(models.Rail(p.Rail))
 }
 
 // PlatformCustodyRefusal is why a deployment with vault (nil: none) cannot
@@ -213,10 +212,6 @@ func (s *Service) cardStorageOptions(j joined, p PSPScope) []string {
 		return nil
 	}
 	out := []string{""}
-	entry, err := config.CardEntry(p.Rail, p.Settings, false)
-	if err != nil || entry == config.CardEntryServer {
-		return out
-	}
 	class := config.EnvironmentClass(p.Rail, p.Environment)
 	var platform *CustodianScope
 	for i, c := range j.custodians {

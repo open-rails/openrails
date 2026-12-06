@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -42,6 +43,10 @@ import (
 
 // collectionTTL bounds a page collection; a session's expiry bounds it too.
 const collectionTTL = 24 * time.Hour
+
+// cardSaleAttendance is how long a background worker waits before picking up a
+// direct-card sale so the originating request carrying the card executes first.
+const cardSaleAttendance = time.Minute
 
 // InvoiceOption is one PSP that can take every line of an invoice. Hosted: the
 // invoice can be paid on the PSP's own page (Stripe Checkout for one-time
@@ -363,9 +368,26 @@ type InvoicePayInput struct {
 // cards), its billing details and the customer's reuse choice.
 type InvoiceCard struct {
 	Token    string
+	Card     *cardguard.Card
 	PSPID    uuid.UUID
 	Billing  *billing.BillingDetails
 	Reusable *bool
+}
+
+// CheckDirectCardOption enforces that deployment pci_compliance is saq_d and
+// option is a non-custodial PSP on a rail that supports direct-card submission.
+func (s *Collector) CheckDirectCardOption(option InvoiceOption) error {
+	var cfg *billing.Config
+	if s != nil && s.deps != nil {
+		cfg = s.deps.config
+	}
+	if !config.DirectCardEnabled(cfg) {
+		return payments.ErrDirectCardNotEnabled
+	}
+	if !rails.SupportsServerCardEntry(models.Rail(option.Rail)) || option.Custodian != "" {
+		return apperr.Invalidf("direct card pass-through is not supported on this PSP").WithParam("payment.card")
+	}
+	return nil
 }
 
 // InvoiceCharge is what paying did: Failed when its attempt ended without
@@ -485,6 +507,7 @@ func (s *Collector) invoiceComplete(ctx context.Context, id uuid.UUID) bool {
 type newCard struct {
 	instrument  payments.FrozenInstrument
 	token       string
+	directCard  bool
 	billing     *payments.NewCardBilling
 	card        *models.Card
 	fingerprint string
@@ -497,6 +520,12 @@ type newCard struct {
 }
 
 func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document payable) (InvoiceCharge, error) {
+	if in.Card != nil {
+		defer in.Card.Card.Zero()
+		if in.Card.Card != nil && (s == nil || s.deps == nil || !config.DirectCardEnabled(s.deps.config)) {
+			return InvoiceCharge{}, payments.ErrDirectCardNotEnabled
+		}
+	}
 	if s == nil || s.deps == nil || s.deps.intents == nil || s.deps.invoices == nil {
 		return InvoiceCharge{}, errors.New("invoice payment is unavailable")
 	}
@@ -537,7 +566,11 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		if err := owns(prior); err != nil {
 			return InvoiceCharge{}, err
 		}
-		intent, err := s.deps.intents.EnqueueOwnedAndExecute(ctx, saleReplayParams(prior), owns)
+		execCtx := ctx
+		if in.Card != nil && in.Card.Card != nil {
+			execCtx = cardguard.WithCard(ctx, in.Card.Card)
+		}
+		intent, err := s.deps.intents.EnqueueOwnedAndExecute(execCtx, saleReplayParams(prior), owns)
 		if err != nil {
 			return InvoiceCharge{}, err
 		}
@@ -671,7 +704,7 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		var charged *uuid.UUID
 		if card != nil {
 			// The charge saves the card: the method exists once it succeeds.
-			payload.PaymentMethodID, payload.Instrument, payload.NewCard = uuidutil.NewV7(), card.instrument, true
+			payload.PaymentMethodID, payload.Instrument, payload.NewCard, payload.DirectCard = uuidutil.NewV7(), card.instrument, true, card.directCard
 			payload.Token, payload.Billing, payload.Card, payload.Fingerprint = card.token, card.billing, card.card, card.fingerprint
 			payload.Reuse, payload.PurchaseScoped = card.reuse, !payload.Recurring && !card.reuse
 		} else {
@@ -723,8 +756,12 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		if instDesc, ok := custodians.DescriptorOf(payload.Instrument.Custodian); ok && instDesc.CaptureMode == custodians.CaptureTokenIntent {
 			custodianID = payload.Instrument.CustodianID
 		}
+		nextAttemptAt := now
+		if card != nil && card.directCard {
+			nextAttemptAt = now.Add(cardSaleAttendance)
+		}
 		intent, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{MerchantID: mid.UUID(), Provider: target.Rail, PspID: chosen.PSPID, CustodianID: custodianID,
-			IntentType: payments.TypeCardSale, OperationID: attemptID, Payload: payload, IdempotencyKey: operationKey, NextAttemptAt: now, Origin: intents.OriginUser, OriginReason: "purchase payment", Inline: true})
+			IntentType: payments.TypeCardSale, OperationID: attemptID, Payload: payload, IdempotencyKey: operationKey, NextAttemptAt: nextAttemptAt, Origin: intents.OriginUser, OriginReason: "purchase payment", Inline: true})
 		if err != nil {
 			return err
 		}
@@ -737,7 +774,11 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		}
 		return InvoiceCharge{}, err
 	}
-	intent, err = s.deps.intents.EnqueueOwnedAndExecute(ctx, saleReplayParams(intent), owns)
+	execCtx := ctx
+	if in.Card != nil && in.Card.Card != nil {
+		execCtx = cardguard.WithCard(ctx, in.Card.Card)
+	}
+	intent, err = s.deps.intents.EnqueueOwnedAndExecute(execCtx, saleReplayParams(intent), owns)
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
@@ -782,6 +823,37 @@ func pick(options []InvoiceOption, psp uuid.UUID, kind func(InvoiceOption) bool)
 // charged as is; a Stripe payment method is read, charged on the customer's
 // Stripe customer, and saved by the same PaymentIntent.
 func (s *Collector) prepareNewCard(ctx context.Context, in InvoicePayInput, customer uuid.UUID, option InvoiceOption) (*newCard, error) {
+	if in.Card.Card != nil {
+		if strings.TrimSpace(in.Card.Token) != "" {
+			return nil, apperr.Invalidf("provide either payment.card or payment.token, not both").WithParam("payment")
+		}
+		if err := s.CheckDirectCardOption(option); err != nil {
+			return nil, err
+		}
+		details, err := s.NewCardBilling(ctx, option, in.Card.Billing)
+		if err != nil {
+			return nil, err
+		}
+		var billingCountry string
+		if details != nil && details.Address != nil && details.Address.Country != nil {
+			billingCountry = *details.Address.Country
+		}
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return nil, err
+		}
+		instrument, err := payments.PSPVaultInstrument(ctx, s.deps.db.Gen(ctx), mid.UUID(), option.PSPID)
+		if err != nil {
+			return nil, err
+		}
+		return &newCard{
+			instrument: instrument,
+			directCard: true,
+			billing:    newCardBilling(details, in.User),
+			card:       directCardDisplay(in.Card.Card),
+			reuse:      payments.KeepsNewCard(in.Card.Reusable, billingCountry, ""),
+		}, nil
+	}
 	token := strings.TrimSpace(in.Card.Token)
 	if token == "" || len(token) > 255 || cardguard.ContainsPAN(token) {
 		return nil, apperr.Invalidf("payment.token is a PSP's single-use card token").WithParam("payment.token")
@@ -977,25 +1049,66 @@ func (s *Collector) afterCardCharge(ctx context.Context, target payable, attempt
 	})
 }
 
+func directCardDisplay(c *cardguard.Card) *models.Card {
+	if c == nil {
+		return nil
+	}
+	month, year := c.ExpiryMonthYear()
+	return &models.Card{
+		Brand:    c.Brand(),
+		Last4:    c.LastFour(),
+		ExpMonth: month,
+		ExpYear:  year,
+	}
+}
+
 func invoiceSaleFingerprint(invoice uuid.UUID, in InvoicePayInput, key string) string {
 	payment := in.PaymentMethodID.String()
 	if in.Card != nil {
-		payment = "token:" + strings.TrimSpace(in.Card.Token)
+		if in.Card.Card != nil {
+			card := directCardDisplay(in.Card.Card)
+			reusable := "nil"
+			if in.Card.Reusable != nil {
+				reusable = fmt.Sprintf("%t", *in.Card.Reusable)
+			}
+			payment = fmt.Sprintf("card:%s:%s:%s:%02d:%04d:%s:%t",
+				in.Card.PSPID, card.Brand, card.Last4, card.ExpMonth, card.ExpYear, reusable, in.KeepDefault)
+		} else {
+			payment = "token:" + strings.TrimSpace(in.Card.Token)
+		}
 	}
 	sum := sha256.Sum256([]byte(invoice.String() + "\x00" + payment + "\x00" + key))
 	return hex.EncodeToString(sum[:])
 }
 
+type checkoutCardFingerprintCard struct {
+	Token    string
+	Card     *models.Card
+	PSPID    uuid.UUID
+	Billing  *billing.BillingDetails
+	Reusable *bool
+}
+
 // checkoutCardFingerprint binds a key to the checkout card request, including
-// card storage and default choices and billing details. The provider intent
-// retains its hash.
+// card storage and default choices and billing details (using non-PCI display
+// metadata only for direct cards). The provider intent retains its hash.
 func checkoutCardFingerprint(id uuid.UUID, in InvoicePayInput) (string, error) {
+	var card *checkoutCardFingerprintCard
+	if in.Card != nil {
+		card = &checkoutCardFingerprintCard{
+			Token:    in.Card.Token,
+			Card:     directCardDisplay(in.Card.Card),
+			PSPID:    in.Card.PSPID,
+			Billing:  in.Card.Billing,
+			Reusable: in.Card.Reusable,
+		}
+	}
 	raw, err := json.Marshal(struct {
 		ID, Method  uuid.UUID
-		Card        *InvoiceCard
+		Card        *checkoutCardFingerprintCard
 		Key         string
 		KeepDefault bool
-	}{ID: id, Method: in.PaymentMethodID, Card: in.Card, Key: in.Key, KeepDefault: in.KeepDefault})
+	}{ID: id, Method: in.PaymentMethodID, Card: card, Key: in.Key, KeepDefault: in.KeepDefault})
 	if err != nil {
 		return "", err
 	}
@@ -1285,6 +1398,17 @@ func (h *CardSaleIntentHandler) newCardMethod(ctx context.Context, in gen.Billin
 		return nil, fmt.Errorf("vault %s holds no card", vault)
 	}
 	method.RailCustomerRef, method.RailMethodRef, method.Card = vault, read.MethodRef, read.Card
+	if p.Card != nil {
+		if method.Card.Brand == "" {
+			method.Card.Brand = p.Card.Brand
+		}
+		if method.Card.Last4 == "" {
+			method.Card.Last4 = p.Card.Last4
+		}
+		if method.Card.ExpMonth == 0 && method.Card.ExpYear == 0 {
+			method.Card.ExpMonth, method.Card.ExpYear = p.Card.ExpMonth, p.Card.ExpYear
+		}
+	}
 	if b := p.Billing; b != nil {
 		if name := cardholdername.Canonical("", b.FirstName, b.LastName); name != "" {
 			method.BillingDetails = &billing.BillingDetails{Name: &name}

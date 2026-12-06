@@ -44,3 +44,44 @@ func TestTheDatabaseFollowsLibpqAndVerifiesRemoteTLS(t *testing.T) {
 		t.Fatalf("a remote database's certificate and name must be verified, its PGPASSWORD used: %+v", parsed)
 	}
 }
+
+func TestPCIComplianceHostConfig(t *testing.T) {
+	t.Run("defaults to saq_a", func(t *testing.T) {
+		configPath, _ := isolate(t)
+		cfg, err := Load(configPath)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Server.Engine.PCICompliance != "saq_a" {
+			t.Fatalf("pci_compliance = %q, want saq_a", cfg.Server.Engine.PCICompliance)
+		}
+		if err := Validate(cfg); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+	})
+	t.Run("accepts PCI_COMPLIANCE=saq_d", func(t *testing.T) {
+		configPath, _ := isolate(t)
+		t.Setenv("PCI_COMPLIANCE", "SAQ_D")
+		cfg, err := Load(configPath)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Server.Engine.PCICompliance != "saq_d" {
+			t.Fatalf("pci_compliance = %q, want saq_d", cfg.Server.Engine.PCICompliance)
+		}
+		if err := Validate(cfg); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+	})
+	t.Run("refuses unknown PCI_COMPLIANCE loudly", func(t *testing.T) {
+		configPath, _ := isolate(t)
+		t.Setenv("PCI_COMPLIANCE", "saq_b")
+		_, err := Load(configPath)
+		if err == nil {
+			t.Fatal("expected invalid pci_compliance to fail Load")
+		}
+		if !strings.Contains(err.Error(), "pci_compliance") {
+			t.Fatalf("error %q should name pci_compliance", err.Error())
+		}
+	})
+}

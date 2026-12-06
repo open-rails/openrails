@@ -98,6 +98,11 @@ func listCheckoutSessions(r *httprequest.Request, customer billing.CustomerID) {
 
 func CreateMyCheckoutSession(r *httprequest.Request) {
 	var p billing.CreateMyCheckoutSessionParams
+	defer func() {
+		if p.Payment != nil {
+			p.Payment.Card.Zero()
+		}
+	}()
 	if !r.BindJSON(&p) {
 		return
 	}
@@ -105,6 +110,9 @@ func CreateMyCheckoutSession(r *httprequest.Request) {
 	scanned := p
 	scanned.Attribution = nil
 	if refuseCardNumber(r, scanned) {
+		return
+	}
+	if p.Payment != nil && !cardPaymentAdmitted(r, *p.Payment) {
 		return
 	}
 	if p.PayURL != nil && !signedInPerson(r) {
@@ -214,7 +222,11 @@ func PayMyCheckoutSession(r *httprequest.Request) {
 		return
 	}
 	p, ok := readPaymentRequest(r)
-	if !ok || !payURLPayment(r, p) {
+	if !ok {
+		return
+	}
+	defer p.Payment.Card.Zero()
+	if !payURLPayment(r, p) {
 		return
 	}
 	key := invoiceKey(r)

@@ -84,6 +84,7 @@ func RequestLimitsHTTP(maxBytes int64) HTTPMiddleware {
 				}
 				raw, err := io.ReadAll(body)
 				_ = body.Close()
+				defer func() { clear(raw[:cap(raw)]) }()
 				if err != nil {
 					// Correlate the refusal like any handler error, in every
 					// deployment (the in-process mount has no request logger).

@@ -297,7 +297,14 @@ func unavailable(err error) error {
 // take; the merchant document's retired keys name what replaced them.
 var (
 	merchantWalker = configdocument.Walker{Tag: "json", Retired: config.RetiredMerchantKeys, Removed: config.RemovedMerchantKeys, Guarded: config.GuardedTypes}
-	documentWalker = configdocument.Walker{Tag: "json", Removed: map[string]string{"custodian": "renamed card_vault"}, Flat: flatDocument}
+	documentWalker = configdocument.Walker{
+		Tag: "json",
+		Removed: map[string]string{
+			"custodian":  "renamed card_vault",
+			"card_entry": config.RemovedMerchantKeys["psps.*.card_entry"],
+		},
+		Flat: flatDocument,
+	}
 )
 
 // flatDocument are the keys a PSP or custodian document takes.

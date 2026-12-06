@@ -48,9 +48,6 @@ type NMIPSP struct {
 	TokenizationKey string `psp:"tokenization_key"`
 	// TokenizationURL overrides the Collect.js script URL.
 	TokenizationURL string `psp:"tokenization_url"`
-	// CardEntry is browser (the default) or server, where the payment page
-	// posts the card to OpenRails, which vaults it.
-	CardEntry string `psp:"card_entry"`
 	// DisputeRatioLimit is the acquirer's limit on chargebacks over settled
 	// sales in a month, as a percentage ("0.9%"): monitored like a card
 	// network's program. "" declares none.
@@ -70,7 +67,6 @@ func (p NMIPSP) PSPConfig() billing.PSPConfig {
 			"webhook_overlap_expires_at": instant(p.WebhookOverlapExpiresAt),
 			"tokenization_key":           p.TokenizationKey,
 			"tokenization_url":           p.TokenizationURL,
-			"card_entry":                 p.CardEntry,
 			"dispute_ratio_limit":        p.DisputeRatioLimit,
 		}),
 	}

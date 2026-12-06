@@ -22,8 +22,8 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// intents.TypeNMICardVault vaults a card the server itself received (card_entry:
-// server). The card is never stored, so the write cannot be replayed: the
+// intents.TypeNMICardVault vaults a card the server itself received (under
+// deployment pci_compliance: saq_d). The card is never stored, so the write cannot be replayed: the
 // cardVaultSettle is how long a vault the gateway does not show may still be
 // arriving: past the gateway's own mutation deadline. cardVaultAttendance is
 // how long the request that carried the card has the operation to itself

@@ -32,6 +32,7 @@ import (
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/rails"
 	billingservice "github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 const createPaymentMethodTimeout = 28 * time.Second
@@ -107,11 +108,17 @@ func CreatePaymentMethod(r *httprequest.Request) {
 		return
 	}
 	var req billing.CreatePaymentMethodParams
+	defer func() { req.Card.Zero() }()
 	if !r.BindJSON(&req) {
 		return
 	}
-	defer req.Card.Zero()
-	if refuseCardNumber(r, req) || refuseBlockedCardAttempt(r, user.ID, false) {
+	if refuseCardNumber(r, req) {
+		return
+	}
+	if req.Card != nil && !cardFieldAdmitted(r, req.Card, strings.TrimSpace(req.Token) != "") {
+		return
+	}
+	if refuseBlockedCardAttempt(r, user.ID, false) {
 		return
 	}
 	key := strings.TrimSpace(r.Header("Idempotency-Key"))
@@ -144,12 +151,22 @@ type savedCardReplay struct {
 // savedOnce saves the card under its customer's key: a saved card is
 // answered again; a refusal, or a card still awaiting the bank, runs again.
 func savedOnce(r *httprequest.Request, user *checkout.CustomerIdentity, req billing.CreatePaymentMethodParams, key string) {
+	var cardDisplay *models.Card
+	if req.Card != nil {
+		month, year := req.Card.ExpiryMonthYear()
+		cardDisplay = &models.Card{
+			Brand:    req.Card.Brand(),
+			Last4:    req.Card.LastFour(),
+			ExpMonth: month,
+			ExpYear:  year,
+		}
+	}
 	terms, err := json.Marshal(struct {
 		PSPID          billing.PSPID           `json:"psp_id"`
 		Token          string                  `json:"token"`
-		Card           bool                    `json:"card"`
+		Card           *models.Card            `json:"card,omitempty"`
 		BillingDetails *billing.BillingDetails `json:"billing_details"`
-	}{req.PSPID, strings.TrimSpace(req.Token), req.Card != nil, req.BillingDetails})
+	}{req.PSPID, strings.TrimSpace(req.Token), cardDisplay, req.BillingDetails})
 	if err != nil {
 		r.InternalError("encode card save", err)
 		return
@@ -230,6 +247,10 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 			vault = &custodian
 			vaultDesc, _ = custodians.DescriptorOf(custodian.Kind)
 		}
+		if vault != nil && req.Card != nil {
+			r.APIError(api.Coded(billing.CodeInvalidParam, "direct card pass-through is not supported on a custodial PSP").WithParam("card"))
+			return
+		}
 		if vault != nil && !vault.Archived && vaultDesc.CaptureMode == custodians.CaptureTokenIntent {
 			if !found || psp.Archived || !vaultDesc.SupportsRail(models.Rail(psp.Rail)) {
 				r.APIError(api.Coded(billing.CodeInvalidParam, "card setup through a token vault requires an available NMI PSP").WithParam("psp_id"))
@@ -261,7 +282,7 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 		}
 	}
 	if req.Card != nil {
-		if !cardFieldAdmitted(r, strings.TrimSpace(req.Token) != "") {
+		if !cardFieldAdmitted(r, req.Card, strings.TrimSpace(req.Token) != "") {
 			return
 		}
 	} else if strings.TrimSpace(req.Token) == "" {
@@ -324,6 +345,14 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 			return
 		case writeCardEntryError(r, err):
 			return
+		default:
+			var appErr *apperr.Error
+			if errors.As(err, &appErr) {
+				if out := Refusal(err); out != nil {
+					r.APIError(out)
+					return
+				}
+			}
 		}
 		if ambiguous := createPaymentMethodProviderError(err); ambiguous != nil {
 			r.APIError(ambiguous)

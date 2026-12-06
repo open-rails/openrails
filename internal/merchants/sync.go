@@ -524,9 +524,6 @@ func validatePSPDocument(key string, p merchantdocs.PSP, set merchantdocs.Set) e
 		return err
 	}
 	custodian := strings.ToLower(strings.TrimSpace(p.Custodian))
-	if _, err := config.CardEntry(rail, p.Settings, custodian != ""); err != nil {
-		return err
-	}
 	if rail == string(models.RailStripe) {
 		if err := config.ValidateStripeSecretKeyEnvironment(p.Environment, p.Secrets["secret_key"]); err != nil {
 			return err

@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/config"
@@ -27,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/cardholdername"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -47,6 +47,8 @@ type RailPaymentMethodService struct {
 	// CardVaults routes a card the server received through the durable
 	// nmi_card_vault provider intent; wired at runtime assembly.
 	CardVaults CardVaultExecutor
+	// DirectCard is true when deployment pci_compliance is saq_d.
+	DirectCard bool
 	Log        *slog.Logger
 }
 
@@ -105,8 +107,9 @@ type CreatePaymentMethodRequest struct {
 	// the card from, which its verification records.
 	ClientNetwork string
 
-	// Card is the card itself, for a PSP whose card_entry is server;
-	// never beside PaymentToken. It is wiped before CreatePaymentMethod returns.
+	// Card is the card itself, accepted only when deployment pci_compliance is
+	// saq_d on a supported non-custodial PSP; never beside PaymentToken. It is
+	// wiped before CreatePaymentMethod returns.
 	Card *cardguard.Card
 }
 
@@ -170,6 +173,15 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 		s.Log.InfoContext(ctx, "Payment method create timing", "operation", "payment_method_create", "psp_id", req.PSPID.String(), "provider_duration_ms", providerDuration.Milliseconds(), "database_duration_ms", databaseDuration.Milliseconds(), "total_duration_ms", time.Since(startedAt).Milliseconds(), "outcome", outcome)
 	}()
 
+	if req.Card != nil {
+		defer req.Card.Zero()
+		if !s.DirectCard {
+			return nil, ErrDirectCardNotEnabled
+		}
+		if strings.TrimSpace(req.PaymentToken) != "" {
+			return nil, ErrCardWithToken
+		}
+	}
 	if req.PSPID == uuid.Nil {
 		return nil, ErrPSPRequired
 	}
@@ -209,11 +221,8 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 	}
 
 	if req.Card != nil {
-		if strings.TrimSpace(req.PaymentToken) != "" {
-			return nil, ErrCardWithToken
-		}
-		if cardEntry(*scope) != config.CardEntryServer {
-			return nil, ErrCardEntryNotEnabled
+		if !rails.SupportsServerCardEntry(models.Rail(scope.Rail)) || scope.CustodianID != nil {
+			return nil, apperr.Invalidf("direct card pass-through is not supported on this PSP").WithParam("card")
 		}
 	}
 
@@ -349,9 +358,9 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 }
 
 var (
-	// ErrCardEntryNotEnabled refuses a card sent to a PSP whose card_entry is
-	// browser: the firewall's answer to a card number, whatever field held it.
-	ErrCardEntryNotEnabled = errors.New("card must be tokenized by the payment provider before calling OpenRails")
+	// ErrDirectCardNotEnabled refuses raw card data when deployment
+	// pci_compliance is not saq_d.
+	ErrDirectCardNotEnabled = errors.New("direct card pass-through requires pci_compliance: saq_d")
 	// ErrCardWithToken refuses a request naming both a card and a token.
 	ErrCardWithToken = errors.New("provide either card or payment_token, not both")
 	// ErrCardNotSaved: the gateway holds no vault for the card and it cannot be
@@ -385,34 +394,6 @@ type CardVaultOutcome struct {
 // request that carries the card. Implemented by intents.CardVaultThrough.
 type CardVaultExecutor interface {
 	ExecuteCardVault(ctx context.Context, req CardVaultRequest) (CardVaultOutcome, error)
-}
-
-func cardEntry(scope merchants.PSPScope) string {
-	entry, err := config.CardEntry(scope.Rail, scope.Settings, scope.CustodianID != nil)
-	if err != nil {
-		return config.CardEntryBrowser
-	}
-	return entry
-}
-
-// CardEntryForPSP is where a PSP takes new cards: config.CardEntryServer only
-// when its declaration says so.
-func (s *RailPaymentMethodService) CardEntryForPSP(ctx context.Context, pspID uuid.UUID) (string, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return "", err
-	}
-	if s == nil || pspID == uuid.Nil {
-		return config.CardEntryBrowser, nil
-	}
-	scope, ok, err := s.pspScope(ctx, mid, pspID)
-	if err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", pgx.ErrNoRows
-	}
-	return cardEntry(scope), nil
 }
 
 // pspScope resolves one PSP of the merchant's configuration by id.

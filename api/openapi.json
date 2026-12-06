@@ -444,8 +444,10 @@
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
+          "card_requires_https",
           "customer_action_required",
           "customer_email_required",
+          "direct_card_not_enabled",
           "entitlement_required",
           "idempotency_key_in_use",
           "idempotency_key_required",
@@ -1885,10 +1887,12 @@
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
+          "card_requires_https",
           "checkout_session_not_draft",
           "customer_action_required",
           "customer_email_required",
           "customer_session_required",
+          "direct_card_not_enabled",
           "discount_exhausted",
           "discount_expired",
           "discount_invalid",
@@ -2532,9 +2536,11 @@
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
+          "card_requires_https",
           "checkout_session_not_payable",
           "customer_action_required",
           "customer_email_required",
+          "direct_card_not_enabled",
           "entitlement_required",
           "idempotency_key_in_use",
           "idempotency_key_required",
@@ -2608,9 +2614,11 @@
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
+          "card_requires_https",
           "checkout_session_not_payable",
           "customer_action_required",
           "customer_email_required",
+          "direct_card_not_enabled",
           "entitlement_required",
           "idempotency_key_in_use",
           "idempotency_key_required",
@@ -2927,9 +2935,11 @@
           "billing_details_required",
           "card_attempts_blocked",
           "card_declined",
+          "card_requires_https",
           "customer_action_required",
           "customer_email_required",
           "customer_session_required",
+          "direct_card_not_enabled",
           "discount_exhausted",
           "discount_expired",
           "discount_invalid",
@@ -14967,6 +14977,7 @@
           "card_declined",
           "card_not_saved",
           "card_requires_https",
+          "direct_card_not_enabled",
           "idempotency_key_in_use",
           "idempotency_key_reused",
           "invalid_param",
@@ -26494,6 +26505,7 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
+              "direct_card_not_enabled",
               "discount_code_already_exists",
               "discount_exhausted",
               "discount_expired",
@@ -30022,9 +30034,6 @@
           "tokenization_url": {
             "type": "string"
           },
-          "card_entry": {
-            "type": "string"
-          },
           "publishable_key": {
             "type": "string"
           },
@@ -30852,6 +30861,9 @@
           },
           "flow": {
             "type": "string"
+          },
+          "direct_card": {
+            "type": "boolean"
           },
           "routed": {
             "type": "boolean"
@@ -32030,6 +32042,9 @@
           },
           "token": {
             "type": "string"
+          },
+          "card": {
+            "$ref": "#/components/schemas/CardEntry"
           },
           "psp_id": {
             "type": "string"
@@ -38608,6 +38623,7 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
+              "direct_card_not_enabled",
               "discount_code_already_exists",
               "discount_exhausted",
               "discount_expired",
@@ -39721,6 +39737,7 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
+              "direct_card_not_enabled",
               "discount_code_already_exists",
               "discount_exhausted",
               "discount_expired",
@@ -40266,6 +40283,11 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The customer has no default card."
+    },
+    "direct_card_not_enabled": {
+      "status": 403,
+      "type": "invalid_request_error",
+      "meaning": "Direct card pass-through is disabled; configure pci_compliance: saq_d on the deployment or tokenize the card in the browser."
     },
     "discount_code_already_exists": {
       "status": 409,

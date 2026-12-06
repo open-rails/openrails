@@ -868,7 +868,7 @@ func pspFields(scope PSPScope) billing.PSPFields {
 		PSPAccount: billing.PSPAccount{GatewayID: account["gateway_id"], AccountID: account["account_id"],
 			ClientAccnum: account["client_accnum"], ClientSubacc: account["client_subacc"], Treasury: account["treasury"]},
 		CardVault: scope.Custodian, TokenizationKey: text("tokenization_key"), TokenizationURL: text("tokenization_url"),
-		CardEntry: text("card_entry"), PublishableKey: text("publishable_key"),
+		PublishableKey: text("publishable_key"),
 	}
 	if at := overlapUntil(scope.Settings); !at.IsZero() {
 		out.WebhookOverlapExpiresAt = &at

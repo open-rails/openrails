@@ -11,10 +11,11 @@ import (
 // Redacted is what a Card prints, logs and marshals as.
 const Redacted = "[card]"
 
-// Card is a payment card as its holder typed it, for a PSP whose card_entry is
-// server. It lives only between the request that carried it and the gateway
-// call that vaults it: every formatter and encoder renders Redacted, Zero
-// wipes the number and security code, and only Unseal reads them.
+// Card is a payment card as its holder typed it, accepted only when deployment
+// pci_compliance is saq_d on a supported non-custodial PSP. It lives only
+// between the request that carried it and the gateway call that processes it:
+// every formatter and encoder renders Redacted, Zero wipes the number and
+// security code, and only Unseal reads them.
 //
 // It holds one closure, so a reflective printer that cannot call its methods
 // (an unexported field under %+v, a test differ) shows an address, never the
