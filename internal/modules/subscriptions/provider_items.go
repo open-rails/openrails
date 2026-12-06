@@ -372,7 +372,7 @@ func SyncProviderItemsTx(
 		// Unpaid primary price move: keep the paid local price/product intact,
 		// only stamp the Stripe item ID if it was previously absent and does
 		// not belong to an existing add-on.
-		updated, err := q.UpdateSubscriptionItem(ctx, gen.UpdateSubscriptionItemParams{
+		if _, err := q.UpdateSubscriptionItem(ctx, gen.UpdateSubscriptionItemParams{
 			MerchantID:                    sub.MerchantID,
 			SubscriptionID:                sub.ID,
 			ID:                            primaryRow.ID,
@@ -384,11 +384,9 @@ func SyncProviderItemsTx(
 			ProviderAccessDefaultSnapshot: primaryRow.ProviderAccessDefaultSnapshot,
 			RailItemID:                    primaryRailID,
 			UpdatedAt:                     now,
-		})
-		if err != nil {
+		}); err != nil {
 			return fmt.Errorf("sync provider items: stamp primary rail item id: %w", err)
 		}
-		primaryRow = &updated
 	}
 
 	// Reload remaining live items for stable position allocation.
