@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/open-rails/openrails/internal/gatewaybackoff"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
@@ -93,12 +94,26 @@ func isBulk(ctx context.Context) bool {
 }
 
 var (
-	accountPacersMu sync.Mutex
-	accountPacers   = map[string]*accountPacer{}
+	accountPacersMu    sync.Mutex
+	accountPacers      = map[string]*accountPacer{}
+	sharedBackoffStore gatewaybackoff.Binding
 )
 
+// ShareBackoff shares Stripe account 429 backoff windows across replicas
+// through s until restore is called. Without it (or when s is nil), backoff
+// windows stay in this process's memory.
+func ShareBackoff(s gatewaybackoff.Store) (restore func()) {
+	return sharedBackoffStore.Share(s)
+}
+
+func backoffStore() gatewaybackoff.Store {
+	return sharedBackoffStore.Load()
+}
+
 type accountPacer struct {
-	key string
+	key        string
+	backoffKey string
+	store      gatewaybackoff.Store // optional per-pacer override (tests)
 
 	liveSlots chan struct{}
 	bulkSlots chan struct{}
@@ -116,6 +131,20 @@ type accountPacer struct {
 	liveUpdated    time.Time
 }
 
+func newAccountPacer(key, backoffKey string, now time.Time) *accountPacer {
+	p := &accountPacer{
+		key:         key,
+		backoffKey:  backoffKey,
+		liveSlots:   make(chan struct{}, liveMaxInFlight),
+		bulkSlots:   make(chan struct{}, bulkMaxInFlight),
+		bulkOne:     make(chan struct{}, 1),
+		liveTokens:  liveBurst,
+		liveUpdated: now,
+	}
+	p.lastUsed.Store(now.UnixNano())
+	return p
+}
+
 func pacerForRequest(req *http.Request) *accountPacer {
 	secret := requestSecret(req)
 	acct := strings.TrimSpace(req.Header.Get("Stripe-Account"))
@@ -124,7 +153,9 @@ func pacerForRequest(req *http.Request) *accountPacer {
 		host = strings.ToLower(req.URL.Host)
 	}
 	fp := providerposture.Fingerprint(secret)
-	key := "stripe:pace:" + hex.EncodeToString(fp[:]) + ":" + acct + ":" + host
+	suffix := hex.EncodeToString(fp[:]) + ":" + acct + ":" + host
+	key := "stripe:pace:" + suffix
+	backoffKey := "stripe:backoff:" + suffix
 	now := time.Now()
 
 	accountPacersMu.Lock()
@@ -136,17 +167,45 @@ func pacerForRequest(req *http.Request) *accountPacer {
 	if len(accountPacers) >= maxAccountPacers {
 		evictIdlePacersLocked(now)
 	}
-	fresh := &accountPacer{
-		key:         key,
-		liveSlots:   make(chan struct{}, liveMaxInFlight),
-		bulkSlots:   make(chan struct{}, bulkMaxInFlight),
-		bulkOne:     make(chan struct{}, 1),
-		liveTokens:  liveBurst,
-		liveUpdated: now,
-	}
-	fresh.lastUsed.Store(now.UnixNano())
+	fresh := newAccountPacer(key, backoffKey, now)
 	accountPacers[key] = fresh
 	return fresh
+}
+
+func (p *accountPacer) sharedStore() gatewaybackoff.Store {
+	if p.store != nil {
+		return p.store
+	}
+	return backoffStore()
+}
+
+// syncSharedBackoff pulls any active peer 429 backoff for this account from
+// the shared store without ever shortening a longer local backoff.
+func (p *accountPacer) syncSharedBackoff(ctx context.Context) {
+	store := p.sharedStore()
+	if store == nil || p.backoffKey == "" {
+		return
+	}
+	remoteUntil, ok := store.Read(ctx, p.backoffKey)
+	if !ok {
+		return
+	}
+	p.mergeBackoff(remoteUntil)
+}
+
+func (p *accountPacer) mergeBackoff(until time.Time) {
+	cooldownUntil := until.Add(throttleCooldown)
+	p.mu.Lock()
+	if until.After(p.backoffUntil) {
+		p.backoffUntil = until
+		if until.After(p.nextBulk) {
+			p.nextBulk = until
+		}
+		if cooldownUntil.After(p.throttledUntil) {
+			p.throttledUntil = cooldownUntil
+		}
+	}
+	p.mu.Unlock()
 }
 
 // evictIdlePacersLocked removes idle account pacers when the cache reaches
@@ -239,6 +298,7 @@ func (p *accountPacer) admit(ctx context.Context, mutating, bulk bool, clientTim
 }
 
 func (p *accountPacer) admitLive(ctx context.Context, limit time.Time) (func(), error) {
+	p.syncSharedBackoff(ctx)
 	if backoff, ok := p.backoffPast(limit); ok {
 		return nil, &Backoff{Until: backoff, Cause: "account backoff extends past live wait budget"}
 	}
@@ -263,6 +323,7 @@ func (p *accountPacer) admitLive(ctx context.Context, limit time.Time) (func(), 
 
 func (p *accountPacer) waitLive(ctx context.Context, limit time.Time) error {
 	for {
+		p.syncSharedBackoff(ctx)
 		now := time.Now()
 		p.mu.Lock()
 		backoff := p.backoffUntil
@@ -299,6 +360,7 @@ func (p *accountPacer) waitLive(ctx context.Context, limit time.Time) error {
 
 func (p *accountPacer) admitBulk(ctx context.Context, limit time.Time) (func(), error) {
 	for {
+		p.syncSharedBackoff(ctx)
 		if backoff, ok := p.backoffPast(limit); ok {
 			return nil, &Backoff{Until: backoff, Cause: "account backoff extends past bulk wait limit"}
 		}
@@ -340,6 +402,7 @@ func (p *accountPacer) admitBulk(ctx context.Context, limit time.Time) (func(), 
 
 func (p *accountPacer) waitBulk(ctx context.Context, fast bool, limit time.Time) error {
 	for {
+		p.syncSharedBackoff(ctx)
 		now := time.Now()
 		if backoff, ok := p.backoffPast(limit); ok {
 			return &Backoff{Until: backoff, Cause: "account backoff extends past bulk wait limit"}
@@ -382,10 +445,10 @@ func (p *accountPacer) waitBulk(ctx context.Context, fast bool, limit time.Time)
 }
 
 // limited records an HTTP 429 from Stripe, switches bulk traffic on this
-// account to conservative single-flight pacing for throttleCooldown, and
-// defers the account's backoff window by Retry-After or jittered exponential
-// backoff.
-func (p *accountPacer) limited(header http.Header) (time.Time, time.Duration) {
+// account to conservative single-flight pacing for throttleCooldown, defers
+// the account's backoff window by Retry-After or jittered exponential backoff,
+// and publishes the deadline to the shared backoff store when configured.
+func (p *accountPacer) limited(ctx context.Context, header http.Header) (time.Time, time.Duration) {
 	n := p.streak.Add(1)
 	now := time.Now()
 	wait := parseRetryAfter(header, now)
@@ -408,6 +471,9 @@ func (p *accountPacer) limited(header http.Header) (time.Time, time.Duration) {
 	}
 	until = p.backoffUntil
 	p.mu.Unlock()
+	if store := p.sharedStore(); store != nil && p.backoffKey != "" {
+		store.Record(ctx, p.backoffKey, until)
+	}
 	return until, wait
 }
 

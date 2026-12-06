@@ -302,6 +302,11 @@ type Runtime struct {
 	CardFailureLedger *abuse.FailureLedger
 	// unshareNMIPacing detaches AbuseState from NMI's pacing at Close.
 	unshareNMIPacing func()
+	// unshareNMIBackoff, unshareStripeBackoff, and unshareSolanaBackoff detach
+	// AbuseState from shared gateway 429 backoff coordination at Close.
+	unshareNMIBackoff    func()
+	unshareStripeBackoff func()
+	unshareSolanaBackoff func()
 
 	riverCompositionMu sync.Mutex
 	riverClosed        atomic.Bool
@@ -485,6 +490,15 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 	if r.unshareNMIPacing != nil {
 		r.unshareNMIPacing()
+	}
+	if r.unshareNMIBackoff != nil {
+		r.unshareNMIBackoff()
+	}
+	if r.unshareStripeBackoff != nil {
+		r.unshareStripeBackoff()
+	}
+	if r.unshareSolanaBackoff != nil {
+		r.unshareSolanaBackoff()
 	}
 	if r.leaseDB != nil {
 		_ = r.leaseDB.Close()

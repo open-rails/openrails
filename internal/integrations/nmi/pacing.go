@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/open-rails/openrails/internal/gatewaybackoff"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
@@ -94,9 +95,10 @@ type Schedule interface {
 type sharedSchedule struct{ Schedule }
 
 var (
-	pacers    sync.Map // pace key -> *pacer
-	processes = &memorySchedule{next: map[string]time.Time{}}
-	shared    atomic.Pointer[sharedSchedule]
+	pacers             sync.Map // pace key -> *pacer
+	processes          = &memorySchedule{next: map[string]time.Time{}}
+	shared             atomic.Pointer[sharedSchedule]
+	sharedBackoffStore gatewaybackoff.Binding
 )
 
 // SharePacing keeps every NMI account's schedule in s, shared by every
@@ -107,6 +109,12 @@ func SharePacing(s Schedule) (restore func()) {
 	return func() { shared.CompareAndSwap(held, prev) }
 }
 
+// ShareBackoff shares NMI account 429/301 backoff windows (and bulk throttle
+// cooldowns) across replicas through s until restore is called.
+func ShareBackoff(s gatewaybackoff.Store) (restore func()) {
+	return sharedBackoffStore.Share(s)
+}
+
 func schedule() Schedule {
 	if s := shared.Load(); s != nil {
 		return s.Schedule
@@ -114,11 +122,18 @@ func schedule() Schedule {
 	return processes
 }
 
+func backoffStore() gatewaybackoff.Store {
+	return sharedBackoffStore.Load()
+}
+
 // pacer is one account's pacing in this process.
 type pacer struct {
-	key   string
-	reads chan struct{}
-	all   chan struct{}
+	key        string
+	backoffKey string
+	sched      Schedule             // optional per-pacer override (tests)
+	store      gatewaybackoff.Store // optional per-pacer override (tests)
+	reads      chan struct{}
+	all        chan struct{}
 	// bulk holds the bulk reads in flight, bulkOne the one a throttled
 	// account allows; waiting counts the other requests waiting for their
 	// instant, which a bulk read yields to.
@@ -129,8 +144,78 @@ type pacer struct {
 	// throttledUntil is the UnixNano timestamp until which bulk reads stay at
 	// the steady read pace after a rate-limit refusal (0 when unthrottled).
 	throttledUntil atomic.Int64
+	// syncedBackoff is the highest whole-millisecond (rounded up, matching
+	// abusestate.Store's slot precision) backoff deadline already applied to
+	// activeSchedule() so repeated syncSharedBackoff calls do not spam Defer
+	// when SharePacing is active.
+	syncedBackoff atomic.Int64
 	// clock overrides time.Now in tests; nil uses wall clock.
 	clock atomic.Pointer[func() time.Time]
+}
+
+func newAccountPacer(key, backoffKey string) *pacer {
+	return &pacer{
+		key:        key,
+		backoffKey: backoffKey,
+		reads:      make(chan struct{}, maxReads),
+		all:        make(chan struct{}, maxInFlight),
+		bulk:       make(chan struct{}, bulkInFlight),
+		bulkOne:    make(chan struct{}, 1),
+	}
+}
+
+func (p *pacer) activeSchedule() Schedule {
+	if p.sched != nil {
+		return p.sched
+	}
+	return schedule()
+}
+
+func (p *pacer) sharedStore() gatewaybackoff.Store {
+	if p.store != nil {
+		return p.store
+	}
+	return backoffStore()
+}
+
+func ceilMilli(t time.Time) int64 {
+	ms := t.UnixMilli()
+	if t.After(time.UnixMilli(ms)) {
+		ms++
+	}
+	return ms
+}
+
+func (p *pacer) advanceSyncedBackoff(until time.Time) bool {
+	target := ceilMilli(until)
+	for {
+		cur := p.syncedBackoff.Load()
+		if cur >= target {
+			return false
+		}
+		if p.syncedBackoff.CompareAndSwap(cur, target) {
+			return true
+		}
+	}
+}
+
+// syncSharedBackoff pulls any active peer 429/301 backoff for this account
+// from the shared store without ever shortening a longer local backoff or
+// re-deferring a deadline already applied to the active schedule.
+func (p *pacer) syncSharedBackoff(ctx context.Context) {
+	store := p.sharedStore()
+	if store == nil || p.backoffKey == "" {
+		return
+	}
+	remoteUntil, ok := store.Read(ctx, p.backoffKey)
+	if !ok {
+		return
+	}
+	if !p.advanceSyncedBackoff(remoteUntil) {
+		return
+	}
+	p.activeSchedule().Defer(ctx, p.key, p.now(), remoteUntil)
+	p.setThrottledUntil(remoteUntil.Add(throttleCooldown))
 }
 
 func (p *pacer) now() time.Time {
@@ -173,12 +258,13 @@ func (c *NMIClient) pacer() *pacer {
 	if u, err := url.Parse(host); err == nil && u.Host != "" {
 		host = u.Host
 	}
-	key := "nmi:pace:" + c.accountMerchantID.String() + ":" + strings.ToLower(host) + ":" + c.providerName
+	suffix := c.accountMerchantID.String() + ":" + strings.ToLower(host) + ":" + c.providerName
+	key := "nmi:pace:" + suffix
+	backoffKey := "nmi:backoff:" + suffix
 	if p, ok := pacers.Load(key); ok {
 		return p.(*pacer)
 	}
-	p, _ := pacers.LoadOrStore(key, &pacer{key: key, reads: make(chan struct{}, maxReads), all: make(chan struct{}, maxInFlight),
-		bulk: make(chan struct{}, bulkInFlight), bulkOne: make(chan struct{}, 1)})
+	p, _ := pacers.LoadOrStore(key, newAccountPacer(key, backoffKey))
 	return p.(*pacer)
 }
 
@@ -200,6 +286,7 @@ func (p *pacer) admit(ctx context.Context, write bool) (func(), error) {
 		limit = deadline
 	}
 	for {
+		p.syncSharedBackoff(ctx)
 		fast := bulk && !p.isThrottled()
 		release, err := take(ctx, p.slots(write, bulk, fast))
 		if err != nil {
@@ -260,6 +347,7 @@ var errYield = errors.New("nmi: a bulk read yields")
 
 func (p *pacer) wait(ctx context.Context, write, bulk, fast bool, limit time.Time) error {
 	for {
+		p.syncSharedBackoff(ctx)
 		now := p.now()
 		if bulk && p.waiting.Load() > 0 {
 			if now.After(limit) {
@@ -274,7 +362,7 @@ func (p *pacer) wait(ctx context.Context, write, bulk, fast bool, limit time.Tim
 		case fast:
 			spacing = bulkSpacing
 		}
-		at, ok := schedule().Reserve(ctx, p.key, now, spacing, ahead)
+		at, ok := p.activeSchedule().Reserve(ctx, p.key, now, spacing, ahead)
 		if !ok && (write || at.After(limit)) {
 			// The account backs off, or is busy, past what a request waits
 			// in process: the caller may send it at Until.
@@ -321,8 +409,13 @@ func (p *pacer) limited(ctx context.Context, header http.Header) time.Duration {
 		wait = d/2 + time.Duration(rand.Int64N(int64(d/2)+1)) // #nosec G404 -- jitter, not a secret
 	}
 	wait = min(wait, maxRetryAfter)
-	p.setThrottledUntil(now.Add(wait + throttleCooldown))
-	schedule().Defer(context.WithoutCancel(ctx), p.key, now, now.Add(wait))
+	until := now.Add(wait)
+	p.advanceSyncedBackoff(until)
+	p.setThrottledUntil(until.Add(throttleCooldown))
+	p.activeSchedule().Defer(context.WithoutCancel(ctx), p.key, now, until)
+	if store := p.sharedStore(); store != nil && p.backoffKey != "" {
+		store.Record(ctx, p.backoffKey, until)
+	}
 	return wait
 }
 
