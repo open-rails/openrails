@@ -90,7 +90,9 @@ const recoverSubscriptionStart = `-- name: RecoverSubscriptionStart :many
 UPDATE billing.subscriptions s
 SET started_at = $1::timestamptz, row_version = s.row_version + 1, updated_at = $2::timestamptz
 WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid AND s.deleted_at IS NULL
-  AND (s.started_at IS NULL OR s.started_at > $1::timestamptz)
+  AND (s.provider_read_at IS NULL AND s.started_at IS DISTINCT FROM $1::timestamptz
+       OR s.started_at IS NULL
+       OR s.started_at > $1::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
                     AND b.origin = 'subscription' AND b.status = 'paid' AND b.period_starts_at < $1::timestamptz)
 RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at
@@ -103,8 +105,9 @@ type RecoverSubscriptionStartParams struct {
 	ID         uuid.UUID
 }
 
-// The start its provider's record states, where none is recorded or the
-// evidence put it later: never after a paid bill of it.
+// The start its provider's record states: always replaces an unread
+// subscription's book-supplied start, and otherwise sets a missing start or
+// moves a later evidence start earlier, never after a paid bill of it.
 func (q *Queries) RecoverSubscriptionStart(ctx context.Context, arg RecoverSubscriptionStartParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, recoverSubscriptionStart,
 		arg.StartedAt,

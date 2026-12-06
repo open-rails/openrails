@@ -822,7 +822,7 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		}
 	}
 	var start *time.Time
-	if read.Terms != nil && read.Terms.StartedAt != nil && (sub.StartedAt == nil || read.Terms.StartedAt.Before(*sub.StartedAt)) {
+	if read.Terms != nil && ShouldRecoverStart(sub, read.Terms.StartedAt) {
 		start = read.Terms.StartedAt
 	}
 	var txns []RemoteTransaction

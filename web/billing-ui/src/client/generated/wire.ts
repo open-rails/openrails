@@ -795,6 +795,11 @@ export type DashboardWidget = {
   fixed_range: boolean
 }
 
+export type DeclaredAccessWindow = {
+  starts_at?: string
+  ends_at?: string
+}
+
 export type DeclaredAdminGrant = {
   customer?: string
   product?: string
@@ -873,6 +878,8 @@ export type DeclaredSubscription = {
   rail_subscription_id?: string
   rail_transaction_id?: string
   psp?: PSPRef
+  started_at?: string
+  history?: DeclaredAccessWindow[]
   end?: DeclaredEnd
 }
 
