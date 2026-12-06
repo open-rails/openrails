@@ -98,7 +98,11 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 	if err != nil {
 		return gen.BillingInvoice{}, false, err
 	}
-	params := gen.CreateObservedInvoiceParams{MerchantID: merchantID, ID: uuidutil.NewV7(), CustomerID: b.CustomerID, Origin: "subscription", Currency: b.Currency, Total: b.Total, Number: number, PspID: b.PSPID, CollectionOwner: b.Owner, SubscriptionBillKind: &b.Kind, SubscriptionID: b.SubscriptionID, PeriodStartsAt: &b.PeriodStart, PeriodEndsAt: &b.PeriodEnd, SourceKind: b.SourceKind, SourceKey: b.SourceKey, Now: now}
+	var discountTotal int64
+	for _, line := range b.Lines {
+		discountTotal += line.DiscountAmount
+	}
+	params := gen.CreateObservedInvoiceParams{MerchantID: merchantID, ID: uuidutil.NewV7(), CustomerID: b.CustomerID, Origin: "subscription", Currency: b.Currency, Subtotal: b.Total + discountTotal, DiscountAmount: discountTotal, Total: b.Total, Number: number, PspID: b.PSPID, CollectionOwner: b.Owner, SubscriptionBillKind: &b.Kind, SubscriptionID: b.SubscriptionID, PeriodStartsAt: &b.PeriodStart, PeriodEndsAt: &b.PeriodEnd, SourceKind: b.SourceKind, SourceKey: b.SourceKey, Now: now}
 	due := b.DueAt
 	if due.IsZero() {
 		due = b.PeriodStart
@@ -140,7 +144,7 @@ func sameLines(lines []gen.BillingInvoiceLine, bill []Line) error {
 	}
 	for i, l := range lines {
 		x := bill[i]
-		if !sameID(l.PriceID, x.PriceID) || !sameID(l.ProductID, x.ProductID) || l.Amount != x.Amount || l.UnitAmount != x.UnitAmount || !sameQuantity(l.Quantity, x.Quantity) || models.DerefStr(l.Source) != x.Source {
+		if !sameID(l.PriceID, x.PriceID) || !sameID(l.ProductID, x.ProductID) || l.Amount != x.Amount || l.DiscountAmount != x.DiscountAmount || l.UnitAmount != x.UnitAmount || !sameQuantity(l.Quantity, x.Quantity) || models.DerefStr(l.Source) != x.Source {
 			return ErrConflict
 		}
 	}
@@ -236,7 +240,7 @@ func createLine(ctx context.Context, q *gen.Queries, o gen.BillingInvoice, sub *
 	if err != nil {
 		return err
 	}
-	return q.CreateObservedInvoiceLine(ctx, gen.CreateObservedInvoiceLineParams{MerchantID: o.MerchantID, ID: uuidutil.NewV7(), InvoiceID: o.ID, CustomerID: o.CustomerID, Position: position32, PriceID: l.PriceID, ProductID: l.ProductID, Description: l.Description, Quantity: quantity, UnitAmount: l.UnitAmount, Amount: l.Amount, Ownership: optional(l.Ownership), ClaimKey: optional(l.ClaimKey), BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, ProviderAccessDefault: l.ProviderAccessDefault, SubscriptionID: sub, Source: optional(l.Source), Now: now})
+	return q.CreateObservedInvoiceLine(ctx, gen.CreateObservedInvoiceLineParams{MerchantID: o.MerchantID, ID: uuidutil.NewV7(), InvoiceID: o.ID, CustomerID: o.CustomerID, Position: position32, PriceID: l.PriceID, ProductID: l.ProductID, Description: l.Description, Quantity: quantity, UnitAmount: l.UnitAmount, Amount: l.Amount, DiscountAmount: l.DiscountAmount, Ownership: optional(l.Ownership), ClaimKey: optional(l.ClaimKey), BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, ProviderAccessDefault: l.ProviderAccessDefault, SubscriptionID: sub, Source: optional(l.Source), Now: now})
 }
 
 // freezeLineOwnership resolves ownership once at acceptance. An accepted

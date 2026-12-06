@@ -37,7 +37,7 @@ func (s *Service) PreviewMerchantCheckoutSession(ctx context.Context, p billing.
 	if p.CustomerID.IsZero() {
 		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}
-	return s.previewCheckout(ctx, p.CustomerID, nil, billing.PreviewMyCheckoutSessionParams{Lines: p.Lines})
+	return s.previewCheckout(ctx, p.CustomerID, nil, billing.PreviewMyCheckoutSessionParams{Lines: p.Lines, DiscountCode: p.DiscountCode})
 }
 
 func (s *Service) previewCheckout(ctx context.Context, customer billing.CustomerID, actor *InvoiceActor, p billing.PreviewMyCheckoutSessionParams) (*billing.Preview, error) {
@@ -49,13 +49,13 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 	if _, err := s.invoiceRuntime(); err != nil {
 		return nil, err
 	}
-	quote, err := s.rt.Checkouts.Preview(ctx, customer.UUID(), p.Lines)
+	quote, err := s.rt.Checkouts.Preview(ctx, customer.UUID(), p.Lines, p.DiscountCode)
 	if err != nil {
 		return nil, err
 	}
 	var options []billing.PaymentOption
 	if quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
-		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products(), nil)
+		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products(), nil, quote.DiscountAmount > 0)
 		if err != nil {
 			return nil, err
 		}
@@ -104,7 +104,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 	facts.Attribution = s.attribution(ctx, p.Attribution)
 	in := checkout.CreateInput{
 		CustomerID: actor.Customer.UUID(), Origin: billing.CheckoutSessionOriginCustomer, Lines: p.Lines, Draft: p.DraftID.UUID(),
-		ExpectedTotal: p.ExpectedTotal, Facts: facts,
+		DiscountCode: p.DiscountCode, ExpectedTotal: p.ExpectedTotal, Facts: facts,
 	}
 	if p.ExpectedRevision != nil {
 		in.DraftRevision = *p.ExpectedRevision
@@ -123,6 +123,13 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 	if p.DraftID.IsZero() && key == "" {
 		if in.LinesDigest, err = s.invoiceLinesDigest(ctx, p.Lines); err != nil {
 			return nil, false, false, err
+		}
+		if code := strings.ToUpper(strings.TrimSpace(p.DiscountCode)); code != "" && len(in.LinesDigest) > 0 {
+			h := sha256.New()
+			h.Write(in.LinesDigest)
+			h.Write([]byte("|discount:"))
+			h.Write([]byte(code))
+			in.LinesDigest = h.Sum(nil)
 		}
 	}
 	var url string
@@ -168,6 +175,7 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 	if err != nil {
 		return err
 	}
+	options = checkout.FilterDiscountedOptions(options, quote.DiscountAmount > 0, quote.Prices())
 	switch {
 	case pay.card != nil:
 		option, err := checkout.NewCardOption(options, pay.card.PSPID)
@@ -253,7 +261,7 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 	}
 	in := checkout.CreateInput{
 		CustomerID: p.CustomerID.UUID(), Origin: billing.CheckoutSessionOriginMerchant, Lines: p.Lines,
-		ExpectedTotal: p.ExpectedTotal, Key: "merchant:" + key, Digest: digest,
+		DiscountCode: p.DiscountCode, ExpectedTotal: p.ExpectedTotal, Key: "merchant:" + key, Digest: digest,
 		Facts: invoices.RequestFacts{Attribution: s.attribution(ctx, p.Attribution)},
 	}
 	var url string
@@ -535,7 +543,7 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 		if err != nil {
 			return nil, err
 		}
-		options, err := s.invoiceOptions(ctx, session.CustomerID, actor, lines.prices, lines.products, failed)
+		options, err := s.invoiceOptions(ctx, session.CustomerID, actor, lines.prices, lines.products, failed, models.DerefInt64(session.DiscountAmount) > 0)
 		if err != nil {
 			return nil, err
 		}

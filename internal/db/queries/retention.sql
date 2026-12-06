@@ -39,6 +39,10 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
               SELECT 1 FROM billing.provider_intents ca
               WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
           )
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.discount_redemptions dr
+              WHERE dr.merchant_id = c.merchant_id AND dr.checkout_session_id = c.id
+          )
     )
     OR EXISTS (
         SELECT 1 FROM billing.signal_counts sg

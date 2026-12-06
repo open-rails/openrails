@@ -1354,6 +1354,10 @@
           "customer_action_required",
           "customer_email_required",
           "customer_session_required",
+          "discount_exhausted",
+          "discount_expired",
+          "discount_invalid",
+          "discount_not_applicable",
           "embed_origins_required",
           "entitlement_required",
           "idempotency_key_in_use",
@@ -1611,6 +1615,89 @@
         ]
       }
     },
+    "/v1/me/checkout-sessions/draft/discount": {
+      "put": {
+        "tags": [
+          "customer"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetDraftDiscountParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "discount_exhausted",
+          "discount_expired",
+          "discount_invalid",
+          "discount_not_applicable",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "customer"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
     "/v1/me/checkout-sessions/preview": {
       "post": {
         "tags": [
@@ -1648,6 +1735,10 @@
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
           "already_owned",
+          "discount_exhausted",
+          "discount_expired",
+          "discount_invalid",
+          "discount_not_applicable",
           "invalid_param",
           "line_unavailable",
           "quantity_not_allowed",
@@ -2178,6 +2269,10 @@
           "customer_action_required",
           "customer_email_required",
           "customer_session_required",
+          "discount_exhausted",
+          "discount_expired",
+          "discount_invalid",
+          "discount_not_applicable",
           "embed_origins_required",
           "entitlement_required",
           "idempotency_key_in_use",
@@ -2380,6 +2475,10 @@
         },
         "x-openrails-errors": [
           "already_owned",
+          "discount_exhausted",
+          "discount_expired",
+          "discount_invalid",
+          "discount_not_applicable",
           "invalid_param",
           "line_unavailable",
           "quantity_not_allowed",
@@ -4051,6 +4150,624 @@
           "resource_conflict",
           "resource_not_found",
           "revision_mismatch"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/discounts": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "CreateDiscount",
+        "description": "CreateDiscount creates a reusable percentage or fixed-amount discount with immutable financial terms.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDiscountParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Discount"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:catalog:manage",
+          "root": "root:catalog:manage"
+        },
+        "x-openrails-catalog-update": true,
+        "x-openrails-errors": [
+          "discount_code_already_exists",
+          "discount_invalid",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "ListDiscounts",
+        "description": "ListDiscounts lists the merchant's discounts, newest first.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "archived"
+              ]
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Discount"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:catalog:read",
+          "root": "root:catalog:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/discounts/{id}": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "GetDiscount",
+        "description": "GetDiscount reads one reusable discount.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Discount"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:catalog:read",
+          "root": "root:catalog:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "UpdateDiscount",
+        "description": "UpdateDiscount updates a discount's mutable operational fields (name, caps, redeem_by) or archives it; financial terms are immutable.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDiscountParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Discount"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:catalog:manage",
+          "root": "root:catalog:manage"
+        },
+        "x-openrails-catalog-update": true,
+        "x-openrails-errors": [
+          "discount_code_already_exists",
+          "discount_invalid",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/discount-codes": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "CreateDiscountCode",
+        "description": "CreateDiscountCode creates a customer-facing promo code pointing to an active discount.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDiscountCodeParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscountCode"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:catalog:manage",
+          "root": "root:catalog:manage"
+        },
+        "x-openrails-catalog-update": true,
+        "x-openrails-errors": [
+          "discount_code_already_exists",
+          "discount_invalid",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "ListDiscountCodes",
+        "description": "ListDiscountCodes lists the merchant's customer-facing promo codes, newest first.",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "discount_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "inactive"
+              ]
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DiscountCode"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:catalog:read",
+          "root": "root:catalog:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/discount-codes/{id}": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "GetDiscountCode",
+        "description": "GetDiscountCode reads one customer-facing promo code.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscountCode"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:catalog:read",
+          "root": "root:catalog:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "UpdateDiscountCode",
+        "description": "UpdateDiscountCode updates a promo code's status, redemption caps, or expiration timestamp.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDiscountCodeParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscountCode"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:catalog:manage",
+          "root": "root:catalog:manage"
+        },
+        "x-openrails-catalog-update": true,
+        "x-openrails-errors": [
+          "discount_code_already_exists",
+          "discount_invalid",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -18610,9 +19327,27 @@
           "currency": {
             "type": "string"
           },
+          "subtotal": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "discount_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "total": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "discount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DiscountSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "lines": {
             "type": "array",
@@ -18723,7 +19458,10 @@
           "status",
           "revision",
           "currency",
+          "subtotal",
+          "discount_amount",
           "total",
+          "discount",
           "lines",
           "payment",
           "payment_options",
@@ -18767,6 +19505,10 @@
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "discount_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
@@ -18818,6 +19560,7 @@
           "quantity",
           "unit_amount",
           "amount",
+          "discount_amount",
           "billing_interval_hours",
           "billing_interval_months",
           "access_duration_hours",
@@ -18909,6 +19652,9 @@
             "items": {
               "$ref": "#/components/schemas/LineParams"
             }
+          },
+          "discount_code": {
+            "type": "string"
           },
           "expected_total": {
             "type": "string",
@@ -19016,6 +19762,98 @@
           },
           "expires_in_seconds": {
             "type": "integer"
+          }
+        }
+      },
+      "CreateDiscountCodeParams": {
+        "type": "object",
+        "properties": {
+          "discount_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "max_redemptions": {
+            "type": "integer"
+          },
+          "max_redemptions_per_customer": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CreateDiscountParams": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "percent"
+            ]
+          },
+          "percent_bps": {
+            "type": "integer"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "duration": {
+            "type": "string",
+            "enum": [
+              "forever",
+              "once",
+              "repeating"
+            ]
+          },
+          "duration_cycles": {
+            "type": "integer"
+          },
+          "applies_to_product_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applies_to_price_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "min_subtotal": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "min_subtotal_currency": {
+            "type": "string"
+          },
+          "first_time_only": {
+            "type": "boolean"
+          },
+          "max_redemptions": {
+            "type": "integer"
+          },
+          "max_redemptions_per_customer": {
+            "type": "integer"
+          },
+          "redeem_by": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -19133,6 +19971,9 @@
           },
           "expected_revision": {
             "type": "integer"
+          },
+          "discount_code": {
+            "type": "string"
           },
           "expected_total": {
             "type": "string",
@@ -20971,6 +21812,377 @@
           "deleted"
         ]
       },
+      "Discount": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "percent"
+            ]
+          },
+          "percent_bps": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duration": {
+            "type": "string",
+            "enum": [
+              "forever",
+              "once",
+              "repeating"
+            ]
+          },
+          "duration_cycles": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "applies_to_product_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "applies_to_price_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "min_subtotal": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "min_subtotal_currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first_time_only": {
+            "type": "boolean"
+          },
+          "max_redemptions": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_redemptions_per_customer": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "times_redeemed": {
+            "type": "integer"
+          },
+          "redeem_by": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "archived"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "archived_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "percent_bps",
+          "amount",
+          "currency",
+          "duration",
+          "duration_cycles",
+          "applies_to_product_ids",
+          "applies_to_price_ids",
+          "min_subtotal",
+          "min_subtotal_currency",
+          "first_time_only",
+          "max_redemptions",
+          "max_redemptions_per_customer",
+          "times_redeemed",
+          "redeem_by",
+          "status",
+          "created_at",
+          "updated_at",
+          "archived_at"
+        ]
+      },
+      "DiscountCode": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "discount_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "customer_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_redemptions": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_redemptions_per_customer": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "times_redeemed": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "inactive"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "discount_id",
+          "code",
+          "customer_id",
+          "max_redemptions",
+          "max_redemptions_per_customer",
+          "times_redeemed",
+          "expires_at",
+          "status",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "DiscountSnapshot": {
+        "type": "object",
+        "properties": {
+          "discount_id": {
+            "type": "string"
+          },
+          "discount_code_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "code": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "percent"
+            ]
+          },
+          "percent_bps": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duration": {
+            "type": "string",
+            "enum": [
+              "forever",
+              "once",
+              "repeating"
+            ]
+          },
+          "duration_cycles": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "discount_id",
+          "discount_code_id",
+          "code",
+          "name",
+          "kind",
+          "percent_bps",
+          "amount",
+          "currency",
+          "duration",
+          "duration_cycles"
+        ]
+      },
       "DismissIncidentParams": {
         "type": "object",
         "properties": {
@@ -21882,6 +23094,11 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
+              "discount_code_already_exists",
+              "discount_exhausted",
+              "discount_expired",
+              "discount_invalid",
+              "discount_not_applicable",
               "embed_origins_required",
               "entitlement_required",
               "event_cursor_expired",
@@ -23103,9 +24320,27 @@
           "currency": {
             "type": "string"
           },
+          "subtotal": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "discount_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "total": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "discount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DiscountSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "lines": {
             "type": "array",
@@ -23239,7 +24474,10 @@
           "source",
           "number",
           "currency",
+          "subtotal",
+          "discount_amount",
           "total",
+          "discount",
           "lines",
           "payment",
           "payment_options",
@@ -23329,6 +24567,10 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "discount_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "ownership": {
             "oneOf": [
               {
@@ -23414,6 +24656,7 @@
           "quantity",
           "unit_amount",
           "amount",
+          "discount_amount",
           "ownership",
           "billing_interval_hours",
           "billing_interval_months",
@@ -27718,9 +28961,27 @@
           "currency": {
             "type": "string"
           },
+          "subtotal": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "discount_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "total": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "discount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DiscountSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "lines": {
             "type": "array",
@@ -27737,7 +28998,10 @@
         },
         "required": [
           "currency",
+          "subtotal",
+          "discount_amount",
           "total",
+          "discount",
           "lines",
           "payment_options"
         ]
@@ -27769,6 +29033,10 @@
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "discount_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
@@ -27828,6 +29096,7 @@
           "quantity",
           "unit_amount",
           "amount",
+          "discount_amount",
           "ownership",
           "billing_interval_hours",
           "billing_interval_months",
@@ -27843,6 +29112,9 @@
             "items": {
               "$ref": "#/components/schemas/LineParams"
             }
+          },
+          "discount_code": {
+            "type": "string"
           }
         }
       },
@@ -27868,6 +29140,9 @@
             "items": {
               "$ref": "#/components/schemas/LineParams"
             }
+          },
+          "discount_code": {
+            "type": "string"
           }
         }
       },
@@ -30127,6 +31402,14 @@
           }
         }
       },
+      "SetDraftDiscountParams": {
+        "type": "object",
+        "properties": {
+          "discount_code": {
+            "type": "string"
+          }
+        }
+      },
       "SetDraftLineParams": {
         "type": "object",
         "properties": {
@@ -31817,6 +33100,53 @@
               {
                 "type": "null"
               }
+            ]
+          }
+        }
+      },
+      "UpdateDiscountCodeParams": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "inactive"
+            ]
+          },
+          "max_redemptions": {
+            "type": "integer"
+          },
+          "max_redemptions_per_customer": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "UpdateDiscountParams": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "max_redemptions": {
+            "type": "integer"
+          },
+          "max_redemptions_per_customer": {
+            "type": "integer"
+          },
+          "redeem_by": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "archived"
             ]
           }
         }
@@ -33532,6 +34862,11 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
+              "discount_code_already_exists",
+              "discount_exhausted",
+              "discount_expired",
+              "discount_invalid",
+              "discount_not_applicable",
               "embed_origins_required",
               "entitlement_required",
               "event_cursor_expired",
@@ -34047,6 +35382,31 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The customer has no default card."
+    },
+    "discount_code_already_exists": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "A promo code with that case-insensitive code already exists for this merchant."
+    },
+    "discount_exhausted": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The discount or promo code has reached its redemption limit."
+    },
+    "discount_expired": {
+      "status": 400,
+      "type": "invalid_request_error",
+      "meaning": "The discount or promo code has expired."
+    },
+    "discount_invalid": {
+      "status": 400,
+      "type": "invalid_request_error",
+      "meaning": "The discount or promo code is invalid, archived or inactive; param names the field."
+    },
+    "discount_not_applicable": {
+      "status": 400,
+      "type": "invalid_request_error",
+      "meaning": "The discount or promo code does not apply to this customer, currency, subtotal or purchase."
     },
     "embed_origins_required": {
       "status": 400,

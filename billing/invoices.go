@@ -125,11 +125,14 @@ type Invoice struct {
 	// open or paid) and kept through every later transition; null on a draft.
 	// Each merchant numbers its own invoices from 1, consecutively in the order
 	// they were finalized.
-	Number   *int64           `json:"number"`
-	Currency catalog.Currency `json:"currency"`
-	Total    catalog.Decimal  `json:"total"`
-	Lines    []InvoiceLine    `json:"lines"`
-	Payment  PaymentState     `json:"payment"`
+	Number         *int64            `json:"number"`
+	Currency       catalog.Currency  `json:"currency"`
+	Subtotal       catalog.Decimal   `json:"subtotal"`
+	DiscountAmount catalog.Decimal   `json:"discount_amount"`
+	Total          catalog.Decimal   `json:"total"`
+	Discount       *DiscountSnapshot `json:"discount"`
+	Lines          []InvoiceLine     `json:"lines"`
+	Payment        PaymentState      `json:"payment"`
 	// PaymentOptions are the PSPs that can take this invoice while it is open.
 	PaymentOptions []PaymentOption `json:"payment_options"`
 	// PayURL is where the customer pays a merchant invoice on the checkout
@@ -215,10 +218,11 @@ type InvoiceLine struct {
 	Source      *string    `json:"source"`
 	Description string     `json:"description"`
 	// Quantity is null on a recurring line of a price without seats.
-	Quantity   *int               `json:"quantity"`
-	UnitAmount catalog.Decimal    `json:"unit_amount"`
-	Amount     catalog.Decimal    `json:"amount"`
-	Ownership  *catalog.Ownership `json:"ownership"`
+	Quantity       *int               `json:"quantity"`
+	UnitAmount     catalog.Decimal    `json:"unit_amount"`
+	Amount         catalog.Decimal    `json:"amount"`
+	DiscountAmount catalog.Decimal    `json:"discount_amount"`
+	Ownership      *catalog.Ownership `json:"ownership"`
 	// BillingIntervalHours is set on a recurring line, whose subscription
 	// renews every interval (for Quantity seats on a per-seat price).
 	BillingIntervalHours  *int                `json:"billing_interval_hours"`

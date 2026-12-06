@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (213), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (223), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -50,6 +50,8 @@ A customer acting on its own account.
 | GET | `/v1/me/checkout-sessions/draft` | customer | — | — | 200 `CheckoutSession` |  |
 | PUT | `/v1/me/checkout-sessions/draft/lines/{price_id}` | customer | — | `SetDraftLineParams` | 200 `CheckoutSession` |  |
 | DELETE | `/v1/me/checkout-sessions/draft` | customer | — | — | 200 `DeleteResult` |  |
+| PUT | `/v1/me/checkout-sessions/draft/discount` | customer | — | `SetDraftDiscountParams` | 200 `CheckoutSession` |  |
+| DELETE | `/v1/me/checkout-sessions/draft/discount` | customer | — | — | 200 `CheckoutSession` |  |
 | POST | `/v1/me/checkout-sessions/preview` | customer | — | `PreviewMyCheckoutSessionParams` | 200 `Preview` |  |
 | GET | `/v1/me/checkout-sessions` | customer | — | — | 200 `ListPage<CheckoutSession>` |  |
 | GET | `/v1/me/checkout-sessions/{id}` | customer | — | — | 200 `CheckoutSession` |  |
@@ -171,6 +173,14 @@ The catalog, with `RouteGroups.Catalog`: its reads and edits and price migration
 | GET | `/v1/prices/{id}/verification` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `Price` |  |
 | GET | `/v1/prices/{id}/history` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<PriceKeyMovement>` |  |
 | PATCH | `/v1/prices/{id}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `UpdatePriceParams` | 200 `Price` | catalog update |
+| POST | `/v1/discounts` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `CreateDiscountParams` | 201 `Discount` | catalog update |
+| GET | `/v1/discounts` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<Discount>` |  |
+| GET | `/v1/discounts/{id}` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `Discount` |  |
+| PATCH | `/v1/discounts/{id}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `UpdateDiscountParams` | 200 `Discount` | catalog update |
+| POST | `/v1/discount-codes` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `CreateDiscountCodeParams` | 201 `DiscountCode` | catalog update |
+| GET | `/v1/discount-codes` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<DiscountCode>` |  |
+| GET | `/v1/discount-codes/{id}` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `DiscountCode` |  |
+| PATCH | `/v1/discount-codes/{id}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `UpdateDiscountCodeParams` | 200 `DiscountCode` | catalog update |
 | POST | `/v1/price-migrations` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `CreatePriceMigrationParams` | 201 `PriceMigration` | catalog update |
 | POST | `/v1/price-migrations/preview` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | `CreatePriceMigrationParams` | 200 `PriceMigrationPreview` |  |
 | GET | `/v1/price-migrations` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<PriceMigration>` |  |

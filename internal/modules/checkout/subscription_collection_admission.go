@@ -31,6 +31,11 @@ import (
 // replica, a member retry, a cancel) already settled the obligation it read.
 var ErrEngineCollectionNotDue = fmt.Errorf("%w: engine subscription is not due", intents.ErrRebillNotRetryable)
 
+// ErrEngineCollectionSettledZero reports a due engine renewal whose recurring
+// discount reduced the period total to zero: the renewal invoice and next
+// period were settled inline without a provider charge.
+var ErrEngineCollectionSettledZero = fmt.Errorf("%w: engine subscription renewed at zero total", intents.ErrRebillNotRetryable)
+
 // AdmitDueSubscriptionCollection freezes one due engine obligation. Existing
 // accepted work is recovered before a hold can refuse a new admission.
 func (s *Collector) AdmitDueSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time) (gen.BillingProviderIntent, error) {
@@ -57,6 +62,7 @@ func (s *Collector) AdmitCustomerSubscriptionCollection(ctx context.Context, sub
 
 func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time, customer uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
 	replayed := false
+	settledZero := false
 
 	var accepted gen.BillingProviderIntent
 	mid, err := merchant.Require(ctx)
@@ -133,6 +139,30 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 			return err
 		}
 		method, instrument, binding, terms, minor, attempt := quote.method, quote.instrument, quote.binding, quote.terms, quote.minor, quote.attempt
+		if terms.Amount == 0 {
+			prevEnd := sub.CurrentPeriodEndsAt.UTC()
+			invoice, err := invoices.OpenRenewal(ctx, q, mid.UUID(), RenewalInvoiceOf(terms), admittedAt)
+			if err != nil {
+				return err
+			}
+			lc := subscriptions.NewSubscriptionLifecycleService(d, nil, nil, nil, payments.NewPaymentService(d, s.deps.clock), s.deps.clock)
+			lc.SetConfig(s.deps.config)
+			if err := lc.RenewMembership(ctx, &subscriptions.RenewMembershipParams{
+				Prepared:          &terms,
+				PreviousPeriodEnd: &prevEnd,
+				Rail:              sub.Rail,
+				Amount:            0,
+				AmountProvided:    true,
+				Currency:          terms.Currency,
+			}); err != nil {
+				return err
+			}
+			if err := invoices.RenewalPaid(ctx, d, mid.UUID(), invoice.ID, uuid.Nil, nil, "", admittedAt, s.deps.clock, false); err != nil {
+				return err
+			}
+			settledZero = true
+			return nil
+		}
 		if customer != uuid.Nil {
 			if err := intents.AdmitCustomerRetry(ctx, d, sub, method.ID); err != nil {
 				return err
@@ -169,6 +199,9 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 		_, err = subscriptions.DecodeSubscriptionCollectionPayload(accepted)
 		return err
 	})
+	if err == nil && settledZero {
+		return accepted, false, ErrEngineCollectionSettledZero
+	}
 	return accepted, replayed, err
 }
 
@@ -220,7 +253,9 @@ func RenewalInvoiceOf(terms subscriptions.RenewalTerms) invoices.Renewal {
 		hours = nil
 	}
 	return invoices.Renewal{SubscriptionID: terms.SubscriptionID, CustomerID: terms.CustomerID, PriceID: terms.PriceID, ProductID: terms.ProductID,
-		Description: terms.ProductName, Quantity: terms.Quantity, Amount: terms.Amount, Currency: terms.Currency,
+		Description: terms.ProductName, Quantity: terms.Quantity, Subtotal: terms.GrossAmount(), DiscountAmount: terms.DiscountAmount, Amount: terms.Amount,
+		DiscountID: terms.DiscountID, DiscountCodeID: terms.DiscountCodeID, DiscountSnapshot: terms.DiscountSnapshot,
+		Currency:    terms.Currency,
 		PeriodStart: terms.PeriodStart, PeriodEnd: terms.PeriodEnd, BillingIntervalHours: hours, BillingIntervalMonths: terms.RecurringIntervalMonths, AccessDurationHours: terms.AccessDurationHours,
 		CreditGrant: terms.CreditGrant}
 }
@@ -308,6 +343,18 @@ func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.S
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return quote, err
 	}
+	terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, admittedAt)
+	if err != nil {
+		return quote, err
+	}
+	terms, err = subscriptions.SelectEngineRenewalPeriod(terms, admittedAt)
+	if err != nil {
+		return quote, err
+	}
+	if terms.Amount == 0 {
+		quote.terms, quote.minor, quote.attempt = terms, 0, attempt
+		return quote, nil
+	}
 	if requestedMethod != nil {
 		charged, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
 		if err != nil {
@@ -318,14 +365,6 @@ func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.S
 		}
 	}
 	method, instrument, binding, err := s.engineCollectionMethod(ctx, d, sub)
-	if err != nil {
-		return quote, err
-	}
-	terms, err := subscriptions.PrepareRenewalTerms(ctx, d, sub, admittedAt)
-	if err != nil {
-		return quote, err
-	}
-	terms, err = subscriptions.SelectEngineRenewalPeriod(terms, admittedAt)
 	if err != nil {
 		return quote, err
 	}

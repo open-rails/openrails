@@ -46,6 +46,11 @@ export type OpenRailsErrorCode =
   | "database_busy"
   | "default_payment_method_invalid"
   | "default_payment_method_required"
+  | "discount_code_already_exists"
+  | "discount_exhausted"
+  | "discount_expired"
+  | "discount_invalid"
+  | "discount_not_applicable"
   | "embed_origins_required"
   | "entitlement_required"
   | "event_cursor_expired"
@@ -234,6 +239,11 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   database_busy: { status: 503, type: "api_error", meaning: "No database connection is available; retry shortly." },
   default_payment_method_invalid: { status: 400, type: "invalid_request_error", meaning: "The card cannot be the customer's default." },
   default_payment_method_required: { status: 400, type: "invalid_request_error", meaning: "The customer has no default card." },
+  discount_code_already_exists: { status: 409, type: "invalid_request_error", meaning: "A promo code with that case-insensitive code already exists for this merchant." },
+  discount_exhausted: { status: 409, type: "invalid_request_error", meaning: "The discount or promo code has reached its redemption limit." },
+  discount_expired: { status: 400, type: "invalid_request_error", meaning: "The discount or promo code has expired." },
+  discount_invalid: { status: 400, type: "invalid_request_error", meaning: "The discount or promo code is invalid, archived or inactive; param names the field." },
+  discount_not_applicable: { status: 400, type: "invalid_request_error", meaning: "The discount or promo code does not apply to this customer, currency, subtotal or purchase." },
   embed_origins_required: { status: 400, type: "invalid_request_error", meaning: "An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins." },
   entitlement_required: { status: 403, type: "invalid_request_error", meaning: "A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks." },
   event_cursor_expired: { status: 410, type: "invalid_request_error", meaning: "The event cursor is no longer retained; resynchronize current state." },

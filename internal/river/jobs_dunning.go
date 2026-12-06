@@ -786,9 +786,10 @@ func (w *DunningWorker) admitEngineCollection(ctx context.Context, sub *models.S
 		}
 		return w.awaitCard(ctx, sub, lifecycle, code)
 	}
-	if errors.Is(err, checkout.ErrEngineCollectionNotDue) || errors.Is(err, controls.ErrRebillsHeld) {
-		// Settled by another writer after this pass read it, or the
-		// merchant's rebills were held since: nothing to do now.
+	if errors.Is(err, checkout.ErrEngineCollectionNotDue) || errors.Is(err, checkout.ErrEngineCollectionSettledZero) || errors.Is(err, controls.ErrRebillsHeld) {
+		// Settled by another writer after this pass read it, settled inline at
+		// zero total under a recurring discount, or the merchant's rebills were
+		// held since: nothing to enqueue now.
 		return dunningOutcomeSettled, nil
 	}
 	return dunningOutcomeMaterialized, err

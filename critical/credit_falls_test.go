@@ -190,7 +190,7 @@ func unitsOnAccountLineEarnsNothing(t *testing.T) {
 		args []any
 	}{
 		{"INSERT INTO " + booksTable(w, "usage_line_postings") + " (merchant_id, line_id, amount, posted_at) VALUES ($1, $2, $3, $4)", []any{merchantID, line, bought, w.clock.Now()}},
-		{"UPDATE " + booksTable(w, "invoices") + " SET total = total + $3 WHERE merchant_id = $1 AND id = $2", []any{merchantID, invoice.ID.UUID(), bought}},
+		{"UPDATE " + booksTable(w, "invoices") + " SET subtotal = subtotal + $3, total = total + $3 WHERE merchant_id = $1 AND id = $2", []any{merchantID, invoice.ID.UUID(), bought}},
 		{"UPDATE " + booksTable(w, "receivables") + " SET amount_due = amount_due + $3 WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", []any{merchantID, customer.UUID(), bought}},
 	} {
 		_, err := w.pool.Exec(ctx, statement.sql, statement.args...)

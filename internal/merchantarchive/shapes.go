@@ -80,6 +80,7 @@ var columnShapes = func() map[string]shape {
 		"prices.customer_amount":              open("min_amount:amount max_amount:amount"),
 		"prices.metered_terms":                open("").with(map[string]shape{"pricing": rate}),
 		"price_psp_bindings.configuration":    open("amount_base_units:amount"),
+		"invoices.discount_snapshot":          open("amount:amount"),
 	}
 }()
 
@@ -106,9 +107,12 @@ var operationShapes = func() map[string]shape {
 	})
 	nonexecution := keys("submitted_at code reason").with(map[string]shape{"binding": binding})
 	rebillDecline := keys("declined_at response_code provider_reference issuer_code issuer_text card_bin response_text").with(map[string]shape{"binding": binding})
-	renewal := keys("psp_id subscription_id customer_id from_price_id from_product_id price_id product_id product_name quantity amount:amount currency " +
+	renewal := keys("psp_id subscription_id customer_id from_price_id from_product_id price_id product_id product_name quantity amount:amount subtotal:amount discount_amount:amount currency " +
 		"period_start period_end access_duration_hours provider_access_default scheduled_change_at price_migration_id recurring_interval_months calendar_anchor " +
-		"calendar_access_default").with(map[string]shape{"credit_grant": keys("amount:amount currency expires_after_days starts_at expires_at")})
+		"calendar_access_default subscription_discount_id discount_id discount_code_id").with(map[string]shape{
+		"credit_grant":      keys("amount:amount currency expires_after_days starts_at expires_at"),
+		"discount_snapshot": keys("discount_id discount_code_id code name kind percent_bps amount:amount currency duration duration_cycles"),
+	})
 	refundPayload := keys("original_payment_id reservation_id amount_cents:amount currency reason refund_reason revoke_access provider_target provider_transaction_id")
 	refundEvidence := keys("provider_refund_id refund_status recovered_receipt verified_existing destructive_no_effect status_code response_code failure_reason").
 		with(map[string]shape{"operator_resolution": resolution})

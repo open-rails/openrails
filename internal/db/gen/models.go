@@ -208,6 +208,11 @@ type BillingCheckoutSession struct {
 	AttributionContent   *string
 	AttributionReferrer  *string
 	AttributionAffiliate *string
+	Subtotal             *int64
+	DiscountAmount       *int64
+	DiscountID           *uuid.UUID
+	DiscountCodeID       *uuid.UUID
+	DraftDiscountCode    *string
 }
 
 // Frozen catalog terms copied to invoice lines at settlement. Retention: deleted with their checkout session.
@@ -228,6 +233,7 @@ type BillingCheckoutSessionLine struct {
 	AccessDurationHours   *int32
 	CreditGrant           []byte
 	ProviderAccessDefault bool
+	DiscountAmount        int64
 }
 
 // Card vaults, one row per vault account; every saved card names one. A PSP's own vault (NMI's customer vault, a Stripe account's customers) is created with its PSP and bound to it: only that PSP charges its cards. A neutral vault (Basis Theory, Hyperswitch, the merchant's partition of the platform vault) is declared by key and its cards can be charged by any of the merchant's PSPs it reaches. A vault account belongs to one merchant only; settings and credentials stay in the merchant's configuration.
@@ -333,6 +339,70 @@ type BillingDestructiveAction struct {
 	Result             *string
 	// An erasure's: the unmatched import records naming the customer's email when it was admitted, which it scrubs when it runs.
 	ImportRecordIds []uuid.UUID
+}
+
+// Reusable merchant discount definitions (percent in basis points or fixed amount in one currency) with immutable financial terms. Retention: permanent, never pruned.
+type BillingDiscount struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	Name       string
+	Kind       string
+	// Percentage off in basis points (1..10000, where 10000 is 100%); NULL on a fixed discount.
+	PercentBps *int32
+	// Fixed discount amount in native currency units; NULL on a percent discount.
+	Amount   *int64
+	Currency *string
+	// How long the discount applies: once (first invoice only), repeating (duration_cycles billing cycles on engine-owned subscriptions), or forever.
+	Duration                  string
+	DurationCycles            *int32
+	AppliesToProductIds       []uuid.UUID
+	AppliesToPriceIds         []uuid.UUID
+	MinSubtotal               *int64
+	MinSubtotalCurrency       *string
+	FirstTimeOnly             bool
+	MaxRedemptions            *int32
+	MaxRedemptionsPerCustomer *int32
+	RedeemBy                  *time.Time
+	Status                    string
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
+	ArchivedAt                *time.Time
+}
+
+// Customer-facing promo codes pointing to reusable discounts, unique case-insensitively per merchant. Retention: permanent, never pruned.
+type BillingDiscountCode struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	DiscountID uuid.UUID
+	Code       string
+	// Uppercase code used for case-insensitive uniqueness and lookup.
+	CodeNormalized            *string
+	CustomerID                *uuid.UUID
+	MaxRedemptions            *int32
+	MaxRedemptionsPerCustomer *int32
+	ExpiresAt                 *time.Time
+	Status                    string
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
+}
+
+// Atomic discount redemption reservations and finalized redemptions; redeemed and released rows are terminal and immutable. Retention: permanent, never pruned.
+type BillingDiscountRedemption struct {
+	MerchantID        uuid.UUID
+	ID                uuid.UUID
+	DiscountID        uuid.UUID
+	DiscountCodeID    *uuid.UUID
+	CustomerID        uuid.UUID
+	CheckoutSessionID *uuid.UUID
+	InvoiceID         *uuid.UUID
+	SubscriptionID    *uuid.UUID
+	Status            string
+	Currency          string
+	DiscountAmount    int64
+	ReservedAt        time.Time
+	RedeemedAt        *time.Time
+	ReleasedAt        *time.Time
+	ReleaseReason     *string
 }
 
 // What a processor reports about a charge, one row per provider case: an inquiry, a chargeback, a dispute resolved before it was filed, or an issuer's fraud warning; with its status, the payments that moved its money and the response OpenRails took. Retention: permanent, never pruned.
@@ -631,8 +701,13 @@ type BillingInvoice struct {
 	// The checkout session whose completion issued the invoice (origin checkout), or that bought the subscription a renewal bills.
 	CheckoutSessionID *uuid.UUID
 	// The provider bill the invoice records (a provider's renewal, receipt or invoice); source_key is its identity on psp_id, and each identity records one invoice. NULL on an invoice OpenRails issued, a provider bill recorded onto it included.
-	SourceKind *string
-	SourceKey  *string
+	SourceKind       *string
+	SourceKey        *string
+	Subtotal         int64
+	DiscountAmount   int64
+	DiscountID       *uuid.UUID
+	DiscountCodeID   *uuid.UUID
+	DiscountSnapshot []byte
 }
 
 // Each merchant's invoice numbering, created by its first invoice. Finalizing an invoice takes the next number under this row's lock, held until its transaction ends: a merchant's numbers follow one another in commit order, and a rolled-back finalization takes none.
@@ -687,7 +762,8 @@ type BillingInvoiceLine struct {
 	MeteredQuantity *int64
 	RunningChargeID *uuid.UUID
 	// Of a metered or running charge line's amount, what credit paid as it posted, and of a fall what came back as credit (negative); the rest was owed, or in a merchant's unit overdrawn. NULL on any other line.
-	Credit *int64
+	Credit         *int64
+	DiscountAmount int64
 }
 
 // Bulk maintenance runs on a merchant's data (prune, approval, merchant purge, billing restore, purge inventory): who ran each, when and what it touched. Retention: permanent, never pruned.
@@ -1558,6 +1634,28 @@ type BillingSubscriptionChange struct {
 	ToDueAt                 *time.Time
 	ToQuantity              *int32
 	Reason                  *string
+}
+
+// Frozen recurring discount terms (repeating or forever) attached to engine-owned subscriptions, counting applied billing cycles.
+type BillingSubscriptionDiscount struct {
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	SubscriptionID uuid.UUID
+	DiscountID     uuid.UUID
+	DiscountCodeID *uuid.UUID
+	Name           string
+	Kind           string
+	PercentBps     *int32
+	Amount         *int64
+	Currency       *string
+	Duration       string
+	DurationCycles *int32
+	CyclesApplied  int32
+	Status         string
+	AppliedAt      time.Time
+	ExhaustedAt    *time.Time
+	RemovedAt      *time.Time
+	UpdatedAt      time.Time
 }
 
 // A customer's usage in one currency or unit: when it opened (the anchor of its anniversary usage periods) and when it next posts. Usage and running charges open it; its money is the wallet (a unit) or the receivable (a real currency).

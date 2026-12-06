@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/ownership"
@@ -25,10 +26,13 @@ import (
 
 // Quote is lines priced as an invoice freezes them.
 type Quote struct {
-	Currency string
-	Total    int64
-	Lines    []QuotedLine
-	Reg      currency.Registry
+	Currency       string
+	Subtotal       int64
+	DiscountAmount int64
+	Total          int64
+	Discount       *models.DiscountSnapshot
+	Lines          []QuotedLine
+	Reg            currency.Registry
 }
 
 // QuotedLine is one priced line, or why it cannot be bought.
@@ -36,13 +40,31 @@ type QuotedLine struct {
 	Price   *models.Price
 	Product *models.Product
 	// Quantity is nil on a recurring line of a price without seats.
-	Quantity   *int
-	UnitAmount int64
-	Amount     int64
-	Ownership  catalog.Ownership
-	ClaimKey   string
-	Credit     *models.CreditGrantSnapshot
-	Refusal    *billing.LineRefusal
+	Quantity       *int
+	UnitAmount     int64
+	Amount         int64
+	DiscountAmount int64
+	Ownership      catalog.Ownership
+	ClaimKey       string
+	Credit         *models.CreditGrantSnapshot
+	Refusal        *billing.LineRefusal
+}
+
+// ApplyDiscount writes a validated discount allocation onto the quote.
+func (q *Quote) ApplyDiscount(applied *discounts.Applied) {
+	if applied == nil {
+		return
+	}
+	q.Subtotal = applied.Allocation.Subtotal
+	q.DiscountAmount = applied.Allocation.DiscountAmount
+	q.Total = applied.Allocation.Total
+	snap := applied.Snapshot
+	q.Discount = &snap
+	for i := range q.Lines {
+		if i < len(applied.Allocation.LineDiscounts) {
+			q.Lines[i].DiscountAmount = applied.Allocation.LineDiscounts[i]
+		}
+	}
 }
 
 // Refused is the first refused line, -1 when every line can be bought.
@@ -66,7 +88,19 @@ func (q *Quote) Preview(options []billing.PaymentOption) (billing.Preview, error
 		}
 		return money.Amount(n, code)
 	}
-	out := billing.Preview{Currency: catalog.Currency(q.Currency), Total: amount(q.Total, q.Currency), Lines: make([]billing.PreviewLine, 0, len(q.Lines)), PaymentOptions: options}
+	subtotal := q.Subtotal
+	if subtotal == 0 && q.DiscountAmount == 0 && q.Total != 0 {
+		subtotal = q.Total
+	}
+	out := billing.Preview{
+		Currency:       catalog.Currency(q.Currency),
+		Subtotal:       amount(subtotal, q.Currency),
+		DiscountAmount: amount(q.DiscountAmount, q.Currency),
+		Total:          amount(q.Total, q.Currency),
+		Discount:       q.Discount.Wire(&money),
+		Lines:          make([]billing.PreviewLine, 0, len(q.Lines)),
+		PaymentOptions: options,
+	}
 	if out.PaymentOptions == nil {
 		out.PaymentOptions = []billing.PaymentOption{}
 	}
@@ -75,7 +109,10 @@ func (q *Quote) Preview(options []billing.PaymentOption) (billing.Preview, error
 		if l.Price != nil && l.Price.Currency != "" {
 			cur = l.Price.Currency
 		}
-		line := billing.PreviewLine{Quantity: l.Quantity, UnitAmount: amount(l.UnitAmount, cur), Amount: amount(l.Amount, cur), Ownership: l.Ownership, Refusal: l.Refusal}
+		line := billing.PreviewLine{
+			Quantity: l.Quantity, UnitAmount: amount(l.UnitAmount, cur), Amount: amount(l.Amount, cur),
+			DiscountAmount: amount(l.DiscountAmount, cur), Ownership: l.Ownership, Refusal: l.Refusal,
+		}
 		if l.Price != nil {
 			line.PriceID, line.BillingIntervalHours, line.BillingIntervalMonths, line.AccessDurationHours = l.Price.PublicID, l.Price.BillingIntervalHours, l.Price.BillingIntervalMonths, l.Price.AccessDurationHours
 		}
@@ -264,6 +301,7 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 			out.Total += l.Amount
 		}
 	}
+	out.Subtotal = out.Total
 	if currency.IsUnitCode(out.Currency) {
 		if out.Reg, err = merchantconfig.StoredRegistry(ctx, q, merchantID); err != nil {
 			return nil, err

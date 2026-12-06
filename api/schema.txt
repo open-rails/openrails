@@ -14,6 +14,7 @@ migration 0010_invoice_number_on_open_contract.up.sql sha256:fecb84cd7178d141a4e
 migration 0011_subscription_cancel_at_period_end.up.sql sha256:67489109d39aa5fd7715e7969ef1369f19bf2bc5d3828ca8317f25f062d4b989
 migration 0012_webhook_endpoints.up.sql sha256:328494668807179a99fc560e42777abc532f0ee99c794a6b36817144b87fcc5b
 migration 0013_customer_sessions.up.sql sha256:f83efd05e3b88e5c18e3a1ef76b874fadc85b0b615a21d81f84f41a1d4c8f655
+migration 0014_discounts_and_promo_codes.up.sql sha256:b660523890abe6c5ad67719f519d68ec80aaae60b411e3ce1c8e35877e0c2ce1
 
 table billing.allowance_balances
   column merchant_id uuid NOT NULL
@@ -217,11 +218,13 @@ table billing.checkout_session_lines
   column access_duration_hours integer
   column credit_grant jsonb
   column provider_access_default boolean NOT NULL DEFAULT false
+  column discount_amount bigint NOT NULL DEFAULT 0
   constraint checkout_session_lines_access_check CHECK (((NOT provider_access_default) OR (access_duration_hours IS NULL)))
   constraint checkout_session_lines_access_duration_hours_check CHECK ((access_duration_hours > 0))
   constraint checkout_session_lines_billing_interval_hours_check CHECK ((billing_interval_hours > 0))
   constraint checkout_session_lines_billing_interval_months_check CHECK (((billing_interval_months >= 1) AND (billing_interval_months <= 1200)))
   constraint checkout_session_lines_check CHECK ((amount = (unit_amount * COALESCE(quantity, 1))))
+  constraint checkout_session_lines_check1 CHECK (((discount_amount >= 0) AND (discount_amount <= amount)))
   constraint checkout_session_lines_claim_check CHECK (((claim_key IS NOT NULL) = (ownership = 'unique'::text)))
   constraint checkout_session_lines_description_check CHECK ((description <> ''::text))
   constraint checkout_session_lines_merchant_id_checkout_session_id_fkey FOREIGN KEY (merchant_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, id) ON DELETE CASCADE
@@ -277,6 +280,11 @@ table billing.checkout_sessions
   column attribution_content text
   column attribution_referrer text
   column attribution_affiliate text
+  column subtotal bigint
+  column discount_amount bigint
+  column discount_id uuid
+  column discount_code_id uuid
+  column draft_discount_code text
   constraint checkout_sessions_attribution_affiliate_check CHECK ((attribution_affiliate <> ''::text))
   constraint checkout_sessions_attribution_campaign_check CHECK ((attribution_campaign <> ''::text))
   constraint checkout_sessions_attribution_content_check CHECK ((attribution_content <> ''::text))
@@ -289,7 +297,12 @@ table billing.checkout_sessions
   constraint checkout_sessions_complete_check CHECK ((((status = 'complete'::text) = (invoice_id IS NOT NULL)) AND ((status = 'complete'::text) = (completed_at IS NOT NULL))))
   constraint checkout_sessions_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint checkout_sessions_customer_type_check CHECK ((customer_type = ANY (ARRAY['new'::text, 'returning'::text, 'reactivated'::text])))
-  constraint checkout_sessions_draft_check CHECK ((((status = 'draft'::text) = (draft_lines IS NOT NULL)) AND ((status = 'draft'::text) = (currency IS NULL)) AND ((status = 'draft'::text) = (total IS NULL)) AND ((status <> 'draft'::text) OR ((origin = 'customer'::text) AND (idempotency_key IS NULL) AND (lines_digest IS NULL) AND (operation_id IS NULL) AND (payment_id IS NULL) AND (pay_url_secret_hash IS NULL) AND (purchase_number IS NULL)))))
+  constraint checkout_sessions_discount_amount_check CHECK ((discount_amount >= 0))
+  constraint checkout_sessions_discount_check CHECK ((((discount_amount IS NULL) OR (discount_amount = 0) OR (discount_id IS NOT NULL)) AND ((discount_code_id IS NULL) OR (discount_id IS NOT NULL))))
+  constraint checkout_sessions_discount_code_fkey FOREIGN KEY (merchant_id, discount_id, discount_code_id) REFERENCES billing.discount_codes(merchant_id, discount_id, id) ON DELETE RESTRICT
+  constraint checkout_sessions_discount_fkey FOREIGN KEY (merchant_id, discount_id) REFERENCES billing.discounts(merchant_id, id) ON DELETE RESTRICT
+  constraint checkout_sessions_draft_check CHECK ((((status = 'draft'::text) = (draft_lines IS NOT NULL)) AND ((status = 'draft'::text) = (currency IS NULL)) AND ((status = 'draft'::text) = (subtotal IS NULL)) AND ((status = 'draft'::text) = (discount_amount IS NULL)) AND ((status = 'draft'::text) = (total IS NULL)) AND ((status = 'draft'::text) OR ((total = (subtotal - discount_amount)) AND (draft_discount_code IS NULL))) AND ((status <> 'draft'::text) OR ((origin = 'customer'::text) AND (idempotency_key IS NULL) AND (lines_digest IS NULL) AND (operation_id IS NULL) AND (payment_id IS NULL) AND (pay_url_secret_hash IS NULL) AND (purchase_number IS NULL) AND (discount_id IS NULL) AND (discount_code_id IS NULL)))))
+  constraint checkout_sessions_draft_discount_code_check CHECK (((draft_discount_code IS NULL) OR (((octet_length(draft_discount_code) >= 1) AND (octet_length(draft_discount_code) <= 64)) AND (draft_discount_code ~ '^[A-Za-z0-9_-]+$'::text))))
   constraint checkout_sessions_draft_lines_check CHECK (((jsonb_typeof(draft_lines) = 'array'::text) AND (jsonb_array_length(draft_lines) <= 100)))
   constraint checkout_sessions_expired_check CHECK (((status <> 'expired'::text) OR (expired_at IS NOT NULL)))
   constraint checkout_sessions_facts_check CHECK (((customer_type IS NULL) = (purchase_number IS NULL)))
@@ -314,6 +327,7 @@ table billing.checkout_sessions
   constraint checkout_sessions_request_check CHECK (((idempotency_key IS NOT NULL) = (request_digest IS NOT NULL)))
   constraint checkout_sessions_revision_check CHECK ((revision >= 0))
   constraint checkout_sessions_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'open'::text, 'complete'::text, 'expired'::text])))
+  constraint checkout_sessions_subtotal_check CHECK ((subtotal >= 0))
   constraint checkout_sessions_success_url_check CHECK ((success_url <> ''::text))
   constraint checkout_sessions_total_check CHECK ((total >= 0))
   index CREATE INDEX checkout_sessions_completed_idx ON billing.checkout_sessions USING btree (merchant_id, completed_at) WHERE ((purchase_number IS NOT NULL) AND (completed_at IS NOT NULL))
@@ -492,6 +506,125 @@ table billing.destructive_actions
   trigger CREATE TRIGGER destructive_actions_immutable BEFORE UPDATE ON billing.destructive_actions FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('state', 'started_at', 'finished_at', 'completion_sequence', 'result')
   trigger CREATE TRIGGER destructive_actions_no_delete BEFORE DELETE ON billing.destructive_actions FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
   trigger CREATE TRIGGER destructive_actions_state BEFORE UPDATE ON billing.destructive_actions FOR EACH ROW EXECUTE FUNCTION billing.guard_destructive_action_state()
+
+table billing.discount_codes
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column discount_id uuid NOT NULL
+  column code text NOT NULL
+  column code_normalized text GENERATED ALWAYS AS (upper(code)) STORED
+  column customer_id uuid
+  column max_redemptions integer
+  column max_redemptions_per_customer integer
+  column expires_at timestamp with time zone
+  column status text NOT NULL DEFAULT 'active'::text
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint discount_codes_code_check CHECK ((((octet_length(code) >= 1) AND (octet_length(code) <= 64)) AND (code ~ '^[A-Za-z0-9_-]+$'::text)))
+  constraint discount_codes_customer_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE RESTRICT
+  constraint discount_codes_discount_fkey FOREIGN KEY (merchant_id, discount_id) REFERENCES billing.discounts(merchant_id, id) ON DELETE RESTRICT
+  constraint discount_codes_discount_id_id_key UNIQUE (merchant_id, discount_id, id)
+  constraint discount_codes_max_redemptions_check CHECK ((max_redemptions > 0))
+  constraint discount_codes_max_redemptions_per_customer_check CHECK ((max_redemptions_per_customer > 0))
+  constraint discount_codes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint discount_codes_per_customer_cap_check CHECK (((max_redemptions IS NULL) OR (max_redemptions_per_customer IS NULL) OR (max_redemptions_per_customer <= max_redemptions)))
+  constraint discount_codes_pkey PRIMARY KEY (merchant_id, id)
+  constraint discount_codes_status_check CHECK ((status = ANY (ARRAY['active'::text, 'inactive'::text])))
+  index CREATE INDEX discount_codes_created_idx ON billing.discount_codes USING btree (merchant_id, created_at DESC, id DESC)
+  index CREATE UNIQUE INDEX discount_codes_discount_id_id_key ON billing.discount_codes USING btree (merchant_id, discount_id, id)
+  index CREATE INDEX discount_codes_discount_idx ON billing.discount_codes USING btree (merchant_id, discount_id, created_at DESC, id DESC)
+  index CREATE UNIQUE INDEX discount_codes_merchant_code_key ON billing.discount_codes USING btree (merchant_id, code_normalized)
+  index CREATE UNIQUE INDEX discount_codes_pkey ON billing.discount_codes USING btree (merchant_id, id)
+
+table billing.discount_redemptions
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column discount_id uuid NOT NULL
+  column discount_code_id uuid
+  column customer_id uuid NOT NULL
+  column checkout_session_id uuid
+  column invoice_id uuid
+  column subscription_id uuid
+  column status text NOT NULL
+  column currency text NOT NULL
+  column discount_amount bigint NOT NULL
+  column reserved_at timestamp with time zone NOT NULL DEFAULT now()
+  column redeemed_at timestamp with time zone
+  column released_at timestamp with time zone
+  column release_reason text
+  constraint discount_redemptions_checkout_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id) ON DELETE RESTRICT
+  constraint discount_redemptions_code_fkey FOREIGN KEY (merchant_id, discount_id, discount_code_id) REFERENCES billing.discount_codes(merchant_id, discount_id, id) ON DELETE RESTRICT
+  constraint discount_redemptions_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint discount_redemptions_customer_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE RESTRICT
+  constraint discount_redemptions_discount_amount_check CHECK ((discount_amount >= 0))
+  constraint discount_redemptions_discount_fkey FOREIGN KEY (merchant_id, discount_id) REFERENCES billing.discounts(merchant_id, id) ON DELETE RESTRICT
+  constraint discount_redemptions_invoice_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices(merchant_id, customer_id, id) ON DELETE RESTRICT
+  constraint discount_redemptions_lifecycle_check CHECK ((((status = 'reserved'::text) AND (redeemed_at IS NULL) AND (released_at IS NULL) AND (release_reason IS NULL)) OR ((status = 'redeemed'::text) AND (redeemed_at IS NOT NULL) AND (released_at IS NULL) AND (release_reason IS NULL) AND (invoice_id IS NOT NULL)) OR ((status = 'released'::text) AND (redeemed_at IS NULL) AND (released_at IS NOT NULL) AND (release_reason IS NOT NULL))))
+  constraint discount_redemptions_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint discount_redemptions_pkey PRIMARY KEY (merchant_id, id)
+  constraint discount_redemptions_release_reason_check CHECK ((release_reason = ANY (ARRAY['session_expired'::text, 'session_updated'::text, 'invoice_voided'::text, 'payment_abandoned'::text])))
+  constraint discount_redemptions_status_check CHECK ((status = ANY (ARRAY['reserved'::text, 'redeemed'::text, 'released'::text])))
+  constraint discount_redemptions_subscription_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE RESTRICT
+  constraint discount_redemptions_target_check CHECK (((checkout_session_id IS NOT NULL) OR (invoice_id IS NOT NULL)))
+  index CREATE UNIQUE INDEX discount_redemptions_active_checkout_key ON billing.discount_redemptions USING btree (merchant_id, checkout_session_id) WHERE ((checkout_session_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
+  index CREATE UNIQUE INDEX discount_redemptions_active_invoice_key ON billing.discount_redemptions USING btree (merchant_id, invoice_id) WHERE ((invoice_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
+  index CREATE INDEX discount_redemptions_code_customer_live_idx ON billing.discount_redemptions USING btree (merchant_id, discount_code_id, customer_id) WHERE ((discount_code_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
+  index CREATE INDEX discount_redemptions_code_live_idx ON billing.discount_redemptions USING btree (merchant_id, discount_code_id) WHERE ((discount_code_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
+  index CREATE INDEX discount_redemptions_discount_customer_live_idx ON billing.discount_redemptions USING btree (merchant_id, discount_id, customer_id) WHERE (status = ANY (ARRAY['reserved'::text, 'redeemed'::text]))
+  index CREATE INDEX discount_redemptions_discount_live_idx ON billing.discount_redemptions USING btree (merchant_id, discount_id) WHERE (status = ANY (ARRAY['reserved'::text, 'redeemed'::text]))
+  index CREATE UNIQUE INDEX discount_redemptions_pkey ON billing.discount_redemptions USING btree (merchant_id, id)
+  trigger CREATE TRIGGER guard_discount_redemption BEFORE DELETE OR UPDATE ON billing.discount_redemptions FOR EACH ROW EXECUTE FUNCTION billing.guard_discount_redemption()
+  trigger CREATE TRIGGER immutable_discount_redemptions_truncate BEFORE TRUNCATE ON billing.discount_redemptions FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
+table billing.discounts
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column name text NOT NULL
+  column kind text NOT NULL
+  column percent_bps integer
+  column amount bigint
+  column currency text
+  column duration text NOT NULL
+  column duration_cycles integer
+  column applies_to_product_ids uuid[]
+  column applies_to_price_ids uuid[]
+  column min_subtotal bigint
+  column min_subtotal_currency text
+  column first_time_only boolean NOT NULL DEFAULT false
+  column max_redemptions integer
+  column max_redemptions_per_customer integer
+  column redeem_by timestamp with time zone
+  column status text NOT NULL DEFAULT 'active'::text
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  column archived_at timestamp with time zone
+  constraint discounts_amount_check CHECK ((amount > 0))
+  constraint discounts_applies_to_price_ids_check CHECK (((applies_to_price_ids IS NULL) OR ((COALESCE(array_ndims(applies_to_price_ids), 1) = 1) AND ((cardinality(applies_to_price_ids) >= 1) AND (cardinality(applies_to_price_ids) <= 100)) AND (array_position(applies_to_price_ids, NULL::uuid) IS NULL))))
+  constraint discounts_applies_to_product_ids_check CHECK (((applies_to_product_ids IS NULL) OR ((COALESCE(array_ndims(applies_to_product_ids), 1) = 1) AND ((cardinality(applies_to_product_ids) >= 1) AND (cardinality(applies_to_product_ids) <= 100)) AND (array_position(applies_to_product_ids, NULL::uuid) IS NULL))))
+  constraint discounts_archived_check CHECK (((status = 'archived'::text) = (archived_at IS NOT NULL)))
+  constraint discounts_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint discounts_duration_check CHECK ((duration = ANY (ARRAY['once'::text, 'repeating'::text, 'forever'::text])))
+  constraint discounts_duration_cycles_check CHECK (((duration_cycles >= 1) AND (duration_cycles <= 1200)))
+  constraint discounts_kind_check CHECK ((kind = ANY (ARRAY['percent'::text, 'fixed'::text])))
+  constraint discounts_kind_terms_check CHECK ((((kind = 'percent'::text) AND (percent_bps IS NOT NULL) AND (amount IS NULL) AND (currency IS NULL)) OR ((kind = 'fixed'::text) AND (percent_bps IS NULL) AND (amount IS NOT NULL) AND (currency IS NOT NULL))))
+  constraint discounts_max_redemptions_check CHECK ((max_redemptions > 0))
+  constraint discounts_max_redemptions_per_customer_check CHECK ((max_redemptions_per_customer > 0))
+  constraint discounts_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint discounts_min_subtotal_check CHECK ((min_subtotal > 0))
+  constraint discounts_min_subtotal_currency_check CHECK ((min_subtotal_currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint discounts_min_subtotal_currency_match_check CHECK (((currency IS NULL) OR (min_subtotal_currency IS NULL) OR (currency = min_subtotal_currency)))
+  constraint discounts_min_subtotal_pair_check CHECK (((min_subtotal IS NULL) = (min_subtotal_currency IS NULL)))
+  constraint discounts_name_check CHECK (((btrim(name) <> ''::text) AND ((octet_length(name) >= 1) AND (octet_length(name) <= 200))))
+  constraint discounts_per_customer_cap_check CHECK (((max_redemptions IS NULL) OR (max_redemptions_per_customer IS NULL) OR (max_redemptions_per_customer <= max_redemptions)))
+  constraint discounts_percent_bps_check CHECK (((percent_bps >= 1) AND (percent_bps <= 10000)))
+  constraint discounts_pkey PRIMARY KEY (merchant_id, id)
+  constraint discounts_repeating_cycles_check CHECK (((duration = 'repeating'::text) = (duration_cycles IS NOT NULL)))
+  constraint discounts_status_check CHECK ((status = ANY (ARRAY['active'::text, 'archived'::text])))
+  index CREATE INDEX discounts_created_idx ON billing.discounts USING btree (merchant_id, created_at DESC, id DESC)
+  index CREATE UNIQUE INDEX discounts_pkey ON billing.discounts USING btree (merchant_id, id)
+  index CREATE INDEX discounts_status_created_idx ON billing.discounts USING btree (merchant_id, status, created_at DESC, id DESC)
+  trigger CREATE TRIGGER immutable_discounts BEFORE DELETE OR UPDATE ON billing.discounts FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('name', 'max_redemptions', 'max_redemptions_per_customer', 'redeem_by', 'status', 'updated_at', 'archived_at')
+  trigger CREATE TRIGGER immutable_discounts_truncate BEFORE TRUNCATE ON billing.discounts FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
 table billing.disputes
   column merchant_id uuid NOT NULL
@@ -855,11 +988,13 @@ table billing.invoice_lines
   column metered_quantity bigint
   column running_charge_id uuid
   column credit bigint
+  column discount_amount bigint NOT NULL DEFAULT 0
   constraint invoice_lines_access_duration_hours_check CHECK ((access_duration_hours > 0))
   constraint invoice_lines_amount_check CHECK ((((NOT provider_amount) AND (unit_amount >= 0) AND (amount = (unit_amount * COALESCE(quantity, 1)))) OR (provider_amount AND ((amount >= 0) OR (source = 'provider_adjustment'::text))) OR ((metered_quantity IS NOT NULL) AND (NOT provider_amount) AND (amount = unit_amount)) OR ((source = ANY (ARRAY['price_drop'::text, 'forgiven'::text])) AND (NOT provider_amount) AND (quantity IS NULL) AND (amount = unit_amount))))
   constraint invoice_lines_billing_interval_hours_check CHECK ((billing_interval_hours > 0))
   constraint invoice_lines_calendar_cadence_check CHECK (((billing_interval_months IS NULL) OR ((billing_interval_hours IS NULL) AND ((billing_interval_months >= 1) AND (billing_interval_months <= 1200)))))
   constraint invoice_lines_cell_check CHECK ((cell <> ''::text))
+  constraint invoice_lines_check CHECK (((discount_amount >= 0) AND (discount_amount <= GREATEST(amount, (0)::bigint))))
   constraint invoice_lines_claim_key_check CHECK (((claim_key IS NOT NULL) = (ownership = 'unique'::text)))
   constraint invoice_lines_credit_check CHECK (((credit IS NOT NULL) = ((metered_quantity IS NOT NULL) OR (running_charge_id IS NOT NULL))))
   constraint invoice_lines_description_check CHECK ((description <> ''::text))
@@ -946,7 +1081,13 @@ table billing.invoices
   column checkout_session_id uuid
   column source_kind text
   column source_key text
+  column subtotal bigint NOT NULL
+  column discount_amount bigint NOT NULL DEFAULT 0
+  column discount_id uuid
+  column discount_code_id uuid
+  column discount_snapshot jsonb
   constraint invoices_billing_contacts_check CHECK ((jsonb_typeof(billing_contacts) = 'array'::text))
+  constraint invoices_breakdown_check CHECK ((((subtotal >= 0) OR (origin = 'usage'::text)) AND (total = (subtotal - discount_amount))))
   constraint invoices_cancel_url_check CHECK ((cancel_url <> ''::text))
   constraint invoices_checkout_session_check CHECK (((checkout_session_id IS NULL) OR (origin = ANY (ARRAY['checkout'::text, 'subscription'::text]))))
   constraint invoices_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED
@@ -955,6 +1096,11 @@ table billing.invoices
   constraint invoices_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint invoices_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint invoices_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
+  constraint invoices_discount_amount_check CHECK ((discount_amount >= 0))
+  constraint invoices_discount_check CHECK ((((discount_amount = 0) OR (discount_id IS NOT NULL)) AND ((discount_code_id IS NULL) OR (discount_id IS NOT NULL)) AND ((discount_snapshot IS NULL) OR (discount_id IS NOT NULL))))
+  constraint invoices_discount_code_fkey FOREIGN KEY (merchant_id, discount_id, discount_code_id) REFERENCES billing.discount_codes(merchant_id, discount_id, id) ON DELETE RESTRICT
+  constraint invoices_discount_fkey FOREIGN KEY (merchant_id, discount_id) REFERENCES billing.discounts(merchant_id, id) ON DELETE RESTRICT
+  constraint invoices_discount_snapshot_check CHECK (((discount_snapshot IS NULL) OR (jsonb_typeof(discount_snapshot) = 'object'::text)))
   constraint invoices_dunning_check CHECK ((((dunning_declines IS NOT NULL) = ((origin = 'usage'::text) OR ((origin = 'merchant'::text) AND (collection_owner = 'engine'::text) AND (collection_method = 'charge_automatically'::text)) OR ((origin = 'subscription'::text) AND (subscription_bill_kind = 'renewal'::text) AND (collection_owner = ANY (ARRAY['engine'::text, 'nmi_schedule'::text]))))) AND ((dunning_declines IS NULL) = (dunning_transient_declines IS NULL)) AND (dunning_declines >= 0) AND (dunning_transient_declines >= 0) AND ((dunning_declines IS NOT NULL) OR (num_nonnulls(next_collection_attempt_at, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at) = 0)) AND (dunning_wait = ANY (ARRAY['payment_method'::text, 'advice'::text, 'held'::text, 'provider'::text])) AND ((dunning_wait IS NULL) OR (next_collection_attempt_at IS NULL)) AND ((dunning_wait IS NOT NULL) OR (dunning_ends_at IS NULL)) AND ((dunning_wait <> 'advice'::text) OR (dunning_advised_at IS NOT NULL)) AND ((dunning_wait IS NULL) OR (dunning_ends_at IS NOT NULL) OR ((dunning_wait = 'payment_method'::text) AND (origin = ANY (ARRAY['usage'::text, 'merchant'::text])))) AND ((dunning_wait <> ALL (ARRAY['advice'::text, 'held'::text, 'provider'::text])) OR (origin = 'subscription'::text)) AND ((dunning_wait <> 'provider'::text) OR (collection_owner = 'nmi_schedule'::text)) AND ((dunning_resumed_at IS NULL) OR (collection_owner = 'nmi_schedule'::text))))
   constraint invoices_idempotency_key_check CHECK (((octet_length(idempotency_key) >= 1) AND (octet_length(idempotency_key) <= 512)))
   constraint invoices_memo_check CHECK ((memo <> ''::text))
@@ -1102,7 +1248,7 @@ table billing.merchant_config_changes
   constraint merchant_config_changes_changes_check CHECK (((jsonb_typeof(changes) = 'object'::text) AND (jsonb_typeof((changes -> 'version'::text)) = 'number'::text) AND (octet_length((changes)::text) <= 262144)))
   constraint merchant_config_changes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint merchant_config_changes_object_id_check CHECK (((octet_length(object_id) >= 1) AND (octet_length(object_id) <= 512)))
-  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'webhook_endpoint'::text])))
+  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'webhook_endpoint'::text, 'discount'::text, 'discount_code'::text])))
   constraint merchant_config_changes_pkey PRIMARY KEY (merchant_id, id)
   constraint merchant_config_changes_reason_check CHECK (((octet_length(reason) >= 1) AND (octet_length(reason) <= 1024)))
   constraint merchant_config_changes_request_id_check CHECK (((octet_length(request_id) >= 1) AND (octet_length(request_id) <= 128)))
@@ -2089,6 +2235,47 @@ table billing.subscription_changes
   trigger CREATE TRIGGER immutable_subscription_changes BEFORE UPDATE ON billing.subscription_changes FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
   trigger CREATE TRIGGER retained_subscription_changes BEFORE DELETE ON billing.subscription_changes FOR EACH ROW EXECUTE FUNCTION billing.guard_retention_delete('occurred_at', '761 days')
 
+table billing.subscription_discounts
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column subscription_id uuid NOT NULL
+  column discount_id uuid NOT NULL
+  column discount_code_id uuid
+  column name text NOT NULL
+  column kind text NOT NULL
+  column percent_bps integer
+  column amount bigint
+  column currency text
+  column duration text NOT NULL
+  column duration_cycles integer
+  column cycles_applied integer NOT NULL DEFAULT 1
+  column status text NOT NULL DEFAULT 'active'::text
+  column applied_at timestamp with time zone NOT NULL DEFAULT now()
+  column exhausted_at timestamp with time zone
+  column removed_at timestamp with time zone
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint subscription_discounts_amount_check CHECK ((amount > 0))
+  constraint subscription_discounts_code_fkey FOREIGN KEY (merchant_id, discount_id, discount_code_id) REFERENCES billing.discount_codes(merchant_id, discount_id, id) ON DELETE RESTRICT
+  constraint subscription_discounts_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint subscription_discounts_cycles_applied_check CHECK ((cycles_applied >= 1))
+  constraint subscription_discounts_cycles_check CHECK (((duration_cycles IS NULL) OR (cycles_applied <= duration_cycles)))
+  constraint subscription_discounts_discount_fkey FOREIGN KEY (merchant_id, discount_id) REFERENCES billing.discounts(merchant_id, id) ON DELETE RESTRICT
+  constraint subscription_discounts_duration_check CHECK ((duration = ANY (ARRAY['repeating'::text, 'forever'::text])))
+  constraint subscription_discounts_duration_cycles_check CHECK (((duration_cycles >= 1) AND (duration_cycles <= 1200)))
+  constraint subscription_discounts_kind_check CHECK ((kind = ANY (ARRAY['percent'::text, 'fixed'::text])))
+  constraint subscription_discounts_kind_terms_check CHECK ((((kind = 'percent'::text) AND (percent_bps IS NOT NULL) AND (amount IS NULL) AND (currency IS NULL)) OR ((kind = 'fixed'::text) AND (percent_bps IS NULL) AND (amount IS NOT NULL) AND (currency IS NOT NULL))))
+  constraint subscription_discounts_lifecycle_check CHECK ((((status = 'active'::text) AND (exhausted_at IS NULL) AND (removed_at IS NULL) AND ((duration_cycles IS NULL) OR (cycles_applied < duration_cycles))) OR ((status = 'exhausted'::text) AND (exhausted_at IS NOT NULL) AND (removed_at IS NULL) AND (duration_cycles IS NOT NULL) AND (cycles_applied = duration_cycles)) OR ((status = 'removed'::text) AND (removed_at IS NOT NULL) AND (exhausted_at IS NULL))))
+  constraint subscription_discounts_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint subscription_discounts_name_check CHECK (((btrim(name) <> ''::text) AND ((octet_length(name) >= 1) AND (octet_length(name) <= 200))))
+  constraint subscription_discounts_percent_bps_check CHECK (((percent_bps >= 1) AND (percent_bps <= 10000)))
+  constraint subscription_discounts_pkey PRIMARY KEY (merchant_id, id)
+  constraint subscription_discounts_repeating_cycles_check CHECK (((duration = 'repeating'::text) = (duration_cycles IS NOT NULL)))
+  constraint subscription_discounts_status_check CHECK ((status = ANY (ARRAY['active'::text, 'exhausted'::text, 'removed'::text])))
+  constraint subscription_discounts_subscription_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE CASCADE
+  index CREATE UNIQUE INDEX subscription_discounts_active_sub_key ON billing.subscription_discounts USING btree (merchant_id, subscription_id) WHERE (status = 'active'::text)
+  index CREATE UNIQUE INDEX subscription_discounts_pkey ON billing.subscription_discounts USING btree (merchant_id, id)
+  index CREATE INDEX subscription_discounts_subscription_idx ON billing.subscription_discounts USING btree (merchant_id, subscription_id, applied_at DESC, id DESC)
+
 table billing.subscriptions
   column id uuid NOT NULL DEFAULT uuidv7()
   column price_id uuid
@@ -2603,6 +2790,34 @@ function billing.guard_destructive_action_state()
    END IF;
    RETURN NEW;
   END; $function$
+
+function billing.guard_discount_redemption()
+  CREATE OR REPLACE FUNCTION billing.guard_discount_redemption()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  BEGIN
+      IF TG_OP = 'DELETE' THEN
+          RAISE EXCEPTION 'discount redemptions cannot be deleted' USING ERRCODE = '23514';
+      END IF;
+      IF OLD.status IN ('redeemed', 'released') THEN
+          RAISE EXCEPTION 'discount redemption in terminal status % cannot be modified', OLD.status USING ERRCODE = '23514';
+      END IF;
+      IF NEW.merchant_id IS DISTINCT FROM OLD.merchant_id
+         OR NEW.id IS DISTINCT FROM OLD.id
+         OR NEW.discount_id IS DISTINCT FROM OLD.discount_id
+         OR NEW.discount_code_id IS DISTINCT FROM OLD.discount_code_id
+         OR NEW.customer_id IS DISTINCT FROM OLD.customer_id
+         OR NEW.checkout_session_id IS DISTINCT FROM OLD.checkout_session_id
+         OR NEW.currency IS DISTINCT FROM OLD.currency
+         OR NEW.discount_amount IS DISTINCT FROM OLD.discount_amount
+         OR NEW.reserved_at IS DISTINCT FROM OLD.reserved_at THEN
+          RAISE EXCEPTION 'immutable fields of discount redemption cannot be rewritten' USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+  END;
+  $function$
 
 function billing.guard_invoice_line_service()
   CREATE OR REPLACE FUNCTION billing.guard_invoice_line_service()

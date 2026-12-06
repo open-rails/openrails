@@ -13,7 +13,7 @@ Import `github.com/open-rails/openrails` and its types from `github.com/open-rai
 | `*Remote` | `openrails.NewRemote(url, opts)` | the HTTP transport for one or more merchants, each with its credential |
 | `*Gate`, `*Ticket` | `openrails.NewGate` | admission against allowances ([the Gate](#allowances-and-the-gate)) |
 
-The groups are `Catalog`, `Entitlements`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `Payments`, `UsageSessions`, `Usage`, `Merchant`, and `WebhookEndpoints`, each from the `*Client` method of the same name; `Events` is the event log's reader. `openrails.Version()` and `openrails.BuildInfo()` report the running build's version and commit metadata. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Entitlements()`, a sell page `shop.Catalog()`.
+The groups are `Catalog`, `Discounts`, `Entitlements`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `Payments`, `UsageSessions`, `Usage`, `Merchant`, and `WebhookEndpoints`, each from the `*Client` method of the same name; `Events` is the event log's reader. `openrails.Version()` and `openrails.BuildInfo()` report the running build's version and commit metadata. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Entitlements()`, a sell page `shop.Catalog()`.
 
 - `Engine.Merchant(id)` reads the merchant directory on each call: a merchant provisioned while running is served at once, a deleted one is `403 merchant_unresolved`. `Engine.DeclaredMerchant(slug)` returns the id of a merchant `Config.Merchants` declares.
 - `NewRemote(url, RemoteOptions{Credentials: …})` takes the service origin without `/v1` and one `RemoteCredential` per merchant id. Every request sends `OpenRails-Expected-Merchant`, so a credential bound to another merchant is refused (`412 merchant_mismatch`) before the operation, and every answer must name the merchant (`BoundMerchantError` otherwise). `Remote.Ready(ctx)` checks reachability; any operation proves the credential. `Remote.Close` stops its background work. A remote handle never follows a redirect and never retries.
@@ -688,6 +688,21 @@ for {
 Process each page idempotently by event id and save the cursor in the same transaction as your effects, empty pages included; a reader never skips an earlier uncommitted fact. The event log keeps 90 days; reading does not extend it. `410 event_cursor_expired` means the cursor predates retention: rebuild your state, then start a new cursor. `400 invalid_cursor` is malformed or another merchant's or filter's cursor; filters are fixed for a cursor. Cursors are not signed: one edited by hand may answer `410` rather than `400`. An event id is unique within retention: a transition recorded again after its first fact was pruned returns under the same id, so keep the ids you dedupe by for as long as their effects last, not only 90 days. `Events()` is the helpers module's `eventlog.Reader`, in process and remote alike, so `eventlog.Consumer` runs on it.
 
 **Event notices.** Instead of polling on a timer, a merchant's document may name where OpenRails tells your app that its log moved (`event_notices`, [merchant configuration](#merchant-configuration-and-psps)). Each notice is a `POST` signed per [Standard Webhooks](https://www.standardwebhooks.com), whose body names the merchant and the log's position, never an event: `{"type": "event_log.updated", "data": {"merchant_id": "…", "position": 42}}`. The destination is https (http on loopback) at a public or loopback address: a private, link-local or metadata address is refused, each connection's resolved address is checked, and no redirect is followed. Verify it with `openrails.VerifyEventNotice(r.Header, body, secret)`, answer `2xx`, then run the loop above from your cursor. Facts committed before a notice is sent, or while it is being sent, are told by one notice of the newest position (a follow-up waits a second); a failed delivery is retried for about a day, with backoff capped at an hour, each attempt naming the position then (one position keeps its `webhook-id`). Notices may repeat or arrive out of order, and one may be lost when its retries run out, so read on start and now and then as well. A merchant whose writes are readonly (a copied or restored book not yet armed) sends none: its notice waits and, once writes return, tells the latest position.
+
+### Discounts
+
+Manage reusable percentage or fixed-amount discounts and customer-facing promo codes (`Client.Discounts()`, `/v1/discounts` and `/v1/discount-codes`). Discount financial terms are immutable once created; operational fields (`Name`, redemption caps, `RedeemBy`, and archiving via `Status`) may be updated. Promo codes are unique case-insensitively per merchant and redeemed atomically at checkout with subtotal, discount, and net total breakdowns preserved on checkout sessions, invoices, and recurring engine-owned subscription renewals.
+
+| Method | Use it to |
+|---|---|
+| `Create` | create a reusable discount (`POST /v1/discounts`) |
+| `List` | list discounts, newest first, with optional `Status` filter (`GET /v1/discounts`) |
+| `Get` | read one discount (`GET /v1/discounts/{id}`) |
+| `Update` | update a discount's mutable operational fields or archive it (`PATCH /v1/discounts/{id}`) |
+| `CreateCode` | create a customer-facing promo code for an active discount (`POST /v1/discount-codes`) |
+| `ListCodes` | list promo codes, newest first, with optional `DiscountID`, `Status` or `Code` filters (`GET /v1/discount-codes`) |
+| `GetCode` | read one promo code (`GET /v1/discount-codes/{id}`) |
+| `UpdateCode` | update a promo code's status, caps or expiration (`PATCH /v1/discount-codes/{id}`) |
 
 ### WebhookEndpoints
 

@@ -98,7 +98,7 @@ func renewalBill(ctx context.Context, d *db.DB, params *RenewMembershipParams, s
 		h := int(t.PeriodEnd.Sub(t.PeriodStart) / time.Hour)
 		interval = &h
 	}
-	b := observed.Bill{PSPID: renewalPaymentPSPID(params, sub), CustomerID: t.CustomerID, SubscriptionID: &t.SubscriptionID, Owner: string(sub.CollectionPolicy), Kind: "renewal", SourceKind: "accepted_renewal", SourceKey: t.SubscriptionID.String() + ":" + boundary.UTC().Format(time.RFC3339Nano), Currency: t.Currency, Total: t.Amount, PeriodStart: t.PeriodStart, PeriodEnd: t.PeriodEnd, DueAt: boundary, Payment: p, Lines: []observed.Line{{PriceID: &t.PriceID, ProductID: &t.ProductID, Description: t.ProductName, Quantity: t.Quantity, UnitAmount: t.UnitAmount(), Amount: t.Amount, BillingIntervalHours: interval, BillingIntervalMonths: t.RecurringIntervalMonths, AccessDurationHours: t.AccessDurationHours, ProviderAccessDefault: t.ProviderAccessDefault}}}
+	b := observed.Bill{PSPID: renewalPaymentPSPID(params, sub), CustomerID: t.CustomerID, SubscriptionID: &t.SubscriptionID, Owner: string(sub.CollectionPolicy), Kind: "renewal", SourceKind: "accepted_renewal", SourceKey: t.SubscriptionID.String() + ":" + boundary.UTC().Format(time.RFC3339Nano), Currency: t.Currency, Total: t.Amount, PeriodStart: t.PeriodStart, PeriodEnd: t.PeriodEnd, DueAt: boundary, Payment: p, Lines: []observed.Line{{PriceID: &t.PriceID, ProductID: &t.ProductID, Description: t.ProductName, Quantity: t.Quantity, UnitAmount: t.UnitAmount(), Amount: t.GrossAmount(), DiscountAmount: t.DiscountAmount, BillingIntervalHours: interval, BillingIntervalMonths: t.RecurringIntervalMonths, AccessDurationHours: t.AccessDurationHours, ProviderAccessDefault: t.ProviderAccessDefault}}}
 	if b.Lines[0].Description == "" {
 		b.Lines[0].Description = "Subscription renewal"
 	}
@@ -116,7 +116,7 @@ func renewalBill(ctx context.Context, d *db.DB, params *RenewMembershipParams, s
 			b.Lines = b.Lines[:0]
 			for _, l := range lines {
 				b.Lines = append(b.Lines, observed.Line{PriceID: l.PriceID, ProductID: l.ProductID, Description: l.Description, Quantity: models.DerefIntPtr(l.Quantity),
-					UnitAmount: l.UnitAmount, Amount: l.Amount, Source: models.DerefStr(l.Source), BillingIntervalHours: models.DerefIntPtr(l.BillingIntervalHours),
+					UnitAmount: l.UnitAmount, Amount: l.Amount, DiscountAmount: l.DiscountAmount, Source: models.DerefStr(l.Source), BillingIntervalHours: models.DerefIntPtr(l.BillingIntervalHours),
 					BillingIntervalMonths: models.DerefIntPtr(l.BillingIntervalMonths), AccessDurationHours: models.DerefIntPtr(l.AccessDurationHours), ProviderAccessDefault: l.ProviderAccessDefault})
 			}
 			b.ExistingInvoiceID, b.Total, b.Currency = &open.ID, open.Total, open.Currency

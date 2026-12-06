@@ -48,12 +48,13 @@ func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice
 		return "", ErrBalanceShort
 	}
 	for _, line := range invoice.Lines {
-		if line.Amount == 0 {
+		net := line.Amount - line.DiscountAmount
+		if net <= 0 {
 			continue
 		}
 		coord := ledger.Coord{Operation: ledger.OpInvoice, Source: "order_line", SourceID: line.ID.String()}
 		into := &ledger.SpendLine{Invoice: invoice.ID, InvoiceLine: line.ID, Product: line.ProductID}
-		if _, err := grants.SpendInto(ctx, invoice.CustomerID, invoice.Currency, line.Amount, invoice.CustomerID.String(), "order", coord, into); err != nil {
+		if _, err := grants.SpendInto(ctx, invoice.CustomerID, invoice.Currency, net, invoice.CustomerID.String(), "order", coord, into); err != nil {
 			if errors.Is(err, ledger.ErrInsufficientCredits) {
 				return "", ErrBalanceShort
 			}

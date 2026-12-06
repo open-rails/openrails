@@ -91,6 +91,8 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	webhookEndpoint := billing.WebhookEndpointID(uuid.New())
 	webhookDelivery := billing.WebhookDeliveryID(uuid.New())
 	customerSession := billing.CustomerSessionID(uuid.New())
+	discount := billing.DiscountID(uuid.New())
+	discountCode := billing.DiscountCodeID(uuid.New())
 	price, _ := billing.ParsePriceID("pro:monthly:v1")
 	rev := int64(3)
 	for _, c := range []struct {
@@ -374,6 +376,36 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		}},
 		{"POST /v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay", "/v1/webhook-endpoints/" + webhookEndpoint.String() + "/deliveries/" + webhookDelivery.String() + "/replay", "", nil, func(c *Client) error {
 			_, err := c.WebhookEndpoints().ReplayDelivery(ctx, webhookEndpoint, webhookDelivery)
+			return err
+		}},
+		{"POST /v1/discounts", "/v1/discounts", "", billing.CreateDiscountParams{Name: "Launch 20%", Kind: billing.DiscountKindPercent, PercentBps: new(2000), Duration: billing.DiscountDurationOnce}, func(c *Client) error {
+			_, err := c.Discounts().Create(ctx, billing.CreateDiscountParams{Name: "Launch 20%", Kind: billing.DiscountKindPercent, PercentBps: new(2000), Duration: billing.DiscountDurationOnce})
+			return err
+		}},
+		{"GET /v1/discounts", "/v1/discounts", "", billing.DiscountListParams{Status: billing.DiscountStatusActive}, func(c *Client) error {
+			return drain(c.Discounts().List(ctx, billing.DiscountListParams{Status: billing.DiscountStatusActive}))
+		}},
+		{"GET /v1/discounts/{id}", "/v1/discounts/" + discount.String(), "", nil, func(c *Client) error {
+			_, err := c.Discounts().Get(ctx, discount)
+			return err
+		}},
+		{"PATCH /v1/discounts/{id}", "/v1/discounts/" + discount.String(), "", billing.UpdateDiscountParams{Status: billing.DiscountStatusArchived}, func(c *Client) error {
+			_, err := c.Discounts().Update(ctx, discount, billing.UpdateDiscountParams{Status: billing.DiscountStatusArchived})
+			return err
+		}},
+		{"POST /v1/discount-codes", "/v1/discount-codes", "", billing.CreateDiscountCodeParams{DiscountID: discount, Code: "LAUNCH20"}, func(c *Client) error {
+			_, err := c.Discounts().CreateCode(ctx, billing.CreateDiscountCodeParams{DiscountID: discount, Code: "LAUNCH20"})
+			return err
+		}},
+		{"GET /v1/discount-codes", "/v1/discount-codes", "", billing.DiscountCodeListParams{DiscountID: discount, Status: billing.DiscountCodeStatusActive}, func(c *Client) error {
+			return drain(c.Discounts().ListCodes(ctx, billing.DiscountCodeListParams{DiscountID: discount, Status: billing.DiscountCodeStatusActive}))
+		}},
+		{"GET /v1/discount-codes/{id}", "/v1/discount-codes/" + discountCode.String(), "", nil, func(c *Client) error {
+			_, err := c.Discounts().GetCode(ctx, discountCode)
+			return err
+		}},
+		{"PATCH /v1/discount-codes/{id}", "/v1/discount-codes/" + discountCode.String(), "", billing.UpdateDiscountCodeParams{Status: billing.DiscountCodeStatusInactive}, func(c *Client) error {
+			_, err := c.Discounts().UpdateCode(ctx, discountCode, billing.UpdateDiscountCodeParams{Status: billing.DiscountCodeStatusInactive})
 			return err
 		}},
 		{"GET /v1/events", "/v1/events", "", billing.EventListParams{Cursor: "c", Limit: 10}, func(c *Client) error {

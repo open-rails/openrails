@@ -724,6 +724,72 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		return s.ReplayWebhookDelivery(ctx, id, deliveryID)
 	},
 
+	// Discounts
+	"POST /v1/discounts": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CreateDiscountParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.CreateDiscount(ctx, p)
+	},
+	"GET /v1/discounts/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseDiscountID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.GetDiscount(ctx, id)
+	},
+	"GET /v1/discounts": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.DiscountListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ListDiscounts(ctx, p)
+	},
+	"PATCH /v1/discounts/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseDiscountID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateDiscountParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateDiscount(ctx, id, p)
+	},
+	"POST /v1/discount-codes": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CreateDiscountCodeParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.CreateDiscountCode(ctx, p)
+	},
+	"GET /v1/discount-codes/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseDiscountCodeID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.GetDiscountCode(ctx, id)
+	},
+	"GET /v1/discount-codes": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.DiscountCodeListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ListDiscountCodes(ctx, p)
+	},
+	"PATCH /v1/discount-codes/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseDiscountCodeID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateDiscountCodeParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateDiscountCode(ctx, id, p)
+	},
+
 	// Events
 	"GET /v1/events": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.EventListParams](req.In)

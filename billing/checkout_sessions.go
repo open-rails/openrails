@@ -67,7 +67,10 @@ type CheckoutSession struct {
 	// customer saw (ExpectedRevision).
 	Revision            int64                 `json:"revision"`
 	Currency            catalog.Currency      `json:"currency"`
+	Subtotal            catalog.Decimal       `json:"subtotal"`
+	DiscountAmount      catalog.Decimal       `json:"discount_amount"`
 	Total               catalog.Decimal       `json:"total"`
+	Discount            *DiscountSnapshot     `json:"discount"`
 	Lines               []CheckoutSessionLine `json:"lines"`
 	Payment             PaymentState          `json:"payment"`
 	PaymentOptions      []PaymentOption       `json:"payment_options"`
@@ -97,6 +100,7 @@ type CheckoutSessionLine struct {
 	Quantity              *int            `json:"quantity"`
 	UnitAmount            catalog.Decimal `json:"unit_amount"`
 	Amount                catalog.Decimal `json:"amount"`
+	DiscountAmount        catalog.Decimal `json:"discount_amount"`
 	BillingIntervalHours  *int            `json:"billing_interval_hours"`
 	BillingIntervalMonths *int            `json:"billing_interval_months"`
 	AccessDurationHours   *int            `json:"access_duration_hours"`
@@ -107,6 +111,7 @@ type CheckoutSessionLine struct {
 type CreateCheckoutSessionParams struct {
 	CustomerID    CustomerID            `json:"customer_id"`
 	Lines         []LineParams          `json:"lines"`
+	DiscountCode  string                `json:"discount_code,omitempty"`
 	ExpectedTotal *catalog.Decimal      `json:"expected_total,omitempty"`
 	PayURL        *CheckoutPayURLParams `json:"pay_url,omitempty"`
 	Attribution   *Attribution          `json:"attribution,omitempty"`
@@ -130,6 +135,7 @@ type CreateMyCheckoutSessionParams struct {
 	Lines            []LineParams            `json:"lines,omitempty"`
 	DraftID          CheckoutSessionID       `json:"draft_id,omitzero"`
 	ExpectedRevision *int64                  `json:"expected_revision,omitempty"`
+	DiscountCode     string                  `json:"discount_code,omitempty"`
 	ExpectedTotal    *catalog.Decimal        `json:"expected_total,omitempty"`
 	Payment          *PaymentParams          `json:"payment,omitempty"`
 	Reusable         *bool                   `json:"reusable,omitempty"`
@@ -150,7 +156,8 @@ type CheckoutSessionListParams struct {
 // PreviewMyCheckoutSessionParams prices lines for the signed-in customer
 // without creating a checkout session.
 type PreviewMyCheckoutSessionParams struct {
-	Lines []LineParams `json:"lines"`
+	Lines        []LineParams `json:"lines"`
+	DiscountCode string       `json:"discount_code,omitempty"`
 }
 
 // SetDraftLineParams puts a price in the customer's draft, or changes its

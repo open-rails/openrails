@@ -168,11 +168,18 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 	money := moneyutil.Wire{Reg: o.Reg}
 	out := billing.Invoice{
 		ID: billing.InvoiceID(o.ID), CustomerID: billing.CustomerID(o.CustomerID), Origin: billing.InvoiceOrigin(o.Origin),
-		Status: billing.InvoiceStatus(o.Status), Number: o.Number, Currency: catalog.Currency(o.Currency), Total: money.Amount(o.Total, o.Currency),
+		Status: billing.InvoiceStatus(o.Status), Number: o.Number, Currency: catalog.Currency(o.Currency),
+		Subtotal: money.Amount(o.Subtotal, o.Currency), DiscountAmount: money.Amount(o.DiscountAmount, o.Currency), Total: money.Amount(o.Total, o.Currency),
 		CollectionOwner: billing.InvoiceCollectionOwner(o.CollectionOwner), CollectionMethod: billing.InvoiceCollectionMethod(o.CollectionMethod),
 		Lines: make([]billing.InvoiceLine, 0, len(o.Lines)), PaymentOptions: []billing.PaymentOption{},
 		Payment:     billing.PaymentState{Status: billing.PaymentIntentStatus(o.PaymentStatus)},
 		CompletedAt: o.CompletedAt, VoidedAt: o.VoidedAt, UncollectibleAt: o.UncollectibleAt, CreatedAt: o.CreatedAt,
+	}
+	if len(o.DiscountSnapshot) > 0 && string(o.DiscountSnapshot) != "null" {
+		var snap models.DiscountSnapshot
+		if json.Unmarshal(o.DiscountSnapshot, &snap) == nil {
+			out.Discount = snap.Wire(&money)
+		}
 	}
 	if o.CheckoutSessionID != nil {
 		id := billing.CheckoutSessionID(*o.CheckoutSessionID)
@@ -217,7 +224,7 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 		out.Payment.PaymentID = &id
 	}
 	for _, l := range o.Lines {
-		line := billing.InvoiceLine{ID: billing.InvoiceLineID(l.ID), Description: l.Description, Quantity: intPtr(l.Quantity), UnitAmount: money.Amount(l.UnitAmount, o.Currency), Amount: money.Amount(l.Amount, o.Currency),
+		line := billing.InvoiceLine{ID: billing.InvoiceLineID(l.ID), Description: l.Description, Quantity: intPtr(l.Quantity), UnitAmount: money.Amount(l.UnitAmount, o.Currency), Amount: money.Amount(l.Amount, o.Currency), DiscountAmount: money.Amount(l.DiscountAmount, o.Currency),
 			BillingIntervalHours: intPtr(l.BillingIntervalHours), BillingIntervalMonths: intPtr(l.BillingIntervalMonths), AccessDurationHours: intPtr(l.AccessDurationHours), Source: l.Source}
 		if l.ProductID != nil && l.Ownership != nil {
 			product, ownership := billing.ProductID(*l.ProductID), catalog.Ownership(*l.Ownership)
