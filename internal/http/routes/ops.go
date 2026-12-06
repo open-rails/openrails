@@ -19,18 +19,21 @@ var opsRoutes = []Route{
 			"group.",
 		Responses: []Reply{{200, billing.AdminAccess{}}}, Bind: adminAccess},
 	{Method: POST, Path: "/v1/metrics/query", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetrics",
-		Doc:     "QueryMetrics runs one metrics query.",
-		Request: billing.QueryMetricsParams{}, Responses: []Reply{{200, billing.MetricsResult{}}}, Errors: codes("event_store_required", "metrics_query_invalid", "service_unavailable", "usage_events_expired"), Handler: h(handlers.MerchantMetricsQuery)},
+		Doc:     "QueryMetrics runs one metrics query. Operator-group (ops) measures require root:metrics:read.",
+		Request: billing.QueryMetricsParams{}, Responses: []Reply{{200, billing.MetricsResult{}}}, Errors: codes("authorization_unavailable", "event_store_required", "metrics_query_invalid", "permission_required", "service_unavailable", "usage_events_expired"),
+		Bind: func(e *Env) router.Handler { return h(handlers.MerchantMetricsQuery(e.rootMetricsCan)) }},
 	{Method: POST, Path: "/v1/metrics/batch", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetricsBatch",
 		Doc: "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own " +
 			"line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first " +
 			"and identical ones once. A page's currency, or its range's with the most cash, is applied to each query " +
 			"whose measures all take one and whose filters name none; its settlement is the first line. A query's " +
-			"refusal is its own line.",
-		Request: billing.QueryMetricsBatchParams{}, Responses: []Reply{{200, Stream{ContentType: "application/x-ndjson", Item: billing.MetricsBatchAnswer{}}}}, Errors: codes("invalid_param", "metrics_query_invalid", "service_unavailable"), Handler: h(handlers.MerchantMetricsBatch)},
+			"refusal is its own line. Operator-group (ops) measures require root:metrics:read.",
+		Request: billing.QueryMetricsBatchParams{}, Responses: []Reply{{200, Stream{ContentType: "application/x-ndjson", Item: billing.MetricsBatchAnswer{}}}}, Errors: codes("authorization_unavailable", "invalid_param", "metrics_query_invalid", "permission_required", "service_unavailable"),
+		Bind: func(e *Env) router.Handler { return h(handlers.MerchantMetricsBatch(e.rootMetricsCan)) }},
 	{Method: GET, Path: "/v1/metrics/schema", Group: Metrics, Auth: AuthMerchant, Name: "GetMetricsSchema",
-		Doc:       "GetMetricsSchema lists every measure, dimension and grain a query may use.",
-		Responses: []Reply{{200, billing.MetricsSchema{}}}, Handler: h(handlers.MerchantMetricsSchema)},
+		Doc:       "GetMetricsSchema lists every measure, dimension and grain a query may use; operator-group (ops) measures are included only for callers holding root:metrics:read.",
+		Responses: []Reply{{200, billing.MetricsSchema{}}}, Errors: codes("authorization_unavailable"),
+		Bind: func(e *Env) router.Handler { return h(handlers.MerchantMetricsSchema(e.rootMetricsCan)) }},
 	{Method: GET, Path: "/v1/dispute-programs", Group: Metrics, Auth: AuthMerchant, Name: "ListDisputePrograms",
 		Doc: "ListDisputePrograms is each card PSP's standing in the dispute monitoring programs for the month containing " +
 			"params.At (now when unset): the counts, the ratio so far and projected over the month, the level reached and " +
@@ -46,8 +49,9 @@ var opsRoutes = []Route{
 		Doc:       "GetDashboard returns the merchant's widget layout.",
 		Responses: []Reply{{200, ops.Dashboard{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.GetMerchantDashboard)},
 	{Method: PUT, Path: "/v1/dashboard", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "SetDashboard",
-		Doc:     "SetDashboard replaces the merchant's widget layout.",
-		Request: ops.SetDashboardParams{}, Responses: []Reply{{200, ops.Dashboard{}}}, Errors: codes("dashboard_invalid", "service_unavailable"), Handler: h(handlers.PutMerchantDashboard)},
+		Doc:     "SetDashboard replaces the merchant's widget layout. Widgets referencing operator-group (ops) measures require root:metrics:read.",
+		Request: ops.SetDashboardParams{}, Responses: []Reply{{200, ops.Dashboard{}}}, Errors: codes("authorization_unavailable", "dashboard_invalid", "permission_required", "service_unavailable"),
+		Bind: func(e *Env) router.Handler { return h(handlers.PutMerchantDashboard(e.rootMetricsCan)) }},
 	{Method: GET, Path: "/v1/incidents", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListIncidents", Level: LevelRead,
 		Doc: "ListIncidents pages the merchant's incidents, one per problem and subject: open ones unless params.Status names " +
 			"another, snoozed ones only with params.IncludeSnoozed; most severe first, then oldest. params.Type is one " +

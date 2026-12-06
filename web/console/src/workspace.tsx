@@ -41,6 +41,11 @@ const ServerOperatorsPage = lazy(() =>
     default: m.ServerOperatorsPage,
   }))
 )
+const OperatorTelemetryPage = lazy(() =>
+  import("./pages/operator-telemetry").then((m) => ({
+    default: m.OperatorTelemetryPage,
+  }))
+)
 const AccountPage = lazy(() =>
   import("./pages/account").then((m) => ({ default: m.AccountPage }))
 )
@@ -204,7 +209,7 @@ function Workspace({
       : [],
   }
   // What runs the server itself, for its operators alone: its own people,
-  // who open every merchant, and adding a merchant.
+  // operator telemetry, and adding a merchant.
   const serverSection: AdminNavSection = {
     label: "Server",
     items: root
@@ -212,6 +217,7 @@ function Workspace({
           ...(operators
             ? [{ title: "Server operators", href: "/admin/server/operators" }]
             : []),
+          { title: "Operator telemetry", href: "/admin/server/telemetry" },
           { title: "Add a merchant", href: "/admin/merchants/new" },
         ]
       : [],
@@ -274,6 +280,24 @@ function Workspace({
               ) : (
                 <p className="console-empty">
                   Only this server's operators see its operators.
+                </p>
+              )
+            }
+          />
+          <Route
+            path="server/telemetry"
+            element={
+              loading ? (
+                <PageLoading />
+              ) : root ? (
+                <OperatorTelemetryPage
+                  auth={auth}
+                  config={config}
+                  merchant={merchant}
+                />
+              ) : (
+                <p className="console-empty">
+                  Only this server's operators see operator telemetry.
                 </p>
               )
             }

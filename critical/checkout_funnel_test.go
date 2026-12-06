@@ -297,17 +297,12 @@ func TestCheckoutFunnel(t *testing.T) {
 			}
 		}
 		require.Equal(t, map[string]int64{"paid/paid": 2, "submitted/abandoned": 1, "opened/abandoned": 1, "created/abandoned": 1, "opened/open": 1}, funnel)
-		rates := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"checkout_conversion_rate", "checkout_submission_rate", "customer_conversion_rate"}, Range: window}))
+		rates := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"checkout_conversion_rate"}, Range: window}))
 		require.InDelta(t, 2.0/4, fraction(t, rates["checkout_conversion_rate"]), 1e-12, "paid / settled opened: the unopened link and the open one are out")
-		require.InDelta(t, 3.0/4, fraction(t, rates["checkout_submission_rate"]), 1e-12)
-		require.InDelta(t, 1.0/2, fraction(t, rates["customer_conversion_rate"]), 1e-12, "alice paid, bob left")
-		require.Equal(t, map[string]int64{"paid": 20_000_000, "abandoned": 30_000_000, "open": 10_000_000},
-			split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"checkout_value"}, By: []string{"outcome"}, Filters: usd, Range: window}), "outcome", "checkout_value"))
 
-		sales := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"sales", "sales_customers", "repeat_purchase_rate"}, Range: window}))
+		sales := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"sales", "sales_customers"}, Range: window}))
 		require.EqualValues(t, 2, whole(t, sales["sales"]))
 		require.EqualValues(t, 1, whole(t, sales["sales_customers"]))
-		require.InDelta(t, 1.0, fraction(t, sales["repeat_purchase_rate"]), 1e-12, "her second purchase makes her a repeat buyer")
 		require.Equal(t, map[string]int64{"1": 1, "2": 1},
 			split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"sales"}, By: []string{"purchase_number"}, Range: window}), "purchase_number", "sales"))
 
@@ -712,11 +707,10 @@ func TestCheckoutFunnel(t *testing.T) {
 			}
 		}
 		require.Equal(t, map[string]int64{"paid/paid": 2}, funnel)
-		read := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"checkout_conversion_rate", "sales", "sales_customers", "repeat_purchase_rate"}, Range: window}))
+		read := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"checkout_conversion_rate", "sales", "sales_customers"}, Range: window}))
 		require.InDelta(t, 1.0, fraction(t, read["checkout_conversion_rate"]), 1e-12)
 		require.EqualValues(t, 2, whole(t, read["sales"]))
 		require.EqualValues(t, 1, whole(t, read["sales_customers"]))
-		require.InDelta(t, 1.0, fraction(t, read["repeat_purchase_rate"]), 1e-12)
 		require.Equal(t, map[string]int64{"1": 1, "2": 1},
 			split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"sales"}, By: []string{"purchase_number"}, Range: window}), "purchase_number", "sales"))
 	})

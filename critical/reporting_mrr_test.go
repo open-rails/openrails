@@ -641,11 +641,11 @@ func mrrOnFacts(t *testing.T) {
 	readable := []string{"mrr_log", "subscriptions", "subscription_items", "customers", "receivables", "payment_methods", "subscription_changes", "price_migrations",
 		"prices", "products", "actions", "payment_attempts", "invoice_lines", "checkout_session_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
-		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
+		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk",
 		"net_new_mrr", "net_new_mrr_at_risk",
-		"subscribers_lost", "net_expansion_mrr", "net_expansion_rate",
-		"plan_moves", "plan_holders", "plan_move_rate", "entries", "entry_mrr", "entry_arpa", "first_upgrade_days",
-		"failed_first_payments", "buyers", "checkout_loss_rate", "card_testers", "card_test_attempts", "card_trying_customers", "card_trying_attempts"}
+		"subscribers_lost", "net_expansion_mrr",
+		"plan_moves", "plan_move_rate", "entries", "entry_arpa",
+		"failed_first_payments", "buyers", "checkout_loss_rate", "card_testers"}
 	window := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().Format(time.DateOnly)}
 	past := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().AddDate(0, 0, -1).Format(time.DateOnly)}
 	planned := 0

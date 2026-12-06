@@ -64,7 +64,7 @@ func cached(plan *Plan) bool {
 	for _, m := range plan.Measures {
 		for _, leaf := range m.components() {
 			switch leaf.Family {
-			case FamMRR, FamMRRFlows, FamMRRBase, FamExpansion, FamPlanMoves, FamEntries, FamFirstUpgrade, FamMRRTrailing, FamScheduled, FamCommitted, FamUnconfirmed, FamMembers, FamMemberMoves, FamCohort, FamRisk, FamRiskFlows, FamRiskMoves, FamRunoff, FamRenewalsDue, FamForecast:
+			case FamMRR, FamMRRFlows, FamMRRBase, FamExpansion, FamPlanMoves, FamEntries, FamMRRTrailing, FamScheduled, FamCommitted, FamUnconfirmed, FamMembers, FamMemberMoves, FamCohort, FamRisk, FamRiskMoves, FamRunoff, FamRenewalsDue, FamForecast:
 				return true
 			}
 		}

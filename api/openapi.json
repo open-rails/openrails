@@ -18466,7 +18466,7 @@
           "metrics"
         ],
         "operationId": "QueryMetrics",
-        "description": "QueryMetrics runs one metrics query.",
+        "description": "QueryMetrics runs one metrics query. Operator-group (ops) measures require root:metrics:read.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -18513,8 +18513,10 @@
           "root": "root:metrics:read"
         },
         "x-openrails-errors": [
+          "authorization_unavailable",
           "event_store_required",
           "metrics_query_invalid",
+          "permission_required",
           "service_unavailable",
           "usage_events_expired"
         ],
@@ -18530,7 +18532,7 @@
           "metrics"
         ],
         "operationId": "QueryMetricsBatch",
-        "description": "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first and identical ones once. A page's currency, or its range's with the most cash, is applied to each query whose measures all take one and whose filters name none; its settlement is the first line. A query's refusal is its own line.",
+        "description": "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first and identical ones once. A page's currency, or its range's with the most cash, is applied to each query whose measures all take one and whose filters name none; its settlement is the first line. A query's refusal is its own line. Operator-group (ops) measures require root:metrics:read.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -18580,8 +18582,10 @@
           "root": "root:metrics:read"
         },
         "x-openrails-errors": [
+          "authorization_unavailable",
           "invalid_param",
           "metrics_query_invalid",
+          "permission_required",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -18596,7 +18600,7 @@
           "metrics"
         ],
         "operationId": "GetMetricsSchema",
-        "description": "GetMetricsSchema lists every measure, dimension and grain a query may use.",
+        "description": "GetMetricsSchema lists every measure, dimension and grain a query may use; operator-group (ops) measures are included only for callers holding root:metrics:read.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -18633,7 +18637,9 @@
           "merchant": "merchant:metrics:read",
           "root": "root:metrics:read"
         },
-        "x-openrails-errors": null,
+        "x-openrails-errors": [
+          "authorization_unavailable"
+        ],
         "x-openrails-error-sets": [
           "tier:merchant"
         ]
@@ -18844,7 +18850,7 @@
           "merchant_config"
         ],
         "operationId": "SetDashboard",
-        "description": "SetDashboard replaces the merchant's widget layout.",
+        "description": "SetDashboard replaces the merchant's widget layout. Widgets referencing operator-group (ops) measures require root:metrics:read.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -18891,7 +18897,9 @@
           "root": "root:config:manage"
         },
         "x-openrails-errors": [
+          "authorization_unavailable",
           "dashboard_invalid",
+          "permission_required",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [

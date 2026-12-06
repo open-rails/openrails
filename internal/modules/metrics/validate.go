@@ -599,3 +599,14 @@ func (p *Plan) ReadsUsage() bool {
 	}
 	return false
 }
+
+// ReadsOps reports whether the plan requests any operator-only (GroupOps)
+// measure.
+func (p *Plan) ReadsOps() bool {
+	for _, m := range p.Measures {
+		if m.Group == GroupOps {
+			return true
+		}
+	}
+	return false
+}
