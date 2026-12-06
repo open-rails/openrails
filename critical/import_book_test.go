@@ -827,7 +827,7 @@ func TestImportBook(t *testing.T) {
 		require.Len(t, open, 1, "the import's window is superseded")
 		require.WithinDuration(t, *paid.CurrentPeriodEndsAt, open[0], time.Millisecond, "grace runs from the paid period's end")
 		for _, at := range []time.Time{*paid.CurrentPeriodStartsAt, paid.CurrentPeriodEndsAt.Add(-time.Minute), paid.CurrentPeriodEndsAt.Add(time.Hour)} {
-			got, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: paid.CustomerID, Entitlements: []string{"nmi:member"}, At: at})
+			got, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: paid.CustomerID, Entitlements: []string{"nmi:member"}, At: at})
 			require.NoError(t, err)
 			require.True(t, got.Entitlements["nmi:member"], "entitled at %s", at)
 		}
@@ -1364,7 +1364,7 @@ func (c *claimWorld) accessUntil(t *testing.T, m claimed, end time.Time) {
 		at   time.Time
 		want bool
 	}{{end.Add(-time.Minute), true}, {end.Add(time.Hour), false}} {
-		got, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: m.customer, Entitlements: []string{"nmi:member"}, At: check.at})
+		got, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: m.customer, Entitlements: []string{"nmi:member"}, At: check.at})
 		require.NoError(t, err, "check access at %s", check.at)
 		require.Equal(t, check.want, got.Entitlements["nmi:member"], "access at %s ends at %s", check.at, end)
 	}

@@ -15,7 +15,7 @@ import (
 
 const writtenMerchant = `slug: shop
 display_name: Shop
-currencies: [{code: CREDITS, name: Credits, scale: 2}]
+pricing_units: [{code: CREDITS, name: Credits, scale: 2}]
 usage_billing:
   billing_day: 1
   currencies: [{credit_limit: 100 USD, minimum_invoice_amount: 5 USD, collection_threshold: 20 USD, delinquency_grace_days: 7, delinquency_floor: 1 USD}]
@@ -93,18 +93,21 @@ func TestMerchantAmountsAreStoredNative(t *testing.T) {
 // unit's scale, are refused.
 func TestMerchantAmountRefusals(t *testing.T) {
 	for document, refusal := range map[string]string{
-		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p}]\n":                                                                          `billing_policies: removed`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy_bindings: [{policy: p}]\n":                                                                 `billing_policy_bindings: removed`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policy: {delinquency_grace_days: 7}\n":                                                            `billing_policy: removed`,
-		"slug: shop\ndisplay_name: Shop\ndelegated_invoker_wasted_spend_limits: [{key: burst, window_seconds: 900, limit: 5 USD}]\n":               `delegated_invoker_wasted_spend_limits: removed: OpenRails no longer bills failed usage`,
-		"slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: b, requirements: [{net_paid_amount: 5 USD}]}]\n":                                     `trust_tiers: removed: OpenRails has no trust tiers`,
-		"slug: shop\ndisplay_name: Shop\narrears_grace_days: 7\n":                                                                                  `arrears_grace_days: removed`,
-		"slug: shop\ndisplay_name: Shop\nbalance_notices: {low_amounts: [{currency: USD, amount: 2 USD}]}\n":                                       `balance_notices.low_amounts[0] takes its currency from its amounts: write amount: "2 USD", with no separate currency`,
-		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 0}]\nbalance_notices: {low_amounts: [{amount: 1.5 GOLD}]}\n": `"1.5 GOLD": GOLD counts 0 decimal places`,
-		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 7}]\nbalance_notices: {low_amounts: [{amount: 1 GOLD}]}\n":   `currencies[0].scale must be a whole number from 0 to 6`,
-		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{currency: USD}]}\n":                                         `usage_billing.currencies[0] names its currency through its amounts: write one, as in credit_limit: "0 USD"`,
-		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 0.0000001 USD}]}\n":                           `at most 6 decimal places`,
-		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 20 USD, collection_threshold: 5 EUR}]}\n":     `collection_threshold "5 EUR" is in EUR, but its credit_limit is in USD`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p}]\n":                                                                             `billing_policies: removed`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy_bindings: [{policy: p}]\n":                                                                    `billing_policy_bindings: removed`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {delinquency_grace_days: 7}\n":                                                               `billing_policy: removed`,
+		"slug: shop\ndisplay_name: Shop\ndelegated_invoker_wasted_spend_limits: [{key: burst, window_seconds: 900, limit: 5 USD}]\n":                  `delegated_invoker_wasted_spend_limits: removed: OpenRails no longer bills failed usage`,
+		"slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: b, requirements: [{net_paid_amount: 5 USD}]}]\n":                                        `trust_tiers: removed: OpenRails has no trust tiers`,
+		"slug: shop\ndisplay_name: Shop\narrears_grace_days: 7\n":                                                                                     `arrears_grace_days: removed`,
+		"slug: shop\ndisplay_name: Shop\nbalance_notices: {low_amounts: [{currency: USD, amount: 2 USD}]}\n":                                          `balance_notices.low_amounts[0] takes its currency from its amounts: write amount: "2 USD", with no separate currency`,
+		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 0}]\n":                                                          `currencies: removed: renamed pricing_units`,
+		"slug: shop\ndisplay_name: Shop\ncustodians: {bt: {kind: basis_theory, account_id: t1}}\n":                                                    `custodians: removed: renamed card_vaults`,
+		"slug: shop\ndisplay_name: Shop\npsps: {mobius: {rail: nmi, gateway_id: \"123\", custodian: bt}}\n":                                           `psps.mobius.custodian: removed: renamed card_vault`,
+		"slug: shop\ndisplay_name: Shop\npricing_units: [{code: GOLD, name: Gold, scale: 0}]\nbalance_notices: {low_amounts: [{amount: 1.5 GOLD}]}\n": `"1.5 GOLD": GOLD counts 0 decimal places`,
+		"slug: shop\ndisplay_name: Shop\npricing_units: [{code: GOLD, name: Gold, scale: 7}]\nbalance_notices: {low_amounts: [{amount: 1 GOLD}]}\n":   `pricing_units[0].scale must be a whole number from 0 to 6`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{currency: USD}]}\n":                                            `usage_billing.currencies[0] names its currency through its amounts: write one, as in credit_limit: "0 USD"`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 0.0000001 USD}]}\n":                              `at most 6 decimal places`,
+		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 20 USD, collection_threshold: 5 EUR}]}\n":        `collection_threshold "5 EUR" is in EUR, but its credit_limit is in USD`,
 	} {
 		_, _, err := ParseMerchantDocument([]byte(document))
 		require.ErrorContains(t, err, refusal, document)

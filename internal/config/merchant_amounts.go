@@ -215,7 +215,7 @@ func walkEntries(node any, steps []string, at string, f func(string, map[string]
 // A scale outside 0 to catalog.UnitScale is refused: it divides amounts.
 func declaredUnits(tree map[string]any) (map[string]int, error) {
 	out := map[string]int{}
-	list, _ := tree["currencies"].([]any)
+	list, _ := tree["pricing_units"].([]any)
 	for i, item := range list {
 		unit, _ := item.(map[string]any)
 		code, _ := unit["code"].(string)
@@ -226,7 +226,7 @@ func declaredUnits(tree map[string]any) (map[string]int, error) {
 		if raw, ok := unit["scale"]; ok && raw != nil {
 			n, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(raw)))
 			if err != nil || n < 0 || n > catalog.UnitScale {
-				return nil, fmt.Errorf("currencies[%d].scale must be a whole number from 0 to %d", i, catalog.UnitScale)
+				return nil, fmt.Errorf("pricing_units[%d].scale must be a whole number from 0 to %d", i, catalog.UnitScale)
 			}
 			scale = n
 		}

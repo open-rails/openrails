@@ -233,12 +233,12 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 	if err := suppliedPrevious(credentials); err != nil {
 		return billing.PSP{}, err
 	}
-	doc := merchantdocs.PSP{Rail: rail, Environment: environment, AccountID: accountID, Custodian: req.Custodian, Settings: mergeSettings(nil, settings), Secrets: credentials}
+	doc := merchantdocs.PSP{Rail: rail, Environment: environment, AccountID: accountID, Custodian: req.CardVault, Settings: mergeSettings(nil, settings), Secrets: credentials}
 	set, err := s.config.Get(ctx, id)
 	if err != nil {
 		return billing.PSP{}, err
 	}
-	if err := s.validatePSPCustodian(ctx, id, rail, environment, req.Custodian); err != nil {
+	if err := s.validatePSPCustodian(ctx, id, rail, environment, req.CardVault); err != nil {
 		return billing.PSP{}, err
 	}
 	if existing, ok := set.PSPs[key]; ok {
@@ -336,7 +336,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		return billing.PSP{}, apperr.Invalidf("expected_revision must not be negative").WithParam("expected_revision")
 	}
 	settings := apiSettings(req.TokenizationKey, req.PublishableKey)
-	if req.Archived && (len(settings) > 0 || len(req.Credentials) > 0 || req.RetireWebhookOverlap || req.Custodian != nil || req.TakesNewPayments != nil) {
+	if req.Archived && (len(settings) > 0 || len(req.Credentials) > 0 || req.RetireWebhookOverlap || req.CardVault != nil || req.TakesNewPayments != nil) {
 		return billing.PSP{}, apperr.Invalidf("archived goes alone in its request").WithParam("archived")
 	}
 	terms := req
@@ -399,11 +399,11 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 				return billing.PSP{}, err
 			}
 			next.Settings = mergeSettings(next.Settings, settings)
-			if req.Custodian != nil {
-				if err := s.validatePSPCustodian(ctx, id, scope.Rail, next.Environment, *req.Custodian); err != nil {
+			if req.CardVault != nil {
+				if err := s.validatePSPCustodian(ctx, id, scope.Rail, next.Environment, *req.CardVault); err != nil {
 					return billing.PSP{}, err
 				}
-				next.Custodian = *req.Custodian
+				next.Custodian = *req.CardVault
 				if err := s.refusePSPCustody(ctx, id, j.set.PSPs, scope.Key, next); err != nil {
 					return billing.PSP{}, err
 				}
@@ -755,7 +755,7 @@ func pspFields(scope PSPScope) billing.PSPFields {
 	out := billing.PSPFields{
 		PSPAccount: billing.PSPAccount{GatewayID: account["gateway_id"], AccountID: account["account_id"],
 			ClientAccnum: account["client_accnum"], ClientSubacc: account["client_subacc"], Treasury: account["treasury"]},
-		Custodian: scope.Custodian, TokenizationKey: text("tokenization_key"), TokenizationURL: text("tokenization_url"),
+		CardVault: scope.Custodian, TokenizationKey: text("tokenization_key"), TokenizationURL: text("tokenization_url"),
 		CardEntry: text("card_entry"), PublishableKey: text("publishable_key"),
 	}
 	if at := overlapUntil(scope.Settings); !at.IsZero() {

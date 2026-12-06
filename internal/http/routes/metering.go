@@ -46,26 +46,26 @@ var meteringRoutes = []Route{
 			"While the event store is out of reach nothing is stored (service_unavailable).",
 		Request: billing.CreateUsageEventsParams{}, Responses: []Reply{{200, billing.CreateUsageEventsResult{}}},
 		Errors: codes("currency_unsupported", "resource_not_found", "invalid_param", billing.CodeServiceUnavailable, billing.CodeUsageExpired, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing), Handler: h(handlers.CreateUsageEvents)},
-	{Method: POST, Path: "/v1/running-charges", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StartRunningCharge",
-		Doc: "StartRunningCharge starts charging a customer at a rate per hour, or answers the charge " +
+	{Method: POST, Path: "/v1/usage-sessions", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StartUsageSession",
+		Doc: "StartUsageSession starts charging a customer at a rate per hour, or answers the session " +
 			"params.Reference already names. A changed term is billing.ErrIdempotencyKeyReused; a MinimumAmount " +
 			"the customer's capacity does not cover is billing.ErrInsufficientCredits, with nothing written.",
-		Request: billing.StartRunningChargeParams{}, Responses: []Reply{{201, billing.RunningCharge{}}, {200, billing.RunningCharge{}}},
+		Request: billing.StartUsageSessionParams{}, Responses: []Reply{{201, billing.UsageSession{}}, {200, billing.UsageSession{}}},
 		Errors: codes("currency_unsupported", "idempotency_key_reused", "insufficient_credits", "invalid_param"), Handler: h(handlers.StartRunningCharge)},
-	{Method: POST, Path: "/v1/running-charges/{reference}/stop", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StopRunningCharge",
-		Doc: "StopRunningCharge stops the charge reference names and posts the rest of it to the balance: " +
+	{Method: POST, Path: "/v1/usage-sessions/{reference}/stop", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StopUsageSession",
+		Doc: "StopUsageSession stops the session reference names and posts the rest of it to the balance: " +
 			"ChargedAmount is final. Stopping it again at the same instant answers it; at another it is " +
 			"billing.ErrIdempotencyKeyReused.",
-		Request: billing.StopRunningChargeParams{}, Responses: []Reply{{200, billing.RunningCharge{}}},
+		Request: billing.StopUsageSessionParams{}, Responses: []Reply{{200, billing.UsageSession{}}},
 		Errors: codes("idempotency_key_reused", "invalid_param", "resource_not_found"), Handler: h(handlers.StopRunningCharge)},
-	{Method: GET, Path: "/v1/running-charges/{reference}", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "GetRunningCharge",
-		Doc:       "GetRunningCharge reads the charge reference names, with what it has charged as of now.",
-		Responses: []Reply{{200, billing.RunningCharge{}}}, Errors: codes("resource_not_found"), Handler: h(handlers.GetRunningCharge)},
-	{Method: GET, Path: "/v1/running-charges", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListRunningCharges",
-		Doc: "ListRunningCharges is one page of the merchant's running charges, newest first: of params.CustomerID " +
-			"and in params.State when set. With params.Depleted it lists only the running charges of customers " +
-			"whose capacity has run out, whether or not the watcher has looked yet: confirm with GetBalance, then " +
+	{Method: GET, Path: "/v1/usage-sessions/{reference}", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "GetUsageSession",
+		Doc:       "GetUsageSession reads the session reference names, with what it has charged as of now.",
+		Responses: []Reply{{200, billing.UsageSession{}}}, Errors: codes("resource_not_found"), Handler: h(handlers.GetRunningCharge)},
+	{Method: GET, Path: "/v1/usage-sessions", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListUsageSessions",
+		Doc: "ListUsageSessions is one page of the merchant's usage sessions, newest first: of params.CustomerID " +
+			"and in params.Status when set. With params.Depleted it lists only the usage sessions of customers " +
+			"whose capacity has run out, whether or not the watcher has looked yet: confirm with GetCreditBalance, then " +
 			"stop what they pay for.",
-		Query: billing.RunningChargeListParams{}, Responses: []Reply{{200, billing.ListPage[billing.RunningCharge]{}}},
+		Query: billing.UsageSessionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.UsageSession]{}}},
 		Errors: codes("invalid_cursor", "invalid_query"), Handler: h(handlers.ListRunningCharges)},
 }

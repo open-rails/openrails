@@ -407,7 +407,7 @@ func (iw *importWorld) subscriptions(t *testing.T, customer billing.CustomerID) 
 
 func (iw *importWorld) entitled(t *testing.T, customer billing.CustomerID, entitlement string) bool {
 	t.Helper()
-	access, err := iw.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
+	access, err := iw.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
 	require.NoError(t, err)
 	return access.Entitlements[entitlement]
 }

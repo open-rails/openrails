@@ -80,7 +80,7 @@ func GetCustomerConfig(r *httprequest.Request) {
 		cache = "no-store"
 	}
 	r.SetHeader("Cache-Control", cache)
-	r.SuccessJSON(billing.CustomerConfig{Payment: payment, Merchant: who, ClientCountry: r.ClientCountry(), Currencies: units})
+	r.SuccessJSON(billing.CustomerConfig{Payment: payment, Merchant: who, ClientCountry: r.ClientCountry(), PricingUnits: units})
 }
 
 // PublicConfigDocument is GET /v1/config on a mount reporting capabilities:
@@ -118,11 +118,11 @@ func loadPaymentConfig(r *httprequest.Request, mid billing.MerchantID) (billing.
 // loadPublicMerchant is the merchant's display name, its logo and support
 // page when they are https URLs, its own units and its card forms' billing
 // fields.
-func loadPublicMerchant(r *httprequest.Request, mid billing.MerchantID) (billing.PublicMerchant, []billing.MerchantCurrency, billing.BillingFieldSettings, bool) {
+func loadPublicMerchant(r *httprequest.Request, mid billing.MerchantID) (billing.PublicMerchant, []billing.PricingUnit, billing.BillingFieldSettings, bool) {
 	name, settings, err := r.State.Merchants.MerchantSettings(r.Request.Context(), mid)
 	var units currency.Registry
 	if err == nil {
-		units, err = merchantconfig.NormalizeCurrencies(settings.Currencies)
+		units, err = merchantconfig.NormalizeCurrencies(settings.PricingUnits)
 	}
 	if err != nil {
 		r.Log.ErrorContext(r.Request.Context(), "customer config: merchant settings could not be loaded", logx.Err(err), "merchant_id", mid.String())

@@ -76,8 +76,8 @@ var ErrUnavailable = fmt.Errorf("openrails: gate: OpenRails is unavailable: %w",
 // errGateClosed is a call on a closed gate.
 var errGateClosed = errors.New("openrails: gate: closed")
 
-// newStreamID is a gate's stream id: a UUIDv7, as the server requires.
-func newStreamID() billing.UsageStreamID { return billing.UsageStreamID(uuid.Must(uuid.NewV7())) }
+// newStreamID is a gate's session id: a UUIDv7, as the server requires.
+func newStreamID() billing.GateSessionID { return billing.GateSessionID(uuid.Must(uuid.NewV7())) }
 
 // NewGate starts a gate over c, a remote or embedded merchant handle acting
 // as itself: a gate serves every request, so a handle made with ActingFor is
@@ -242,7 +242,7 @@ type Ticket struct {
 	params  billing.AdmitParams
 	refusal *billing.Refusal
 	// consumption is what a Strict ticket took; zero when it took nothing.
-	consumption billing.ConsumptionID
+	consumption billing.ReservationID
 
 	mu    sync.Mutex
 	state ticketState

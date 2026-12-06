@@ -57,22 +57,22 @@ type SubscriptionHistoryTransition struct {
 // messages, card data and stored-credential references are deliberately absent.
 // Action is the answer's classification, not a promise to execute a retry.
 type SubscriptionHistoryAttempt struct {
-	ID              PaymentAttemptID  `json:"id"`
-	Kind            string            `json:"kind"`
-	Outcome         AttemptOutcome    `json:"outcome"`
-	DeclineCause    DeclineCause      `json:"decline_cause,omitempty"`
-	Reason          string            `json:"reason,omitempty"`
-	Action          string            `json:"action,omitempty"`
-	Source          string            `json:"source"`
-	ObservedVia     string            `json:"observed_via"`
-	Amount          catalog.Decimal   `json:"amount"`
-	Currency        catalog.Currency  `json:"currency"`
-	PSPID           PSPID             `json:"psp_id"`
-	InvoiceID       *InvoiceID        `json:"invoice_id,omitempty"`
-	PaymentID       *PaymentID        `json:"payment_id,omitempty"`
-	RenewalID       *RenewalID        `json:"renewal_id,omitempty"`
-	PaymentMethodID *PaymentMethodID  `json:"payment_method_id,omitempty"`
-	OperationID     *ProviderIntentID `json:"operation_id,omitempty"`
+	ID              PaymentAttemptID     `json:"id"`
+	Kind            string               `json:"kind"`
+	Outcome         AttemptOutcome       `json:"outcome"`
+	DeclineCause    DeclineCause         `json:"decline_cause,omitempty"`
+	Reason          string               `json:"reason,omitempty"`
+	Action          string               `json:"action,omitempty"`
+	Source          string               `json:"source"`
+	ObservedVia     string               `json:"observed_via"`
+	Amount          catalog.Decimal      `json:"amount"`
+	Currency        catalog.Currency     `json:"currency"`
+	PSPID           PSPID                `json:"psp_id"`
+	InvoiceID       *InvoiceID           `json:"invoice_id,omitempty"`
+	PaymentID       *PaymentID           `json:"payment_id,omitempty"`
+	RenewalID       *RenewalID           `json:"renewal_id,omitempty"`
+	PaymentMethodID *PaymentMethodID     `json:"payment_method_id,omitempty"`
+	OperationID     *ProviderOperationID `json:"operation_id,omitempty"`
 }
 
 // SubscriptionHistoryOperation is one write OpenRails queued for the
@@ -81,21 +81,21 @@ type SubscriptionHistoryAttempt struct {
 // unknown_needs_verify is not a decline. Reason is why its latest attempt did
 // not succeed, or why it was canceled.
 type SubscriptionHistoryOperation struct {
-	ID         ProviderIntentID     `json:"id"`
-	Kind       string               `json:"kind"`
-	Status     ProviderIntentStatus `json:"status"`
-	ExecutedAt *time.Time           `json:"executed_at"`
-	Reason     string               `json:"reason,omitempty"`
+	ID         ProviderOperationID     `json:"id"`
+	Kind       string                  `json:"kind"`
+	Status     ProviderOperationStatus `json:"status"`
+	ExecutedAt *time.Time              `json:"executed_at"`
+	Reason     string                  `json:"reason,omitempty"`
 }
 
 // SubscriptionHistoryAttribution identifies the recorded initiator and executing
 // path. Missing fields are unknown, not necessarily system initiated.
 // OperationID is the provider operation the fact came from.
 type SubscriptionHistoryAttribution struct {
-	Origin      string            `json:"origin,omitempty"`
-	Actor       string            `json:"actor,omitempty"`
-	Executor    string            `json:"executor,omitempty"`
-	OperationID *ProviderIntentID `json:"operation_id,omitempty"`
+	Origin      string               `json:"origin,omitempty"`
+	Actor       string               `json:"actor,omitempty"`
+	Executor    string               `json:"executor,omitempty"`
+	OperationID *ProviderOperationID `json:"operation_id,omitempty"`
 }
 
 // SubscriptionHistoryChange records a change of the card a subscription

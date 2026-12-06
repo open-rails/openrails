@@ -38,15 +38,15 @@ Usage billing decides what usage costs and bills it in arrears. Usage reporting,
 
 - **Intake**: `POST /v1/usage/sync` ([entitlements and allowances](entitlements.md)).
 - **Running charges** (`merchant:usage:manage`, reads `merchant:usage:read`):
-  `Charges.Start` (`POST /v1/running-charges`), `Charges.Stop`,
-  `Charges.Get`, `Charges.List`; `GET /v1/customers/{customer_id}/wallet`
+  `UsageSessions.Start` (`POST /v1/usage-sessions`), `UsageSessions.Stop`,
+  `UsageSessions.Get`, `UsageSessions.List`; `GET /v1/customers/{customer_id}/credit-balance`
   ([running charges](../client.md#usage-and-running-charges)); in a host transaction
-  (`Client.WithTx`) `Charges.Start`, `Charges.Stop`.
+  (`Client.WithTx`) `UsageSessions.Start`, `UsageSessions.Stop`.
 - **Catalog** uses `GET /v1/meters`, `GET /v1/meters/{key}` and `PUT /v1/meters/{key}` for measurement. Create or archive a metered Price with `POST /v1/prices` and `PATCH /v1/prices/{id}`, or declare both objects in one catalog document.
 - **Staff**: `Customers.Update` (`usage_billing`); `POST /v1/invoices/{id}/waive-balance`,
   `POST /v1/invoices/{id}/mark-uncollectible`, `POST /v1/payments`; `GET /v1/customers/{customer_id}/usage`,
   `GET /v1/customers/{customer_id}/usage/series` (the customer's reads).
-- **Customer**: `GET /v1/me/usage` (totals on any zone's days) and `GET /v1/me/usage/series` (by hour, day, week or month in any zone; at most `billing.MaxUsageBuckets` buckets), both from history by event type or meter (`UsageHistory`), by invoker from raw events within 90 days; `/v1/me/wallet/transactions`.
+- **Customer**: `GET /v1/me/usage` (totals on any zone's days) and `GET /v1/me/usage/series` (by hour, day, week or month in any zone; at most `billing.MaxUsageBuckets` buckets), both from history by event type or meter (`UsageHistory`), by invoker from raw events within 90 days; `/v1/me/credit-transactions`.
 - **Metrics and events**: `usage_units` and `usage_charged` (`POST /v1/metrics/query`); `delinquency.*`; customer facts `invoice_due`, `invoice_overdue`, `invoice_collection_stopped`.
 - **Configuration**: merchant `usage_billing` (its terms turn usage billing on), `billing_period_boundary`
   ([usage billing](../client.md#usage-and-running-charges)).

@@ -121,8 +121,8 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 		Merchants: []billing.MerchantDeclaration{
 			// Wallets hold a merchant's own units: every world's merchants
 			// declare walletUnit.
-			{MerchantDocument: billing.MerchantDocument{Slug: "alpha", DisplayName: "Alpha", MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{creditsUnit}}}},
-			{MerchantDocument: billing.MerchantDocument{Slug: "beta", DisplayName: "Beta", MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{creditsUnit}}}},
+			{MerchantDocument: billing.MerchantDocument{Slug: "alpha", DisplayName: "Alpha", MerchantSettings: billing.MerchantSettings{PricingUnits: []billing.PricingUnit{creditsUnit}}}},
+			{MerchantDocument: billing.MerchantDocument{Slug: "beta", DisplayName: "Beta", MerchantSettings: billing.MerchantSettings{PricingUnits: []billing.PricingUnit{creditsUnit}}}},
 		},
 	}
 	w.deps = openrails.Deps{Postgres: pool, Clock: w.clock, FXTransport: fixedFX(t), ClickHouse: criticalClickHouse(t, w.schema)}
@@ -133,19 +133,19 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	// A configure that rebuilt alpha's or beta's declaration (a Vault
 	// world's slug-only one) keeps walletUnit.
 	for i := range w.cfg.Merchants {
-		if m := &w.cfg.Merchants[i]; (m.Slug == "alpha" || m.Slug == "beta") && len(m.Currencies) == 0 {
-			m.Currencies = []billing.MerchantCurrency{creditsUnit}
+		if m := &w.cfg.Merchants[i]; (m.Slug == "alpha" || m.Slug == "beta") && len(m.PricingUnits) == 0 {
+			m.PricingUnits = []billing.PricingUnit{creditsUnit}
 		}
 	}
 	// Where Vault holds merchant configuration a declaration names only its
 	// slug: its units are written to Vault once the engine runs.
-	vaultUnits := map[string][]billing.MerchantCurrency{}
+	vaultUnits := map[string][]billing.PricingUnit{}
 	if w.cfg.Vault.KVMount != "" {
 		for i := range w.cfg.Merchants {
-			if units := w.cfg.Merchants[i].Currencies; len(units) > 0 {
+			if units := w.cfg.Merchants[i].PricingUnits; len(units) > 0 {
 				vaultUnits[w.cfg.Merchants[i].Slug] = units
 			}
-			w.cfg.Merchants[i].Currencies = nil
+			w.cfg.Merchants[i].PricingUnits = nil
 		}
 	}
 	w.deps.Logger = census.logger(w.deps.Logger)
@@ -187,7 +187,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 // operator would, outside OpenRails: no edit is admitted or recorded as an
 // actor's. The reload that serves them records the document as Vault's, as a
 // file world's start records its declaration as the file's.
-func holdUnitsInVault(t *testing.T, w *world, id billing.MerchantID, units []billing.MerchantCurrency) {
+func holdUnitsInVault(t *testing.T, w *world, id billing.MerchantID, units []billing.PricingUnit) {
 	t.Helper()
 	cache := embedded.Graph(w.engine).Runtime.MerchantConfig
 	source, ok := cache.Source().(*merchantdocs.VaultSource)
@@ -196,13 +196,13 @@ func holdUnitsInVault(t *testing.T, w *world, id billing.MerchantID, units []bil
 	held, err := cache.Reload(ctx, id)
 	require.NoError(t, err)
 	doc := held.Merchant.Value
-	doc.Currencies = units
+	doc.PricingUnits = units
 	_, err = source.PutMerchant(ctx, id, doc, held.Merchant.Revision)
 	require.NoError(t, err)
 	served, err := cache.Reload(ctx, id)
 	require.NoError(t, err)
 	require.NotContains(t, served.Rejected, merchantdocs.MerchantDoc)
-	require.Len(t, served.Merchant.Value.Currencies, len(units), "Vault serves %s's units", id)
+	require.Len(t, served.Merchant.Value.PricingUnits, len(units), "Vault serves %s's units", id)
 }
 
 // worldsByMerchant finds a fixture's world from one of its merchants.
@@ -503,14 +503,14 @@ func walletBalance(t *testing.T, client *openrails.Client, customer billing.Cust
 // grants.
 func overdraftIn(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency string) catalog.Decimal {
 	t.Helper()
-	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: catalog.Currency(currency)})
+	b, err := invoke[*billing.CreditBalance](t.Context(), client, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: catalog.Currency(currency)})
 	require.NoError(t, err)
 	return b.OverdraftAmount
 }
 
 func balanceIn(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency string, available, pending, posted int64) {
 	t.Helper()
-	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: catalog.Currency(currency)})
+	b, err := invoke[*billing.CreditBalance](t.Context(), client, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: catalog.Currency(currency)})
 	require.NoError(t, err)
 	require.Equal(t, customer, b.CustomerID)
 	require.Equal(t, catalog.Currency(currency), b.Currency)
@@ -525,13 +525,13 @@ func balanceIn(t *testing.T, client *openrails.Client, customer billing.Customer
 // dollars where credit in a currency is what they prove.
 const walletUnit = "CREDITS"
 
-var creditsUnit = billing.MerchantCurrency{Code: walletUnit, Name: "Credits", Scale: 2}
+var creditsUnit = billing.PricingUnit{Code: walletUnit, Name: "Credits", Scale: 2}
 
 // amount is a written amount in native units, as a catalog document writes
 // it: "40 USD" is 40_000_000 and "1.5 CREDITS" 150. A currency counts at
 // OpenRails' registry's scale; a merchant's unit at its declaration's, from
 // units or else the suite's (creditsUnit, goldUnit).
-func amount(written string, units ...billing.MerchantCurrency) int64 {
+func amount(written string, units ...billing.PricingUnit) int64 {
 	value, code, ok := strings.Cut(strings.TrimSpace(written), " ")
 	if !ok {
 		panic(fmt.Sprintf("amount %q: write a decimal and its currency, as in \"40 USD\"", written))
@@ -558,7 +558,7 @@ func amount(written string, units ...billing.MerchantCurrency) int64 {
 // qty is a meter quantity written in the meter's unit, in micro-units, as a
 // document writes it: "7" is 7_000_000 and "0.25" 250_000.
 // money is a written amount ("40 USD") as the wire's major-unit decimal.
-func money(written string, units ...billing.MerchantCurrency) catalog.Decimal {
+func money(written string, units ...billing.PricingUnit) catalog.Decimal {
 	_, code, _ := strings.Cut(strings.TrimSpace(written), " ")
 	scale := knownScale(code)
 	for _, unit := range units {

@@ -175,7 +175,7 @@ products:
 			require.EqualValues(t, 1000, effect.Amount)
 		}
 		require.Len(t, provider.effects(t), 3)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"calendar:paid"}, At: april.Add(-time.Microsecond)})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"calendar:paid"}, At: april.Add(-time.Microsecond)})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["calendar:paid"], "default access follows each unequal calendar period")
 		_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{DisplayName: catalog.Value("Renamed")})
@@ -198,7 +198,7 @@ products:
 		require.NoError(t, err)
 		require.EqualValues(t, -10_000_000, parseUSD(t, refund.Amount))
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.AccessRefunded, "", ""), "the calendar line identifies its exact initial access window")
-		access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"calendar:paid"}, At: april.Add(-time.Microsecond)})
+		access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"calendar:paid"}, At: april.Add(-time.Microsecond)})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["calendar:paid"], "refunding January leaves March's paid access intact")
 	})

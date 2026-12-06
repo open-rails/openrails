@@ -204,7 +204,7 @@ func (s *Collector) createStripeCheckoutSession(ctx context.Context, params stri
 	target := rails.PSPTarget{MerchantID: mid, ID: db.PSPIDFromContext(ctx), Rail: models.RailStripe}
 	var opID uuid.UUID
 	if raw := strings.TrimSpace(params.OperationID); raw != "" {
-		if parsed, err := billing.ParseProviderIntentID(raw); err == nil {
+		if parsed, err := billing.ParseProviderOperationID(raw); err == nil {
 			opID = parsed.UUID()
 		} else if parsedUUID, err := uuid.Parse(raw); err == nil {
 			opID = parsedUUID

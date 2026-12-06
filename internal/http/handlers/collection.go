@@ -23,7 +23,7 @@ func readInvoiceCollection(r *httprequest.Request, actor *billingservice.Invoice
 	if !ok {
 		return
 	}
-	var query billing.GetCollectionParams
+	var query billing.GetPaymentIntentParams
 	if !r.BindQuery(&query) {
 		return
 	}
@@ -56,7 +56,7 @@ func readCheckoutCollection(r *httprequest.Request, actor *billingservice.Invoic
 	if !ok {
 		return
 	}
-	var query billing.GetCollectionParams
+	var query billing.GetPaymentIntentParams
 	if !r.BindQuery(&query) {
 		return
 	}

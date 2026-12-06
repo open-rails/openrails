@@ -120,7 +120,7 @@ func remoteHandle(t *testing.T, url string, mid billing.MerchantID, credential R
 
 func check(t *testing.T, client *Client, customer billing.CustomerID, keys ...string) *billing.EntitlementCheck {
 	t.Helper()
-	out, err := client.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: keys})
+	out, err := client.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: keys})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func check(t *testing.T, client *Client, customer billing.CustomerID, keys ...st
 
 func checkLive(t *testing.T, client *Client, customer billing.CustomerID, keys ...string) *billing.EntitlementCheck {
 	t.Helper()
-	out, err := client.Uncached().Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: keys})
+	out, err := client.Uncached().Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: keys})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,25 +215,25 @@ func TestEntitlementCheckCachesAllowedKeysOnly(t *testing.T) {
 	}
 	historical := params
 	historical.At = time.Now()
-	if _, err := client.Access().Check(t.Context(), historical); err != nil {
+	if _, err := client.Entitlements().Check(t.Context(), historical); err != nil {
 		t.Fatal(err)
 	}
 	prefix := params
 	prefix.Prefixes = []string{"prefix:"}
-	if _, err := client.Access().Check(t.Context(), prefix); err != nil {
+	if _, err := client.Entitlements().Check(t.Context(), prefix); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Uncached().Access().Check(t.Context(), params); err != nil {
+	if _, err := client.Uncached().Entitlements().Check(t.Context(), params); err != nil {
 		t.Fatal(err)
 	}
 	invalid := params
 	invalid.PrefixLimit = -1
-	if _, err := client.Access().Check(t.Context(), invalid); !errors.Is(err, billing.ErrInvalid) {
+	if _, err := client.Entitlements().Check(t.Context(), invalid); !errors.Is(err, billing.ErrInvalid) {
 		t.Fatalf("invalid check error = %v, want invalid request", err)
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := client.Access().Check(canceled, params); !errors.Is(err, context.Canceled) {
+	if _, err := client.Entitlements().Check(canceled, params); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled cached check error = %v, want context canceled", err)
 	}
 	wantRequests(t, server, 8)
@@ -387,7 +387,7 @@ func TestEntitlementCheckCacheRequiresMetadataAndScope(t *testing.T) {
 			client := remoteHandle(t, server.URL, mid, RemoteCredential{APIKey: "test-key"}, EntitlementCheckCacheOptions{})
 			params := billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.New()), Entitlements: []string{"premium"}}
 			for range 2 {
-				out, err := client.Access().Check(t.Context(), params)
+				out, err := client.Entitlements().Check(t.Context(), params)
 				switch {
 				case !test.bound && !errors.Is(err, billing.ErrUnreachable):
 					t.Fatalf("unbound check = %+v, %v; want ErrUnreachable", out, err)
@@ -424,7 +424,7 @@ func TestEntitlementCheckCacheDoesNotSkipTokenProvider(t *testing.T) {
 	}}, EntitlementCheckCacheOptions{})
 	params := billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.New()), Entitlements: []string{"premium"}}
 	for range 2 {
-		if _, err := client.Access().Check(t.Context(), params); err != nil {
+		if _, err := client.Entitlements().Check(t.Context(), params); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -568,7 +568,7 @@ func TestEntitlementCheckLiveDenialRefusesInFlightFill(t *testing.T) {
 	}
 	inFlight := make(chan result, 1)
 	go func() {
-		out, err := client.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"premium"}})
+		out, err := client.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"premium"}})
 		inFlight <- result{out, err}
 	}()
 	<-evaluated
@@ -696,7 +696,7 @@ func TestEntitlementLiveEvictionKeepsCallerDeadline(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 		started := time.Now()
-		out, err := client.Uncached().Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.New()), Entitlements: []string{"premium"}})
+		out, err := client.Uncached().Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.New()), Entitlements: []string{"premium"}})
 		if err != nil || out.Entitlements["premium"] {
 			t.Fatalf("live check = %+v, %v; want the denial", out, err)
 		}

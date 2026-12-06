@@ -830,7 +830,7 @@ func TestNoticesFollowState(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 7*24, suspendHeld, accountInbox(t, &inbox))
 		due := *sub.CurrentPeriodEndsAt
 		fleet := quietFleet(t, a.world)
-		page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+		page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
 		require.NoError(t, err)
 		var graceEnds *time.Time
 		for _, g := range page.Items {

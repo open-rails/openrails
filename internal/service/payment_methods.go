@@ -94,7 +94,7 @@ func paymentMethodDeleteRefusal(ctx context.Context, log *slog.Logger, pm *model
 		if !errors.As(err, &processing) {
 			return api.Coded(billing.CodeServiceUnavailable, "Card removal could not be confirmed. Please try again.")
 		}
-		removal := billing.PaymentMethodRemoval{Status: billing.PaymentMethodRemovalPending, Reference: billing.ProviderIntentID(processing.Reference)}
+		removal := billing.PaymentMethodRemoval{Status: billing.PaymentMethodRemovalPending, Reference: billing.ProviderOperationID(processing.Reference)}
 		message := "Card removal is pending. You can retry this removal."
 		if processing.NeedsSupport {
 			removal.Status = billing.PaymentMethodRemovalNeedsSupport
@@ -109,7 +109,7 @@ func paymentMethodDeleteRefusal(ctx context.Context, log *slog.Logger, pm *model
 		log.InfoContext(ctx, "Payment method deletion refused for an unqualified vault", logx.Err(err))
 		return api.Coded(billing.CodePaymentMethodDeleteUnsupported, "This card can't be removed here. Contact support to remove it.")
 	case errors.Is(err, payments.ErrPaymentMethodCustodianUnsupported):
-		return api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"custodian": pm.Custodian})
+		return api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"card_vault": pm.Custodian})
 	case errors.Is(err, payments.ErrPaymentMethodsUnsupportedOnRail):
 		return api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"rail": pm.Rail})
 	case errors.Is(err, destructive.ErrHeld):

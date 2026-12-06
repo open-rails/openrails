@@ -526,7 +526,7 @@ export function PSPsTab() {
 
   const psps = useQuery(adminQueries.psps())
   const rails = useQuery(adminQueries.rails())
-  const vaults = useQuery(adminQueries.custodians())
+  const vaults = useQuery(adminQueries.cardVaults())
   const edits = useMerchantConfigEdits()
   if (psps.isPending || rails.isPending)
     return (
@@ -744,7 +744,7 @@ function PSPRow({
               data-testid="psp-card-storage"
             >
               <AdminMessage id={"Card storage: "} />
-              {adminText(cardStorageLabel(psp.rail, psp.custodian, vaultKinds))}
+              {adminText(cardStorageLabel(psp.rail, psp.card_vault, vaultKinds))}
             </span>
           )}
         </div>
@@ -915,7 +915,7 @@ export function EditPSPDialog({
   const setting = PUBLIC_SETTINGS[psp.rail]
   const current = setting ? (psp[setting.key] ?? "") : ""
   const storageOptions = psp.card_storage_options ?? []
-  const storage = psp.custodian ?? ""
+  const storage = psp.card_vault ?? ""
   const form = useForm({
     defaultValues: {
       setting: current,
@@ -935,7 +935,7 @@ export function EditPSPDialog({
           credentials: supplied,
         }
         if (setting && changed) params[setting.key] = value.setting.trim()
-        if (value.storage !== storage) params.custodian = value.storage
+        if (value.storage !== storage) params.card_vault = value.storage
         await updatePSP.mutateAsync({ id: psp.id, psp: params })
         toast.success(`${psp.key} saved`)
         close(false)

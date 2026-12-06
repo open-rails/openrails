@@ -356,9 +356,9 @@ func TestPaymentMethodContracts(t *testing.T) {
 			t.Cleanup(hyperswitch.Close)
 			w.cfg.HyperSwitch = billing.HyperSwitchConfig{APIBaseURL: hyperswitch.URL, SDKURL: hyperswitch.URL + "/sdk"}
 			merchant := cfgMerchant(w.cfg, "alpha")
-			merchant.Custodians = billing.Custodians{"hs": {Kind: billing.CardVaultHyperSwitch, Environment: billing.EnvironmentTest, AccountID: "merchant_critical",
+			merchant.CardVaults = billing.CardVaults{"hs": {Kind: billing.CardVaultHyperSwitch, Environment: billing.EnvironmentTest, AccountID: "merchant_critical",
 				Settings: map[string]any{"public_api_key": "pk_snd_critical", "profile_id": "pro_critical"}, Secrets: map[string]string{"api_key": "snd_critical_private"}}}
-			merchant.PSPs["hs"] = openrails.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, Custodian: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
+			merchant.PSPs["hs"] = openrails.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, CardVault: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		})
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})

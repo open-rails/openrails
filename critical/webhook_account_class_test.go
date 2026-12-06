@@ -126,7 +126,7 @@ func TestWebhookAccountClasses(t *testing.T) {
 			"stripe": openrails.StripePSP{AccountID: "acct_owned", Environment: billing.EnvironmentLive, SecretKey: "sk_live_owner", WebhookSigningSecret: "whsec_owner"}.PSPConfig(),
 		}, nil, func(w *world) {
 			declaration := cfgMerchant(w.cfg, "alpha")
-			declaration.Custodians = billing.Custodians{"cards": {Kind: "basis_theory", Environment: "live", AccountID: "00000000-0000-4000-8000-0000000000c1",
+			declaration.CardVaults = billing.CardVaults{"cards": {Kind: "basis_theory", Environment: "live", AccountID: "00000000-0000-4000-8000-0000000000c1",
 				Settings: map[string]any{"public_api_key": "public-owner"}, Secrets: map[string]string{"api_key": "private-owner"}}}
 			setCfgMerchant(&w.cfg, "alpha", declaration)
 		})
@@ -143,16 +143,16 @@ func TestWebhookAccountClasses(t *testing.T) {
 		a.restartWith(t, func(cfg *openrails.Config) {
 			declaration := cfgMerchant(*cfg, "beta")
 			declaration.PSPs = billing.PSPs{"squat": openrails.StripePSP{AccountID: "acct_owned", Environment: billing.EnvironmentTest, SecretKey: "sk_test_squat", WebhookSigningSecret: "whsec_squat"}.PSPConfig()}
-			declaration.Custodians = billing.Custodians{"cards": {Kind: "basis_theory", Environment: "test", AccountID: "00000000-0000-4000-8000-0000000000c1",
+			declaration.CardVaults = billing.CardVaults{"cards": {Kind: "basis_theory", Environment: "test", AccountID: "00000000-0000-4000-8000-0000000000c1",
 				Settings: map[string]any{"public_api_key": "public-squat"}, Secrets: map[string]string{"api_key": "private-squat"}}}
 			setCfgMerchant(cfg, "beta", declaration)
 		})
 		require.Empty(t, pspIDs(t, a.beta), "a file-declared claim of another merchant's account in the other class is not served")
 		require.Equal(t, map[string]uuid.UUID{"stripe": owner}, pspIDs(t, a.alpha))
-		custodians, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), a.betaRemote, "ListCustodians")
+		custodians, err := invoke[*billing.ListPage[billing.CardVault]](t.Context(), a.betaRemote, "ListCardVaults")
 		require.NoError(t, err)
 		require.Empty(t, custodians.Items, "a custodian tenant another merchant holds in the other class is not served")
-		custodians, err = invoke[*billing.ListPage[billing.Custodian]](t.Context(), a.alphaRemote, "ListCustodians")
+		custodians, err = invoke[*billing.ListPage[billing.CardVault]](t.Context(), a.alphaRemote, "ListCardVaults")
 		require.NoError(t, err)
 		require.Len(t, custodians.Items, 1)
 

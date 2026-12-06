@@ -8,7 +8,7 @@ package billing
 // confirmed with each signature. authenticate: the PSP's own script completes
 // Payload on the host page (Stripe.js handleNextAction with client_secret),
 // then the payable is confirmed. capture: vendor-owned card fields consume
-// Payload (custodian_id, session_id, customer_id, sdk_url, api_base_url,
+// Payload (card_vault_id, session_id, customer_id, sdk_url, api_base_url,
 // public_api_key, sdk_authorization, expires_at); confirm the payment method
 // with that session and its returned token. Capture never charges a card.
 type NextAction struct {

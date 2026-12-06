@@ -233,9 +233,9 @@ func finishCanceledAction(ctx context.Context, tx pgx.Tx, mid, action uuid.UUID)
 }
 
 // View is an intent on the wire.
-func View(in gen.BillingProviderIntent) billing.ProviderIntent {
-	v := billing.ProviderIntent{ID: billing.ProviderIntentID(in.ID), Type: in.IntentType, Rail: billing.Rail(in.Rail),
-		Status: billing.ProviderIntentStatus(in.Status), Origin: billing.ProviderIntentOrigin(in.Origin),
+func View(in gen.BillingProviderIntent) billing.ProviderOperation {
+	v := billing.ProviderOperation{ID: billing.ProviderOperationID(in.ID), Type: in.IntentType, Rail: billing.Rail(in.Rail),
+		Status: billing.ProviderOperationStatus(in.Status), Origin: billing.ProviderOperationOrigin(in.Origin),
 		OriginReason: in.OriginReason, LastFailureReason: in.LastFailureReason, CreatedAt: in.CreatedAt.UTC()}
 	if in.BlockedBy != nil {
 		incident := billing.IncidentID(*in.BlockedBy)
@@ -253,10 +253,10 @@ func View(in gen.BillingProviderIntent) billing.ProviderIntent {
 }
 
 // View is a cancel's result on the wire.
-func (r CancelResult) View(dryRun bool) billing.ProviderIntentCancelResult {
-	out := billing.ProviderIntentCancelResult{Canceled: []billing.CanceledProviderIntent{}, Skipped: []billing.ProviderIntent{}, DryRun: dryRun}
+func (r CancelResult) View(dryRun bool) billing.ProviderOperationCancelResult {
+	out := billing.ProviderOperationCancelResult{Canceled: []billing.CanceledProviderOperation{}, Skipped: []billing.ProviderOperation{}, DryRun: dryRun}
 	for _, c := range r.Canceled {
-		out.Canceled = append(out.Canceled, billing.CanceledProviderIntent{ProviderIntent: View(c.Intent), WasStatus: billing.ProviderIntentStatus(c.Was)})
+		out.Canceled = append(out.Canceled, billing.CanceledProviderOperation{ProviderOperation: View(c.Intent), WasStatus: billing.ProviderOperationStatus(c.Was)})
 	}
 	for _, s := range r.Skipped {
 		out.Skipped = append(out.Skipped, View(s))

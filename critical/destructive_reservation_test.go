@@ -22,7 +22,7 @@ import (
 // the reservation a crash between admission and start leaves behind.
 type reservationWorld struct {
 	*authorityWorld
-	grants             []billing.ProductAccessGrant
+	grants             []billing.EntitlementGrant
 	key                string
 	actorIssuer, actor string
 	actorKey           string
@@ -38,11 +38,11 @@ func newReservationWorld(t *testing.T, configure ...func(*world)) *reservationWo
 }
 
 // revoke revokes grant over HTTP, answering the status, Retry-After and body.
-func (w *reservationWorld) revoke(t *testing.T, grant billing.ProductAccessGrant) (int, string, []byte) {
+func (w *reservationWorld) revoke(t *testing.T, grant billing.EntitlementGrant) (int, string, []byte) {
 	t.Helper()
-	body, err := json.Marshal(billing.RevokeProductAccessParams{Reason: reservationReason})
+	body, err := json.Marshal(billing.RevokeEntitlementGrantParams{Reason: reservationReason})
 	require.NoError(t, err)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, w.server.URL+"/v1/product-access/"+grant.ID.String()+"/revoke", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, w.server.URL+"/v1/entitlement-grants/"+grant.ID.String()+"/revoke", bytes.NewReader(body))
 	require.NoError(t, err)
 	request.Header.Set("Authorization", "Bearer "+w.key)
 	request.Header.Set("Content-Type", "application/json")
@@ -60,7 +60,7 @@ func (w *reservationWorld) actions() string {
 }
 
 // learnActor reads the actor of the revocation of grant.
-func (w *reservationWorld) learnActor(t *testing.T, grant billing.ProductAccessGrant) {
+func (w *reservationWorld) learnActor(t *testing.T, grant billing.EntitlementGrant) {
 	t.Helper()
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT actor_issuer, actor_id, actor_key FROM "+w.actions()+" WHERE merchant_id = $1 AND target = $2",
 		w.alpha.MerchantID().UUID(), grant.ID.UUID().String()).Scan(&w.actorIssuer, &w.actor, &w.actorKey))
@@ -68,7 +68,7 @@ func (w *reservationWorld) learnActor(t *testing.T, grant billing.ProductAccessG
 
 // reserve stages the reservation a crash leaves, admitted now; for a grant,
 // under the key its revocation by the world's actor uses.
-func (w *reservationWorld) reserve(t *testing.T, grant *billing.ProductAccessGrant) uuid.UUID {
+func (w *reservationWorld) reserve(t *testing.T, grant *billing.EntitlementGrant) uuid.UUID {
 	t.Helper()
 	target, actionKey := uuid.NewString(), "crashed-"+uuid.NewString()
 	if grant != nil {

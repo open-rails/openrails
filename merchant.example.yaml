@@ -23,8 +23,8 @@ psps:
     archived: false
     # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
     takes_new_payments: true
-    # Custodian is where this PSP stores the cards it takes: a declared custodian's key, or billing.PlatformCustodian for the deployment's hosted vault; "" means NMI's customer vault.
-    custodian: ""
+    # CardVault is where this PSP stores the cards it takes: a declared card vault's key, or billing.PlatformCardVault for the deployment's hosted vault; "" means NMI's customer vault.
+    card_vault: ""
     # WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
     webhook_overlap_expires_at: ""
     # TokenizationKey is the public Collect.js key the browser's card fields use.
@@ -116,16 +116,16 @@ psps:
     secrets:
       # RPCURL is the PSP's own Solana JSON-RPC endpoint, tried before the network's public one.
       rpc_url: ""
-# Custodians is the operator-declared custodian catalog, keyed by custodian key.
-custodians:
+# CardVaults is the operator-declared card vault catalog, keyed by card vault key.
+card_vaults:
   basis_theory:
     # Kind is the vendor: basis_theory or hyperswitch.
     kind: basis_theory
     # Environment is the tenant's money class: live (the default) or test.
     environment: ""
-    # AccountID is the custodian-native tenant identity (Basis Theory: the tenant id).
+    # AccountID is the vault-native tenant identity (Basis Theory: the tenant id).
     account_id: ""
-    # Archived drains the custodian: instruments it holds stay chargeable, no new arrangement may reference it.
+    # Archived drains the card vault: instruments it holds stay chargeable, no new arrangement may reference it.
     archived: false
     # Settings are the declared NON-secret knobs, validated against the kind's registry: public_api_key, network_tokens.
     settings:
@@ -142,9 +142,9 @@ custodians:
     kind: hyperswitch
     # Environment is the tenant's money class: live (the default) or test.
     environment: ""
-    # AccountID is the custodian-native tenant identity (Basis Theory: the tenant id).
+    # AccountID is the vault-native tenant identity (Basis Theory: the tenant id).
     account_id: ""
-    # Archived drains the custodian: instruments it holds stay chargeable, no new arrangement may reference it.
+    # Archived drains the card vault: instruments it holds stay chargeable, no new arrangement may reference it.
     archived: false
     # Settings are the declared NON-secret knobs, validated against the kind's registry: public_api_key, network_tokens.
     settings:
@@ -261,8 +261,8 @@ accounting:
   timezone: ""
   # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
   basis: ""
-# Currencies are the merchant's own units (MerchantCurrency), at most 32.
-currencies:
+# PricingUnits are the merchant's own units (PricingUnit), at most 32.
+pricing_units:
     # Code is the unit's code: up to twelve upper-case letters or digits, starting with a letter.
   - code: ""
     # Name is how it reads ("Gold coins").

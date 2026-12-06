@@ -102,7 +102,7 @@ func storeRows(t *testing.T, w *world, query string) [][]string {
 
 // storedAgo dates the stream's last first send ago by the database's clock,
 // as if it had sent nothing new since.
-func storedAgo(t *testing.T, w *world, stream billing.UsageStreamID, ago time.Duration) {
+func storedAgo(t *testing.T, w *world, stream billing.GateSessionID, ago time.Duration) {
 	t.Helper()
 	tag, err := w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "usage_streams")+" SET stored_at = now() - make_interval(secs => $3) WHERE merchant_id = $1 AND id = $2",
 		w.alpha.MerchantID().UUID(), stream.UUID(), ago.Seconds())
@@ -135,7 +135,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		stream := newStream()
 		items := unitItems(customer, 1, 3)
 		failAfterStore(t, stream)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: items})
 		require.Error(t, err)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the store took the attempt, its quota lines with it; PostgreSQL settled nothing")
 
@@ -171,7 +171,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 			var wg sync.WaitGroup
 			for i := range outs {
 				wg.Go(func() {
-					outs[i], errs[i] = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
+					outs[i], errs[i] = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: items})
 				})
 			}
 			wg.Wait()
@@ -202,10 +202,10 @@ func TestUsageExactlyOnce(t *testing.T) {
 		// ingested_at cannot be set (the store stamps it, and it is in the
 		// partition key), so the attempt's copies are taken again two hours
 		// earlier and the fresh ones deleted.
-		attempt := func(t *testing.T, w *world, stream billing.UsageStreamID, items []billing.UsageEvent) {
+		attempt := func(t *testing.T, w *world, stream billing.GateSessionID, items []billing.UsageEvent) {
 			t.Helper()
 			failAfterStore(t, stream)
-			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: items})
 			require.Error(t, err)
 			ageUsage(t, w, fmt.Sprintf("stream_id = toUUID('%s') AND id IN (%s)", stream.UUID(), idsIn(items)), 2*time.Hour)
 		}
@@ -258,7 +258,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		outage := occurredAt(unitItems(customer, 2, 3), w.clock.Now().Add(-2*time.Hour))
 		conn.refuse.Store(1 << 20)
 		for range 3 {
-			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: outage})
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: outage})
 			requireUnavailable(t, err)
 		}
 		storedAgo(t, w, stream, 2*time.Hour)
@@ -294,7 +294,7 @@ func TestUsageRefusedItems(t *testing.T) {
 		storedAgo(t, w, stream, stale)
 		// The gate resends events it first sent that long ago, marked so.
 		expired := occurredAt([]billing.UsageEvent{walletInput(customer, "expired-a", 2), walletInput(customer, "expired-b", 3)}, w.clock.Now().Add(-stale))
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: expired, Resend: true})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Events: expired, Resend: true})
 		require.Len(t, out.Refused, 2)
 		for _, r := range out.Refused {
 			require.Equal(t, http.StatusUnprocessableEntity, r.Status)
@@ -335,7 +335,7 @@ func TestUsageRefusedItems(t *testing.T) {
 		over.Properties["note"] = strings.Repeat("a", billing.MaxUsagePropertiesBytes)
 		long := walletInput(customer, strings.Repeat("s", 256), 4)
 		long.Invoker = "app"
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{ok, over, long}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{ok, over, long}})
 		require.Len(t, out.Refused, 2)
 		for _, i := range []int{1, 2} {
 			refused := refusedItem(t, out, i)

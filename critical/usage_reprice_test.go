@@ -99,7 +99,7 @@ func TestUsageReprice(t *testing.T) {
 			customer := billing.CustomerID(uuid.New())
 			paid := w.clock.Now()
 			settleUsage(t, w.alpha, newStream(), volume(customer, "small", 17_000_000, paid))
-			b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+			b, err := invoke[*billing.CreditBalance](t.Context(), w.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "USD"})
 			require.NoError(t, err)
 			require.EqualValues(t, 170_000, parseUSD(t, b.PendingAmount), "the volume is priced at the new version")
 

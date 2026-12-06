@@ -345,8 +345,8 @@ products:
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, walletUploadDocument)
 		lapse := w.clock.Now().Add(time.Hour)
-		grant := func(c billing.CustomerID) billing.WalletGrantID {
-			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: c, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapses", ExpiresAt: &lapse}})
+		grant := func(c billing.CustomerID) billing.CreditGrantID {
+			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: c, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapses", ExpiresAt: &lapse}})
 			require.NoError(t, err)
 			return grants[0].ID
 		}

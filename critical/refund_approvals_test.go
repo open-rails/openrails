@@ -76,10 +76,10 @@ func subscriptionPayment(t *testing.T, a *authorityWorld, sub *billing.Subscript
 
 // subscriptionAccess is the access window the subscription's purchase
 // granted.
-func subscriptionAccess(t *testing.T, a *authorityWorld, sub *billing.Subscription) billing.ProductAccessID {
+func subscriptionAccess(t *testing.T, a *authorityWorld, sub *billing.Subscription) billing.EntitlementGrantID {
 	t.Helper()
-	windows, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess",
-		billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}, ProductIDs: []billing.ProductID{sub.ProductID}})
+	windows, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants",
+		billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}, ProductIDs: []billing.ProductID{sub.ProductID}})
 	require.NoError(t, err)
 	require.NotEmpty(t, windows.Items)
 	return windows.Items[0].ID

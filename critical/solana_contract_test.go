@@ -356,7 +356,7 @@ func (s *solanaWorld) noAccess(t *testing.T, invoice billing.Invoice) {
 	current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
 	require.NoError(t, err)
 	require.NotEqual(t, billing.InvoicePaid, current.Status)
-	access, err := s.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"chain:paid"}})
+	access, err := s.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
 	require.False(t, access.Entitlements["chain:paid"])
 	events, err := invoke[*billing.EventPage](t.Context(), s.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
@@ -376,7 +376,7 @@ func (s *solanaWorld) paid(t *testing.T, invoice billing.Invoice, signature stri
 	require.Equal(t, decUSD(10_000_000), payments.Items[0].Amount)
 	require.Equal(t, signature, payments.Items[0].TransactionID)
 	require.Equal(t, billing.PaymentSucceeded, payments.Items[0].Status)
-	access, err := s.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"chain:paid"}})
+	access, err := s.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"chain:paid"}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements["chain:paid"])
 	events, err := invoke[*billing.EventPage](t.Context(), s.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
@@ -500,7 +500,7 @@ func TestSolanaContracts(t *testing.T) {
 				// An open bill holds nothing; owning the product does.
 				billFor(t, s.authorityWorld, "bill-before-transfer", price.ID)
 				if held {
-					_, err := s.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customerOf(s.alice), ProductID: product.ID, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("owned-before-transfer"))
+					_, err := s.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customerOf(s.alice), ProductID: product.ID, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("owned-before-transfer"))
 					require.NoError(t, err)
 				}
 				s.clock.Advance(time.Second)

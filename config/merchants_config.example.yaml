@@ -101,18 +101,18 @@ merchants:
       # Custody is a MODIFIER on the rail, never a rail of its own: NMI still
       # charges, the custodian just detokenizes the PAN into this gateway.
       #
-      # The custodian is declared ONCE under `custodians:` below and referenced
+      # The card vault is declared ONCE under `card_vaults:` below and referenced
       # by key here. Both of these PSPs charge cards out of the same vault —
       # one tenant id, one application key, no copies to drift.
       #
-      # The browser tokenizes against the CUSTODIAN, so a custodial PSP
-      # declares no NMI tokenization_key; the custodian's public_api_key
+      # The browser tokenizes against the card vault, so a vaulted PSP
+      # declares no NMI tokenization_key; the card vault's public_api_key
       # replaces it.
       mobius-bt:
         rail: nmi
         environment: test
         gateway_id: "7654322"
-        custodian: bt
+        card_vault: bt
         secrets:
           security_key: replace-with-test-nmi-security-key
           webhook_signing_secret: replace-with-test-nmi-webhook-secret
@@ -121,7 +121,7 @@ merchants:
         rail: nmi
         environment: test
         gateway_id: "7654323"
-        custodian: bt
+        card_vault: bt
         secrets:
           security_key: replace-with-backup-nmi-security-key
           webhook_signing_secret: replace-with-backup-nmi-webhook-secret
@@ -172,9 +172,9 @@ merchants:
     # the custodian.
     #
     # Declared ONCE and referenced by key from every PSP whose gateway those
-    # cards are charged through (`custodian: bt` above). The ONLY custodial
+    # cards are charged through (`card_vault: bt` above). The ONLY custodial
     # secret is the vendor's PRIVATE application key.
-    custodians:
+    card_vaults:
       bt:
         kind: basis_theory
         # Its money class, matching the PSPs it serves: live (default) or test.

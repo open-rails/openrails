@@ -20,7 +20,7 @@ import { BillingError, isBillingError } from "./client/errors"
 import type {
   Invoice,
   CheckoutSession,
-  Collection,
+  PaymentIntent,
   PaymentInput,
   PaymentMethod,
 } from "./client/types"
@@ -90,14 +90,14 @@ type ConfirmInput = Parameters<BillingClient["confirmInvoice"]>[1]
 
 interface CollectionCommands<T extends Payable> {
   read(client: BillingClient, id: string, signal?: AbortSignal): Promise<T>
-  collection(client: BillingClient, id: string, key: string): Promise<Collection>
+  collection(client: BillingClient, id: string, key: string): Promise<PaymentIntent>
   pay(client: BillingClient, id: string, input: CollectionInput): Promise<PaymentResult<T>>
   confirm(client: BillingClient, id: string, input?: ConfirmInput): Promise<PaymentResult<T>>
 }
 
 const invoiceCollection: CollectionCommands<Invoice> = {
   read: (client, id, signal) => client.getInvoice(id, signal),
-  collection: (client, id, key) => client.getInvoiceCollection(id, key),
+  collection: (client, id, key) => client.getInvoicePaymentIntent(id, key),
   pay: async (client, id, input) => {
     const { invoice, error } = await client.payInvoice(id, input)
     return { payable: invoice, error }
@@ -110,7 +110,7 @@ const invoiceCollection: CollectionCommands<Invoice> = {
 
 const checkoutCollection: CollectionCommands<CheckoutSession> = {
   read: (client, id, signal) => client.getCheckoutSession(id, signal),
-  collection: (client, id, key) => client.getCheckoutSessionCollection(id, key),
+  collection: (client, id, key) => client.getCheckoutSessionPaymentIntent(id, key),
   pay: async (client, id, input) => {
     const { session, error } = await client.payCheckoutSession(id, input)
     return { payable: session, error }
@@ -122,7 +122,7 @@ const checkoutCollection: CollectionCommands<CheckoutSession> = {
 }
 
 const platformCard = (psp: PspConfig) =>
-  psp.custodian === "platform" && psp.rail === "nmi" &&
+  psp.card_vault === "platform" && psp.rail === "nmi" &&
   psp.flow === "tokenize" && !psp.status && !!psp.config?.public_api_key
 
 const paid = (payable: Payable) =>
@@ -502,7 +502,7 @@ function CollectionPayment<T extends Payable>({
   // was taken under the key or it cannot be read now, and the key stays for
   // the retry.
   const recover = async (): Promise<PaymentResult<T> | undefined> => {
-    let collection: Collection
+    let collection: PaymentIntent
     let current: T
     try {
       collection = await commands.collection(client, payable.id, key)

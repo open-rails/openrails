@@ -60,7 +60,7 @@ func TestMeters(t *testing.T) {
 		meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "tokens")
 		require.NoError(t, err)
 		require.Equal(t, "value", meter.ValueProperty)
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{
 			chatEvent(customer, "number", billing.UsageProperties{"value": 7}),
 			chatEvent(customer, "string", billing.UsageProperties{"value": "5"}),
 			// The meter's key is not where it reads: with no value the event
@@ -126,7 +126,7 @@ func TestMeters(t *testing.T) {
 		pro := func(model string, tokens int64) billing.UsageProperties {
 			return billing.UsageProperties{"tokens": tokens, "model": model, "plan": map[string]any{"tier": "pro"}}
 		}
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{chatEvent(customer, "x", pro("gpt-x", 5)),
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{chatEvent(customer, "x", pro("gpt-x", 5)),
 			chatEvent(customer, "y", pro("gpt-y", 2)),
 			// The filter leaves the free tier out: it is not priced.
 			chatEvent(customer, "free", billing.UsageProperties{"tokens": 100, "model": "gpt-x", "plan": map[string]any{"tier": "free"}}),

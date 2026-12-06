@@ -224,7 +224,7 @@ func TestDuplicateCharges(t *testing.T) {
 		require.Equal(t, found.ID, waiting.ID)
 		require.Equal(t, found.Episode, waiting.Episode)
 		require.NotNil(t, item.ActedBy)
-		require.Equal(t, []billing.ProviderIntentID{billing.ProviderIntentID(refund)}, item.Operations)
+		require.Equal(t, []billing.ProviderOperationID{billing.ProviderOperationID(refund)}, item.Operations)
 		require.Nil(t, item.ClearedAt, "it clears once its refund ran")
 
 		// The approval goes on: the refund runs, and the record clears as its

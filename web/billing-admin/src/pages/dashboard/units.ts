@@ -25,7 +25,7 @@ export function useDeclaredUnits(): MerchantUnits {
     ...adminQueries.merchantConfiguration(),
     enabled: !catalog && config,
     retry: false,
-  }).data?.currencies
+  }).data?.pricing_units
   const currencies = catalog ? fromCatalog : fromConfig
   return React.useMemo(() => merchantUnits(currencies), [currencies])
 }

@@ -226,7 +226,7 @@ func TestRoutePermissions(t *testing.T) {
 		// one this world leaves out is named here.
 		checked, unmounted := newCatalogProbe(t).probe(t)
 		require.ElementsMatch(t, []string{
-			"PUT /v1/custodians/{key}",
+			"PUT /v1/card-vaults/{key}",
 			"POST /v1/psps",
 			"PATCH /v1/psps/{id}",
 			"POST /v1/webhook-endpoints",
@@ -287,11 +287,11 @@ func TestRoutePermissions(t *testing.T) {
 		person := consoleStaff(t, a, "support-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
 		// A full batch of grants spends the person's grant limit for the minute.
 		hours := 1
-		items := make([]billing.CreateProductAccessParams, billing.MaxBatchItems)
+		items := make([]billing.CreateEntitlementGrantParams, billing.MaxBatchItems)
 		for i := range items {
-			items[i] = billing.CreateProductAccessParams{CustomerID: customer, ProductID: product.ID, Hours: &hours}
+			items[i] = billing.CreateEntitlementGrantParams{CustomerID: customer, ProductID: product.ID, Hours: &hours}
 		}
-		status, raw := a.request(t, "POST", "/v1/product-access/batch", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
+		status, raw := a.request(t, "POST", "/v1/entitlement-grants/batch", person, billing.CreateEntitlementGrantBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
 		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
 		// Approving a grant grants a product too, so it spends the same limit
 		// and is refused.
@@ -336,11 +336,11 @@ func TestRoutePermissions(t *testing.T) {
 		// The person's own grants spend all but two of the minute's limit.
 		hours := 1
 		batched := product("batched")
-		items := make([]billing.CreateProductAccessParams, billing.MaxBatchItems-2)
+		items := make([]billing.CreateEntitlementGrantParams, billing.MaxBatchItems-2)
 		for i := range items {
-			items[i] = billing.CreateProductAccessParams{CustomerID: customer, ProductID: batched, Hours: &hours}
+			items[i] = billing.CreateEntitlementGrantParams{CustomerID: customer, ProductID: batched, Hours: &hours}
 		}
-		status, raw := a.request(t, "POST", "/v1/product-access/batch", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
+		status, raw := a.request(t, "POST", "/v1/entitlement-grants/batch", person, billing.CreateEntitlementGrantBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
 		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
 		// One approval granting two products spends the two left.
 		two := raiseRecommendationsOn(t, a, incidents.AccessUnjustified, "ownership:grants", map[string]recommend.Recommendation{
@@ -631,7 +631,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		grants := destructiveAccesses(t, a, 3, "erasure-scope-access")
 		for i, grant := range grants {
 			staff := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "support-"+strconv.Itoa(i), billing.MerchantCustomerManage))
-			_, err := staff.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			_, err := staff.Entitlements().Revoke(t.Context(), grant.ID, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
 			if i < 2 {
 				require.NoError(t, err)
 				continue

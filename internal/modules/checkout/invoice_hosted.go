@@ -201,7 +201,7 @@ func (s *Collector) createStripeHostedSession(ctx context.Context, mid billing.M
 	return s.createStripeCheckoutSession(pspCtx, stripeCheckoutParams{
 		InlinePrice: stripeCheckoutInlinePrice{Name: target.items, Currency: currency, AmountMinor: minor},
 		SuccessURL:  returnURL, CancelURL: returnURL, UserID: target.customer.String(), CustomerID: customerID, CustomerEmail: userEmail(in.User),
-		OperationID: billing.ProviderIntentID(attemptID).String(), InvoiceID: target.publicID, IdempotencyKey: "order:" + attemptID.String(),
+		OperationID: billing.ProviderOperationID(attemptID).String(), InvoiceID: target.publicID, IdempotencyKey: "order:" + attemptID.String(),
 	})
 }
 

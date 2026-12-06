@@ -13,13 +13,13 @@ Import `github.com/open-rails/openrails` and its types from `github.com/open-rai
 | `*Remote` | `openrails.NewRemote(url, opts)` | the HTTP transport for one or more merchants, each with its credential |
 | `*Gate`, `*Ticket` | `openrails.NewGate` | admission against allowances ([the Gate](#allowances-and-the-gate)) |
 
-The groups are `Catalog`, `Access`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `Payments`, `Charges` and `Merchant`, each from the `*Client` method of the same name; `Events` is the event log's reader. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Access()`, a sell page `shop.Catalog()`.
+The groups are `Catalog`, `Entitlements`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `Payments`, `UsageSessions` and `Merchant`, each from the `*Client` method of the same name; `Events` is the event log's reader. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Entitlements()`, a sell page `shop.Catalog()`.
 
 - `Engine.Merchant(id)` reads the merchant directory on each call: a merchant provisioned while running is served at once, a deleted one is `403 merchant_unresolved`. `Engine.DeclaredMerchant(slug)` returns the id of a merchant `Config.Merchants` declares.
 - `NewRemote(url, RemoteOptions{Credentials: …})` takes the service origin without `/v1` and one `RemoteCredential` per merchant id. Every request sends `OpenRails-Expected-Merchant`, so a credential bound to another merchant is refused (`412 merchant_mismatch`) before the operation, and every answer must name the merchant (`BoundMerchantError` otherwise). `Remote.Ready(ctx)` checks reachability; any operation proves the credential. `Remote.Close` stops its background work. A remote handle never follows a redirect and never retries.
 - `MerchantID()` is the merchant the handle acts on.
 - `ActingFor(invoker)` returns an in-process handle whose calls act for a signed-in person: the destructive-action breaker and the admin operation limits count them exactly as on their own HTTP call. A call that names no one is the host's own work. On a remote handle it is an error: there the credential names the caller.
-- `WithTx(tx)` returns an in-process handle whose `Charges.Start` and `Charges.Stop` join `tx`, a transaction from your pool on the engine's database, so a charge starts or stops in the commit that records your work ([embedded.md](embedded.md#transactions)). OpenRails binds the merchant to `tx` and never commits or rolls it back; every other call on it is refused.
+- `WithTx(tx)` returns an in-process handle whose `UsageSessions.Start` and `UsageSessions.Stop` join `tx`, a transaction from your pool on the engine's database, so a usage session starts or stops in the commit that records your work ([embedded.md](embedded.md#transactions)). OpenRails binds the merchant to `tx` and never commits or rolls it back; every other call on it is refused.
 - `Uncached()` returns a handle that skips the read caches ([caching](#caching)).
 - `RemoteOptions.Logger` is the handle's `*slog.Logger`, under the same rule as `Deps.Logger`: nil is `slog.Default()`, read once. `RemoteOptions.Timeout` bounds each request; `HTTPClient` replaces the transport. In-process calls run as long as their context allows, and nothing else of the context reaches the engine.
 
@@ -170,7 +170,7 @@ A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). No public rou
 
 An entitlement is a plain string a product grants. A customer holds a key during each window of a product that grants it now, and always holds the keys the catalog grants every customer (`default_entitlements`); nothing stores a customer's keys. Editing a product's keys changes every holder at once, past and present: a key added later counts from the start of each holder's window, and a removed key is gone from every read. Staff grant products, never keys: a key with no product for sale gets a product with no live price. Keys are boolean: an allowance's level may name one to raise its amount for the key's holders ([allowances](#allowances-and-the-gate)).
 
-### Access
+### Entitlements
 
 | Method | Use it to |
 |---|---|
@@ -192,7 +192,7 @@ customer, err := billing.ParseCustomerID(claims.UserID)
 if err != nil {
 	return nil, err
 }
-check, err := bill.Access().Check(c, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: entitlements})
+check, err := bill.Entitlements().Check(c, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: entitlements})
 if err != nil {
 	return nil, err
 }
@@ -200,7 +200,7 @@ return check.Entitlements, nil
 ```
 
 ```go guide:grant-access
-_, err := shop.Access().Grant(ctx, []billing.CreateProductAccessParams{{
+_, err := shop.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{{
 	CustomerID: customer,
 	ProductID:  product,
 	Hours:      new(7 * 24), // after its latest live window; nil with no EndsAt is indefinite
@@ -221,10 +221,10 @@ Never infer access from subscription status. `subscription_canceled` means renew
 | `Ensure` | make up to 100 customers not billed yet in a batch, so they are listed and read like any other; ensuring one again changes nothing |
 | `Update` | set the customer's key, its own credit and collection terms, limits and usage suspension, invoice profile and low-balance lines; currency settings merge by currency, limits by key |
 | `Delete` | the account's deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased; its billing stays |
-| `CreateWalletGrant` | fund one customer's balance directly ([credits](#credits)) |
+| `CreateCreditGrant` | fund one customer's balance directly ([credits](#credits)) |
 | `Credit` | fund up to 100 balances directly in a batch ([credits](#credits)) |
-| `GetWalletGrant`, `ListWalletGrants` | read or list wallet grants |
-| `GetWallet`, `ListWalletTransactions` | read a customer's wallet or list its balance movements |
+| `GetCreditGrant`, `ListCreditGrants` | read or list credit grants |
+| `GetCreditBalance`, `ListCreditTransactions` | read a customer's credit balance or list its balance movements |
 | `CreateToken` | a remote handle's customer token for billing-ui ([credentials](#credentials)) |
 
 A credit limit of `"0"` allows no arrears and `Inherit: true` restores the merchant's default.
@@ -418,19 +418,19 @@ A refund through Solana is `refund_unsupported`, and so is a CCBill refund of an
 
 ## Credits
 
-A product with a `credit_grant` (`credit_grant: {amount: 25 USD, expires_after_days: 365}`, or `{amount: 500 CREDITS}`) tops up a balance in a registry currency or one of the merchant's own units (`settings.currencies`) that usage priced in it draws down; gates call it the built-in allowance `balance`. Credit offsets the merchant's own charges only: it is never withdrawn as cash or transferred. The [gate example's catalog](../examples/gate/catalog.yaml) sells one beside its meters and allowances.
+A product with a `credit_grant` (`credit_grant: {amount: 25 USD, expires_after_days: 365}`, or `{amount: 500 CREDITS}`) tops up a balance in a registry currency or one of the merchant's own pricing units (`settings.pricing_units`) that usage priced in it draws down; gates call it the built-in allowance `balance`. Credit offsets the merchant's own charges only: it is never withdrawn as cash or transferred. The [gate example's catalog](../examples/gate/catalog.yaml) sells one beside its meters and allowances.
 
 
 A credit product is a fixed pack (`amount` + `expires_after_days`, default 365) or a one-off top-up (`from_payment: true`): each settled payment creates one wallet grant whose amount and expiry are frozen at purchase. Credit in a currency is sold in that currency, and may grant more than it costs (`{amount: 110 USD}` for $100). `from_payment: true` (with its `currency`) only applies to one-off deposit prices and grants what was paid, with a `customer_amount` price (`{min_amount: 5 USD, max_amount: 500 USD}`) whose amount the buyer names on the invoice line. A recurring engine-owned price carrying a fixed `credit_grant` (in a real currency or a declared merchant unit) delivers a distinct paid lot (`funding_source: "recurring"`) on each settled cycle with `expires_at = paid_at + expires_after_days` independent of the billing cycle: lots stack FIFO across renewals and survive cancellation until they expire. This is orthogonal to a resetting credit allowance (under `allowances`), which issues free per-customer fixed-window grants that reset and lapse with each window. A settled refund or chargeback of a purchase or renewal cycle withdraws its share of the credit from that payment's own grant, as far as that grant still holds it: credit already spent stays spent, nothing is owed for it, and no other cycle's or purchase's grant is touched. A refund the provider has not settled, or refused, withdraws nothing.
 
 A `credit_grant` in one of the merchant's own units names its `amount`, and every price of the product buys that many units, in whatever currency the price is in, so a $50 pack of 55 credits is a product beside a $20 pack of 20. Each grant records its units, what was paid and in what currency. `Customers.Credit` gives units. Units are spent by usage a metered price charges in the unit and by a one-off price in it: a checkout session (`POST /v1/me/checkout-sessions` with an `Idempotency-Key` and no `payment`) completes from the customer's balance as it is created, and `Invoices.Create` pays its invoice the same way, soonest-expiring grant first; either is refused with `insufficient_credits`. A unit is never owed: a gate decides a request in a unit against the unit balance, and views and usage syncs take the units the merchant declares. Its posting takes what the grants hold; what they cannot pay is the wallet's `overdraft_amount`, which the grants live then (a later window's) and then its next grant pay first. `GET /v1/me/usage` reads usage in a unit at its price. A won dispute recovers the money, never the units, and staff can issue a new grant to compensate. A document writes a unit's amounts as money's (`amount: 50 GOLD`, `credit_grant: {amount: 500 CREDITS}`), to six places and no more than the unit's declared scale; a grant's `unit_price` (`"1 USD"`), what one unit costs, is read only on a `from_payment` grant. A unit's top-up (`from_payment: true` with `unit_price`, one unit's price in a real currency) grants what was paid divided by `unit_price`, rounded down at the unit's scale.
 
-A bought grant's price is deferred revenue, recognised at the grant's rate (paid ÷ face, a pack's bonus included) as its credit is spent; what lapses is breakage. Granted credit is promotional: spending it counts as usage revenue offset by promotional credit. Grants are spent by `priority` (lowest first; free grants default to 1 and paid ones to 2, so free credit goes first), then soonest expiry, then oldest. Usage in a currency draws its credit first as it posts, and the rest is owed: its usage invoices' due, the wallet's `Receivable.AmountDue`, never below zero; a payment beyond it is refunded to the payer. A price fall gives back as credit what credit paid, and refunds only what cash paid. `GET /v1/customers/{customer_id}/wallet` reads one wallet; `.../wallet/transactions` and the customer's `GET /v1/me/wallet/transactions` list its movements, each with the `ending_balance` it left. See [wallets and receivables](architecture/credits.md).
+A bought grant's price is deferred revenue, recognised at the grant's rate (paid ÷ face, a pack's bonus included) as its credit is spent; what lapses is breakage. Granted credit is promotional: spending it counts as usage revenue offset by promotional credit. Grants are spent by `priority` (lowest first; free grants default to 1 and paid ones to 2, so free credit goes first), then soonest expiry, then oldest. Usage in a currency draws its credit first as it posts, and the rest is owed: its usage invoices' due, the balance's `Receivable.AmountDue`, never below zero; a payment beyond it is refunded to the payer. A price fall gives back as credit what credit paid, and refunds only what cash paid. `GET /v1/customers/{customer_id}/credit-balance` reads one credit balance; `GET /v1/customers/{customer_id}/credit-transactions` and the customer's `GET /v1/me/credit-transactions` list its movements, each with the `ending_balance` it left. See [wallets and receivables](architecture/credits.md).
 
 `Customers.Credit` funds wallets directly, idempotent per customer on `SourceID` (`Source` is a label); `FundingSource` marks a grant, a promotion or an import, and `Priority` (0 to 255) overrides the default spending priority.
 
 ```go guide:wallet-grant
-_, err := shop.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{
+_, err := shop.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{
 	CustomerID: customer,
 	Currency:   "USD",
 	Amount:     "5",       // $5
@@ -592,14 +592,14 @@ Until it posts, usage is pending: a balance's `PendingAmount` (`Customers.Get`) 
 
 A **running charge** bills a rate per hour from start to stop: a rented machine, a reserved seat. It is in one of the merchant's units, drawn from the customer's wallet, or in a registry currency, owed. The `reference` owns replay. Nothing is written while it runs, and a stop only records its instant: the accrued amount is computed on read (a wallet's `AccruedAmount`, the charge's `charged_amount`) and posts with the day's usage, after the day ends in the merchant's `accounting.timezone`, or with an earlier posting; `posted_amount` is what posted. A wallet answers `AvailableAmount`, the accrual rate and `DepletesAt`, so a page can count down without reading again. `balance.low` is sent once what the customer may spend is at or under its line: its own amount (`low_balance_lines`, or `PUT /v1/me/low-balance-lines/{currency}`), else the merchant's `balance_notices.low_amounts` for the currency, else none. `balance.depleted` is always sent at zero capacity, exactly when a running charge brings it there. `receivable.high` is sent once what the customer owes in a currency is at or over its amount-due line: its own (`amount_due_lines`), else the merchant's `balance_notices.due_amounts`, else none.
 
-### Charges
+### UsageSessions
 
 | Method | Use it to |
 |---|---|
 | `Start` | start billing by the hour; on a `Client.WithTx` handle, in your transaction |
 | `Stop` | record its stop instant; the accrual posts with the day's usage; on a `Client.WithTx` handle, in your transaction |
 | `Get` | what one has charged so far |
-| `List` | charges, newest first; `Depleted` finds those to stop |
+| `List` | usage sessions, newest first; `Depleted` finds those to stop |
 
 ### Usage
 
@@ -630,7 +630,7 @@ for _, r := range res.Refused { // kept with their codes: sent again, they answe
 ```
 
 ```go guide:running-charge
-_, err := shop.Charges().Start(ctx, billing.StartRunningChargeParams{
+_, err := shop.UsageSessions().Start(ctx, billing.StartUsageSessionParams{
 	Reference:     "machine-" + machine, // the identity: a retry with the same terms answers the same charge
 	CustomerID:    customer,
 	Currency:      "USD",
@@ -641,7 +641,7 @@ if err != nil {
 	return nil, err
 }
 stop := func(ctx context.Context) error {
-	_, err := shop.Charges().Stop(ctx, "machine-"+machine, billing.StopRunningChargeParams{})
+	_, err := shop.UsageSessions().Stop(ctx, "machine-"+machine, billing.StopUsageSessionParams{})
 	return err
 }
 ```
@@ -777,7 +777,7 @@ default: // no answer, or a 5xx: it may have committed; retry with the same key 
 
 ## Idempotency
 
-An operation that can move money, apply a catalog, or grant something accepts `openrails.WithIdempotencyKey(key)`: `Catalog.Apply`, `Access.CreateGrant`, `Access.Grant`, `Checkouts.Create`, `Invoices.Create`, and `Payments.Refund`; a strict admission's key is its `RequestID`. A key is 1 to 255 bytes and never card data. The same key and terms recover the operation in either path, a key used in process replaying over HTTP; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, wallet grants by customer and `SourceID`, usage events by source and id.
+An operation that can move money, apply a catalog, or grant something accepts `openrails.WithIdempotencyKey(key)`: `Catalog.Apply`, `Entitlements.CreateGrant`, `Entitlements.Grant`, `Checkouts.Create`, `Invoices.Create`, and `Payments.Refund`; a strict admission's key is its `RequestID`. A key is 1 to 255 bytes and never card data. The same key and terms recover the operation in either path, a key used in process replaying over HTTP; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: usage sessions by `Reference`, credit grants by customer and `SourceID`, usage events by source and id.
 
 ## Caching
 
@@ -790,7 +790,7 @@ A handle serves catalog and configuration reads from memory and refreshes them i
 
 A handle's own write, and any change the embedded engine commits, drops the cache at once; another replica's shows within its refresh interval. Override with `Config.ReadCache` or `RemoteOptions.ReadCache` (a zero `ReadPolicy` reads live), or read through `Uncached()`.
 
-**Entitlement checks.** A remote handle with an API key caches `Access.Check` answers for allowed keys only, never a denial: a check is answered from the cache only when every key is allowed there, so a newly bought key shows at once. A revocation or seat change can take up to `MaxAge` (2 minutes, `DefaultEntitlementCheckMaxAge`), and an allowed answer also expires at its next scheduled change, such as a rental's end. An `Uncached()` check always asks and drops the keys it finds denied. `EntitlementCheckCacheOptions.Redis`, your own client, shares entries between replicas with the same endpoint, merchant, credential and `MaxAge`; `Disabled` turns the cache off. Prefix, tenure and historical checks always ask.
+**Entitlement checks.** A remote handle with an API key caches `Entitlements.Check` answers for allowed keys only, never a denial: a check is answered from the cache only when every key is allowed there, so a newly bought key shows at once. A revocation or seat change can take up to `MaxAge` (2 minutes, `DefaultEntitlementCheckMaxAge`), and an allowed answer also expires at its next scheduled change, such as a rental's end. An `Uncached()` check always asks and drops the keys it finds denied. `EntitlementCheckCacheOptions.Redis`, your own client, shares entries between replicas with the same endpoint, merchant, credential and `MaxAge`; `Disabled` turns the cache off. Prefix, tenure and historical checks always ask.
 
 ## Without the Go client
 

@@ -50,7 +50,7 @@ func spend(t *testing.T, client *openrails.Client, customer billing.CustomerID, 
 }
 
 // spendOn is spend through stream, which a host mints on its own clock.
-func spendOn(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, customer billing.CustomerID, id string, amount int64) *billing.SyncUsageResult {
+func spendOn(t *testing.T, client *openrails.Client, stream billing.GateSessionID, customer billing.CustomerID, id string, amount int64) *billing.SyncUsageResult {
 	t.Helper()
 	return settleUsage(t, client, stream, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(),
 		Currency: walletUnit, EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(decCredits(amount)), Source: "critical", ID: id})
@@ -60,7 +60,7 @@ func TestHostTransactions(t *testing.T) {
 	hostTransaction := func(t *testing.T, commit bool) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "host-funding"}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "host-funding"}})
 		require.NoError(t, err)
 		hostSchema := "host_" + w.schema
 		_, err = w.pool.Exec(t.Context(), "CREATE SCHEMA "+pgx.Identifier{hostSchema}.Sanitize()+"; CREATE TABLE "+pgx.Identifier{hostSchema, "work"}.Sanitize()+" (id text PRIMARY KEY)")
@@ -78,7 +78,7 @@ func TestHostTransactions(t *testing.T) {
 		require.NoError(t, err)
 		_, err = tx.Exec(t.Context(), "INSERT INTO work(id) VALUES('before-library-call')")
 		require.NoError(t, err)
-		started, err := withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
+		started, err := withTx(t, w.alpha, tx).UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "host-work", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		require.NoError(t, err)
 		require.Equal(t, "host-work", started.Reference)
 		// This is the host's own table. Library calls must restore the caller's
@@ -95,12 +95,12 @@ func TestHostTransactions(t *testing.T) {
 		if commit {
 			require.Equal(t, 2, hostRows)
 			// The charge committed with the host's work.
-			charge, err := w.alpha.Charges().Get(t.Context(), "host-work")
+			charge, err := w.alpha.UsageSessions().Get(t.Context(), "host-work")
 			require.NoError(t, err)
 			require.Nil(t, charge.StoppedAt)
 		} else {
 			require.Zero(t, hostRows)
-			_, err := w.alpha.Charges().Get(t.Context(), "host-work")
+			_, err := w.alpha.UsageSessions().Get(t.Context(), "host-work")
 			require.ErrorIs(t, err, billing.ErrNotFound)
 			events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Cursor: before.NextCursor, Limit: 100})
 			require.NoError(t, err)

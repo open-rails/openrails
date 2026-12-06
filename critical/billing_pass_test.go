@@ -204,14 +204,14 @@ func nextHour(at time.Time) time.Time { return at.UTC().Truncate(time.Hour).Add(
 
 func entitled(t *testing.T, client *openrails.Client, customer billing.CustomerID, entitlement string) bool {
 	t.Helper()
-	access, err := client.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
+	access, err := client.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
 	require.NoError(t, err)
 	return access.Entitlements[entitlement]
 }
 
-func grantExpired(t *testing.T, client *openrails.Client, id billing.WalletGrantID) int64 {
+func grantExpired(t *testing.T, client *openrails.Client, id billing.CreditGrantID) int64 {
 	t.Helper()
-	g, err := invoke[*billing.WalletGrant](t.Context(), client, "GetWalletGrant", id)
+	g, err := invoke[*billing.CreditGrant](t.Context(), client, "GetCreditGrant", id)
 	require.NoError(t, err)
 	return parseDec(t, g.ExpiredAmount, decScale(t, client, string(g.Currency)))
 }
@@ -231,10 +231,10 @@ func TestBillingPass(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 7*24, suspendHeld)
 		due := *sub.CurrentPeriodEndsAt
 		customer := sub.CustomerID
-		windows := func(source string) []billing.ProductAccessGrant {
-			page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
+		windows := func(source string) []billing.EntitlementGrant {
+			page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{customer}})
 			require.NoError(t, err)
-			var out []billing.ProductAccessGrant
+			var out []billing.EntitlementGrant
 			for _, w := range page.Items {
 				if string(w.SourceType) == source {
 					out = append(out, w)
@@ -247,7 +247,7 @@ func TestBillingPass(t *testing.T) {
 		for _, source := range []string{"subscription", "grace"} {
 			ws := windows(source)
 			require.NotEmpty(t, ws, source)
-			status, raw := a.request(t, http.MethodPost, "/v1/product-access/"+ws[0].ID.String()+"/revoke", a.alphaKey.Secret, billing.RevokeProductAccessParams{Reason: "account under review"})
+			status, raw := a.request(t, http.MethodPost, "/v1/entitlement-grants/"+ws[0].ID.String()+"/revoke", a.alphaKey.Secret, billing.RevokeEntitlementGrantParams{Reason: "account under review"})
 			require.Equal(t, http.StatusConflict, status, "%s: %s", source, raw)
 			require.Contains(t, string(raw), `"code":"resource_conflict"`)
 			require.Contains(t, string(raw), sub.ID.String(), "the refusal names the subscription to cancel")
@@ -275,9 +275,9 @@ func TestBillingPass(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		customer := sub.CustomerID
 		fleet := quietFleet(t, a.world)
-		windows, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
+		windows, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{customer}})
 		require.NoError(t, err)
-		var grace *billing.ProductAccessGrant
+		var grace *billing.EntitlementGrant
 		for i := range windows.Items {
 			if windows.Items[i].SourceType == "grace" {
 				grace = &windows.Items[i]
@@ -324,11 +324,11 @@ func TestBillingPass(t *testing.T) {
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
 		midnight := nextHour(w.clock.Now()).Truncate(24 * time.Hour).Add(24 * time.Hour)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, w)
 		remaining := func() int64 {
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
 			return parseCredits(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)
 		}
 		w.clock.advanceTo(midnight.Add(-time.Second))
@@ -361,7 +361,7 @@ func TestBillingPass(t *testing.T) {
 		entered := eventsOf(t, a.alpha, "delinquency.entered")
 		require.Len(t, entered, 1, "the pass after its grace end tells it")
 		require.True(t, entered[0].OccurredAt.Equal(graceEnds), "dated at the grace end: %s", entered[0].OccurredAt)
-		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, a.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		require.NotNil(t, out.AllowanceSets[0].Refusal, "a gate refuses a delinquent customer's requests")
 		require.Equal(t, billing.DenyDelinquentUnpaidInvoice, out.AllowanceSets[0].Refusal.DenyCode)
 		require.Equal(t, graceEnds.Format(time.DateOnly), nextHour(graceEnds).Add(-time.Second).Format(time.DateOnly), "the same day as its grace end")
@@ -549,7 +549,7 @@ func TestBillingPass(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		customer := billing.CustomerID(uuid.New())
 		lapse := due.Add(-30 * time.Minute)
-		grants, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
+		grants, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		_, price := publicSale(t, a, "expires-before-the-renewal", amount("9.99 USD"), nil)
 		require.Equal(t, billing.CustomerID(uuid.MustParse(a.alice.ID)), sub.CustomerID)
@@ -578,7 +578,7 @@ func TestBillingPass(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().Add(time.Hour)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		var progress func(context.Context) error
 		for _, probe := range w.engine.Probes() {

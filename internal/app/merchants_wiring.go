@@ -76,11 +76,11 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 			r.followPSPPosture(id, previous, set)
 			r.followPaymentDomain(id, previous, set)
 			r.followStripeWebhooks(id, previous, set)
-			r.recordRefusedDocuments(ctx, id, previous, set)
 			r.followNoticeCircuits(ctx, id, set)
 			if err := svc.RecordConfigLoad(ctx, id, previous, set); err != nil && ctx.Err() == nil {
 				r.Log.WarnContext(ctx, "merchant config: recording what the load changed failed; a later load records it", logx.Err(err), "merchant_id", id.String())
 			}
+			r.recordRefusedDocuments(ctx, id, previous, set)
 		}
 		return set, err
 	})
@@ -225,9 +225,9 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	}); err != nil {
 		return previous, err
 	}
-	var served []billing.MerchantCurrency
+	var served []billing.PricingUnit
 	if previous.HasMerchant {
-		served = previous.Merchant.Value.Currencies
+		served = previous.Merchant.Value.PricingUnits
 	}
 	if why := merchantconfig.KeepCountedUnits(inUse, counted, served, &set.Merchant.Value.MerchantSettings); why != "" {
 		if set.Rejected == nil {

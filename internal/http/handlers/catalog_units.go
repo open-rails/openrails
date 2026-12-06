@@ -23,8 +23,8 @@ func ListUnits(r *httprequest.Request) {
 	_, settings, err := r.State.Merchants.MerchantSettings(ctx, mid)
 	if err == nil {
 		var units currency.Registry
-		if units, err = merchantconfig.NormalizeCurrencies(settings.Currencies); err == nil {
-			r.JSON(http.StatusOK, billing.ListPage[billing.MerchantCurrency]{Items: merchantconfig.Currencies(units)})
+		if units, err = merchantconfig.NormalizeCurrencies(settings.PricingUnits); err == nil {
+			r.JSON(http.StatusOK, billing.ListPage[billing.PricingUnit]{Items: merchantconfig.Currencies(units)})
 			return
 		}
 	}

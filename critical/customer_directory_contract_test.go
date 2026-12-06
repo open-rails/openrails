@@ -168,7 +168,7 @@ func TestCustomerDirectory(t *testing.T) {
 			user(fmt.Sprintf("%sp%02d", prefix, i))
 		}
 		buyer := billing.CustomerID(uuid.MustParse(user(prefix + "buyer").ID))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: buyer, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "searched-customer"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: buyer, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "searched-customer"}})
 		require.NoError(t, err)
 		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
 			found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), client, "ListCustomers", billing.CustomerListParams{Search: prefix, PageRequest: billing.PageRequest{Limit: 10}})
@@ -429,7 +429,7 @@ func TestCustomerDirectory(t *testing.T) {
 		carol := billing.CustomerID(uuid.New()) // the merchant's customer, in no directory
 		tag := uuid.NewString()[:8]
 		for _, id := range []billing.CustomerID{alice, carol} {
-			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: id, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "declared-" + id.String()}})
+			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "declared-" + id.String()}})
 			require.NoError(t, err)
 		}
 		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")

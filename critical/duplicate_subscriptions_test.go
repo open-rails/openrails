@@ -161,7 +161,7 @@ func (w *dupWorld) converge(t *testing.T) {
 
 func (w *dupWorld) entitled(t *testing.T) bool {
 	t.Helper()
-	check, err := w.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: w.kept.customer, Entitlements: []string{"nmi:member"}})
+	check, err := w.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: w.kept.customer, Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
 	return check.Entitlements["nmi:member"]
 }
@@ -315,8 +315,8 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Empty(t, record().Actions, "its work may still run")
 		// A person cancels the waiting work: the approval failed, and it is
 		// offered again. A converge meanwhile leaves the record to a person.
-		status, raw := w.a.request(t, http.MethodPost, "/v1/provider-intents/cancel", w.a.aliceToken,
-			billing.CancelProviderIntentsParams{IDs: first.Operations, Reason: "not now"})
+		status, raw := w.a.request(t, http.MethodPost, "/v1/provider-operations/cancel", w.a.aliceToken,
+			billing.CancelProviderOperationsParams{IDs: first.Operations, Reason: "not now"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		w.converge(t)
 		failed := record()

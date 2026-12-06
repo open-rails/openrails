@@ -111,7 +111,7 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 		Username:      strings.TrimSpace(req.CustomerUsername),
 		Email:         strings.TrimSpace(req.CustomerEmail),
 		FlexID:        req.FlexID,
-		ReservationID: billing.ProviderIntentID(req.OperationID).String(),
+		ReservationID: billing.ProviderOperationID(req.OperationID).String(),
 		Currency:      req.Currency,
 	})
 	if err != nil {

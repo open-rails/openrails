@@ -47,7 +47,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 		require.NotNil(t, waiting.Payment.NextAction)
 		require.Empty(t, p.effects(t))
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Entitlements: []string{"sale:owned"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"])
 		calls := p.core.Submitted("/v1/payment_intents")
@@ -76,7 +76,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 30_000_000, parseUSD(t, payment.Amount))
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
-		access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: payment.CustomerID, Entitlements: []string{"sale:owned"}})
+		access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: payment.CustomerID, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["sale:owned"])
 	})
@@ -108,7 +108,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 		for _, payment := range payments.Items {
 			require.NotEqual(t, billing.PaymentSucceeded, payment.Status)
 		}
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"])
 		require.Empty(t, p.effects(t))
@@ -337,7 +337,7 @@ func TestCheckoutBoundaries(t *testing.T) {
 			for _, payment := range payments.Items {
 				require.NotEqual(t, billing.PaymentSucceeded, payment.Status)
 			}
-			access, err := nmi.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"partial:owned"}})
+			access, err := nmi.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"partial:owned"}})
 			require.NoError(t, err)
 			require.False(t, access.Entitlements["partial:owned"])
 		}
@@ -898,7 +898,7 @@ func testNMISaleBoundaries(t *testing.T) {
 			require.Nil(t, invoice.Payment.PaymentMethodID)
 			require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperation(t, a, invoice, false).Status)
 			customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-			access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"card-storage:owned"}})
+			access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"card-storage:owned"}})
 			require.NoError(t, err)
 			require.True(t, access.Entitlements["card-storage:owned"])
 			notSaved := incidentsOf(t, a.alpha, incidents.CardMissing, checkout.SaleCardNotSaved, "")

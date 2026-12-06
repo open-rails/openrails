@@ -229,9 +229,9 @@ func TestCreditAllowanceWindows(t *testing.T) {
 		require.Equal(t, decCredits(100*credit), g.Amount)
 		require.Equal(t, decCredits(100*credit), g.RemainingAmount)
 		require.Equal(t, 1, g.Priority)
-		require.Equal(t, billing.WalletFundingGrant, g.FundingSource)
+		require.Equal(t, billing.CreditFundingGrant, g.FundingSource)
 		require.Equal(t, catalog.Decimal("0"), g.PaidAmount)
-		require.Equal(t, billing.WalletGrantActive, g.Status)
+		require.Equal(t, billing.CreditGrantActive, g.Status)
 		issued := issuedCredits(t, w, customer)
 		require.Len(t, issued, 1)
 		requireWeek(t, issued[0], week, 100*credit)
@@ -736,7 +736,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		// A pack spent after free grants that lapses sooner than the week.
 		soon := w.clock.Now().Add(24 * time.Hour)
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(50 * credit),
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(50 * credit),
 			Source: "critical", SourceID: "s138-pack", Priority: ptr(2), ExpiresAt: &soon}})
 		require.NoError(t, err)
 		settleUsage(t, w.alpha, newStream(), callUse(customer, "s138-calls", 30))
@@ -960,10 +960,10 @@ func TestCreditAllowanceUse(t *testing.T) {
 		started := time.Now()
 		require.NoError(t, ownReadIn(ctx, w, customer, false), "its own read")
 		require.NoError(t, ownReadIn(ctx, w, customer, true), "its own allowances")
-		_, err = invoke[*billing.Wallet](ctx, w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
-		require.NoError(t, err, "GetWallet")
-		_, err = invoke[*billing.ListPage[billing.WalletGrant]](ctx, w.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: walletUnit})
-		require.NoError(t, err, "ListWalletGrants")
+		_, err = invoke[*billing.CreditBalance](ctx, w.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: walletUnit})
+		require.NoError(t, err, "GetCreditBalance")
+		_, err = invoke[*billing.ListPage[billing.CreditGrant]](ctx, w.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer, Currency: walletUnit})
+		require.NoError(t, err, "ListCreditGrants")
 		_, err = invoke[*billing.ListPage[billing.CustomerAllowance]](ctx, w.alpha, "ListCustomerAllowances", customer)
 		require.NoError(t, err, "ListCustomerAllowances")
 		require.Less(t, time.Since(started), 2*time.Second, "the reads waited on no lock")
@@ -978,11 +978,11 @@ func TestCreditAllowanceUse(t *testing.T) {
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*60)
 		// The source and the key a credit allowance writes are the system's:
 		// a caller's grant naming either is refused, naming the field.
-		for field, item := range map[string]billing.CreateWalletGrantParams{
+		for field, item := range map[string]billing.CreateCreditGrantParams{
 			"source":    {CustomerID: customer, Currency: walletUnit, Amount: decCredits(credit), Source: "allowance", SourceID: "s142-source"},
 			"source_id": {CustomerID: customer, Currency: walletUnit, Amount: decCredits(credit), Source: "critical", SourceID: "allowance:api-credits:" + week.Format(time.RFC3339)},
 		} {
-			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{item})
+			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{item})
 			failure := requireCode(t, err, billing.CodeInvalidParam)
 			require.NotNil(t, failure.Param, field)
 			require.Equal(t, "items[0]."+field, *failure.Param)
@@ -1006,9 +1006,9 @@ func TestCreditAllowanceReaders(t *testing.T) {
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		grantAllowanceProduct(t, a.alphaRemote, alice, "pro", 24*60)
 
-		status, raw := a.request(t, http.MethodGet, "/v1/customers/"+alice.String()+"/wallet?currency="+walletUnit, a.alphaKey.Secret, nil)
+		status, raw := a.request(t, http.MethodGet, "/v1/customers/"+alice.String()+"/credit-balance?currency="+walletUnit, a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var wallet billing.Wallet
+		var wallet billing.CreditBalance
 		require.NoError(t, json.Unmarshal(raw, &wallet))
 		require.Equal(t, decCredits(100*credit), wallet.AvailableAmount, "the week's credit, owed")
 		require.Empty(t, issuedCredits(t, a.world, alice), "a staff read issues nothing")
@@ -1146,7 +1146,7 @@ func TestCreditAllowanceUsageFalls(t *testing.T) {
 		promo := func(c billing.CustomerID, days int) time.Time {
 			t.Helper()
 			until := start.AddDate(0, 0, days)
-			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: c, Currency: walletUnit, Amount: decCredits(100 * credit),
+			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: c, Currency: walletUnit, Amount: decCredits(100 * credit),
 				Source: "critical", SourceID: "s156-promo", ExpiresAt: &until}})
 			require.NoError(t, err)
 			return until
@@ -1183,7 +1183,7 @@ func TestCreditAllowanceUsageFalls(t *testing.T) {
 // lapsing: credit a customer's week must not draw first.
 func paidPack(t *testing.T, w *world, customer billing.CustomerID, id string) string {
 	t.Helper()
-	_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(50 * credit),
+	_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(50 * credit),
 		Source: "critical", SourceID: id, Priority: ptr(2)}})
 	require.NoError(t, err)
 	return id
@@ -1218,28 +1218,28 @@ func creditInvoiceLines(t *testing.T, w *world, customer billing.CustomerID) []l
 // list it.
 // customerCreditsWallet is the customer's CREDITS wallet as GetCustomer
 // reads it.
-func customerCreditsWallet(t *testing.T, w *world, customer billing.CustomerID) billing.Wallet {
+func customerCreditsWallet(t *testing.T, w *world, customer billing.CustomerID) billing.CreditBalance {
 	t.Helper()
 	got, err := w.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
-	for _, wl := range got.Wallets {
+	for _, wl := range got.CreditBalances {
 		if wl.Currency == walletUnit {
 			return wl
 		}
 	}
 	t.Fatalf("customer %s missing %s wallet", customer, walletUnit)
-	return billing.Wallet{}
+	return billing.CreditBalance{}
 }
 
 // listedCreditsWallets are the CREDITS wallets of one ListCustomers page,
 // by customer.
-func listedCreditsWallets(t *testing.T, w *world) map[billing.CustomerID]billing.Wallet {
+func listedCreditsWallets(t *testing.T, w *world) map[billing.CustomerID]billing.CreditBalance {
 	t.Helper()
 	page, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.alpha, "ListCustomers", billing.CustomerListParams{PageRequest: billing.PageRequest{Limit: 50}})
 	require.NoError(t, err)
-	out := map[billing.CustomerID]billing.Wallet{}
+	out := map[billing.CustomerID]billing.CreditBalance{}
 	for _, c := range page.Items {
-		for _, wl := range c.Wallets {
+		for _, wl := range c.CreditBalances {
 			if wl.Currency == walletUnit {
 				out[c.ID] = wl
 			}
@@ -1251,10 +1251,10 @@ func listedCreditsWallets(t *testing.T, w *world) map[billing.CustomerID]billing
 // creditReadsAgree checks GetWallet, GetCustomer, a ListCustomers page
 // (listed), a gate's view and the allowances read count the customer's
 // CREDITS alike.
-func creditReadsAgree(t *testing.T, w *world, listed map[billing.CustomerID]billing.Wallet, customer billing.CustomerID, avail, pending, bal int64, msg string) {
+func creditReadsAgree(t *testing.T, w *world, listed map[billing.CustomerID]billing.CreditBalance, customer billing.CustomerID, avail, pending, bal int64, msg string) {
 	t.Helper()
 	walletBalance(t, w.alpha, customer, avail, pending, bal)
-	for label, wl := range map[string]billing.Wallet{"GetCustomer": customerCreditsWallet(t, w, customer), "ListCustomers": listed[customer]} {
+	for label, wl := range map[string]billing.CreditBalance{"GetCustomer": customerCreditsWallet(t, w, customer), "ListCustomers": listed[customer]} {
 		require.Equal(t, catalog.Currency(walletUnit), wl.Currency, "%s %s", label, msg)
 		require.Equal(t, decCredits(avail), wl.AvailableAmount, "%s available: %s", label, msg)
 		require.Equal(t, decCredits(pending), wl.PendingAmount, "%s pending: %s", label, msg)
@@ -1563,7 +1563,7 @@ func TestCreditAllowanceDue(t *testing.T) {
 		fleet := quietFleet(t, w)
 		// A promotion of none's lapses on the week's third day.
 		thirdDay := week.AddDate(0, 0, 2).Add(9 * time.Hour)
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: none, Currency: walletUnit, Amount: decCredits(10 * credit),
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: none, Currency: walletUnit, Amount: decCredits(10 * credit),
 			Source: "critical", SourceID: "s172-promotion", ExpiresAt: &thirdDay}})
 		require.NoError(t, err)
 		for _, c := range []billing.CustomerID{pro, lapsed, none} {
@@ -1604,7 +1604,7 @@ func TestCreditAllowanceGuards(t *testing.T) {
 	t.Run("OR-J23-S169/a-credit-allowance-keeps-the-unit-and-usage-period-it-was-declared-with", func(t *testing.T) {
 		w := newWorld(t, calendarMonths, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.Currencies = []billing.MerchantCurrency{creditsUnit, goldUnit}
+			m.PricingUnits = []billing.PricingUnit{creditsUnit, goldUnit}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		w.clock.advanceTo(weekInMonth(t, w, sundayMorning).Add(9 * time.Hour))
@@ -1673,7 +1673,7 @@ func TestCreditAllowanceGuards(t *testing.T) {
 		// Usage given back is the system's: a caller's grant naming its
 		// source would read as usage given back.
 		for _, source := range []string{"usage_reversal", "Usage_Reversal"} {
-			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(credit),
+			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(credit),
 				Source: source, SourceID: "s170-" + source}})
 			failure := requireCode(t, err, billing.CodeInvalidParam)
 			require.NotNil(t, failure.Param, source)
@@ -1727,11 +1727,11 @@ func TestCreditAllowanceWalletReads(t *testing.T) {
 		// 100 once: owed, as its snapshot holds no grant.
 		id := uuid.NewString()
 		pause.request.Store(&id)
-		route, path, _ := routeRequest("GetWallet", []any{customer, billing.GetWalletParams{Currency: walletUnit}})
-		read := make(chan billing.Wallet, 1)
+		route, path, _ := routeRequest("GetCreditBalance", []any{customer, billing.GetCreditBalanceParams{Currency: walletUnit}})
+		read := make(chan billing.CreditBalance, 1)
 		failed := make(chan error, 1)
 		go func() {
-			var out billing.Wallet
+			var out billing.CreditBalance
 			err := embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(nil), http.Header{"X-Request-Id": {id}}, func(resp *http.Response) error {
 				return json.NewDecoder(resp.Body).Decode(&out)
 			})

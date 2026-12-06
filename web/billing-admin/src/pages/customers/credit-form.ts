@@ -1,4 +1,4 @@
-import type { WalletGrantInput } from "#orba/lib/api/credit-types"
+import type { CreditGrantInput } from "#orba/lib/api/credit-types"
 import { amountFromInput, isPositiveDecimal } from "#orba/lib/format"
 
 export function walletGrantInput(
@@ -11,7 +11,7 @@ export function walletGrantInput(
     sourceID: string
   },
   now = Date.now()
-): WalletGrantInput {
+): CreditGrantInput {
   const amount = amountFromInput(input.amount, input.decimals)
   if (amount === null || !isPositiveDecimal(amount))
     throw new Error(

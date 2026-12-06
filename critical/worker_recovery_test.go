@@ -45,7 +45,7 @@ func TestProviderRecovery(t *testing.T) {
 		require.Nil(t, session.InvoiceID)
 		require.Equal(t, billing.PaymentIntentProcessing, session.Payment.Status, "an ambiguous accepted debit is not a card decline")
 		p.restorePaymentResponses()
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"], "unverified money does not grant access")
 		a.clock.Advance(20 * time.Minute)
@@ -100,7 +100,7 @@ func TestProviderRecovery(t *testing.T) {
 		for _, call := range calls {
 			require.Equal(t, key, call.IdempotencyKey, "a retry retains the accepted provider identity")
 		}
-		access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["sale:owned"])
 	})
@@ -152,7 +152,7 @@ func TestProviderRecovery(t *testing.T) {
 		require.Equal(t, billing.PaymentIntentProcessing, held.Payment.Status)
 		require.Equal(t, billing.CheckoutSessionOpen, held.Status)
 		require.Nil(t, held.InvoiceID)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"])
 		require.Len(t, p.effects(t), 1)

@@ -387,7 +387,7 @@ func TestTransactionPooler(t *testing.T) {
 		}
 		require.Equal(t, len(r.grants), counts[http.StatusOK]+counts[http.StatusTooManyRequests], "%v", counts)
 		require.LessOrEqual(t, counts[http.StatusOK], 2, "the merchant's quota admits at most two")
-		var active []billing.ProductAccessGrant
+		var active []billing.EntitlementGrant
 		for _, grant := range r.grants {
 			if destructiveAccess(t, r.authorityWorld, grant.ID).RevokedAt == nil {
 				active = append(active, grant)

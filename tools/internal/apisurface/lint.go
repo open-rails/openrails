@@ -66,7 +66,7 @@ var exceptions = []exception{
 	{"untyped-const", "catalog.AccessForever", "a value of the catalog document's access duration string"},
 	{"untyped-const", "catalog.BalanceAllowance", "the built-in allowance key; allowance keys are strings"},
 	{"untyped-const", "server.ConsoleClientID", "an OAuth client_id, an identifier like the host-chosen keys"},
-	{"untyped-const", "billing.PlatformCustodian", "a value of a PSP's custodian, whose other values are custodian keys"},
+	{"untyped-const", "billing.PlatformCardVault", "a value of a PSP's custodian, whose other values are custodian keys"},
 	{"untyped-const", "openrailstest/nmimock.InsufficientFunds", "NMI's response code, a string on NMI's wire"},
 	{"enum-field", "openrailstest/stripemock.*", "the mock serves Stripe's own objects and vocabulary"},
 	{"currency-field", "openrailstest/stripemock.*", "the mock serves Stripe's own objects, whose currencies are lowercase"},

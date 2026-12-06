@@ -185,9 +185,9 @@ func TestBackgroundJobs(t *testing.T) {
 	t.Run("OR-J29-S07/one-merchants-failed-pass-fails-the-job-after-the-others-finish", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		ids := map[*openrails.Client]billing.WalletGrantID{}
+		ids := map[*openrails.Client]billing.CreditGrantID{}
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
-			grants, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: decCredits(1000), Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
+			grants, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: decCredits(1000), Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
 			require.NoError(t, err)
 			ids[client] = grants[0].ID
 		}
@@ -195,15 +195,15 @@ func TestBackgroundJobs(t *testing.T) {
 		w.clock.Advance(time.Hour)
 		fleet := startFleet(t, w)
 		runRegisteredFails(t, fleet, "openrails.billing_pass")
-		beta, err := invoke[*billing.WalletGrant](t.Context(), w.beta, "GetWalletGrant", ids[w.beta])
+		beta, err := invoke[*billing.CreditGrant](t.Context(), w.beta, "GetCreditGrant", ids[w.beta])
 		require.NoError(t, err)
 		require.Equal(t, decCredits(1000), beta.ExpiredAmount, "the other merchant's pass finishes")
-		alpha, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", ids[w.alpha])
+		alpha, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", ids[w.alpha])
 		require.NoError(t, err)
 		require.Equal(t, decCredits(0), alpha.ExpiredAmount)
 		restore()
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		alpha, err = invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", ids[w.alpha])
+		alpha, err = invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", ids[w.alpha])
 		require.NoError(t, err)
 		require.Equal(t, decCredits(1000), alpha.ExpiredAmount)
 	})

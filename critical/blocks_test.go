@@ -425,7 +425,7 @@ func TestBlocks(t *testing.T) {
 		// action), the merchant still disarmed: nothing waits on the hold,
 		// and the recheck closes its incident.
 		op := opsOf(t, a.world, "provider_cancel")[0]
-		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(op.ID)}, Reason: "the schedule is stopped by hand"})
+		canceled, err := invoke[*billing.ProviderOperationCancelResult](t.Context(), a.alpha, "CancelProviderOperations", billing.CancelProviderOperationsParams{IDs: []billing.ProviderOperationID{billing.ProviderOperationID(op.ID)}, Reason: "the schedule is stopped by hand"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)
 		runRegistered(t, fleet, "openrails.hold_recheck", 1)

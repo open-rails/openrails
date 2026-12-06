@@ -439,7 +439,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 			if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 				Provider: string(models.RailCCBill), Operation: CCBillSaleUnhonored, TransactionID: transactionID,
 				IdempotencyKey: CCBillSaleUnhonored + ":" + transactionID, Err: refused,
-				Metadata: map[string]any{"rail_subscription_id": railSubID, "operation_id": billing.ProviderIntentID(attemptID).String(), "reason": refused.Reason},
+				Metadata: map[string]any{"rail_subscription_id": railSubID, "operation_id": billing.ProviderOperationID(attemptID).String(), "reason": refused.Reason},
 			}); alertErr != nil {
 				return fmt.Errorf("record unhonored CCBill sale repair alert: %w", alertErr)
 			}

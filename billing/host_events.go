@@ -364,11 +364,11 @@ type PaymentMethodHostEvent struct {
 // CreditGrantHostEvent is credit_grant.created, credit_grant.revoked or
 // credit_grant.expired.
 type CreditGrantHostEvent struct {
-	CreditGrantID WalletGrantID       `json:"credit_grant_id"`
+	CreditGrantID CreditGrantID       `json:"credit_grant_id"`
 	CustomerID    CustomerID          `json:"customer_id"`
 	Currency      catalog.Currency    `json:"currency"`
 	Amount        catalog.Decimal     `json:"amount"`
-	FundingSource WalletFundingSource `json:"funding_source"`
+	FundingSource CreditFundingSource `json:"funding_source"`
 	ProductID     *ProductID          `json:"product_id,omitempty"`
 	PaymentID     *PaymentID          `json:"payment_id,omitempty"`
 	EffectiveAt   *time.Time          `json:"effective_at,omitempty"`

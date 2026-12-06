@@ -212,9 +212,9 @@ func Consume(r *httprequest.Request) {
 
 // ReverseConsumption reverses a consumption: its units count no more.
 func ReverseConsumption(r *httprequest.Request) {
-	id, err := billing.ParseConsumptionID(r.Param("id"))
+	id, err := billing.ParseReservationID(r.Param("id"))
 	if err != nil || id.IsZero() {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "id must be a consumption id (csm_…)").WithParam("id"))
+		r.APIError(api.Coded(billing.CodeInvalidParam, "id must be a reservation id (rsv_…)").WithParam("id"))
 		return
 	}
 	svc, ok := billingService(r)

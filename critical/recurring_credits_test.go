@@ -47,11 +47,11 @@ func recurringCredits(t *testing.T) {
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	balance(t, a.alpha, customer, amount("25 USD"), 0, amount("25 USD"))
-	grantsPage, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
+	grantsPage, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, grantsPage.Items, 1)
 	first := grantsPage.Items[0]
-	require.Equal(t, billing.WalletFundingRecurring, first.FundingSource)
+	require.Equal(t, billing.CreditFundingRecurring, first.FundingSource)
 	require.Equal(t, money("25 USD"), first.Amount)
 	require.Equal(t, money("20 USD"), first.PaidAmount)
 	require.Equal(t, catalog.Currency("USD"), *first.PaidCurrency)
@@ -96,11 +96,11 @@ func recurringCredits(t *testing.T) {
 	balance(t, a.alpha, customer, amount("50 USD"), 0, amount("50 USD"))
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	balance(t, a.alpha, customer, amount("50 USD"), 0, amount("50 USD"))
-	grantsPage, err = invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
+	grantsPage, err = invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, grantsPage.Items, 2, "each paid cycle funds exactly one wallet grant")
 	for _, grant := range grantsPage.Items {
-		require.Equal(t, billing.WalletFundingRecurring, grant.FundingSource)
+		require.Equal(t, billing.CreditFundingRecurring, grant.FundingSource)
 		require.Equal(t, money("25 USD"), grant.Amount)
 		require.Equal(t, money("20 USD"), grant.PaidAmount)
 		sameInstant(t, grant.EffectiveAt.AddDate(0, 0, 90), *grant.ExpiresAt)
@@ -129,15 +129,15 @@ func recurringCredits(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, refund.ID, replay.ID)
 	balance(t, a.alpha, customer, amount("25 USD"), 0, amount("25 USD"))
-	grantsAfterRefund, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
+	grantsAfterRefund, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, grantsAfterRefund.Items, 2)
 	for _, grant := range grantsAfterRefund.Items {
 		if grant.ID == first.ID {
-			require.Equal(t, billing.WalletGrantActive, grant.Status)
+			require.Equal(t, billing.CreditGrantActive, grant.Status)
 			require.Equal(t, money("25 USD"), grant.RemainingAmount, "initial cycle's lot is untouched by renewal refund")
 		} else {
-			require.Equal(t, billing.WalletGrantRefunded, grant.Status)
+			require.Equal(t, billing.CreditGrantRefunded, grant.Status)
 			require.Equal(t, catalog.Decimal("0"), grant.RemainingAmount)
 			require.Equal(t, money("25 USD"), grant.RefundedAmount)
 		}
@@ -152,10 +152,10 @@ func recurringCredits(t *testing.T) {
 	balance(t, a.alpha, customer, amount("25 USD"), 0, amount("25 USD"))
 	gotCustomer, err := a.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
-	var foundWallet *billing.Wallet
-	for i := range gotCustomer.Wallets {
-		if gotCustomer.Wallets[i].Currency == "USD" {
-			foundWallet = &gotCustomer.Wallets[i]
+	var foundWallet *billing.CreditBalance
+	for i := range gotCustomer.CreditBalances {
+		if gotCustomer.CreditBalances[i].Currency == "USD" {
+			foundWallet = &gotCustomer.CreditBalances[i]
 		}
 	}
 	require.NotNil(t, foundWallet)
@@ -163,12 +163,12 @@ func recurringCredits(t *testing.T) {
 	require.Equal(t, money("25 USD"), foundWallet.AvailableAmount)
 	listedCustomers, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), a.alpha, "ListCustomers", billing.CustomerListParams{PageRequest: billing.PageRequest{Limit: 10}})
 	require.NoError(t, err)
-	var listedWallet *billing.Wallet
+	var listedWallet *billing.CreditBalance
 	for _, c := range listedCustomers.Items {
 		if c.ID == customer {
-			for i := range c.Wallets {
-				if c.Wallets[i].Currency == "USD" {
-					listedWallet = &c.Wallets[i]
+			for i := range c.CreditBalances {
+				if c.CreditBalances[i].Currency == "USD" {
+					listedWallet = &c.CreditBalances[i]
 				}
 			}
 		}
@@ -254,18 +254,18 @@ func (c *creditPlan) renew(t *testing.T, price billing.PriceID) billing.PaymentI
 }
 
 // lot is the wallet grant payment funded.
-func (c *creditPlan) lot(t *testing.T, payment billing.PaymentID) billing.WalletGrant {
+func (c *creditPlan) lot(t *testing.T, payment billing.PaymentID) billing.CreditGrant {
 	t.Helper()
-	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), c.a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: c.customer, SourceID: payment.String()})
+	grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), c.a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: c.customer, SourceID: payment.String()})
 	require.NoError(t, err)
 	for _, grant := range grants.Items {
 		if grant.SourceID != nil && *grant.SourceID == payment.String() {
-			require.Equal(t, billing.WalletFundingRecurring, grant.FundingSource)
+			require.Equal(t, billing.CreditFundingRecurring, grant.FundingSource)
 			return grant
 		}
 	}
 	t.Fatalf("no lot for payment %s", payment)
-	return billing.WalletGrant{}
+	return billing.CreditGrant{}
 }
 
 // spend draws alice's grants in currency as every spend does: soonest expiry

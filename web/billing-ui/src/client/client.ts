@@ -25,7 +25,7 @@ import {
   invoiceSchema,
   checkoutPreviewSchema,
   checkoutSessionSchema,
-  collectionSchema,
+  paymentIntentSchema,
   paymentMethodSchema,
   paymentSchema,
   stripePortalSessionSchema,
@@ -36,7 +36,7 @@ import {
   subscriptionChangeSchema,
   usageSchema,
   usageSeriesSchema,
-  walletTransactionSchema,
+  creditTransactionSchema,
   type AccessTenure,
   type Account,
   type Mandate,
@@ -54,7 +54,7 @@ import {
   type CheckoutPreview,
   type CheckoutSession,
   type Invoice,
-  type Collection,
+  type PaymentIntent,
   type PaymentInput,
   type Payment,
   type PaymentMethod,
@@ -66,7 +66,7 @@ import {
   type SubscriptionRetryNowResult,
   type Usage,
   type UsageSeries,
-  type WalletTransaction,
+  type CreditTransaction,
 } from "./types"
 
 export interface BillingClientOptions {
@@ -414,7 +414,7 @@ function buildBillingClient(
   const allowancePage = listPageSchema(customerAllowanceSchema)
   const changeOptionPage = listPageSchema(subscriptionChangeOptionSchema)
   const mandatePage = listPageSchema(mandateSchema)
-  const walletTransactionPage = listPageSchema(walletTransactionSchema)
+  const creditTransactionPage = listPageSchema(creditTransactionSchema)
   const cursorQuery = (opts: CursorOptions, limit: number) => ({
     limit: opts.limit ?? limit,
     cursor: opts.cursor ?? undefined,
@@ -549,14 +549,14 @@ function buildBillingClient(
       })
     },
 
-    getCheckoutSessionCollection(
+    getCheckoutSessionPaymentIntent(
       sessionId: string,
       idempotencyKey: string,
       signal?: AbortSignal
-    ): Promise<Collection> {
+    ): Promise<PaymentIntent> {
       return json(
-        collectionSchema,
-        `/me/checkout-sessions/${id(sessionId)}/collection`,
+        paymentIntentSchema,
+        `/me/checkout-sessions/${id(sessionId)}/payment-intent`,
         { query: { idempotency_key: idempotencyKey }, signal }
       )
     },
@@ -878,15 +878,15 @@ function buildBillingClient(
       return json(invoiceSchema, `/me/invoices/${id(invoiceId)}`, { signal })
     },
 
-    /** Reads the collection the original payInvoice key made. */
-    getInvoiceCollection(
+    /** Reads the payment intent the original payInvoice key made. */
+    getInvoicePaymentIntent(
       invoiceId: string,
       idempotencyKey: string,
       signal?: AbortSignal
-    ): Promise<Collection> {
+    ): Promise<PaymentIntent> {
       return json(
-        collectionSchema,
-        `/me/invoices/${id(invoiceId)}/collection`,
+        paymentIntentSchema,
+        `/me/invoices/${id(invoiceId)}/payment-intent`,
         {
           query: { idempotency_key: idempotencyKey },
           signal,
@@ -1087,11 +1087,11 @@ function buildBillingClient(
       )
     },
 
-    /** One page of the customer's wallet ledger in `currency`, newest first. */
-    listWalletTransactions(
+    /** One page of the customer's credit ledger in `currency`, newest first. */
+    listCreditTransactions(
       opts: CursorOptions & { currency: string }
-    ): Promise<ListPage<WalletTransaction>> {
-      return json(walletTransactionPage, "/me/wallet/transactions", {
+    ): Promise<ListPage<CreditTransaction>> {
+      return json(creditTransactionPage, "/me/credit-transactions", {
         query: { ...cursorQuery(opts, 20), currency: opts.currency },
         signal: opts.signal,
       })

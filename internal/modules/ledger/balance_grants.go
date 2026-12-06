@@ -175,7 +175,7 @@ func (b *Book) declaredScale(ctx context.Context, code string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("balance: read the merchant's units: %w", err)
 	}
-	i := slices.IndexFunc(declared, func(u billing.MerchantCurrency) bool { return strings.EqualFold(string(u.Code), code) })
+	i := slices.IndexFunc(declared, func(u billing.PricingUnit) bool { return strings.EqualFold(string(u.Code), code) })
 	if i < 0 || declared[i].Scale < 0 || declared[i].Scale > unit.MaxUnitScale {
 		return 0, fmt.Errorf("%w: %s", ErrUndeclaredUnit, code)
 	}
@@ -624,11 +624,11 @@ func (b *Book) RefundGrant(ctx context.Context, id uuid.UUID, amount int64, coor
 func (b *Book) recordCreditGrantEvent(ctx context.Context, kind billing.HostEventType, grant gen.BillingWalletGrant, amount int64, at time.Time, dedupeKey string) error {
 	eff := grant.EffectiveAt
 	payload := hostevents.CreditGrant{
-		CreditGrantID: billing.WalletGrantID(grant.ID),
+		CreditGrantID: billing.CreditGrantID(grant.ID),
 		CustomerID:    billing.CustomerID(grant.CustomerID),
 		Currency:      catalog.Currency(grant.Currency),
 		Amount:        amount,
-		FundingSource: billing.WalletFundingSource(grant.FundingSource),
+		FundingSource: billing.CreditFundingSource(grant.FundingSource),
 		ProductID:     (*billing.ProductID)(grant.ProductID),
 		PaymentID:     (*billing.PaymentID)(grant.PaymentID),
 		EffectiveAt:   &eff,

@@ -228,7 +228,7 @@ func lockCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uu
 // customer answers the consumption it took (created false); with other units
 // it is idempotency_key_reused. A refusal takes nothing; a request taking no
 // units is admitted with nothing recorded.
-func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.AdmitParams) (out *billing.Consumption, created bool, err error) {
+func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.AdmitParams) (out *billing.Reservation, created bool, err error) {
 	switch {
 	case p.CustomerID.IsZero():
 		return nil, false, apperr.Invalidf("customer_id is required").WithParam("customer_id")
@@ -331,7 +331,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 			out, err = consumption(ctx, reader, defs, p.CustomerID, prior[0].ID, took, prior[0].CreatedAt, reversedAt(rows))
 			return err
 		}
-		out = &billing.Consumption{CustomerID: p.CustomerID, Units: formatMeterUnits(units), Allowances: []billing.CustomerAllowance{}}
+		out = &billing.Reservation{CustomerID: p.CustomerID, Units: formatMeterUnits(units), Allowances: []billing.CustomerAllowance{}}
 		// A customer whose usage is suspended takes nothing.
 		suspended, err := q.ListCustomersUsageSuspension(ctx, gen.ListCustomersUsageSuspensionParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}})
 		if err != nil {
@@ -351,7 +351,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 		}
 		out.Allowances, out.Refusal = consumed.Lines, consumed.Refusal
 		if consumed.Refusal == nil {
-			out.ID, out.ConsumedAt, created = billing.ConsumptionID(id), &now, true
+			out.ID, out.ReservedAt, created = billing.ReservationID(id), &now, true
 		}
 		return nil
 	})
@@ -365,7 +365,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 // whose window it was taken in still lasts. It needs no event store. Reversing it again answers it
 // as reversed. The reversal commits on its own; the customer's lines are
 // then read best effort, empty when they cannot be.
-func (s *Service) ReverseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
+func (s *Service) ReverseConsumption(ctx context.Context, id billing.ReservationID) (*billing.Reservation, error) {
 	if id.IsZero() {
 		return nil, apperr.Invalidf("id is required").WithParam("id")
 	}
@@ -426,7 +426,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		}
 	}
 	customer := rows[0].CustomerID
-	out := &billing.Consumption{ID: id, CustomerID: billing.CustomerID(customer), Units: formatMeterUnits(units), Allowances: []billing.CustomerAllowance{}, ConsumedAt: &consumedAt, ReversedAt: reversedAt(rows)}
+	out := &billing.Reservation{ID: id, CustomerID: billing.CustomerID(customer), Units: formatMeterUnits(units), Allowances: []billing.CustomerAllowance{}, ReservedAt: &consumedAt, ReversedAt: reversedAt(rows)}
 	database := s.rt.DB
 	_ = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := database.Gen(ctx)
@@ -461,12 +461,12 @@ func reversedAt(rows []gen.GetConsumptionRow) *time.Time {
 
 // consumption answers a recorded consumption with the customer's lines on
 // its meters now.
-func consumption(ctx context.Context, reader allowances.Customer, defs []allowances.Definition, customer billing.CustomerID, id uuid.UUID, units map[string]int64, consumedAt time.Time, reversedAt *time.Time) (*billing.Consumption, error) {
+func consumption(ctx context.Context, reader allowances.Customer, defs []allowances.Definition, customer billing.CustomerID, id uuid.UUID, units map[string]int64, consumedAt time.Time, reversedAt *time.Time) (*billing.Reservation, error) {
 	lines, err := meterLines(ctx, reader, defs, units)
 	if err != nil {
 		return nil, err
 	}
-	return &billing.Consumption{ID: billing.ConsumptionID(id), CustomerID: customer, Units: formatMeterUnits(units), Allowances: lines, ConsumedAt: ptrTime(consumedAt.UTC()), ReversedAt: utc(reversedAt)}, nil
+	return &billing.Reservation{ID: billing.ReservationID(id), CustomerID: customer, Units: formatMeterUnits(units), Allowances: lines, ReservedAt: ptrTime(consumedAt.UTC()), ReversedAt: utc(reversedAt)}, nil
 }
 
 func formatMeterUnits(units map[string]int64) map[string]catalog.Decimal {

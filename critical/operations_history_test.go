@@ -188,9 +188,9 @@ func TestOperationsHistory(t *testing.T) {
 			require.Equal(t, "provider_operation:"+w.ID.String(), read.ID)
 			require.True(t, read.At.Equal(w.CreatedAt), "listed at its creation")
 			require.NotNil(t, read.Operation)
-			require.Equal(t, billing.ProviderIntentID(w.ID), read.Operation.ID)
+			require.Equal(t, billing.ProviderOperationID(w.ID), read.Operation.ID)
 			require.Equal(t, w.Kind, read.Operation.Kind)
-			require.Equal(t, billing.ProviderIntentStatus(w.Status), read.Operation.Status)
+			require.Equal(t, billing.ProviderOperationStatus(w.Status), read.Operation.Status)
 			if w.ExecutedAt == nil {
 				require.Nil(t, read.Operation.ExecutedAt)
 			} else {
@@ -206,7 +206,7 @@ func TestOperationsHistory(t *testing.T) {
 			require.NotNil(t, read.Attribution)
 			require.Equal(t, w.Origin, read.Attribution.Origin, "who asked")
 			require.NotNil(t, read.Attribution.OperationID)
-			require.Equal(t, billing.ProviderIntentID(w.ID), *read.Attribution.OperationID, "the same pin_ id as the operation")
+			require.Equal(t, billing.ProviderOperationID(w.ID), *read.Attribution.OperationID, "the same pin_ id as the operation")
 		}
 		require.Positive(t, succeeded, "the renewal's charge, with when Stripe took it")
 	})

@@ -996,7 +996,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		require.NoError(t, err)
 		productB, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "pass-b", DisplayName: "Pass B"})
 		require.NoError(t, err)
-		_, err = w.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: productA.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("pass-a"))
+		_, err = w.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: productA.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("pass-a"))
 		require.NoError(t, err)
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
@@ -1013,7 +1013,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		require.Equal(t, 2, accessEndedNotices(t, w, customer), "B's ending does not stand in for A's")
 
 		secondCustomer := billing.CustomerID(uuid.New())
-		_, err = w.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{
+		_, err = w.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{
 			{CustomerID: secondCustomer, ProductID: productA.ID, Hours: ptr(1), Reason: billing.GrantReasonComp},
 			{CustomerID: secondCustomer, ProductID: productB.ID, Hours: ptr(1), Reason: billing.GrantReasonComp},
 		}, openrails.WithIdempotencyKey("both-passes"))

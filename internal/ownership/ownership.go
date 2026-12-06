@@ -85,7 +85,7 @@ func HeldBy(line Line, holders []gen.ListOwnershipHoldersRow, paying bool) *bill
 				if h.ProductID != line.Product && !sameGroup(h.TierGroup) {
 					continue
 				}
-				return held(billing.ProductAccessID(h.HolderID).String(), nil, "The customer already owns this product.")
+				return held(billing.EntitlementGrantID(h.HolderID).String(), nil, "The customer already owns this product.")
 			}
 			if !paying || h.ClaimKey == nil || *h.ClaimKey != line.Key {
 				continue

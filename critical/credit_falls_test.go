@@ -70,7 +70,7 @@ func twoPeriodFalls(t *testing.T, paid bool) {
 		remit(t, a, first.ID, amount("80 USD"), "january-paid")
 	}
 
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: money("100 USD"), Source: "critical", SourceID: "falls-credit"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: money("100 USD"), Source: "critical", SourceID: "falls-credit"}})
 	require.NoError(t, err)
 	w.clock.Advance(time.Hour)
 	february := w.clock.Now()
@@ -131,7 +131,7 @@ func lapsedCreditFalls(t *testing.T) {
 		Tiers: []catalog.RateTier{{UpTo: &ten, UnitAmount: decUSD(10_000_000)}, {UpTo: &twenty, UnitAmount: decUSD(5_000_000)}, {UnitAmount: decUSD(2_000_000)}}}})
 	january := w.clock.Now()
 	lapse := billDate(january).Add(48 * time.Hour)
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: money("50 USD"),
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: money("50 USD"),
 		Source: "critical", SourceID: "lapsing-credit", ExpiresAt: &lapse}})
 	require.NoError(t, err)
 	settleUsage(t, a.alpha, newStream(), usageInput(customer, "january", 8))

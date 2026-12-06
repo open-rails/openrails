@@ -260,7 +260,7 @@ func TestProviderTime(t *testing.T) {
 		batch("evt_chargeback_first")
 		require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:member"), "the chargeback ends access")
 		// The merchant wins the dispute and gives the member back access.
-		_, err = a.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("dispute-won"))
+		_, err = a.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("dispute-won"))
 		require.NoError(t, err)
 		require.True(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:member"))
 		// The batch again, under another event id: the reversal is booked, so

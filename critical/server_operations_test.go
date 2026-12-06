@@ -182,8 +182,8 @@ func TestServerOperations(t *testing.T) {
 		// document: the server has never loaded its configuration.
 		m := hostProvision(t, w, "first-apply")
 		vault.Put(t, "openrails/merchants/"+m.MerchantID.String()+"/merchant", map[string]any{
-			"display_name": "First Apply",
-			"currencies":   []any{map[string]any{"code": "CREDITS", "name": "Credits", "scale": 2}},
+			"display_name":  "First Apply",
+			"pricing_units": []any{map[string]any{"code": "CREDITS", "name": "Credits", "scale": 2}},
 		})
 		var key iam.APIKeyCreated
 		w.command(t, map[string]any{"Op": "host-key", "Merchant": m.MerchantID}, &key)
@@ -217,10 +217,10 @@ func TestServerOperations(t *testing.T) {
 			map[string]string{"Content-Type": "application/json", "Idempotency-Key": "wallet-pay"})
 		require.Equal(t, http.StatusOK, status, string(body))
 
-		var receipt billing.Collection
+		var receipt billing.PaymentIntent
 		code, _ := w.serverCall(t, "wallet-receipt", "alpha", "", walletCall{Invoice: invoice.ID, Key: "wallet-pay"}, &receipt)
 		require.Empty(t, code)
-		require.Equal(t, billing.CollectionSucceeded, receipt.Status)
+		require.Equal(t, billing.PaymentIntentSucceeded, receipt.Status)
 		require.NotNil(t, receipt.InvoiceID)
 		require.Equal(t, invoice.ID, *receipt.InvoiceID)
 		require.Equal(t, customer, receipt.CustomerID)
@@ -233,7 +233,7 @@ func TestServerOperations(t *testing.T) {
 		require.Equal(t, catalog.Currency("USD"), readCustomer.PaymentSummaries[0].Currency)
 		require.Equal(t, decUSD(10_000_000), readCustomer.PaymentSummaries[0].NetPaidAmount)
 		require.NotNil(t, readCustomer.PaymentSummaries[0].FirstPaidAt)
-		overHTTP, err := invoke[*billing.Collection](t.Context(), w.alpha, "GetInvoiceCollection", invoice.ID, billing.GetCollectionParams{IdempotencyKey: "wallet-pay"})
+		overHTTP, err := invoke[*billing.PaymentIntent](t.Context(), w.alpha, "GetInvoicePaymentIntent", invoice.ID, billing.GetPaymentIntentParams{IdempotencyKey: "wallet-pay"})
 		require.NoError(t, err)
 		require.Equal(t, *overHTTP, receipt, "the server answers the route's receipt")
 		code, status = w.serverCall(t, "wallet-receipt", "alpha", "", walletCall{Invoice: invoice.ID, Key: "another-pay"}, nil)

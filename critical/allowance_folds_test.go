@@ -126,7 +126,7 @@ func TestAllowanceFolds(t *testing.T) {
 
 		// A gate's view and the customer's line read the store's usage; the
 		// sync stored nothing.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer), workView(idle)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{workView(customer), workView(idle)}})
 		require.Equal(t, decQty(70*catalog.Unit), lineOf(t, viewOf(t, out, customer), "weekly").Remaining)
 		require.Equal(t, decQty(100*catalog.Unit), lineOf(t, viewOf(t, out, idle), "weekly").Remaining)
 		require.Equal(t, decQty(30*catalog.Unit), customerAllowance(t, w.alpha, customer, "weekly").Used)
@@ -236,7 +236,7 @@ allowances:
 			}
 			wg.Go(func() {
 				key := fmt.Sprintf("race-%d", i)
-				out, err := invoke[*billing.Consumption](t.Context(), client, "Consume", key, strict(customer, key, "translation-vote"))
+				out, err := invoke[*billing.Reservation](t.Context(), client, "CreateReservation", key, strict(customer, key, "translation-vote"))
 				if err != nil {
 					t.Errorf("consume %d: %v", i, err)
 					return
@@ -278,7 +278,7 @@ allowances:
 `)
 		require.Equal(t, []string{"ai-monthly", "ai-weekly"}, allowanceKeys(mustAllowances(t, w.alpha, customer)), "both bind")
 		aiSpend(t, w.alpha, customer, "week-one", 3)
-		refused, err := invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", "fourth", strict(customer, "fourth", "ai-request"))
+		refused, err := invoke[*billing.Reservation](t.Context(), w.alpha, "CreateReservation", "fourth", strict(customer, "fourth", "ai-request"))
 		require.NoError(t, err)
 		require.Equal(t, ptr("ai-weekly"), refused.Refusal.Allowance, "the week binds first")
 		require.Equal(t, decQty(2*catalog.Unit), customerAllowance(t, w.alpha, customer, "ai-monthly").Remaining, "the month counted the same three")
@@ -287,7 +287,7 @@ allowances:
 		// binds after two more.
 		w.clock.advanceTo(nextReset(t, w, customer, "1 week"))
 		aiSpend(t, w.alpha, customer, "week-two", 2)
-		refused, err = invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", "sixth", strict(customer, "sixth", "ai-request"))
+		refused, err = invoke[*billing.Reservation](t.Context(), w.alpha, "CreateReservation", "sixth", strict(customer, "sixth", "ai-request"))
 		require.NoError(t, err)
 		require.Equal(t, ptr("ai-monthly"), refused.Refusal.Allowance, "the month binds at its own bound")
 		require.Equal(t, decQty(catalog.Unit), customerAllowance(t, w.alpha, customer, "ai-weekly").Remaining)
@@ -328,7 +328,7 @@ products:
 		require.Equal(t, decQty(80*catalog.Unit), customerAllowance(t, w.alpha, customer, "weekly").Used)
 
 		// The view refuses past the five-hour bound while the week has room.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{workView(customer)}})
 		require.Equal(t, decQty(20*catalog.Unit), lineOf(t, viewOf(t, out, customer), "five-hour").Remaining)
 		require.Equal(t, decQty(220*catalog.Unit), lineOf(t, viewOf(t, out, customer), "weekly").Remaining)
 		past := usageAdmission(customer, "past-five", "work", billing.UsageProperties{"units": 30})
@@ -412,7 +412,7 @@ products:
 		// Premium ends: the weeks since the fold drain at premium's thirty,
 		// and only the current one takes the base's ten.
 		{
-			_, err := w.alpha.Access().Revoke(t.Context(), premium.ID, billing.RevokeProductAccessParams{Reason: "downgrade"})
+			_, err := w.alpha.Entitlements().Revoke(t.Context(), premium.ID, billing.RevokeEntitlementGrantParams{Reason: "downgrade"})
 			require.NoError(t, err)
 		}
 		w.clock.advanceTo(week1.AddDate(0, 0, 14).Add(time.Hour))

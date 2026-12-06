@@ -62,12 +62,12 @@ func (s *Server) RemoveWalletPaymentMethod(ctx context.Context, merchant billing
 	return err
 }
 
-// WalletPaymentReceipt is the collection the customer's pay request with
+// WalletPaymentReceipt is the payment intent the customer's pay request with
 // Idempotency-Key key made on the merchant's invoice, as GET
-// /v1/invoices/{id}/collection?idempotency_key=…. Another merchant's invoice is
+// /v1/invoices/{id}/payment-intent?idempotency_key=…. Another merchant's invoice is
 // resource_not_found.
-func (s *Server) WalletPaymentReceipt(ctx context.Context, merchant billing.MerchantID, invoice billing.InvoiceID, key string) (*billing.Collection, error) {
-	return do(ctx, s, "GET /v1/invoices/{id}/collection", merchant, nil, func(ctx context.Context, svc *service.Service) (*billing.Collection, error) {
+func (s *Server) WalletPaymentReceipt(ctx context.Context, merchant billing.MerchantID, invoice billing.InvoiceID, key string) (*billing.PaymentIntent, error) {
+	return do(ctx, s, "GET /v1/invoices/{id}/payment-intent", merchant, nil, func(ctx context.Context, svc *service.Service) (*billing.PaymentIntent, error) {
 		return svc.GetInvoiceCollection(ctx, nil, invoice, key)
 	})
 }

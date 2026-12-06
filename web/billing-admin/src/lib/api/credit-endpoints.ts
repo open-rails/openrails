@@ -1,9 +1,9 @@
 import type { AdminClient } from "./client"
 
 import type {
-  WalletGrant,
-  WalletGrantInput,
-  WalletTransaction,
+  CreditGrant,
+  CreditGrantInput,
+  CreditTransaction,
   ListPage,
 } from "./credit-types"
 
@@ -12,41 +12,41 @@ const customerPath = (id: string) =>
 export function createCreditEndpoints(client: AdminClient) {
   const { api } = client
 
-  const listWalletGrants = (
+  const listCreditGrants = (
     customer: string,
     currency: string,
     limit: number,
     cursor: string,
     signal?: AbortSignal
   ) =>
-    api<ListPage<WalletGrant>>("/wallet-grants", {
+    api<ListPage<CreditGrant>>("/credit-grants", {
       query: { customer_id: customer, currency, limit, cursor },
       signal,
     })
 
-  const createWalletGrant = (customer: string, body: WalletGrantInput) =>
-    api<WalletGrant>("/wallet-grants", {
+  const createCreditGrant = (customer: string, body: CreditGrantInput) =>
+    api<CreditGrant>("/credit-grants", {
       method: "POST",
       body: { customer_id: customer, ...body },
     })
 
-  const listWalletTransactions = (
+  const listCreditTransactions = (
     customer: string,
     currency: string,
     limit: number,
     cursor: string,
     signal?: AbortSignal
   ) =>
-    api<ListPage<WalletTransaction>>(
-      `${customerPath(customer)}/wallet/transactions`,
+    api<ListPage<CreditTransaction>>(
+      `${customerPath(customer)}/credit-transactions`,
       {
         query: { currency, limit, cursor },
         signal,
       }
     )
   return {
-    listWalletGrants,
-    createWalletGrant,
-    listWalletTransactions,
+    listCreditGrants,
+    createCreditGrant,
+    listCreditTransactions,
   }
 }

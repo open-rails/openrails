@@ -145,7 +145,7 @@ func awaitStripeRefunds(t *testing.T, p *providerLedger, want ...int64) {
 // windows counts the customer's access windows of product.
 func windows(t *testing.T, a *authorityWorld, product billing.ProductID) int {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customerOf(a.alice)}, ProductIDs: []billing.ProductID{product}})
+	page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{customerOf(a.alice)}, ProductIDs: []billing.ProductID{product}})
 	require.NoError(t, err)
 	return len(page.Items)
 }
@@ -258,7 +258,7 @@ func TestSingleOwnership(t *testing.T) {
 		require.NotEqual(t, before.ID, bought.ID)
 		owner, _ := heldBy(t)(a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: linesOf(price)},
 			map[string]string{"Idempotency-Key": "after"}))
-		require.True(t, strings.HasPrefix(owner, "pa_"), owner)
+		require.True(t, strings.HasPrefix(owner, "eg_"), owner)
 		preview, err := invoke[*billing.Preview](t.Context(), a.alpha, "PreviewInvoice", billing.PreviewParams{CustomerID: customerOf(a.alice), Lines: linesOf(price)})
 		require.NoError(t, err)
 		require.NotNil(t, preview.Lines[0].Refusal)
@@ -276,7 +276,7 @@ func TestSingleOwnership(t *testing.T) {
 		upgrade := newCheckout(t, a, "pro", pro)
 		buyNow(t, a, p, "basic", 5_000_000, basic)
 		owner, _ := heldBy(t)(a.request(t, http.MethodPost, checkoutPath(upgrade)+"/pay", a.aliceToken, cardPayment(p, parseUSD(t, upgrade.Total)), map[string]string{"Idempotency-Key": "pro-pay"}))
-		require.True(t, strings.HasPrefix(owner, "pa_"), owner)
+		require.True(t, strings.HasPrefix(owner, "eg_"), owner)
 		created, _ := heldBy(t)(a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: linesOf(pro)},
 			map[string]string{"Idempotency-Key": "pro-again"}))
 		require.Equal(t, owner, created)
@@ -289,15 +289,15 @@ func TestSingleOwnership(t *testing.T) {
 		buyNow(t, a, p, "first", 2_000_000, pass)
 		owner, _ := heldBy(t)(a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: linesOf(pass)},
 			map[string]string{"Idempotency-Key": "while-live"}))
-		require.True(t, strings.HasPrefix(owner, "pa_"), owner)
+		require.True(t, strings.HasPrefix(owner, "eg_"), owner)
 		a.clock.Advance(25 * time.Hour)
 		buyNow(t, a, p, "after-it-ended", 2_000_000, pass)
 		owner, _ = heldBy(t)(a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: linesOf(pass)},
 			map[string]string{"Idempotency-Key": "while-live-again"}))
-		id, err := billing.ParseProductAccessID(owner)
+		id, err := billing.ParseEntitlementGrantID(owner)
 		require.NoError(t, err)
 		{
-			_, err := a.alpha.Access().Revoke(t.Context(), id, billing.RevokeProductAccessParams{Reason: "support"})
+			_, err := a.alpha.Entitlements().Revoke(t.Context(), id, billing.RevokeEntitlementGrantParams{Reason: "support"})
 			require.NoError(t, err)
 		}
 		buyNow(t, a, p, "after-revoke", 2_000_000, pass)

@@ -124,28 +124,28 @@ type Refusal struct {
 	RetryAfterSeconds *int64     `json:"retry_after_seconds"`
 }
 
-// ConsumptionID names one exact consumption: csm_ on the wire.
-type ConsumptionID uuid.UUID
+// ReservationID names one exact reservation: rsv_ on the wire.
+type ReservationID uuid.UUID
 
-const consumptionIDPrefix = "csm_"
+const reservationIDPrefix = "rsv_"
 
-func ParseConsumptionID(s string) (ConsumptionID, error) {
-	u, err := parsePrefixedID("consumption", consumptionIDPrefix, s)
-	return ConsumptionID(u), err
+func ParseReservationID(s string) (ReservationID, error) {
+	u, err := parsePrefixedID("reservation", reservationIDPrefix, s)
+	return ReservationID(u), err
 }
-func (id ConsumptionID) UUID() uuid.UUID { return uuid.UUID(id) }
-func (id ConsumptionID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
-func (id ConsumptionID) String() string  { return formatPrefixedID(consumptionIDPrefix, uuid.UUID(id)) }
-func (id ConsumptionID) MarshalText() ([]byte, error) {
+func (id ReservationID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id ReservationID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id ReservationID) String() string  { return formatPrefixedID(reservationIDPrefix, uuid.UUID(id)) }
+func (id ReservationID) MarshalText() ([]byte, error) {
 	return []byte(id.String()), nil
 }
-func (id *ConsumptionID) UnmarshalText(text []byte) error {
-	parsed, err := ParseConsumptionID(string(text))
+func (id *ReservationID) UnmarshalText(text []byte) error {
+	parsed, err := ParseReservationID(string(text))
 	*id = parsed
 	return err
 }
 
-// Consumption is one strict admission (AdmitParams.Strict), or its refusal:
+// Reservation is one strict admission (AdmitParams.Strict), or its refusal:
 // Refusal is allowance_exhausted (a line it does not fit, with its reset) or
 // allowance_not_granted (no line on a meter it reads), and then ID is empty
 // and nothing was taken. Units are what it takes of each meter reading its
@@ -154,12 +154,12 @@ func (id *ConsumptionID) UnmarshalText(text []byte) error {
 // refused it; a reversal that could not read them answers them empty (the
 // reversal stands). A reversal gives units back to a balance only while the
 // window they were taken in lasts.
-type Consumption struct {
-	ID         ConsumptionID              `json:"id"`
+type Reservation struct {
+	ID         ReservationID              `json:"id"`
 	CustomerID CustomerID                 `json:"customer_id"`
 	Units      map[string]catalog.Decimal `json:"units"`
 	Allowances []CustomerAllowance        `json:"allowances"`
 	Refusal    *Refusal                   `json:"refusal"`
-	ConsumedAt *time.Time                 `json:"consumed_at"`
+	ReservedAt *time.Time                 `json:"reserved_at"`
 	ReversedAt *time.Time                 `json:"reversed_at"`
 }

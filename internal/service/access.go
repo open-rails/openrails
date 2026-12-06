@@ -184,8 +184,8 @@ const maxGrantNote = 1000
 
 // CreateProductAccess grants one product free to one customer under key,
 // reporting any validation param without a batch prefix.
-func (s *Service) CreateProductAccess(ctx context.Context, key string, item billing.CreateProductAccessParams) (*billing.ProductAccessGrant, error) {
-	granted, err := s.GrantProductAccess(ctx, key, []billing.CreateProductAccessParams{item})
+func (s *Service) CreateProductAccess(ctx context.Context, key string, item billing.CreateEntitlementGrantParams) (*billing.EntitlementGrant, error) {
+	granted, err := s.GrantProductAccess(ctx, key, []billing.CreateEntitlementGrantParams{item})
 	if err != nil {
 		return nil, apperr.StripSingleItemParam(err)
 	}
@@ -194,7 +194,7 @@ func (s *Service) CreateProductAccess(ctx context.Context, key string, item bill
 
 // GrantProductAccess grants products free across any customers, all or none
 // under key, attributed to the admitted staff member.
-func (s *Service) GrantProductAccess(ctx context.Context, key string, items []billing.CreateProductAccessParams) ([]billing.ProductAccessGrant, error) {
+func (s *Service) GrantProductAccess(ctx context.Context, key string, items []billing.CreateEntitlementGrantParams) ([]billing.EntitlementGrant, error) {
 	if len(items) == 0 || len(items) > billing.MaxBatchItems {
 		return nil, apperr.Invalidf("items must hold 1 to %d items", billing.MaxBatchItems).WithParam("items")
 	}
@@ -258,7 +258,7 @@ func (s *Service) GrantProductAccess(ctx context.Context, key string, items []bi
 	if err != nil {
 		return nil, err
 	}
-	out := make([]billing.ProductAccessGrant, len(granted))
+	out := make([]billing.EntitlementGrant, len(granted))
 	for i, row := range granted {
 		out[i] = productAccessGrant(row, now)
 	}
@@ -267,7 +267,7 @@ func (s *Service) GrantProductAccess(ctx context.Context, key string, items []bi
 
 // RevokeProductAccess revokes a grant for p.Reason; one not yet started is
 // removed. Revoking again changes nothing.
-func (s *Service) RevokeProductAccess(ctx context.Context, id billing.ProductAccessID, p billing.RevokeProductAccessParams) error {
+func (s *Service) RevokeProductAccess(ctx context.Context, id billing.EntitlementGrantID, p billing.RevokeEntitlementGrantParams) error {
 	if id.IsZero() {
 		return apperr.Invalidf("invalid product access id").WithParam("id")
 	}
@@ -296,8 +296,8 @@ func (s *Service) RevokeProductAccess(ctx context.Context, id billing.ProductAcc
 
 // ListProductAccess is one page of grants, newest first: of the customers
 // and products p names, live ones with p.LiveOnly, or those p.IDs names.
-func (s *Service) ListProductAccess(ctx context.Context, p billing.ProductAccessListParams) (billing.ListPage[billing.ProductAccessGrant], error) {
-	var out billing.ListPage[billing.ProductAccessGrant]
+func (s *Service) ListProductAccess(ctx context.Context, p billing.EntitlementGrantListParams) (billing.ListPage[billing.EntitlementGrant], error) {
+	var out billing.ListPage[billing.EntitlementGrant]
 	ids, err := pagination.IDs("ids", p.IDs)
 	if err != nil {
 		return out, err
@@ -325,7 +325,7 @@ func (s *Service) ListProductAccess(ctx context.Context, p billing.ProductAccess
 		if err != nil {
 			return out, err
 		}
-		out.Items = make([]billing.ProductAccessGrant, len(rows))
+		out.Items = make([]billing.EntitlementGrant, len(rows))
 		for i, row := range rows {
 			out.Items[i] = productAccessGrant(row, now)
 		}
@@ -349,7 +349,7 @@ func (s *Service) ListProductAccess(ctx context.Context, p billing.ProductAccess
 	if err != nil {
 		return out, err
 	}
-	out.Items = make([]billing.ProductAccessGrant, len(rows))
+	out.Items = make([]billing.EntitlementGrant, len(rows))
 	for i, row := range rows {
 		out.Items[i] = productAccessGrant(row, now)
 	}
@@ -368,11 +368,11 @@ func (s *Service) productAccess() (*productaccess.Service, error) {
 }
 
 // productAccessGrant is a product-access window on the wire.
-func productAccessGrant(row gen.ListProductAccessPageRow, now time.Time) billing.ProductAccessGrant {
-	out := billing.ProductAccessGrant{
-		ID: billing.ProductAccessID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
+func productAccessGrant(row gen.ListProductAccessPageRow, now time.Time) billing.EntitlementGrant {
+	out := billing.EntitlementGrant{
+		ID: billing.EntitlementGrantID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
 		ProductID: billing.ProductID(row.ProductID), ProductKey: row.ProductKey, ProductName: row.ProductName,
-		SourceType: billing.ProductAccessSourceType(row.SourceType), SourceID: catalogrules.SourceRef(row.SourceType, row.SourceID, row.PaymentID),
+		SourceType: billing.EntitlementGrantSourceType(row.SourceType), SourceID: catalogrules.SourceRef(row.SourceType, row.SourceID, row.PaymentID),
 		StartsAt: row.StartsAt, EndsAt: row.EndsAt, RevokedAt: row.RevokedAt, RevokeReason: row.RevokeReason,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Quantity: models.DerefIntPtr(row.Quantity),
 	}

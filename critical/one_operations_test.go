@@ -256,17 +256,17 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, ops[0].Status)
 		require.EqualValues(t, parseUSD(t, waiting.Total), *ops[0].Amount)
 		require.Nil(t, ops[0].PaymentID)
-		read := func() billing.Collection {
+		read := func() billing.PaymentIntent {
 			t.Helper()
-			status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions/"+waiting.ID.String()+"/collection?idempotency_key=challenged-collection", a.aliceToken, nil)
+			status, raw := a.request(t, http.MethodGet, "/v1/me/checkout-sessions/"+waiting.ID.String()+"/payment-intent?idempotency_key=challenged-collection", a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
-			var c billing.Collection
+			var c billing.PaymentIntent
 			require.NoError(t, json.Unmarshal(raw, &c))
 			return c
 		}
 		pending := read()
 		require.Equal(t, ops[0].ID, pending.ID.UUID(), "the receipt is the operation")
-		require.Equal(t, billing.CollectionRequiresAction, pending.Status)
+		require.Equal(t, billing.PaymentIntentRequiresAction, pending.Status)
 		require.Nil(t, pending.PaymentID)
 
 		require.NotNil(t, waiting.Payment.NextAction)
@@ -285,7 +285,7 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Equal(t, "succeeded", done[0].Status)
 		require.Equal(t, completed.Payment.PaymentID.UUID(), *done[0].PaymentID)
 		paid := read()
-		require.Equal(t, billing.CollectionSucceeded, paid.Status)
+		require.Equal(t, billing.PaymentIntentSucceeded, paid.Status)
 		require.Equal(t, completed.Payment.PaymentID, paid.PaymentID)
 		require.Equal(t, 1, recoveryCount(t, a.world, "payment_attempts", "provider_intent_id = $2 AND outcome = 'approved' AND payment_id = $3", done[0].ID, completed.Payment.PaymentID.UUID()),
 			"the approval is the operation's attempt")

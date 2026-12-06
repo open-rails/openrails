@@ -79,7 +79,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		s.clock.Advance(11 * time.Minute)
 		// Past the cutoff, before the expiry pass, the merchant grants the
 		// product: the late transfer finds it owned and fulfils nothing.
-		_, err = s.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("grant-before-late-transfer"))
+		_, err = s.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("grant-before-late-transfer"))
 		require.NoError(t, err)
 		sig, err := s.node.Pay(solanafake.Transfer{Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint, Amount: 10_000_000,
 			Reference: waiting.Payment.NextAction.Payload["reference"], BlockTime: s.clock.Now(), Memo: solanaMemo(t, prepared)})

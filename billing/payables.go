@@ -118,6 +118,11 @@ const (
 	PaymentIntentRequiresAction PaymentIntentStatus = "requires_action"
 	PaymentIntentProcessing     PaymentIntentStatus = "processing"
 	PaymentIntentSucceeded      PaymentIntentStatus = "succeeded"
+	PaymentIntentFailed         PaymentIntentStatus = "failed"
+	// PaymentIntentExpired: its page or wallet closed before it was paid.
+	PaymentIntentExpired PaymentIntentStatus = "expired"
+	// PaymentIntentCanceled: it never ran.
+	PaymentIntentCanceled PaymentIntentStatus = "canceled"
 )
 
 // PaymentState is a checkout session's or invoice's payment, as a Stripe

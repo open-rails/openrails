@@ -65,14 +65,14 @@ func freeBeforePaid(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	_, pack := s.buy(t, s.pack(t, "s303-pack", 10_000_000, 10_000_000, 5), 10_000_000, "s303-pack")
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: decCredits(5_000_000),
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: decCredits(5_000_000),
 		Source: "critical", SourceID: "s303-gift", ExpiresAt: ptr(a.clock.Now().Add(300 * 24 * time.Hour))}})
 	require.NoError(t, err)
-	first, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: decCredits(1_000_000),
+	first, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: decCredits(1_000_000),
 		Source: "critical", SourceID: "s303-first", Priority: ptr(0)}})
 	require.NoError(t, err)
-	read := func(id billing.WalletGrantID) *billing.WalletGrant {
-		g, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", id)
+	read := func(id billing.CreditGrantID) *billing.CreditGrant {
+		g, err := invoke[*billing.CreditGrant](t.Context(), a.alpha, "GetCreditGrant", id)
 		require.NoError(t, err)
 		return g
 	}
@@ -96,7 +96,7 @@ func endingBalanceUnderConcurrency(t *testing.T) {
 	w := newWorld(t)
 	customer := billing.CustomerID(uuid.New())
 	mid := w.alpha.MerchantID().UUID()
-	_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1_000_000), Source: "critical", SourceID: "s304-seed"}})
+	_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1_000_000), Source: "critical", SourceID: "s304-seed"}})
 	require.NoError(t, err)
 	var group sync.WaitGroup
 	errs := make(chan error, 24)
@@ -104,7 +104,7 @@ func endingBalanceUnderConcurrency(t *testing.T) {
 		group.Add(2)
 		go func() {
 			defer group.Done()
-			_, err := w.alpha.Customers().Credit(context.Background(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100_000),
+			_, err := w.alpha.Customers().Credit(context.Background(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100_000),
 				Source: "critical", SourceID: "s304-grant-" + string(rune('a'+i))}})
 			errs <- err
 		}()
@@ -206,7 +206,7 @@ func creditsBelowFace(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	payment, grant := s.buy(t, s.pack(t, "s71-api-credits", 100_000_000, amount("80 USD"), 365), 80_000_000, "s71-api-credits")
-	read, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", grant)
+	read, err := invoke[*billing.CreditGrant](t.Context(), a.alpha, "GetCreditGrant", grant)
 	require.NoError(t, err)
 	require.Equal(t, [2]catalog.Decimal{decCredits(100_000_000), decUSD(80_000_000)}, [2]catalog.Decimal{read.Amount, read.PaidAmount}, "face $100, paid $80")
 	s.usage(t, 50_000_000, "s71-usage")
@@ -285,10 +285,10 @@ func heldUnitsPayNoInvoice(t *testing.T) {
 	s, _ := unitPaymentWorld(t, calendarMonthDeclared)
 	a := s.a
 	imageMeter(t, a)
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: catalog.Decimal("100"), Source: "critical", SourceID: "s21-gold"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: catalog.Decimal("100"), Source: "critical", SourceID: "s21-gold"}})
 	require.NoError(t, err)
 	stream := newStream()
-	syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: s.alice, Allowance: catalog.BalanceAllowance, Unit: "GOLD", Amount: catalog.Decimal("80")}}})
+	syncUsage(t, a.alpha, billing.SyncUsageParams{SessionID: stream, Holds: []billing.UsageHold{{CustomerID: s.alice, Allowance: catalog.BalanceAllowance, Unit: "GOLD", Amount: catalog.Decimal("80")}}})
 	chest := s.item(t, "chest", catalog.OwnershipConsumable, 40, "GOLD")
 	status, raw := s.spend(t, chest, "s21-chest-under-a-hold")
 	require.Equal(t, http.StatusPaymentRequired, status, string(raw))
@@ -309,7 +309,7 @@ func heldUnitsPayNoInvoice(t *testing.T) {
 // running charge that needs $1 of capacity starts on it.
 func runningChargeOnDefaultLine(t *testing.T) {
 	a, _, customer := usageBillingAccount(t, false)
-	charge, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s305-on-credit", CustomerID: customer, Currency: "USD",
+	charge, err := a.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "s305-on-credit", CustomerID: customer, Currency: "USD",
 		RatePerHour: decUSD(360_000), MinimumAmount: decUSD(1_000_000)})
 	require.NoError(t, err, "the merchant's default line is capacity")
 	require.Equal(t, "s305-on-credit", charge.Reference)
@@ -324,7 +324,7 @@ func runningChargeUncollectible(t *testing.T) {
 	require.NoError(t, a.alpha.Customers().Ensure(t.Context(), []billing.CustomerID{bob}))
 	_, err := a.alpha.Customers().Update(t.Context(), bob, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: decUSD(20_000_000)}}})
 	require.NoError(t, err)
-	_, err = a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s306-on-credit", CustomerID: bob, Currency: "USD",
+	_, err = a.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "s306-on-credit", CustomerID: bob, Currency: "USD",
 		RatePerHour: decUSD(360_000), MinimumAmount: decUSD(1_000_000)})
 	requireCode(t, err, billing.CodeInsufficientCredits)
 }
@@ -427,7 +427,7 @@ func lineGrowthByMonth(t *testing.T) {
 	start := w.clock.Now().UTC()
 	monthEnd := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 	check := monthEnd.Add(-2 * time.Hour)
-	_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s76-machine", CustomerID: customer, Currency: "USD", RatePerHour: decUSD(30_000)})
+	_, err := a.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "s76-machine", CustomerID: customer, Currency: "USD", RatePerHour: decUSD(30_000)})
 	require.NoError(t, err)
 	fleet := quietFleet(t, w)
 	a.clock.advanceTo(check)
@@ -459,7 +459,7 @@ func lineGrowthByMonth(t *testing.T) {
 		invoice, err := a.alpha.Invoices().Get(t.Context(), row.ID)
 		require.NoError(t, err)
 		for _, l := range invoice.Lines {
-			if l.Usage != nil && l.Usage.RunningChargeID != nil {
+			if l.Usage != nil && l.Usage.UsageSessionID != nil {
 				lines++
 			}
 		}
@@ -477,7 +477,7 @@ func creditsBesideVoidedWin(t *testing.T) {
 	a, customer, payment, fleet := cardCollectedUsage(t, calendarMonths)
 	w := a.world
 	priceMeter(t, a.alpha, "credit-compute", "credit-compute", "units", walletUnit, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decCredits(1_000)}})
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1_000), Source: "critical", SourceID: "s77-gift"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1_000), Source: "critical", SourceID: "s77-gift"}})
 	require.NoError(t, err)
 	oneUsage(t, a.alpha, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), Currency: walletUnit,
 		EventType: "credit-compute", Properties: billing.UsageProperties{"units": 1}, Source: "critical", ID: "s77-later"})
@@ -582,7 +582,7 @@ func creditNeverPaysReopened(t *testing.T) {
 	ctx, service := paymentService(t, w)
 	chargeback, err := service.Refund(ctx, payment.UUID(), "s80-chargeback", 30_000_000, payments.ReversalChargeback)
 	require.NoError(t, err)
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(50_000_000), Source: "critical", SourceID: "s80-gift"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(50_000_000), Source: "critical", SourceID: "s80-gift"}})
 	require.NoError(t, err)
 	owedIsReceivable(t, a, customer, 30_000_000)
 	reopened := chargebackInvoice(t, a, customer)

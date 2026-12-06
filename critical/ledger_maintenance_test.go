@@ -80,8 +80,8 @@ func TestLedgerMaintenance(t *testing.T) {
 	t.Run("OR-J22-S302/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		customer := billing.CustomerID(uuid.New())
-		input := []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "concurrent-ledger"}}
-		var results [2][]billing.WalletGrant
+		input := []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "concurrent-ledger"}}
+		var results [2][]billing.CreditGrant
 		var errs [2]error
 		var group sync.WaitGroup
 		start := make(chan struct{})
@@ -100,7 +100,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		require.Equal(t, results[0][0].ID, results[1][0].ID)
 		require.NotEqual(t, results[0][0].Replayed, results[1][0].Replayed)
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
-		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
+		ledger, err := invoke[*billing.ListPage[billing.CreditTransaction]](t.Context(), w.alpha, "ListCreditTransactions", customer, billing.CreditTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 1)
 		meterForCapture(t, w)
@@ -110,14 +110,14 @@ func TestLedgerMaintenance(t *testing.T) {
 		settleUsage(t, w.alpha, stream, deplete...)
 		walletBalance(t, w.alpha, customer, 0, 1000, 1000)
 		resendUsage(t, w.alpha, stream, deplete...)
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{walletView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Views: []billing.ViewParams{walletView(customer)}})
 		require.Equal(t, catalog.Decimal("0"), lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining, "pending usage is off the balance as if posted")
 		walletBalance(t, w.alpha, customer, 0, 1000, 1000)
 		fleet := quietFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 0, 0, 0)
-		ledger, err = invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
+		ledger, err = invoke[*billing.ListPage[billing.CreditTransaction]](t.Context(), w.alpha, "ListCreditTransactions", customer, billing.CreditTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the resend leaves no extra transaction")
 		booksAudited(t, w)

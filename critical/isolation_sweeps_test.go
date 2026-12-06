@@ -53,11 +53,12 @@ var pathKinds = map[string]string{"{customer_id}": "CustomerID", "{price_id}": "
 
 var collectionKinds = map[string]string{
 	"invoices": "InvoiceID", "checkout-sessions": "CheckoutSessionID", "products": "ProductID", "prices": "PriceID",
-	"subscriptions": "SubscriptionID", "price-migrations": "PriceMigrationID", "product-access": "ProductAccessID",
-	"wallet-grants": "WalletGrantID", "consumptions": "ConsumptionID", "payments": "PaymentID",
+	"subscriptions": "SubscriptionID", "price-migrations": "PriceMigrationID", "entitlement-grants": "EntitlementGrantID",
+	"credit-grants": "CreditGrantID", "reservations": "ReservationID", "payments": "PaymentID",
 	"payment-attempts": "PaymentAttemptID", "disputes": "DisputeID", "renewals": "RenewalID",
 	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "incidents": "IncidentID",
-	"mandates": "MandateID", "meters": "meter", "allowances": "allowance", "custodians": "custodian", "running-charges": "reference",
+	"mandates": "MandateID", "meters": "meter", "allowances": "allowance", "card-vaults": "card_vault", "usage-sessions": "reference",
+	"webhook-endpoints": "WebhookEndpointID",
 }
 
 // filterKinds are the query parameters that take a name, not a typed id.
@@ -72,9 +73,9 @@ var billingPkg = reflect.TypeFor[billing.InvoiceID]().PkgPath()
 var idTypes = func() map[string]reflect.Type {
 	out := map[string]reflect.Type{}
 	for _, id := range []any{billing.CustomerID{}, billing.ProductID{}, billing.SubscriptionID{}, billing.PaymentID{}, billing.PaymentMethodID{},
-		billing.MandateID{}, billing.PaymentAttemptID{}, billing.PSPID{}, billing.InvoiceID{}, billing.CheckoutSessionID{}, billing.ConsumptionID{},
-		billing.WalletGrantID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
-		billing.ProductAccessID{}, billing.ProviderIntentID{}, billing.PSPImportID{}, billing.UsageStreamID{}} {
+		billing.MandateID{}, billing.PaymentAttemptID{}, billing.PSPID{}, billing.InvoiceID{}, billing.CheckoutSessionID{}, billing.ReservationID{},
+		billing.CreditGrantID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
+		billing.EntitlementGrantID{}, billing.ProviderOperationID{}, billing.PSPImportID{}, billing.GateSessionID{}, billing.WebhookEndpointID{}} {
 		t := reflect.TypeOf(id)
 		out[t.Name()] = t
 	}
@@ -510,36 +511,36 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	applyAllowances(t, a.alpha, votesCatalog)
 	walletMeter(t, a.alpha, 100)
 	fund(t, a.alpha, alice, "isolation-funds", 1_000_000)
-	grants := listIDs(t, a, owner, "/v1/wallet-grants?customer_id="+alice.String())
-	p.add("WalletGrantID", grants...)
+	grants := listIDs(t, a, owner, "/v1/credit-grants?customer_id="+alice.String())
+	p.add("CreditGrantID", grants...)
 	p.add("grant-source", "isolation-funds")
 	stream := newStream()
 	settleUsage(t, a.alpha, stream, walletInput(alice, "isolation-work", 2))
-	p.add("UsageStreamID", stream.String())
-	p.add("ConsumptionID", vote(t, a.alpha, alice, "isolation-vote").ID.String())
+	p.add("GateSessionID", stream.String())
+	p.add("ReservationID", vote(t, a.alpha, alice, "isolation-vote").ID.String())
 	p.add("meter", "translation-votes", "compute")
 	p.add("allowance", "votes")
-	_, err = a.alpha.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "isolation-running", CustomerID: alice, Currency: walletUnit, RatePerHour: decCredits(3600)})
+	_, err = a.alpha.UsageSessions().Start(ctx, billing.StartUsageSessionParams{Reference: "isolation-running", CustomerID: alice, Currency: walletUnit, RatePerHour: decCredits(3600)})
 	require.NoError(t, err)
 	p.add("reference", "isolation-running")
 
-	access, err := a.alpha.Access().Grant(ctx, []billing.CreateProductAccessParams{
+	access, err := a.alpha.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{
 		{CustomerID: alice, ProductID: extra.ProductID, Hours: ptr(24), Reason: billing.GrantReasonComp},
 		{CustomerID: alice, ProductID: extra.ProductID, Hours: ptr(48), Reason: billing.GrantReasonComp},
 	}, openrails.WithIdempotencyKey("isolation-access"))
 	require.NoError(t, err)
 	require.Len(t, access, 2)
 	for _, grant := range access {
-		p.add("ProductAccessID", grant.ID.String())
+		p.add("EntitlementGrantID", grant.ID.String())
 	}
 	// One revocation an hour trips alpha's breaker at the second.
 	a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(1) })
 	{
-		_, err := a.alpha.Access().Revoke(ctx, access[0].ID, billing.RevokeProductAccessParams{Reason: "isolation"})
+		_, err := a.alpha.Entitlements().Revoke(ctx, access[0].ID, billing.RevokeEntitlementGrantParams{Reason: "isolation"})
 		require.NoError(t, err)
 	}
 	{
-		_, err := a.alpha.Access().Revoke(ctx, access[1].ID, billing.RevokeProductAccessParams{Reason: "isolation"})
+		_, err := a.alpha.Entitlements().Revoke(ctx, access[1].ID, billing.RevokeEntitlementGrantParams{Reason: "isolation"})
 		require.Error(t, err)
 	}
 	a.setLimits(func(*destructive.Limits) {})
@@ -561,7 +562,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	p.add("RenewalID", billing.NewRenewalID(m.sub.ID, *m.sub.CurrentPeriodEndsAt).String())
 	p.add("product-key", "membership", "isolation-extra")
 	p.add("price-key", "membership-day", "isolation-extra")
-	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "WalletGrantID"} {
+	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "CreditGrantID"} {
 		require.NotEmpty(t, p[kind], "alpha has a %s", kind)
 	}
 	require.Len(t, p["InvoiceID"], 2, "the membership's paid invoice and an open one")
@@ -592,11 +593,11 @@ func TestIsolationSweeps(t *testing.T) {
 		before := stableSnapshot(t, read)
 		// Customers, streams and the names a merchant gives its objects are
 		// the host's: beta may know them too.
-		s := newIsolationSweep(a, alpha, intruder, "CustomerID", "UsageStreamID", "meter", "allowance", "custodian", "reference", "transaction", "grant-source", "product-key", "price-key", "currency")
+		s := newIsolationSweep(a, alpha, intruder, "CustomerID", "GateSessionID", "meter", "allowance", "card_vault", "reference", "transaction", "grant-source", "product-key", "price-key", "currency")
 		s.run(t)
 		s.unchanged(before, read())
 		s.report(t)
-		require.Equal(t, map[string]int{"PriceMigrationID": 2}, s.missing, "alpha holds an object of every kind a route names but price migrations")
+		require.Equal(t, map[string]int{"PriceMigrationID": 2, "WebhookEndpointID": 1}, s.missing, "alpha holds an object of every kind a route names but price migrations and Vault-backed webhook endpoints")
 	})
 
 	t.Run("OR-J01-S45/another-customers-real-ids-reach-nothing-on-any-me-route", func(t *testing.T) {
@@ -666,7 +667,7 @@ func TestIsolationSweeps(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "alpha-work", 3))
 		settleUsage(t, w.beta, newStream(), walletInput(customer, "beta-work", 7))
 		vote(t, w.alpha, customer, "alpha-vote")
-		_, err := w.alpha.Access().Grant(ctx, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: allowanceProduct(t, w.alpha, "isolation-pass"), Hours: ptr(24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("alpha-pass"))
+		_, err := w.alpha.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: allowanceProduct(t, w.alpha, "isolation-pass"), Hours: ptr(24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("alpha-pass"))
 		require.NoError(t, err)
 		// A gate at alpha holds two units of the customer's balance there.
 		g := newGate(t, w.alpha, openrails.GateDeps{})
@@ -710,7 +711,7 @@ func TestIsolationSweeps(t *testing.T) {
 		}
 		// Entitlements.
 		for client, granted := range map[*openrails.Client]bool{w.alpha: true, w.beta: false} {
-			check, err := client.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"isolation-pass:owned"}})
+			check, err := client.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"isolation-pass:owned"}})
 			require.NoError(t, err)
 			require.Equal(t, granted, check.Entitlements["isolation-pass:owned"])
 		}

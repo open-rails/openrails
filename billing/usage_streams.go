@@ -8,24 +8,24 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// UsageStreamID names one gate's usage stream, its session with OpenRails:
+// GateSessionID names one gate's session with OpenRails:
 // the gate picks the UUID when it starts.
-type UsageStreamID uuid.UUID
+type GateSessionID uuid.UUID
 
-const usageStreamIDPrefix = "ust_"
+const gateSessionIDPrefix = "gs_"
 
-func ParseUsageStreamID(s string) (UsageStreamID, error) {
-	u, err := parsePrefixedID("usage stream", usageStreamIDPrefix, s)
-	return UsageStreamID(u), err
+func ParseGateSessionID(s string) (GateSessionID, error) {
+	u, err := parsePrefixedID("gate session", gateSessionIDPrefix, s)
+	return GateSessionID(u), err
 }
-func (id UsageStreamID) UUID() uuid.UUID { return uuid.UUID(id) }
-func (id UsageStreamID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
-func (id UsageStreamID) String() string  { return formatPrefixedID(usageStreamIDPrefix, uuid.UUID(id)) }
-func (id UsageStreamID) MarshalText() ([]byte, error) {
+func (id GateSessionID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id GateSessionID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id GateSessionID) String() string  { return formatPrefixedID(gateSessionIDPrefix, uuid.UUID(id)) }
+func (id GateSessionID) MarshalText() ([]byte, error) {
 	return []byte(id.String()), nil
 }
-func (id *UsageStreamID) UnmarshalText(text []byte) error {
-	parsed, err := ParseUsageStreamID(string(text))
+func (id *GateSessionID) UnmarshalText(text []byte) error {
+	parsed, err := ParseGateSessionID(string(text))
 	*id = parsed
 	return err
 }
@@ -49,24 +49,24 @@ const (
 	MaxSyncHolds         = 10_000
 )
 
-// SyncUsageParams is one sync of a gate's usage stream, its session: the
+// SyncUsageParams is one sync of a gate's session: the
 // events it stores, its usage holds, and the views it asks for. The first
-// sync under a new StreamID creates the stream (its id must be a UUIDv7 no
+// sync under a new SessionID creates the session (its id must be a UUIDv7 no
 // older than the replay horizon); every later one renews it, until one with
 // Close: that sync stores its events, clears its usage holds and ends it.
-// Events sent on a closed stream are still stored. A process resending an
-// earlier stream's events sends Close.
+// Events sent on a closed session are still stored. A process resending an
+// earlier session's events sends Close.
 type SyncUsageParams struct {
-	StreamID UsageStreamID `json:"stream_id"`
-	Events   []UsageEvent  `json:"events"`
-	// Holds replace the stream's last holds; null or empty clears them.
+	SessionID GateSessionID `json:"session_id"`
+	Events    []UsageEvent  `json:"events"`
+	// Holds replace the session's last holds; null or empty clears them.
 	Holds []UsageHold  `json:"holds"`
 	Views []ViewParams `json:"views"`
 	Close bool         `json:"close,omitempty"`
 	// Resend says an earlier attempt of some of the events may have reached
 	// the event store: it was sent, and its outcome is unknown. Such a sync
 	// finds those copies by the events' ids and answers each as its first
-	// copy says; a first send stores without looking. An event the stream
+	// copy says; a first send stores without looking. An event the session
 	// could first have sent longer ago than the store keeps raw events (less
 	// a day) is refused usage_expired.
 	Resend bool `json:"resend,omitempty"`
@@ -109,7 +109,7 @@ type ViewParams struct {
 // customer, currency and event type named, and how many of the merchant's
 // streams are live.
 type SyncUsageResult struct {
-	Stream        UsageStream         `json:"stream"`
+	Session       GateSession         `json:"session"`
 	Refused       []UsageEventRefusal `json:"refused"`
 	Views         []View              `json:"views"`
 	AllowanceSets []*AllowanceSet     `json:"allowance_sets"`
@@ -132,11 +132,11 @@ type ViewRefusal struct {
 	Error  *ErrorDetails `json:"error"`
 }
 
-// UsageStream is a reporter's usage stream: it is live until ExpiresAt
-// unless its reporter syncs again. A closed stream's ExpiresAt is when it
+// GateSession is a reporter's gate session: it is live until ExpiresAt
+// unless its reporter syncs again. A closed session's ExpiresAt is when it
 // closed.
-type UsageStream struct {
-	ID        UsageStreamID `json:"id"`
+type GateSession struct {
+	ID        GateSessionID `json:"id"`
 	ExpiresAt time.Time     `json:"expires_at"`
 }
 

@@ -66,15 +66,15 @@ func TestIntentsCancel(t *testing.T) {
 			}
 			return status, *reason
 		}
-		cancelCLI := func(args ...string) billing.ProviderIntentCancelResult {
+		cancelCLI := func(args ...string) billing.ProviderOperationCancelResult {
 			t.Helper()
 			out := hostCLI(t, a.world, append([]string{"intents", "cancel", "--merchant", "id:" + a.alpha.MerchantID().String(),
 				"--by", "critical operator", "--reason", "legacy void is no evidence", "--format", "json"}, args...)...)
-			var res billing.ProviderIntentCancelResult
+			var res billing.ProviderOperationCancelResult
 			require.NoError(t, json.NewDecoder(strings.NewReader(out[strings.Index(out, "{"):])).Decode(&res), out)
 			return res
 		}
-		ids := func(items []billing.ProviderIntent) []uuid.UUID {
+		ids := func(items []billing.ProviderOperation) []uuid.UUID {
 			var out []uuid.UUID
 			for _, in := range items {
 				out = append(out, in.ID.UUID())
@@ -94,30 +94,30 @@ func TestIntentsCancel(t *testing.T) {
 		}
 
 		// Only a person with the merchant's configuration authority cancels.
-		body := billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(pending[0])}, Reason: "legacy void is no evidence"}
-		status, raw := a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.alphaKey.Secret, body)
+		body := billing.CancelProviderOperationsParams{IDs: []billing.ProviderOperationID{billing.ProviderOperationID(pending[0])}, Reason: "legacy void is no evidence"}
+		status, raw := a.request(t, http.MethodPost, "/v1/provider-operations/cancel", a.alphaKey.Secret, body)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), billing.CodePersonRequired)
-		status, raw = a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.bobToken, body)
+		status, raw = a.request(t, http.MethodPost, "/v1/provider-operations/cancel", a.bobToken, body)
 		require.Equal(t, http.StatusForbidden, status, "a person outside the merchant: %s", raw)
-		status, raw = a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.aliceToken, map[string]any{"ids": []string{billing.ProviderIntentID(pending[0]).String()}, "reason": "x", "by": "me"})
+		status, raw = a.request(t, http.MethodPost, "/v1/provider-operations/cancel", a.aliceToken, map[string]any{"ids": []string{billing.ProviderOperationID(pending[0]).String()}, "reason": "x", "by": "me"})
 		require.Equal(t, http.StatusBadRequest, status, "an unknown field is refused: %s", raw)
-		status, raw = a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.aliceToken, billing.CancelProviderIntentsParams{Reason: "legacy void is no evidence"})
+		status, raw = a.request(t, http.MethodPost, "/v1/provider-operations/cancel", a.aliceToken, billing.CancelProviderOperationsParams{Reason: "legacy void is no evidence"})
 		require.Equal(t, http.StatusBadRequest, status, "a cancel names what it cancels: %s", raw)
 		require.Contains(t, string(raw), billing.CodeInvalidParam)
 		first, _ := state(pending[0])
 		require.Equal(t, "pending", first)
 
 		// The owner cancels one by id over HTTP.
-		status, raw = a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.aliceToken, body)
+		status, raw = a.request(t, http.MethodPost, "/v1/provider-operations/cancel", a.aliceToken, body)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var one billing.ProviderIntentCancelResult
+		var one billing.ProviderOperationCancelResult
 		require.NoError(t, json.Unmarshal(raw, &one))
 		require.Len(t, one.Canceled, 1)
 		require.Empty(t, one.Skipped)
-		require.Equal(t, billing.ProviderIntentID(pending[0]), one.Canceled[0].ID)
-		require.Equal(t, billing.ProviderIntentPending, one.Canceled[0].WasStatus)
-		require.Equal(t, billing.ProviderIntentSuperseded, one.Canceled[0].Status)
+		require.Equal(t, billing.ProviderOperationID(pending[0]), one.Canceled[0].ID)
+		require.Equal(t, billing.ProviderOperationPending, one.Canceled[0].WasStatus)
+		require.Equal(t, billing.ProviderOperationSuperseded, one.Canceled[0].Status)
 		require.True(t, strings.HasPrefix(one.Canceled[0].ID.String(), "pin_"))
 		require.Equal(t, "provider_cancel", one.Canceled[0].Type)
 		require.NotNil(t, one.Canceled[0].OriginReason)
@@ -126,12 +126,12 @@ func TestIntentsCancel(t *testing.T) {
 		// The operator cancels the rest of the import's by origin reason.
 		rest := cancelCLI("--origin-reason", blind)
 		require.False(t, rest.DryRun)
-		got := map[uuid.UUID]billing.ProviderIntentStatus{}
+		got := map[uuid.UUID]billing.ProviderOperationStatus{}
 		for _, c := range rest.Canceled {
 			got[c.ID.UUID()] = c.WasStatus
-			require.Equal(t, billing.ProviderIntentSuperseded, c.Status)
+			require.Equal(t, billing.ProviderOperationSuperseded, c.Status)
 		}
-		require.Equal(t, map[uuid.UUID]billing.ProviderIntentStatus{pending[1]: "pending", pending[2]: "pending", retrying: "failed_retryable"}, got)
+		require.Equal(t, map[uuid.UUID]billing.ProviderOperationStatus{pending[1]: "pending", pending[2]: "pending", retrying: "failed_retryable"}, got)
 		require.ElementsMatch(t, []uuid.UUID{inFlight, unknown}, ids(rest.Skipped))
 
 		for _, id := range append(pending, retrying) {
@@ -154,14 +154,14 @@ func TestIntentsCancel(t *testing.T) {
 
 		// The Go client: nothing is left of the import's; the other reason's is
 		// another decision.
-		again, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{OriginReason: blind, Reason: "legacy void is no evidence"})
+		again, err := invoke[*billing.ProviderOperationCancelResult](t.Context(), a.alpha, "CancelProviderOperations", billing.CancelProviderOperationsParams{OriginReason: blind, Reason: "legacy void is no evidence"})
 		require.NoError(t, err)
 		require.Empty(t, again.Canceled)
 		require.Len(t, again.Skipped, 2)
-		other, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{OriginReason: "customer requested", Reason: "check only", DryRun: true})
+		other, err := invoke[*billing.ProviderOperationCancelResult](t.Context(), a.alpha, "CancelProviderOperations", billing.CancelProviderOperationsParams{OriginReason: "customer requested", Reason: "check only", DryRun: true})
 		require.NoError(t, err)
 		require.Len(t, other.Canceled, 1)
-		require.Equal(t, billing.ProviderIntentID(wanted), other.Canceled[0].ID)
+		require.Equal(t, billing.ProviderOperationID(wanted), other.Canceled[0].ID)
 		left, _ := state(wanted)
 		require.Equal(t, "pending", left, "a dry run cancels nothing")
 	})
@@ -177,7 +177,7 @@ func TestIntentsCancel(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, held.Status)
 		refund := operationOf(t, w, intents.TypeRefund, paid.ID)
-		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), s.a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(refund)}, Reason: "issued by mistake"})
+		canceled, err := invoke[*billing.ProviderOperationCancelResult](t.Context(), s.a.alpha, "CancelProviderOperations", billing.CancelProviderOperationsParams{IDs: []billing.ProviderOperationID{billing.ProviderOperationID(refund)}, Reason: "issued by mistake"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)
 		released, err := s.a.alpha.Payments().Get(t.Context(), held.ID)
@@ -192,7 +192,7 @@ func TestIntentsCancel(t *testing.T) {
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), s.a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
-		seed := func(kind string, evidence map[string]any, collects bool) billing.ProviderIntentID {
+		seed := func(kind string, evidence map[string]any, collects bool) billing.ProviderOperationID {
 			t.Helper()
 			raw, err := json.Marshal(evidence)
 			require.NoError(t, err)
@@ -205,14 +205,14 @@ func TestIntentsCancel(t *testing.T) {
 				" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, result_evidence, customer_id, invoice_id, amount, currency, bound_at)"+
 				" VALUES ($1, 'stripe', $2, $3, 'pending', now() + interval '1 day', 'admin', $4, $5, $6, $7, $8, $9, $10) RETURNING id",
 				s.a.alpha.MerchantID().UUID(), kind, "critical-"+uuid.NewString(), psps.Items[0].ID.UUID(), raw, customer, invoice, amount, currency, bound).Scan(&id))
-			return billing.ProviderIntentID(id)
+			return billing.ProviderOperationID(id)
 		}
-		left := []billing.ProviderIntentID{
+		left := []billing.ProviderOperationID{
 			seed(intents.TypeRefund, map[string]any{"refund_sent_at": time.Now().UTC().Format(time.RFC3339Nano)}, false),
 			seed("tier_change", map[string]any{"update": map[string]any{"submitted_at": time.Now().UTC()}}, false),
 			seed(intents.TypeInvoiceCollection, map[string]any{}, true),
 		}
-		canceled, err = invoke[*billing.ProviderIntentCancelResult](t.Context(), s.a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: left, Reason: "set aside"})
+		canceled, err = invoke[*billing.ProviderOperationCancelResult](t.Context(), s.a.alpha, "CancelProviderOperations", billing.CancelProviderOperationsParams{IDs: left, Reason: "set aside"})
 		require.NoError(t, err)
 		require.Empty(t, canceled.Canceled)
 		require.Len(t, canceled.Skipped, len(left))
@@ -252,7 +252,7 @@ func TestIntentsCancel(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, sub.PriceID, current.PriceID, "the subscription is not moved yet")
 
-		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(push)}, Reason: "set aside"})
+		canceled, err := invoke[*billing.ProviderOperationCancelResult](t.Context(), a.alpha, "CancelProviderOperations", billing.CancelProviderOperationsParams{IDs: []billing.ProviderOperationID{billing.ProviderOperationID(push)}, Reason: "set aside"})
 		require.NoError(t, err)
 		require.Empty(t, canceled.Canceled, "a push NMI may have taken is never canceled")
 		require.Len(t, canceled.Skipped, 1)
@@ -276,13 +276,13 @@ func TestIntentsCancel(t *testing.T) {
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		key := "critical-revive-" + uuid.NewString()
 		// The system's provider write, queued as a converge queues it.
-		enqueue := func(schedule string) billing.ProviderIntentID {
+		enqueue := func(schedule string) billing.ProviderOperationID {
 			t.Helper()
 			row, err := intents.NewStore(store).Enqueue(ctx, intents.EnqueueParams{MerchantID: a.alpha.MerchantID().UUID(), Provider: "nmi",
 				IntentType: "provider_cancel", PspID: page.Items[0].ID.UUID(), Payload: map[string]string{"rail_subscription_id": schedule},
 				IdempotencyKey: key, NextAttemptAt: time.Now().UTC(), Origin: intents.OriginSystem, OriginReason: "critical converge"})
 			require.NoError(t, err)
-			return billing.ProviderIntentID(row.ID)
+			return billing.ProviderOperationID(row.ID)
 		}
 		type record struct {
 			Status, Payload                    string
@@ -291,7 +291,7 @@ func TestIntentsCancel(t *testing.T) {
 			CanceledBy, CancelReason           *string
 			ApprovedAt, CanceledAt             *time.Time
 		}
-		read := func(id billing.ProviderIntentID) record {
+		read := func(id billing.ProviderOperationID) record {
 			t.Helper()
 			var r record
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status, payload::text, attempts, last_failure_reason, approved_by, approval_reason, canceled_by, cancel_reason, approved_at, canceled_at FROM "+
@@ -301,7 +301,7 @@ func TestIntentsCancel(t *testing.T) {
 		}
 		// A person's approval or cancel, as a hold's release and discard
 		// record them.
-		decide := func(decision string, id billing.ProviderIntentID, reason string) {
+		decide := func(decision string, id billing.ProviderOperationID, reason string) {
 			t.Helper()
 			store := intents.NewStore(store)
 			if decision == "approve" {

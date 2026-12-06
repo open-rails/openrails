@@ -6,20 +6,20 @@ A customer holds a wallet per currency or merchant unit and owes through a recei
 
 - **Wallet**: a `wallets` row per customer and currency or unit: `balance`, its grants' remaining amounts (`CHECK (balance >= 0)`), `overdraft`, what a unit's usage took beyond its grants (0 in a currency), `opened_at` (the anchor of anniversary usage periods) and its low-balance alerts.
 - **Grant**: a `wallet_grants` row: `amount` in its `currency` (a registry currency, or one of the merchant's own units: `settings.currencies`; a grant is in one wallet), `priority` (0 to 255, lowest spent first), `effective_at`, `expires_at` (NULL never lapses), `voided_at`, its `funding_source` (`purchase`, `recurring`, `grant`, `promotion`, `import`) and `unit_scale`, the scale its amounts were written at.
-- **Spending order**: priority, then the soonest expiry (none last), then the oldest. A creator writes the priority: 1 for a free grant and 2 for a paid one by default, so free credit is spent before paid; a staff grant may set its own (`billing.CreateWalletGrantParams.Priority`). `ledger.Book.SpendInto` is the one spending path, and every read that projects spending uses the same order (`ListSpendableWalletGrants`, `wallet_grants_live_idx`).
+- **Spending order**: priority, then the soonest expiry (none last), then the oldest. A creator writes the priority: 1 for a free grant and 2 for a paid one by default, so free credit is spent before paid; a staff grant may set its own (`billing.CreateCreditGrantParams.Priority`). `ledger.Book.SpendInto` is the one spending path, and every read that projects spending uses the same order (`ListSpendableWalletGrants`, `wallet_grants_live_idx`).
 - **Remaining**: the grant's amount plus its transactions. `ledger.Book.Post` moves it with each spend, expiry or refund that names the grant; it only falls, and `wallet_grants_remaining_check` keeps it between zero and `amount`. `emptied_at` is set when nothing is left.
 - **Ending balance**: each transaction's `ending_balance` is the wallet's balance after it, written under the customer's lock; the next starts from it, and `Post` refuses a move that would leave the wallet elsewhere.
 - **Face and paid**: `amount` is the face in the grant's currency; `paid_amount` and `paid_currency` are what was paid for it, always in a registry currency (`wallet_grants_paid_currency_registry_check`), 0 and NULL for a free grant. Face and paid need not match: a product sold for $80 may grant $100 of credit. `payment_id` and `invoice_line_id` name what bought it;
 - **Rate and grant money**: a paid grant's face is worth its `paid_amount` pro rata: n left are worth `paid - floor(paid × (amount - n) ÷ amount)` (`ledger.Worth`), so the last unit carries the remainder; what is left is the credit liability, `balance`'s `deferred_revenue_credit`.
-- **Available**: the balance less its overdraft, pending usage and running-charge accrual (`ledger.ReadUnposted`, `billing.Wallet.AvailableAmount`). A spend outside the gates (an invoice paid from the wallet) also leaves what live gates hold (`MoneyService.WalletAvailable`). Timed expiry posts lapsed grants; spending skips them as soon as they lapse.
+- **Available**: the balance less its overdraft, pending usage and running-charge accrual (`ledger.ReadUnposted`, `billing.CreditBalance.AvailableAmount`). A spend outside the gates (an invoice paid from the wallet) also leaves what live gates hold (`MoneyService.WalletAvailable`). Timed expiry posts lapsed grants; spending skips them as soon as they lapse.
 - **Receivable**: a `receivables` row per customer and registry currency (never a unit): `amount_due` (`CHECK (amount_due >= 0)`), the sum of `total - amount_paid` over its draft, open and uncollectible usage invoices; `billing_mode`, `credit_limit`, the arrears billing schedule (`usage_billing_anchor`, `usage_next_bill_at`, `usage_period_starts_at`, `usage_minimum_invoice_amount`, `usage_due_at`) and its amount-due alert (`due_alert_amount`, `due_alerted_at`).
-- **Grant status** (`billing.WalletGrantStatus`), in precedence order: `refunded` when settled payment reversals took all of it, `voided`, `expired` after lapse, `spent` when none remains, `scheduled` before it is effective, and `active`. `refunded_amount` counts settled refunds and chargebacks.
+- **Grant status** (`billing.CreditGrantStatus`), in precedence order: `refunded` when settled payment reversals took all of it, `voided`, `expired` after lapse, `spent` when none remains, `scheduled` before it is effective, and `active`. `refunded_amount` counts settled refunds and chargebacks.
 
 ## How it works
 
 ### Funding
 
-- **Staff**: `Service.CreateWalletGrants` validates 1 to `billing.MaxBatchItems` items and calls `MoneyService.DepositBatch`: one transaction, wallets locked in (customer, currency) order. An item's `funding_source` (`billing.WalletGrantFunding`) is `grant` (the default), `promotion` or `import`; its invoker is at most 512 bytes. `depositTx` takes the customer lock and answers a known `source_id` (`wallet_grants_customer_id_source_id_key`) with the same amount, currency, expiry and, when the retry names them, funding source and priority as `Replayed`; other terms are `idempotency_key_reused`. Otherwise `ledger.Book.Issue` records the grant with its `deposit` at (`deposit`, `grant`, grant id).
+- **Staff**: `Service.CreateWalletGrants` validates 1 to `billing.MaxBatchItems` items and calls `MoneyService.DepositBatch`: one transaction, wallets locked in (customer, currency) order. An item's `funding_source` (`billing.CreditGrantFunding`) is `grant` (the default), `promotion` or `import`; its invoker is at most 512 bytes. `depositTx` takes the customer lock and answers a known `source_id` (`wallet_grants_customer_id_source_id_key`) with the same amount, currency, expiry and, when the retry names them, funding source and priority as `Replayed`; other terms are `idempotency_key_reused`. Otherwise `ledger.Book.Issue` records the grant with its `deposit` at (`deposit`, `grant`, grant id).
 - **Purchase**: a paid invoice line carrying its product's `credit_grant` reaches `fundPurchasedCredit` in the settlement transaction (`fundCreditLine`). It checks the payment succeeded in the grant's currency and matches its line, keeps one grant per payment (`wallet_grants_payment_id_key`) and records it `purchase` or, for a recurring price's line, `recurring`. Only the paid part repays what is due. An invoice buys at most one credit product.
 - **Overpayment**: a settlement larger than what a usage invoice has due never takes `amount_due` below zero, and what it brings beyond is never credit: grants expire and are deferred revenue, cash overpaid is the payer's. It is refunded through the payment's rail (`intents.RefundOverpayment`, refund reason `overpayment`, once per payment); a payment no rail refunds (a recorded remittance, Solana) is a `charge.unexpected` incident item for staff to refund. The sites: a remittance past what is due (`RecordUsageRemittance`) and a won dispute of a usage payment (`ledger.SyncUsageReversals`): each chargeback's reopened debt is its own invoice, payable in cash only (no credit repays it), and its win first takes what it recovered off what is still due (`usage.WriteDownReopened`), then refunds what it recovered beyond that on the payments that paid the invoice in cash (less what support refunded or a chargeback took back of each): a partial win leaves the rest due for a later win or the customer, and a $20 win of a $30 debt with $10 paid refunds nothing and leaves nothing owed. One whose collection was in flight resolves when the collection ends (`ledger.ResolveWonReopened`), and its revenue is dated then. What neither takes, up to what a chargeback of the reopened debt's own payment took back (a serial chargeback), is held (`payments.recovery_held`), no revenue, on a `charge.unexpected` item keyed by the win (subject `recovery_held`) for staff. Each refund no rail can reach is its own incident item, keyed by payment and source. A reopened debt staff voided was never paid, and a payment of it support refunded is the customer's already: what a win recovered of either is the merchant's recovery, revenue again, and nothing is held. Each refund is keyed by what brought it (the payment's settlement, or the won dispute), so a payment's later disputes refund their own. The `overpayment` reason is OpenRails' own: a staff refund naming it is refused. A card collection and a payment observed at NMI charge what is due rounded up to the rail's minor unit: that rounding, below what any rail refunds, stays with the charge. Each usage payment records what it settled (`payments.receivable_change`).
 - **Deposit**: every grant is inserted with one `deposit` of its whole amount, in the same transaction; a unit's first grant reads its scale from the merchant's declaration under `ledger.UnitsLock`. Credits sold are what paid grants cost as each was made.
@@ -60,10 +60,10 @@ What is owed is stored, so its alert is judged in the transaction that moves it 
 
 ## Interfaces
 
-- Go: `Customers.Credit`, `Customers.Get` (`billing.Wallet` per currency, with its `billing.Receivable`); HTTP: `GET /v1/wallet-grants`, `GET /v1/wallet-grants/{id}`, `GET /v1/customers/{customer_id}/wallet`, `GET /v1/customers/{customer_id}/wallet/transactions`; spending through a gate's usage (`POST /v1/usage/sync`) and running charges.
-- HTTP: `POST /v1/wallet-grants` (`merchant:customer:manage`); `GET /v1/wallet-grants`,
-  `GET /v1/wallet-grants/{id}` (`merchant:customer:read`); the customer's
-  `GET /v1/me/wallet/transactions` and `PUT /v1/me/low-balance-lines/{currency}`;
+- Go: `Customers.Credit`, `Customers.Get` (`billing.CreditBalance` per currency, with its `billing.Receivable`); HTTP: `GET /v1/credit-grants`, `GET /v1/credit-grants/{id}`, `GET /v1/customers/{customer_id}/credit-balance`, `GET /v1/customers/{customer_id}/credit-transactions`; spending through a gate's usage (`POST /v1/usage/sync`) and running charges.
+- HTTP: `POST /v1/credit-grants` (`merchant:customer:manage`); `GET /v1/credit-grants`,
+  `GET /v1/credit-grants/{id}` (`merchant:customer:read`); the customer's
+  `GET /v1/me/credit-transactions` and `PUT /v1/me/low-balance-lines/{currency}`;
   `POST /v1/usage/sync` (`merchant:usage:manage`).
 - Catalog: a product's `credit_grant` (`catalog.CreditGrantSpec`: its `amount`, which a document writes with its currency or unit, or `currency`, `from_payment` and, in a unit, `unit_price`; `expires_after_days`); a price's `customer_amount`.
 - Events: `balance.low`, `balance.depleted` (`billing.BalanceHostEvent`), `receivable.high` (`billing.ReceivableHostEvent`).
@@ -105,13 +105,13 @@ Staff routes need `merchant:customer:read` or `manage`, usage syncs `merchant:us
 
 Checks:
 - Each query in `internal/db/queries/wallet_grants.sql`, `wallets.sql`, `receivables.sql` and `purchased_credits.sql` filters `merchant_id`, but for the due-work probes marked `CROSS-MERCHANT`.
-- `GET /v1/wallet-grants/{id}` resolves a grant by merchant and id, so another merchant's id is
+- `GET /v1/credit-grants/{id}` resolves a grant by merchant and id, so another merchant's id is
   `resource_not_found`.
 - OR-J22-S01 reads the customer through another merchant and sees nothing.
 
 ### 5. Contracts match the code
-The methods, `billing.WalletGrant`, `WalletGrantStatus`, `CreateWalletGrantParams`,
-`Wallet`, `Receivable`, `WalletTransaction` and the routes are in `api/go.txt` and `api/openapi.json`; the tables
+The methods, `billing.CreditGrant`, `CreditGrantStatus`, `CreateCreditGrantParams`,
+`CreditBalance`, `Receivable`, `CreditTransaction` and the routes are in `api/go.txt` and `api/openapi.json`; the tables
 are in `api/schema.txt`. The in-process client calls the same routes as the remote
 one.
 
@@ -134,10 +134,10 @@ Checks:
 - `ListDueCreditExpiries` and `ListDueUsagePostings` filter on the due instant and page in key order.
 
 ### 8. Abuse protection
-Customer credit purchases use checkout sessions and pass the purchase rate limit and card-testing checks. `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `Customers.Update`, `POST /v1/customers/{customer_id}/allowance-refills`, `Customers.Credit` and `Access.Grant`; going over locks the invoker out for an hour. An application acting as itself is not metered. Usage syncs are server-to-server; they, the customer's wallet reads and its low-balance line are in no bucket.
+Customer credit purchases use checkout sessions and pass the purchase rate limit and card-testing checks. `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `Customers.Update`, `POST /v1/customers/{customer_id}/allowance-refills`, `Customers.Credit` and `Entitlements.Grant`; going over locks the invoker out for an hour. An application acting as itself is not metered. Usage syncs are server-to-server; they, the customer's wallet reads and its low-balance line are in no bucket.
 
 Checks:
-- `POST /v1/wallet-grants` carries `Limit: middleware.AdminOperationGrant` in
+- `POST /v1/credit-grants` carries `Limit: middleware.AdminOperationGrant` in
   `internal/http/routes/credits.go`.
 - Only staff grant credits through the admin route.
 

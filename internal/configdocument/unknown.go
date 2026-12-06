@@ -164,7 +164,18 @@ func (w Walker) walk(value any, t reflect.Type, path string, out *[]Ignored) {
 			for _, key := range slices.Sorted(maps.Keys(object)) {
 				if !slices.Contains(keys, key) {
 					delete(object, key)
-					*out = append(*out, Ignored{Path: join(path, key), Meant: NearMiss(key, keys)})
+					full := join(path, key)
+					ignored := Ignored{Path: full}
+					ignored.Hint, ignored.Replaced = w.Retired[pattern(full)], w.Removed[pattern(full)]
+					if ignored.Replaced == "" {
+						if dot := strings.LastIndexByte(path, '.'); dot >= 0 {
+							ignored.Replaced = w.Removed[path[:dot]+".*."+key]
+						}
+					}
+					if ignored.Hint == "" && ignored.Replaced == "" {
+						ignored.Meant = NearMiss(key, keys)
+					}
+					*out = append(*out, ignored)
 				}
 			}
 			return

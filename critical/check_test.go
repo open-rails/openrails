@@ -148,7 +148,7 @@ func knownScale(code string) int {
 
 // walletScale returns the scale of a wallet's currency, preferring the wallet's
 // declared unit metadata when present.
-func walletScale(code string, unit *billing.MerchantCurrency) int {
+func walletScale(code string, unit *billing.PricingUnit) int {
 	if unit != nil {
 		return unit.Scale
 	}
@@ -165,7 +165,7 @@ func decScale(t testing.TB, client *openrails.Client, code string) int {
 	if client != nil && currency.IsUnitCode(code) {
 		m, err := client.Merchant().Get(t.Context())
 		if err == nil {
-			for _, u := range m.Currencies {
+			for _, u := range m.PricingUnits {
 				if string(u.Code) == code {
 					return u.Scale
 				}

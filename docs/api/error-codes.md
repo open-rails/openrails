@@ -28,6 +28,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `card_declined` | 402 | `card_error` | The provider declined the card; metadata.decline_reason says why. |
 | `card_not_saved` | 409 | `api_error` | The card was not saved; enter it again. |
 | `card_requires_https` | 400 | `invalid_request_error` | Card data is accepted only over HTTPS. |
+| `card_vault_capture_unavailable` | 503 | `api_error` | The card vault cannot capture cards right now. |
 | `catalog_apply_failed` | 422 | `invalid_request_error` | Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed. |
 | `catalog_benefit_overlap` | 409 | `invalid_request_error` | Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group. |
 | `catalog_managed_by_dashboard` | 409 | `invalid_request_error` | The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file. |
@@ -40,7 +41,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
 | `csrf_origin_denied` | 403 | `authorization_error` | A cookie-authenticated request came from an origin that is not allowed. |
 | `currency_unsupported` | 400 | `invalid_request_error` | The currency is not in OpenRails' registry. |
-| `custodian_capture_unavailable` | 503 | `api_error` | The card custodian cannot capture cards right now. |
 | `customer_action_required` | 403 | `authorization_error` | Only the customer may take this action, through their own step. |
 | `customer_email_required` | 400 | `invalid_request_error` | The rail needs the customer's verified email and username. |
 | `customer_issuer_mismatch` | 403 | `authorization_error` | The customer belongs to another issuer's user with the same subject. |
@@ -116,7 +116,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `permission_required` | 403 | `authorization_error` | The credential lacks the permission the route requires. |
 | `person_required` | 403 | `authorization_error` | Only a person signed in, or the embedding host in process, may take this action; an API key or service token may not. |
 | `platform_vault_mixed_class` | 409 | `invalid_request_error` | PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class. |
-| `platform_vault_unavailable` | 409 | `invalid_request_error` | The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared custodian. |
+| `platform_vault_unavailable` | 409 | `invalid_request_error` | The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared card vault. |
 | `price_change_currency_mismatch` | 422 | `invalid_request_error` | The target price must be in the subscription's currency. |
 | `price_change_target_archived` | 422 | `invalid_request_error` | The target price is archived. |
 | `price_key_cadence_conflict` | 409 | `invalid_request_error` | The product's default price key is held by a price on another cadence. |

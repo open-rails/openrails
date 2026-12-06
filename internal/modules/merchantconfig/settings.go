@@ -89,7 +89,7 @@ type Settings struct {
 func Normalize(displayName string, in billing.MerchantSettings) (Settings, error) {
 	out := Settings{}
 	cfg := &out.Config
-	units, err := NormalizeCurrencies(in.Currencies)
+	units, err := NormalizeCurrencies(in.PricingUnits)
 	if err != nil {
 		return Settings{}, err
 	}

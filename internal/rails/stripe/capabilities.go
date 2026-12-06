@@ -333,7 +333,7 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 	values.Set("adaptive_pricing[enabled]", "false")
 	values.Set("metadata[user_id]", req.UserID)
 	if req.OperationID != uuid.Nil {
-		values.Set("metadata[order_attempt_id]", billing.ProviderIntentID(req.OperationID).String())
+		values.Set("metadata[order_attempt_id]", billing.ProviderOperationID(req.OperationID).String())
 	}
 	if req.OrderID != "" {
 		values.Set("metadata[order_id]", req.OrderID)

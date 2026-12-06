@@ -247,7 +247,7 @@ func membersByState(t *testing.T) {
 	back := buyCard(t, a, p, carolToken, other, "members-carol-back", "4646")
 	frank := buyCard(t, a, p, frankToken, plan, "members-frank", "4747")
 	erin := billing.CustomerID(uuid.New())
-	_, err := a.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: erin, ProductID: frank.ProductID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("members-erin"))
+	_, err := a.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: erin, ProductID: frank.ProductID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("members-erin"))
 	require.NoError(t, err)
 	require.NotEqual(t, carol.ID, back.ID)
 	a.clock.Advance(time.Hour)

@@ -401,7 +401,7 @@ func unreadable(w Watch, now time.Time, readErr error) string {
 // the chain. No evidence, no action: the collection is neither settled nor
 // expired by it.
 func (p *SolanaPayPoller) abandon(ctx context.Context, mid billing.MerchantID, w Watch, psp uuid.UUID, why string, now time.Time) error {
-	body, err := json.Marshal(map[string]any{"operation_id": billing.ProviderIntentID(w.ID).String(), "reference": w.Reference,
+	body, err := json.Marshal(map[string]any{"operation_id": billing.ProviderOperationID(w.ID).String(), "reference": w.Reference,
 		"watch_ended_at": w.EndsAt.UTC().Format(time.RFC3339), "reason": why})
 	if err != nil {
 		return err
@@ -411,7 +411,7 @@ func (p *SolanaPayPoller) abandon(ctx context.Context, mid billing.MerchantID, w
 		pspID = &psp
 	}
 	action := fmt.Sprintf("OpenRails stopped reading Solana Pay reference %s (operation %s) past its watch's end: its chain reads fail (%s). Read the reference on chain: a transfer to it paid this collection and is not yet credited; none leaves nothing owed.",
-		w.Reference, billing.ProviderIntentID(w.ID), why)
+		w.Reference, billing.ProviderOperationID(w.ID), why)
 	return p.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if err := EndWatch(ctx, q, mid.UUID(), w.ID, now); err != nil {

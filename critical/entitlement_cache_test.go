@@ -76,7 +76,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		held := billing.CheckEntitlementsParams{CustomerID: grant.CustomerID, Entitlements: []string{"library:read"}}
 		assertMixed := func(client *openrails.Client, allowed bool) *billing.EntitlementCheck {
 			t.Helper()
-			check, err := client.Access().Check(t.Context(), mixed)
+			check, err := client.Entitlements().Check(t.Context(), mixed)
 			require.NoError(t, err)
 			require.Equal(t, allowed, check.Entitlements["library:read"])
 			require.Contains(t, check.Entitlements, "never:granted")
@@ -85,7 +85,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		}
 		assertHeld := func(client *openrails.Client, allowed bool) *billing.EntitlementCheck {
 			t.Helper()
-			check, err := client.Access().Check(t.Context(), held)
+			check, err := client.Entitlements().Check(t.Context(), held)
 			require.NoError(t, err)
 			require.Equal(t, allowed, check.Entitlements["library:read"])
 			return check
@@ -151,7 +151,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		readOnlyKey, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
 		require.NoError(t, err)
 		outsider, outsiderWire := newCachedEntitlementClient(t, a, merchant, readOnlyKey.Secret, 30*time.Second, criticalRedis(t))
-		_, err = outsider.Access().Check(t.Context(), held)
+		_, err = outsider.Entitlements().Check(t.Context(), held)
 		require.Error(t, err)
 		require.EqualValues(t, 1, outsiderWire.requests.Load())
 		otherMerchant, otherWire := newCachedEntitlementClient(t, a, a.beta.MerchantID(), a.betaKey.Secret, 30*time.Second, criticalRedis(t))
@@ -160,7 +160,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 
 		history := held
 		history.At = grant.StartsAt.Add(-time.Microsecond)
-		historical, err := local.Access().Check(t.Context(), history)
+		historical, err := local.Entitlements().Check(t.Context(), history)
 		require.NoError(t, err)
 		require.False(t, historical.Entitlements["library:read"])
 		require.Nil(t, historical.EvaluatedAt)
@@ -174,7 +174,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		a.clock.Advance(time.Second)
 		nearEndWire.unreachable.Store(true)
 		eventually(t, func() bool {
-			_, err := nearEnd.Access().Check(t.Context(), held)
+			_, err := nearEnd.Entitlements().Check(t.Context(), held)
 			return errors.Is(err, billing.ErrUnreachable)
 		}, 2*time.Second, 25*time.Millisecond)
 		require.EqualValues(t, 2, nearEndWire.requests.Load())
@@ -189,10 +189,10 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		short, shortWire := newCachedEntitlementClient(t, a, merchant, a.alphaKey.Secret, 2*time.Second, nil)
 		assertHeld(short, true)
 		{
-			_, err := a.alphaRemote.Access().Revoke(t.Context(), revocable.ID, billing.RevokeProductAccessParams{Reason: "revoke access early"})
+			_, err := a.alphaRemote.Entitlements().Revoke(t.Context(), revocable.ID, billing.RevokeEntitlementGrantParams{Reason: "revoke access early"})
 			require.NoError(t, err)
 		}
-		live, err := short.Uncached().Access().Check(t.Context(), held)
+		live, err := short.Uncached().Entitlements().Check(t.Context(), held)
 		require.NoError(t, err)
 		require.False(t, live.Entitlements["library:read"])
 		assertHeld(short, false)
@@ -210,7 +210,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 			revoke := func() {
 				t.Helper()
 				{
-					_, err := a.alphaRemote.Access().Revoke(t.Context(), granted.ID, billing.RevokeProductAccessParams{Reason: "revoke shared access early"})
+					_, err := a.alphaRemote.Entitlements().Revoke(t.Context(), granted.ID, billing.RevokeEntitlementGrantParams{Reason: "revoke shared access early"})
 					require.NoError(t, err)
 				}
 			}
@@ -236,7 +236,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 			redisWireB.stall.Store(&stall)
 			inFlight := make(chan error, 1)
 			go func() {
-				check, err := redisB.Access().Check(t.Context(), mixed)
+				check, err := redisB.Entitlements().Check(t.Context(), mixed)
 				if err == nil && !check.Entitlements["library:read"] {
 					err = errors.New("in-flight check was answered after the revocation")
 				}
@@ -244,14 +244,14 @@ func TestRemoteEntitlementCache(t *testing.T) {
 			}()
 			<-evaluated
 			revoke()
-			live, err := redisA.Uncached().Access().Check(t.Context(), held)
+			live, err := redisA.Uncached().Entitlements().Check(t.Context(), held)
 			require.NoError(t, err)
 			require.False(t, live.Entitlements["library:read"])
 			releaseOnce()
 			require.NoError(t, <-inFlight)
 			for range 2 {
 				before := redisWireB.requests.Load()
-				check, err := redisB.Access().Check(t.Context(), held)
+				check, err := redisB.Entitlements().Check(t.Context(), held)
 				require.NoError(t, err)
 				if check.Entitlements["library:read"] {
 					return false
@@ -277,7 +277,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		held := billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"library:read"}}
 		verdict := func(client *openrails.Client, params billing.CheckEntitlementsParams) map[string]bool {
 			t.Helper()
-			check, err := client.Access().Check(t.Context(), params)
+			check, err := client.Entitlements().Check(t.Context(), params)
 			require.NoError(t, err)
 			return check.Entitlements
 		}

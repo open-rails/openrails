@@ -112,12 +112,12 @@ func replicaLosesPSPKey(t *testing.T) {
 
 func replicasDeclareOneCustodian(t *testing.T) {
 	w := newWorld(t)
-	vault := billing.CustodianConfig{Kind: "basis_theory", Environment: "test", AccountID: "00000000-0000-4000-8000-0000000000c2",
+	vault := billing.CardVaultDeclaration{Kind: "basis_theory", Environment: "test", AccountID: "00000000-0000-4000-8000-0000000000c2",
 		Settings: map[string]any{"public_api_key": "public-cards"}, Secrets: map[string]string{"api_key": "private-cards"}}
 	cfg := w.cfg
 	cfg.Merchants = slices.Clone(w.cfg.Merchants)
 	m := cfgMerchant(cfg, "alpha")
-	m.Custodians = billing.Custodians{"cards": vault}
+	m.CardVaults = billing.CardVaults{"cards": vault}
 	setCfgMerchant(&cfg, "alpha", m)
 	// A vault of alpha's under the key, naming another tenant: each
 	// registration finds no conflict to update and waits on the key's
@@ -130,7 +130,7 @@ func replicasDeclareOneCustodian(t *testing.T) {
 		require.NoError(t, configurationState(t, engine), "replica %d serves the vault one of them registered", i)
 		client, err := declaredMerchant(engine, "alpha")
 		require.NoError(t, err)
-		listed, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), client, "ListCustodians")
+		listed, err := invoke[*billing.ListPage[billing.CardVault]](t.Context(), client, "ListCardVaults")
 		require.NoError(t, err)
 		require.Len(t, listed.Items, 1, "replica %d", i)
 		require.Equal(t, "cards", listed.Items[0].Key)

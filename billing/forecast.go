@@ -77,7 +77,7 @@ type ForecastItem struct {
 	Amount         *catalog.Decimal       `json:"amount"`
 	Currency       *catalog.Currency      `json:"currency"`
 	PaymentMethod  *ForecastPaymentMethod `json:"payment_method"`
-	Intent         *ProviderIntentID      `json:"intent"`
+	Intent         *ProviderOperationID   `json:"intent"`
 	Held           *string                `json:"held"`
 	Blockers       []PendingActionBlocker `json:"blockers"`
 }

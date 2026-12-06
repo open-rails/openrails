@@ -141,7 +141,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, current.Status)
 		same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"])
 		require.Len(t, p.effects(t), 1)
@@ -166,7 +166,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, current.Status)
 		same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"])
 		require.Len(t, p.effects(t), 1)
@@ -197,7 +197,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, billing.SubscriptionActive, resumed.Status)
 		sameInstant(t, due, *resumed.CurrentPeriodEndsAt)
 		sameInstant(t, *sub.CurrentPeriodStartsAt, *resumed.CurrentPeriodStartsAt, "a resume buys no period")
-		held, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: due})
+		held, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: due})
 		require.NoError(t, err)
 		require.True(t, held.Entitlements["nmi:member"], "renewal grace returns at the paid boundary")
 		resumedAt := a.clock.Now()
@@ -207,7 +207,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			at      time.Time
 			allowed bool
 		}{{a.clock.Now(), true}, {due.Add(-time.Microsecond), true}, {due, false}, {resumedAt.Add(167 * time.Hour), false}} {
-			access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: sample.at})
+			access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: sample.at})
 			require.NoError(t, err)
 			require.Equal(t, sample.allowed, access.Entitlements["nmi:member"], sample.at.String())
 		}
@@ -579,7 +579,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			at      time.Time
 			allowed bool
 		}{{tw.clock.Now(), true}, {end.Add(-time.Minute), true}, {end.Add(time.Minute), false}} {
-			access, err := tw.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customerOf(tw.alice), Entitlements: []string{"member:basic"}, At: sample.at})
+			access, err := tw.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customerOf(tw.alice), Entitlements: []string{"member:basic"}, At: sample.at})
 			require.NoError(t, err)
 			require.Equal(t, sample.allowed, access.Entitlements["member:basic"], "access runs to the period end, at %s", sample.at)
 		}

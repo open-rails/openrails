@@ -139,17 +139,17 @@ type IncidentItem struct {
 	// Action is the action a person approved on it (ActedBy, ActedAt);
 	// Operations the provider operations it queued: the item clears once
 	// every one succeeded.
-	Action     *string            `json:"action"`
-	ActedBy    *string            `json:"acted_by"`
-	ActedAt    *time.Time         `json:"acted_at"`
-	Operations []ProviderIntentID `json:"operation_ids"`
+	Action     *string               `json:"action"`
+	ActedBy    *string               `json:"acted_by"`
+	ActedAt    *time.Time            `json:"acted_at"`
+	Operations []ProviderOperationID `json:"operation_ids"`
 	// ActionFailed: every operation Action queued ended, and FailedOperations
 	// did not succeed (failed, superseded or expired). When every one
 	// failed, a refund_charge, cancel_and_refund or cancel_provider_schedule
 	// is offered again, its retry keyed to the attempt; otherwise the item is
 	// dismissed once handled.
-	ActionFailed     bool               `json:"action_failed"`
-	FailedOperations []ProviderIntentID `json:"failed_operation_ids"`
+	ActionFailed     bool                  `json:"action_failed"`
+	FailedOperations []ProviderOperationID `json:"failed_operation_ids"`
 	// Actions are the incident's actions a person may approve on it now (an
 	// open item of a merchant's open incident, not acted on, or a refund or
 	// cancel whose every operation failed): those its own recommendation
@@ -191,10 +191,10 @@ type ResolveIncidentParams struct {
 // Naming none, either acts on every operation the hold holds, which must
 // number Expect (the incident's evidence counts them as operations).
 type IncidentActionParams struct {
-	Reason     string             `json:"reason"`
-	Items      []string           `json:"items,omitzero"`
-	Operations []ProviderIntentID `json:"operations,omitzero"`
-	Expect     *int               `json:"expect,omitzero"`
+	Reason     string                `json:"reason"`
+	Items      []string              `json:"items,omitzero"`
+	Operations []ProviderOperationID `json:"operations,omitzero"`
+	Expect     *int                  `json:"expect,omitzero"`
 }
 
 // IncidentActionResult is the incident after an approved action and what
@@ -212,7 +212,7 @@ type IncidentActionResult struct {
 type IncidentActionDone struct {
 	Key        string                `json:"key"`
 	Outcome    IncidentActionOutcome `json:"outcome"`
-	Operations []ProviderIntentID    `json:"operation_ids"`
+	Operations []ProviderOperationID `json:"operation_ids"`
 	Detail     *string               `json:"detail"`
 	Execution  map[string]any        `json:"execution"`
 }

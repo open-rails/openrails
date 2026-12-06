@@ -224,7 +224,7 @@ type wire struct {
 }
 
 func (t *wire) RoundTrip(r *http.Request) (*http.Response, error) {
-	if p, ok := r.Context().Value(probeKey{}).(*probe); ok && r.URL.Path == "/v1/consumptions" {
+	if p, ok := r.Context().Value(probeKey{}).(*probe); ok && r.URL.Path == "/v1/reservations" {
 		p.server.Store(true)
 	}
 	if r.URL.Path != "/v1/usage/sync" {

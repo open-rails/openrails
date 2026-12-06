@@ -68,7 +68,7 @@ func accessAt(t *testing.T, w *world, customer billing.CustomerID, entitlement s
 		at   time.Time
 		want bool
 	}{{end.Add(-time.Minute), true}, {end.Add(time.Hour), after}} {
-		got, err := w.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}, At: check.at})
+		got, err := w.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}, At: check.at})
 		require.NoError(t, err)
 		require.Equal(t, check.want, got.Entitlements[entitlement], "%s at %s (end %s)", entitlement, check.at, end)
 	}
@@ -203,7 +203,7 @@ func TestBookAccess(t *testing.T) {
 		// Paid through the period, then renewal grace: open-ended while NMI
 		// runs its renewals.
 		for _, at := range []time.Time{s.PeriodEnd.Add(-time.Minute), s.PeriodEnd.Add(16 * time.Hour), s.PeriodEnd.Add(3 * claimDay)} {
-			got, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: dee.customer, Entitlements: []string{"nmi:member"}, At: at})
+			got, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: dee.customer, Entitlements: []string{"nmi:member"}, At: at})
 			require.NoError(t, err)
 			require.True(t, got.Entitlements["nmi:member"], "entitled at %s", at)
 		}
@@ -223,7 +223,7 @@ func TestBookAccess(t *testing.T) {
 		s := c.stored(t, dee)
 		require.Equal(t, "active", s.Status)
 		require.NotNil(t, s.PeriodEnd)
-		got, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: dee.customer, Entitlements: []string{"nmi:member"}, At: s.PeriodEnd.Add(3 * claimDay)})
+		got, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: dee.customer, Entitlements: []string{"nmi:member"}, At: s.PeriodEnd.Add(3 * claimDay)})
 		require.NoError(t, err)
 		require.True(t, got.Entitlements["nmi:member"], "a late NMI renewal keeps access under suspend")
 		require.Zero(t, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", sub), "a live member's access is not cut at its paid-through")

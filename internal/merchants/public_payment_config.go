@@ -73,7 +73,7 @@ func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope) (PublicPSPCon
 		PSPID:       billing.PSPID(scope.ID),
 		Key:         key,
 		Rail:        billing.Rail(rail),
-		Custodian:   rail,
+		CardVault:   rail,
 		DisplayName: rails.DisplayName(models.Rail(rail)),
 		Flow:        profile.Flow,
 	}
@@ -112,7 +112,7 @@ func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope) (PublicPSPCon
 		if !ok {
 			return PublicPSPConfig{}, reason, false
 		}
-		out.Custodian = d.Kind
+		out.CardVault = d.Kind
 		out.Flow = d.BrowserFlow
 		if len(public) > 0 {
 			out.Config = public
@@ -223,7 +223,7 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 					platformConfig, platformErr = s.PlatformCustodianConfig(ctx, id, custodian.ID)
 					platformRead = true
 				}
-				cfg := PublicPSPConfig{PSPID: billing.PSPID(scope.ID), Key: scope.Key, Rail: billing.Rail(scope.Rail), Custodian: custodian.Kind, Flow: desc.BrowserFlow, DisplayName: rails.DisplayName(models.Rail(scope.Rail))}
+				cfg := PublicPSPConfig{PSPID: billing.PSPID(scope.ID), Key: scope.Key, Rail: billing.Rail(scope.Rail), CardVault: custodian.Kind, Flow: desc.BrowserFlow, DisplayName: rails.DisplayName(models.Rail(scope.Rail))}
 				if platformErr != nil {
 					cfg.Status, cfg.RetryAfter = billing.PSPTemporarilyUnavailable, pspRetryAfterSeconds
 				} else {

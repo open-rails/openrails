@@ -110,9 +110,9 @@ func noStoreRefusals(t *testing.T) {
 	// Every event-store route answers 409 once its caller is authenticated,
 	// in process and over HTTP alike. Meters and limits need no store
 	// (OR-J23-S67).
-	_, err = invoke[*billing.SyncUsageResult](ctx, a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
+	_, err = invoke[*billing.SyncUsageResult](ctx, a.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: billing.GateSessionID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
-	_, err = invoke[*billing.SyncUsageResult](ctx, a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
+	_, err = invoke[*billing.SyncUsageResult](ctx, a.alphaRemote, "SyncUsage", billing.SyncUsageParams{SessionID: billing.GateSessionID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
 	for _, path := range []string{"/v1/me/usage?currency=USD"} {
 		status, raw := a.request(t, http.MethodGet, path, "", nil)
@@ -175,15 +175,15 @@ func noStorePurchases(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	b, err := invoke[*billing.Wallet](ctx, a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+	b, err := invoke[*billing.CreditBalance](ctx, a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 	require.NoError(t, err)
 	require.Equal(t, decCredits(25_000_000), b.AvailableAmount)
 
-	charge := billing.StartRunningChargeParams{Reference: "no-store", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
-	_, err = a.alpha.Charges().Start(ctx, charge)
+	charge := billing.StartUsageSessionParams{Reference: "no-store", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
+	_, err = a.alpha.UsageSessions().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(900 * time.Second)
-	stopped, err := a.alpha.Charges().Stop(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
+	stopped, err := a.alpha.UsageSessions().Stop(ctx, charge.Reference, billing.StopUsageSessionParams{StoppedAt: ptr(a.clock.Now())})
 	require.NoError(t, err)
 	require.Equal(t, decCredits(900), stopped.ChargedAmount)
 	require.Equal(t, decCredits(0), stopped.PostedAmount, "a stop posts nothing; its period's end posting takes it")
@@ -194,11 +194,11 @@ func noStorePurchases(t *testing.T) {
 func noStoreUsageInvoices(t *testing.T) {
 	a, p, customer := usageBillingAccount(t, false, withoutEventStore)
 	ctx := t.Context()
-	charge := billing.StartRunningChargeParams{Reference: "owed", CustomerID: customer, Currency: "USD", RatePerHour: decUSD(10_000_000)}
-	_, err := a.alpha.Charges().Start(ctx, charge)
+	charge := billing.StartUsageSessionParams{Reference: "owed", CustomerID: customer, Currency: "USD", RatePerHour: decUSD(10_000_000)}
+	_, err := a.alpha.UsageSessions().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(2 * time.Hour)
-	stopped, err := a.alpha.Charges().Stop(ctx, charge.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(a.clock.Now())})
+	stopped, err := a.alpha.UsageSessions().Stop(ctx, charge.Reference, billing.StopUsageSessionParams{StoppedAt: ptr(a.clock.Now())})
 	require.NoError(t, err)
 	require.Equal(t, decUSD(20_000_000), stopped.ChargedAmount)
 	require.Equal(t, decUSD(0), stopped.PostedAmount, "the bill's posting takes it")
@@ -270,7 +270,7 @@ func storeMigrationsAndIdentity(t *testing.T) {
 	w.engine = engine
 	client, err := declaredMerchant(engine, "alpha")
 	require.NoError(t, err)
-	_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
+	_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{SessionID: billing.GateSessionID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
 }
 

@@ -110,12 +110,12 @@ func TestLowBalanceAmounts(t *testing.T) {
 			require.NoError(t, err)
 			return res.Settings.LowBalanceLines
 		}
-		balances := func() map[catalog.Currency]billing.Wallet {
+		balances := func() map[catalog.Currency]billing.CreditBalance {
 			t.Helper()
 			read, err := w.alpha.Customers().Get(t.Context(), customer)
 			require.NoError(t, err)
-			out := map[catalog.Currency]billing.Wallet{}
-			for _, b := range read.Wallets {
+			out := map[catalog.Currency]billing.CreditBalance{}
+			for _, b := range read.CreditBalances {
 				out[b.Currency] = b
 			}
 			return out
@@ -158,7 +158,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		customer, _ := fundedCustomer(t, w)
 		start := w.clock.Now()
-		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "low-at-the-amount", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
+		_, err := w.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "low-at-the-amount", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
 		require.NoError(t, err)
 		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "a day of spend at its rate is no line: 1000 is over 600")
 		// 100 an hour takes 1000 to 600 in four hours exactly.
@@ -180,7 +180,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		customer, _ := fundedCustomer(t, w)
 		start := w.clock.Now()
-		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "no-amount", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
+		_, err := w.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "no-amount", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
 		require.NoError(t, err)
 		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "no amount, no low line")
 		depletesAt := start.Add(10 * time.Hour)
@@ -200,7 +200,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		customer, _ := fundedCustomer(t, w)
 		start := w.clock.Now()
-		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "funded-before-low", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
+		_, err := w.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "funded-before-low", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
 		require.NoError(t, err)
 		earlier := balanceDeadline(t, fleet, customer, start.Add(4*time.Hour))
 		w.clock.advanceTo(start.Add(time.Hour))
@@ -218,7 +218,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		lapse := w.clock.Now().Add(time.Hour)
 		customer, grant := fundForBalance(t, w, 1000, &lapse)
-		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "credit-lapses-before-depletion", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
+		_, err := w.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "credit-lapses-before-depletion", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(100)})
 		require.NoError(t, err)
 		job := balanceDeadline(t, fleet, customer, lapse)
 		w.clock.advanceTo(lapse)

@@ -134,20 +134,20 @@ type UsageEventRefusal struct {
 
 // UsageEventRef names one event of a gate's outbox.
 type UsageEventRef struct {
-	StreamID UsageStreamID `json:"stream_id"`
-	Source   string        `json:"source"`
-	ID       string        `json:"id"`
+	SessionID GateSessionID `json:"session_id"`
+	Source    string        `json:"source"`
+	ID        string        `json:"id"`
 }
 
 // OutboxItem is one usage event as a gate's outbox stores it: its id is
 // minted before Put, so a resend after a crash sends the same id, on the
-// stream it was first queued on.
+// session it was first queued on.
 type OutboxItem struct {
-	StreamID UsageStreamID `json:"stream_id"`
-	Event    UsageEvent    `json:"event"`
+	SessionID GateSessionID `json:"session_id"`
+	Event     UsageEvent    `json:"event"`
 }
 
 // Ref names the item's event.
 func (o OutboxItem) Ref() UsageEventRef {
-	return UsageEventRef{StreamID: o.StreamID, Source: o.Event.Source, ID: o.Event.ID}
+	return UsageEventRef{SessionID: o.SessionID, Source: o.Event.Source, ID: o.Event.ID}
 }

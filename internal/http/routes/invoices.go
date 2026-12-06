@@ -26,8 +26,8 @@ var invoicesRoutes = []Route{
 		Query: handlers.MyInvoiceListQuery{}, Responses: []Reply{{200, billing.ListPage[billing.Invoice]{}}}, Errors: codes("invalid_cursor", "invalid_query", "service_unavailable"), Handler: h(handlers.ListMyInvoices)},
 	{Method: GET, Path: "/v1/me/invoices/{id}", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice,
 		Responses: []Reply{{200, billing.Invoice{}}}, Errors: invoiceReadErrors, Handler: h(handlers.GetMyInvoice)},
-	{Method: GET, Path: "/v1/me/invoices/{id}/collection", Group: Customer, Auth: AuthCustomer,
-		Query: billing.GetCollectionParams{}, Responses: []Reply{{200, billing.Collection{}}}, Errors: codes("idempotency_key_required", "invalid_param", "invalid_query", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetMyInvoiceCollection)},
+	{Method: GET, Path: "/v1/me/invoices/{id}/payment-intent", Group: Customer, Auth: AuthCustomer,
+		Query: billing.GetPaymentIntentParams{}, Responses: []Reply{{200, billing.PaymentIntent{}}}, Errors: codes("idempotency_key_required", "invalid_param", "invalid_query", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetMyInvoiceCollection)},
 	{Method: POST, Path: "/v1/me/invoices/{id}/pay", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice, IdempotencyKey: true,
 		Request: billing.PayParams{}, Responses: []Reply{{200, billing.Invoice{}}}, Errors: invoicePayErrors, Handler: h(handlers.PayMyInvoice)},
 	{Method: POST, Path: "/v1/me/invoices/{id}/confirm", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice,
@@ -48,11 +48,11 @@ var invoicesRoutes = []Route{
 		Doc: "PreviewInvoice prices lines for one customer, as a merchant invoice would freeze them: per-line " +
 			"refusals, the total and what can pay it.",
 		Request: billing.PreviewParams{}, Responses: []Reply{{200, billing.Preview{}}}, Errors: invoiceLineErrors, Handler: h(handlers.PreviewMerchantInvoice)},
-	{Method: GET, Path: "/v1/invoices/{id}/collection", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "GetInvoiceCollection",
-		Doc: "GetInvoiceCollection reads the collection one payment request made on the invoice, by its idempotency_key " +
+	{Method: GET, Path: "/v1/invoices/{id}/payment-intent", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "GetInvoicePaymentIntent",
+		Doc: "GetInvoicePaymentIntent reads the payment intent one payment request made on the invoice, by its idempotency_key " +
 			"query parameter (the original POST /v1/me/invoices/{id}/pay Idempotency-Key). It does not look up renewal " +
 			"or usage collections, retry or perform a provider write.",
-		Query: billing.GetCollectionParams{}, Responses: []Reply{{200, billing.Collection{}}}, Errors: codes("idempotency_key_required", "invalid_param", "invalid_query", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetInvoiceCollection)},
+		Query: billing.GetPaymentIntentParams{}, Responses: []Reply{{200, billing.PaymentIntent{}}}, Errors: codes("idempotency_key_required", "invalid_param", "invalid_query", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetInvoiceCollection)},
 	{Method: POST, Path: "/v1/invoices", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "CreateInvoice", IdempotencyKey: true,
 		Doc: "CreateInvoice creates a merchant invoice: an unpaid invoice for one customer, which they pay on your site " +
 			"(POST /v1/me/invoices/{id}/pay, or billing-ui's InvoicePayURL). With collection_method charge_automatically " +

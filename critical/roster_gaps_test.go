@@ -65,7 +65,7 @@ func TestRosterGaps(t *testing.T) {
 		for _, s := range sales {
 			require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2", s.TransactionID), "its charges are recorded")
 		}
-		check, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: member, Entitlements: []string{"nmi:member"}})
+		check, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: member, Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
 		require.True(t, check.Entitlements["nmi:member"], "what NMI bills for is granted")
 		require.Equal(t, string(billing.SubscriptionActive), c.stored(t, held).Status, "the book's schedule is untouched")

@@ -54,9 +54,9 @@ func allowanceProduct(t *testing.T, client *openrails.Client, key string) billin
 	return products.Items[0].ID
 }
 
-func grantAllowanceProduct(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string, hours int) billing.ProductAccessGrant {
+func grantAllowanceProduct(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string, hours int) billing.EntitlementGrant {
 	t.Helper()
-	granted, err := client.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: allowanceProduct(t, client, key), Hours: ptr(hours), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey(uuid.NewString()))
+	granted, err := client.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: allowanceProduct(t, client, key), Hours: ptr(hours), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey(uuid.NewString()))
 	require.NoError(t, err)
 	require.Len(t, granted, 1)
 	return granted[0]
@@ -358,7 +358,7 @@ products:
 		w.clock.Advance(25 * time.Hour)
 		require.Equal(t, decQty(5000*catalog.Unit), customerAllowance(t, w.alpha, customer, "weekly").Capacity, "a lapsed product gives nothing")
 		{
-			_, err := w.alpha.Access().Revoke(t.Context(), pro.ID, billing.RevokeProductAccessParams{Reason: "plan ended"})
+			_, err := w.alpha.Entitlements().Revoke(t.Context(), pro.ID, billing.RevokeEntitlementGrantParams{Reason: "plan ended"})
 			require.NoError(t, err)
 		}
 		ended, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", customer)
@@ -544,7 +544,7 @@ allowances:
 
 		admitted := a.clock.Now()
 		heldLease := newStream()
-		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: heldLease, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "week", Unit: "work", Amount: decQty(9 * catalog.Unit)}}})
+		syncUsage(t, a.alpha, billing.SyncUsageParams{SessionID: heldLease, Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "week", Unit: "work", Amount: decQty(9 * catalog.Unit)}}})
 		a.clock.Advance(10 * time.Microsecond)
 		path := "/v1/customers/" + customer.String() + "/allowance-refills"
 		params := billing.RefillCustomerAllowanceParams{Allowance: "week", SourceID: "new-allowance", Reason: "outage credit"}

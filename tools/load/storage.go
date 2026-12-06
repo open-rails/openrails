@@ -259,11 +259,11 @@ func (e *env) columns(ctx context.Context, database, table string) ([]ColumnStor
 
 // streamMintedAt is a UUIDv7 stream id minted at an instant, as a reporter
 // would mint it then.
-func streamMintedAt(at time.Time) billing.UsageStreamID {
+func streamMintedAt(at time.Time) billing.GateSessionID {
 	id := uuid.Must(uuid.NewV7())
 	ms := uint64(at.UnixMilli())
 	for i := range 6 {
 		id[i] = byte(ms >> (40 - 8*i))
 	}
-	return billing.UsageStreamID(id)
+	return billing.GateSessionID(id)
 }

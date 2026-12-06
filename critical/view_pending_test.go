@@ -58,7 +58,7 @@ func TestViewPending(t *testing.T) {
 		settleUsage(t, clients[0], newStream(), walletInput(customer, "one", 2))
 		view := func(client *openrails.Client) billing.ViewAllowance {
 			t.Helper()
-			out := syncUsage(t, client, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
+			out := syncUsage(t, client, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
 			return lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance)
 		}
 		// The first replica knows the account; usage the other stores, while

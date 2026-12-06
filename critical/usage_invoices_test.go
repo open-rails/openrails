@@ -91,7 +91,7 @@ func invoicePaidAmount(t *testing.T, client *openrails.Client, invoice billing.I
 // invoice, by amount.
 func invoiceLegs(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency catalog.Currency, invoice billing.InvoiceID) []int64 {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: currency})
+	page, err := invoke[*billing.ListPage[billing.CreditTransaction]](t.Context(), client, "ListCreditTransactions", customer, billing.CreditTransactionListParams{Currency: currency})
 	require.NoError(t, err)
 	var out []int64
 	for _, item := range page.Items {
@@ -149,7 +149,7 @@ func periodBilledOnce(t *testing.T) {
 	require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "the calendar month: %s to %s", invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
 	same(t, []meteredLine{{meter: "compute", price: price, period: month, quantity: qty("5"), amount: 500}}, meteredLines(t, invoice))
 	require.Equal(t, []int64{-500}, invoiceLegs(t, w.alpha, customer, walletUnit, invoice.ID), "the grant it drew names the invoice")
-	g, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", grant.ID)
+	g, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", grant.ID)
 	require.NoError(t, err)
 	require.Equal(t, decCredits(500), g.SpentAmount)
 	walletBalance(t, w.alpha, customer, 500, 0, 500)
@@ -198,7 +198,7 @@ func lapseOnTheDraft(t *testing.T) {
 	walletMeter(t, w.alpha, 1)
 	customer, lasting := fundedCustomer(t, w)
 	lapse := w.clock.Now().UTC().Add(time.Hour).Truncate(time.Second)
-	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100),
+	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100),
 		Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 	require.NoError(t, err)
 	lapsing := grants[0]
@@ -214,7 +214,7 @@ func lapseOnTheDraft(t *testing.T) {
 	fleet := quietFleet(t, w)
 	require.False(t, runPass(t, fleet))
 	eventually(t, func() bool { return grantExpired(t, w.alpha, lapsing.ID) > 0 }, 15*time.Second, 50*time.Millisecond)
-	g, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", lapsing.ID)
+	g, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", lapsing.ID)
 	require.NoError(t, err)
 	require.Equal(t, [2]int64{60, 40}, [2]int64{parseCredits(t, g.SpentAmount), parseCredits(t, g.ExpiredAmount)}, "the grant paid the usage before its lapse")
 	drafts := periodUsageInvoices(t, w.alpha, customer)
@@ -238,7 +238,7 @@ func lapseOnTheDraft(t *testing.T) {
 	require.Len(t, lines, 1, "the line grew")
 	require.Equal(t, [2]int64{qty("85"), 85}, [2]int64{lines[0].quantity, lines[0].amount})
 	require.ElementsMatch(t, []int64{-60, -25}, invoiceLegs(t, w.alpha, customer, walletUnit, invoice.ID))
-	g, err = invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", lasting.ID)
+	g, err = invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", lasting.ID)
 	require.NoError(t, err)
 	require.Equal(t, decCredits(25), g.SpentAmount, "what came after the lapse drew the grant that lasts")
 }
@@ -249,7 +249,7 @@ func runningChargeLine(t *testing.T) {
 	customer, _ := fundedCustomer(t, w)
 	month, end := monthOf(w.clock.Now())
 	started := w.clock.Now().UTC()
-	charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(60)})
+	charge, err := w.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "evening", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(60)})
 	require.NoError(t, err)
 	settleUsage(t, w.alpha, newStream(), walletInput(customer, "work", 2))
 	fleet := startFleet(t, w)
@@ -263,18 +263,18 @@ func runningChargeLine(t *testing.T) {
 	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: qty("2"), amount: 200}}, meteredLines(t, invoice))
 	var line *billing.InvoiceLine
 	for i, l := range invoice.Lines {
-		if l.Usage != nil && l.Usage.RunningChargeID != nil {
+		if l.Usage != nil && l.Usage.UsageSessionID != nil {
 			line = &invoice.Lines[i]
 		}
 	}
 	require.NotNil(t, line, "the running charge is a line")
-	require.Equal(t, charge.ID, *line.Usage.RunningChargeID)
+	require.Equal(t, charge.ID, *line.Usage.UsageSessionID)
 	require.Equal(t, decCredits(charged), line.Amount)
 	require.True(t, line.Usage.PeriodStartsAt.Equal(started) && line.Usage.PeriodEndsAt.Equal(end), "from its start through the period's end: %s to %s",
 		line.Usage.PeriodStartsAt, line.Usage.PeriodEndsAt)
 	require.Equal(t, decCredits(200+charged), invoice.Total)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	running, err := w.alpha.Charges().Get(t.Context(), "evening")
+	running, err := w.alpha.UsageSessions().Get(t.Context(), "evening")
 	require.NoError(t, err)
 	require.Equal(t, decCredits(charged), running.PostedAmount)
 }
@@ -286,7 +286,7 @@ func overdraftOnTheLine(t *testing.T) {
 	a := unitWorld(t, calendarMonthsAtMonthEnd)
 	imageMeter(t, a)
 	alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: "10", Source: "critical", SourceID: "ten"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: "10", Source: "critical", SourceID: "ten"}})
 	require.NoError(t, err)
 	useImages(t, a, alice, "five", 5)
 	fleet := quietFleet(t, a.world)
@@ -306,7 +306,7 @@ func overdraftOnTheLine(t *testing.T) {
 	b := unitBalance(t, a.alpha, alice, "GOLD", -10, 0, 0)
 	require.Equal(t, catalog.Decimal("10"), b.OverdraftAmount, "the other 10 are the overdraft")
 
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: "15", Source: "critical", SourceID: "fifteen"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: "15", Source: "critical", SourceID: "fifteen"}})
 	require.NoError(t, err)
 	b = unitBalance(t, a.alpha, alice, "GOLD", 5, 0, 5)
 	require.Equal(t, catalog.Decimal("0"), b.OverdraftAmount, "the next grant settled it")

@@ -29,8 +29,8 @@ func (p UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error) {
 	if err := json.Unmarshal(body, &document); err != nil {
 		return nil, err
 	}
-	for name, empty := range map[string]string{"currencies": "[]", "limits": "{}"} {
-		present := name == "currencies" && p.Currencies != nil || name == "limits" && p.Limits != nil
+	for name, empty := range map[string]string{"pricing_units": "[]", "limits": "{}"} {
+		present := name == "pricing_units" && p.PricingUnits != nil || name == "limits" && p.Limits != nil
 		if _, exists := document[name]; present && !exists {
 			document[name] = json.RawMessage(empty)
 		}

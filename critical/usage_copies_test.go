@@ -27,7 +27,7 @@ func TestUsageCopies(t *testing.T) {
 		// The items name no occurred_at: intake dates each attempt's copy.
 		items := unitItems(customer, 2, 3)
 		failAfterStore(t, stream)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: items})
 		require.Error(t, err)
 		ageUsage(t, w, fmt.Sprintf("stream_id = toUUID('%s') AND id IN (%s)", stream.UUID(), idsIn(items)), 11*time.Minute)
 
@@ -72,7 +72,7 @@ func TestUsageCopies(t *testing.T) {
 			// later, would be outside it.
 			items := occurredAt(unitItems(customer, 1, 1), w.clock.Now().Add(-retention.UsageIngestWindow+time.Minute))
 			failAfterStore(t, stream)
-			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: items})
 			require.Error(t, err)
 			w.clock.Advance(2 * time.Minute)
 
@@ -87,11 +87,11 @@ func TestUsageCopies(t *testing.T) {
 			// Ten minutes ahead: refused now, acceptable once the clock moves.
 			items := occurredAt(unitItems(customer, 1, 1), w.clock.Now().Add(10*time.Minute))
 			failAfterStore(t, stream)
-			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: items})
 			require.Error(t, err)
 			w.clock.Advance(10 * time.Minute)
 
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: items, Resend: true})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Events: items, Resend: true})
 			require.Len(t, out.Refused, 1)
 			require.Equal(t, billing.CodeInvalidParam, out.Refused[0].Error.Code)
 			require.Zero(t, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity, "the refused copy counts nowhere")
@@ -125,7 +125,7 @@ func TestUsageCopies(t *testing.T) {
 		items := unitItems(customer, 3, 2)
 		require.Zero(t, reads(func() {
 			failAfterStore(t, stream)
-			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: items})
 			require.Error(t, err)
 		}), "nor does an attempt that fails")
 		// Its resend says so: it reads the copies by their keys and stores

@@ -2,6 +2,7 @@ package billing
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -25,5 +26,17 @@ func TestWithDefaults(t *testing.T) {
 	}
 	if got.Vault != (VaultConfig{KVMount: "secret", ScopePrefix: "openrails", TransitMount: "transit"}) {
 		t.Errorf("vault %+v", got.Vault)
+	}
+}
+
+// Retired configuration key `currencies` fails loudly with an explicit refusal
+// pointing to `pricing_units`.
+func TestParseMerchantConfigurationYAMLRefusesRetiredCurrenciesKey(t *testing.T) {
+	_, err := ParseMerchantConfigurationYAML([]byte("currencies:\n  - code: CREDITS\n    name: Credits\n    scale: 2\n"))
+	if err == nil {
+		t.Fatal("expected retired currencies key to be refused")
+	}
+	if !strings.Contains(err.Error(), "pricing_units") {
+		t.Fatalf("refusal %q does not point to pricing_units", err.Error())
 	}
 }

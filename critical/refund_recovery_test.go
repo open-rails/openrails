@@ -384,7 +384,7 @@ func TestRefundRecovery(t *testing.T) {
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a refund never cancels")
 		require.Nil(t, current.CanceledAt)
 		sameInstant(t, due, *current.CurrentPeriodStartsAt, "the refunded period renewed; the next stays scheduled")
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"], "the refunded payment's access goes by the default policy")
 		charges, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID, Kind: billing.PaymentCharge})
@@ -403,7 +403,7 @@ func TestRefundRecovery(t *testing.T) {
 		require.NotEmpty(t, charge)
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 		owned := func() bool {
-			access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"sale:owned"}})
+			access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: invoice.CustomerID, Entitlements: []string{"sale:owned"}})
 			require.NoError(t, err)
 			return access.Entitlements["sale:owned"]
 		}
@@ -666,7 +666,7 @@ func TestRefundRecovery(t *testing.T) {
 				due := *sub.CurrentPeriodEndsAt
 				access := func(want bool) {
 					t.Helper()
-					check, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
+					check, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
 					require.NoError(t, err)
 					require.Equal(t, want, check.Entitlements["nmi:engine"])
 				}
@@ -737,7 +737,7 @@ func TestRefundRecovery(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t)
 				access := func(want bool) {
 					t.Helper()
-					check, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
+					check, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
 					require.NoError(t, err)
 					require.Equal(t, want, check.Entitlements["nmi:engine"])
 				}

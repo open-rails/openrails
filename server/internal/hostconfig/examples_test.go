@@ -256,7 +256,7 @@ type yamlWriter struct {
 
 var (
 	pspsType       = reflect.TypeFor[billing.PSPs]()
-	custodiansType = reflect.TypeFor[billing.Custodians]()
+	custodiansType = reflect.TypeFor[billing.CardVaults]()
 	decimalType    = reflect.TypeFor[catalog.Decimal]()
 	textUnmarshal  = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
@@ -468,7 +468,7 @@ func (w *yamlWriter) psps(depth int) {
 
 // custodians writes one custodian of each kind, keyed by the kind.
 func (w *yamlWriter) custodians(depth int) {
-	t := reflect.TypeFor[billing.CustodianConfig]()
+	t := reflect.TypeFor[billing.CardVaultDeclaration]()
 	for _, kind := range custodians.Kinds() {
 		desc, _ := custodians.Require(kind)
 		w.line(depth, kind+":", "")

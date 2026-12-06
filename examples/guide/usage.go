@@ -14,7 +14,7 @@ import (
 // RentMachine bills a customer by the hour while a machine runs.
 func RentMachine(ctx context.Context, shop *openrails.Client, customer billing.CustomerID, machine string) (func(context.Context) error, error) {
 	// guide:running-charge
-	_, err := shop.Charges().Start(ctx, billing.StartRunningChargeParams{
+	_, err := shop.UsageSessions().Start(ctx, billing.StartUsageSessionParams{
 		Reference:     "machine-" + machine, // the identity: a retry with the same terms answers the same charge
 		CustomerID:    customer,
 		Currency:      "USD",
@@ -25,7 +25,7 @@ func RentMachine(ctx context.Context, shop *openrails.Client, customer billing.C
 		return nil, err
 	}
 	stop := func(ctx context.Context) error {
-		_, err := shop.Charges().Stop(ctx, "machine-"+machine, billing.StopRunningChargeParams{})
+		_, err := shop.UsageSessions().Stop(ctx, "machine-"+machine, billing.StopUsageSessionParams{})
 		return err
 	}
 	// guide:end

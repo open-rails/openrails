@@ -266,15 +266,15 @@ func TestAuthority(t *testing.T) {
 	t.Run("OR-J01-S06/human-cannot-use-application-authority", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: decCredits(1000), Source: "critical", SourceID: "authority-control"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: decCredits(1000), Source: "critical", SourceID: "authority-control"}})
 		require.NoError(t, err)
-		before, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "CREDITS"})
+		before, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "CREDITS"})
 		require.NoError(t, err)
-		status, raw := a.request(t, "POST", "/v1/usage/sync", a.aliceToken, billing.SyncUsageParams{StreamID: newStream(),
+		status, raw := a.request(t, "POST", "/v1/usage/sync", a.aliceToken, billing.SyncUsageParams{SessionID: newStream(),
 			Events: []billing.UsageEvent{{CustomerID: customer, Invoker: a.alice.ID, Currency: "USD", EventType: "critical.call"}}})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"application_required"`)
-		after, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "CREDITS"})
+		after, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "CREDITS"})
 		require.NoError(t, err)
 		require.Equal(t, before.Balance, after.Balance)
 		require.Equal(t, before.PendingAmount, after.PendingAmount)

@@ -41,7 +41,7 @@ merchants:
 	}, manifest.Ignored[""])
 	require.Equal(t, map[string]string{
 		"merchants.acme.slug":          "the entry's key is its slug; ignored",
-		"merchants.acme.card_vault":    "retired: each card PSP names where its new cards go (psps.<key>.custodian); ignored",
+		"merchants.acme.card_vault":    "retired: each card PSP names where its new cards go (psps.<key>.card_vault); ignored",
 		"merchants.acme.monthly_floor": "unknown field, ignored",
 	}, IgnoredFields("acme", manifest.Ignored["acme"]))
 	// A near miss of a PSP key refuses that PSP's document alone.

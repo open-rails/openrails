@@ -35,8 +35,8 @@ type fakeViews struct {
 	money      bool
 	balance    int64
 	settled    map[fakeKey]int64
-	usageHolds map[billing.UsageStreamID]map[fakeKey]int64
-	streams    map[billing.UsageStreamID]*fakeStream
+	usageHolds map[billing.GateSessionID]map[fakeKey]int64
+	streams    map[billing.GateSessionID]*fakeStream
 	events     map[string]bool
 	down       bool
 	drop       int
@@ -83,7 +83,7 @@ type fakeStream struct {
 
 func newFakeViews(limits map[string]fakeAllowance) *fakeViews {
 	return &fakeViews{merchant: billing.MerchantID(uuid.New()), limits: limits, settled: map[fakeKey]int64{},
-		usageHolds: map[billing.UsageStreamID]map[fakeKey]int64{}, streams: map[billing.UsageStreamID]*fakeStream{}, events: map[string]bool{}}
+		usageHolds: map[billing.GateSessionID]map[fakeKey]int64{}, streams: map[billing.GateSessionID]*fakeStream{}, events: map[string]bool{}}
 }
 
 func (f *fakeViews) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -178,7 +178,7 @@ func (f *fakeViews) window(limit string, at time.Time) (int64, *time.Time, *time
 
 // usedLocked is what is settled and held of an allowance's current window, other
 // than except's usage holds.
-func (f *fakeViews) usedLocked(customer billing.CustomerID, limit string, now time.Time, except billing.UsageStreamID) (settled, held int64) {
+func (f *fakeViews) usedLocked(customer billing.CustomerID, limit string, now time.Time, except billing.GateSessionID) (settled, held int64) {
 	win, _, _ := f.window(limit, now)
 	settled = f.settled[fakeKey{customer, limit, win}]
 	for stream, lines := range f.usageHolds {
@@ -189,7 +189,7 @@ func (f *fakeViews) usedLocked(customer billing.CustomerID, limit string, now ti
 	return settled, held
 }
 
-func (f *fakeViews) live(stream billing.UsageStreamID, now time.Time) bool {
+func (f *fakeViews) live(stream billing.GateSessionID, now time.Time) bool {
 	l := f.streams[stream]
 	return l != nil && !l.closed && now.Sub(l.last) < 10*time.Second
 }
@@ -232,15 +232,15 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.syncs = append(f.syncs, p)
-	stream := f.streams[p.StreamID]
+	stream := f.streams[p.SessionID]
 	if stream == nil {
 		stream = &fakeStream{}
-		f.streams[p.StreamID] = stream
+		f.streams[p.SessionID] = stream
 	}
 	if !p.Close && !stream.closed {
 		stream.last = now
 	}
-	res := billing.SyncUsageResult{Stream: billing.UsageStream{ID: p.StreamID, ExpiresAt: now.Add(10 * time.Second).UTC()},
+	res := billing.SyncUsageResult{Session: billing.GateSession{ID: p.SessionID, ExpiresAt: now.Add(10 * time.Second).UTC()},
 		Refused: []billing.UsageEventRefusal{}, Views: []billing.View{}, AllowanceSets: []*billing.AllowanceSet{}, Pricing: []billing.ViewPricing{}}
 	for _, u := range p.Events {
 		if key := u.Source + "\x00" + u.ID; f.events[key] {
@@ -260,7 +260,7 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Close || stream.closed {
 		stream.closed = true
-		delete(f.usageHolds, p.StreamID)
+		delete(f.usageHolds, p.SessionID)
 	} else {
 		lines := map[fakeKey]int64{}
 		for _, h := range p.Holds {
@@ -268,7 +268,7 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 			n, _ := h.Amount.ParseInt64(scale)
 			lines[fakeKey{h.CustomerID, h.Allowance, 0}] += n
 		}
-		f.usageHolds[p.StreamID] = lines
+		f.usageHolds[p.SessionID] = lines
 	}
 	viewed := map[billing.CustomerID]bool{}
 	priced := map[[2]string]bool{}
@@ -290,7 +290,7 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 		res.AllowanceSets = append(res.AllowanceSets, set)
 		if !viewed[vp.CustomerID] {
 			viewed[vp.CustomerID] = true
-			view := f.view(vp.CustomerID, now, p.StreamID)
+			view := f.view(vp.CustomerID, now, p.SessionID)
 			if f.garbled[vp.CustomerID] {
 				for i := range view.Allowances {
 					view.Allowances[i].Remaining = "1.0000001"
@@ -304,7 +304,7 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for id, l := range f.streams {
-		if f.live(id, now) || id == p.StreamID && !l.closed {
+		if f.live(id, now) || id == p.SessionID && !l.closed {
 			res.Gates++
 		}
 	}
@@ -320,7 +320,7 @@ func (f *fakeViews) sync(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except billing.UsageStreamID) billing.View {
+func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except billing.GateSessionID) billing.View {
 	v := billing.View{CustomerID: customer, Currency: "USD", AsOf: now.UTC(), Allowances: []billing.ViewAllowance{}}
 	for _, k := range f.keys() {
 		settled, held := f.usedLocked(customer, k, now, except)
@@ -782,7 +782,7 @@ func (o *memOutbox) Put(_ context.Context, items []billing.OutboxItem) error {
 	}
 	for _, it := range items {
 		ref := it.Ref()
-		o.items[fmt.Sprintf("%s/%s/%s", ref.StreamID, ref.Source, ref.ID)] = it
+		o.items[fmt.Sprintf("%s/%s/%s", ref.SessionID, ref.Source, ref.ID)] = it
 	}
 	return nil
 }
@@ -801,7 +801,7 @@ func (o *memOutbox) Ack(_ context.Context, refs []billing.UsageEventRef) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, r := range refs {
-		delete(o.items, fmt.Sprintf("%s/%s/%s", r.StreamID, r.Source, r.ID))
+		delete(o.items, fmt.Sprintf("%s/%s/%s", r.SessionID, r.Source, r.ID))
 	}
 	return nil
 }
@@ -857,7 +857,7 @@ func TestGateOutboxResendsAfterRestart(t *testing.T) {
 		for _, p := range syncs {
 			switch {
 			case len(p.Events) == 0:
-			case p.StreamID == g.g.stream && p.Close && !p.Resend:
+			case p.SessionID == g.g.stream && p.Close && !p.Resend:
 				t.Fatal("the dead process's usage was replayed unmarked")
 			case !p.Resend:
 				firsts++
@@ -895,7 +895,7 @@ func hasCode(err error, code billing.ErrorCode) bool {
 	return ok && got == code
 }
 
-func heldOf(f *fakeViews, stream billing.UsageStreamID) int64 {
+func heldOf(f *fakeViews, stream billing.GateSessionID) int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var total int64
@@ -1460,7 +1460,7 @@ func TestGateSettlesAnEarlierProcessBeforeItsViews(t *testing.T) {
 		for n := 1; n <= 1500; n++ {
 			item := billing.UsageEvent{ID: fmt.Sprintf("earlier-%d", n), Source: "test", CustomerID: customer, Invoker: customer.String(),
 				Currency: "USD", EventType: "work", Properties: billing.UsageProperties{"units": 1}, Timestamp: at}
-			box.items[fmt.Sprintf("%s/test/earlier-%d", earlier, n)] = billing.OutboxItem{StreamID: earlier, Event: item}
+			box.items[fmt.Sprintf("%s/test/earlier-%d", earlier, n)] = billing.OutboxItem{SessionID: earlier, Event: item}
 		}
 		g := newTestGate(t, f, GateDeps{Outbox: box})
 		defer closeGate(t, g)

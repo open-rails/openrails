@@ -72,7 +72,7 @@ func TestFinancialFailures(t *testing.T) {
 		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid", "checkout.session.completed"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, facts.Data)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"])
 		require.Len(t, p.effects(t), 1, "the storage abort occurs after the actual external debit")

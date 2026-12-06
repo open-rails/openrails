@@ -233,8 +233,8 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 			line.SubscriptionID = &id
 		}
 		if l.ProductAccessID != nil {
-			id := billing.ProductAccessID(*l.ProductAccessID)
-			line.ProductAccessID = &id
+			id := billing.EntitlementGrantID(*l.ProductAccessID)
+			line.EntitlementGrantID = &id
 		}
 		line.Usage = usageLine(l)
 		if line.Usage != nil && l.PriceID != nil {
@@ -282,8 +282,8 @@ func usageLine(l gen.BillingInvoiceLine) *billing.InvoiceLineUsage {
 		}
 	}
 	if l.RunningChargeID != nil {
-		id := billing.RunningChargeID(*l.RunningChargeID)
-		out.RunningChargeID = &id
+		id := billing.UsageSessionID(*l.RunningChargeID)
+		out.UsageSessionID = &id
 	}
 	return out
 }

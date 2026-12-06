@@ -138,7 +138,7 @@ func (s *Service) MerchantSettings(ctx context.Context, id billing.MerchantID) (
 
 // StoredCurrencies are the units the merchant's document declares in its
 // file or Vault now (db.MerchantConfig).
-func (s *Service) StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]billing.MerchantCurrency, error) {
+func (s *Service) StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]billing.PricingUnit, error) {
 	if s == nil || s.config == nil {
 		return nil, errors.New("merchants: merchant configuration unavailable")
 	}

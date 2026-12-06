@@ -378,7 +378,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				same(t, canceled.CanceledAt, current.CanceledAt)
 				require.Equal(t, canceled.CancelType, current.CancelType)
 				require.Nil(t, current.Dunning)
-				access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
+				access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
 				require.NoError(t, err)
 				accessEnd := accepted.Renewal.PeriodStart.Add(time.Duration(tc.accessHours) * time.Hour)
 				require.Equal(t, a.clock.Now().Before(accessEnd), access.Entitlements["nmi:engine"])
@@ -387,7 +387,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, billing.InvoicePaid, invoice.Status)
 				require.Equal(t, billing.PaymentIntentSucceeded, invoice.Payment.Status)
 				for _, at := range []time.Time{accepted.Renewal.PeriodEnd.Add(-time.Microsecond), accepted.Renewal.PeriodEnd, accepted.Renewal.PeriodEnd.Add(time.Hour), accessEnd.Add(-time.Microsecond), accessEnd, accessEnd.Add(time.Hour)} {
-					access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}, At: at})
+					access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}, At: at})
 					require.NoError(t, err)
 					require.Equal(t, at.Before(accessEnd), access.Entitlements["nmi:engine"])
 				}
@@ -398,7 +398,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 					_, err := rt.IntentRunner().VerifyByID(ctx, row.ID)
 					return err
 				}))
-				access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
+				access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
 				require.NoError(t, err)
 				require.False(t, access.Entitlements["nmi:engine"])
 				var collections, refunds int
@@ -489,7 +489,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, billing.InvoicePaid, paidInvoice.Status)
 				require.Equal(t, billing.PaymentIntentSucceeded, paidInvoice.Payment.Status)
-				access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{entitlement}, At: accepted.Renewal.PeriodEnd})
+				access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{entitlement}, At: accepted.Renewal.PeriodEnd})
 				require.NoError(t, err)
 				require.True(t, access.Entitlements[entitlement])
 				p.money(t, 3, 2000)
@@ -572,7 +572,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 						if !tc.periodEndFirst {
 							sameInstant(t, a.clock.Now().Truncate(time.Microsecond), *canceled.EndedAt)
 						}
-						access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
+						access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
 						require.NoError(t, err)
 						require.False(t, access.Entitlements["nmi:engine"])
 					}
@@ -605,7 +605,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 					err := p.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(refunded),0) FROM "+pgx.Identifier{p.schema, "transactions"}.Sanitize()).Scan(&refunded)
 					return err == nil && refunded == 1000
 				}, 15*time.Second, 20*time.Millisecond)
-				access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}, At: accepted.Renewal.PeriodEnd.Add(-time.Hour)})
+				access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}, At: accepted.Renewal.PeriodEnd.Add(-time.Hour)})
 				require.NoError(t, err)
 				require.False(t, access.Entitlements["nmi:engine"])
 				p.money(t, 2, 1000)

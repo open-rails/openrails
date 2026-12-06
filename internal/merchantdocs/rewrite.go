@@ -16,9 +16,10 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/vault"
 )
 
-// RewriteDocument is a merchant document an earlier build stored, its
-// amounts native beside their currencies, in the form this build reads:
-// amounts written ("5 USD", config.WriteStoredMerchantAmounts). It answers the
+// RewriteDocument rewrites a merchant document an earlier build stored —
+// native amounts beside their currencies, or retired domain noun keys
+// (currencies -> pricing_units, custodians -> card_vaults, psps.<key>.custodian
+// -> psps.<key>.card_vault) — into the form this build reads. It answers the
 // fields it changes, each "path: before -> after", and what the rewrite
 // leaves the operator to do; a document already in that form answers itself
 // and neither. Its other fields are kept as they are. A document whose
@@ -29,21 +30,88 @@ func RewriteDocument(data []byte) (out []byte, changes, actions []string, err er
 		return nil, nil, nil, err
 	}
 	written, _ := decodeTree(data)
+	keysChanged, err := rewriteMerchantNounKeys(written)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	probe, _ := decodeTree(mustJSON(written))
-	if config.ReadMerchantAmounts(probe) == nil {
+	amountsNeeded := config.ReadMerchantAmounts(probe) != nil
+	if !keysChanged && !amountsNeeded {
 		return data, nil, nil, nil
 	}
-	if err := config.WriteStoredMerchantAmounts(written); err != nil {
-		return nil, nil, nil, err
+	if amountsNeeded {
+		if err := config.WriteStoredMerchantAmounts(written); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	out = mustJSON(written)
 	check, _ := decodeTree(out)
 	if err := config.ReadMerchantAmounts(check); err != nil {
 		return nil, nil, nil, fmt.Errorf("the rewritten document does not read: %w", err)
 	}
+	changes = diffTrees(tree, written)
+	return out, changes, actions, nil
+}
+
+// RewritePSPDocument rewrites a Vault PSP document an earlier build stored
+// (custodian -> card_vault) into the form this build reads.
+func RewritePSPDocument(data []byte) (out []byte, changes []string, err error) {
+	tree, err := decodeTree(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	written, _ := decodeTree(data)
+	changed, err := renameTreeKey(written, "custodian", "card_vault", "")
+	if err != nil {
+		return nil, nil, err
+	}
+	if !changed {
+		return data, nil, nil
+	}
+	return mustJSON(written), diffTrees(tree, written), nil
+}
+
+func rewriteMerchantNounKeys(tree map[string]any) (bool, error) {
+	changed := false
+	for _, pair := range [][2]string{{"currencies", "pricing_units"}, {"custodians", "card_vaults"}} {
+		c, err := renameTreeKey(tree, pair[0], pair[1], "")
+		if err != nil {
+			return false, err
+		}
+		changed = changed || c
+	}
+	if psps, ok := tree["psps"].(map[string]any); ok {
+		for _, key := range slices.Sorted(maps.Keys(psps)) {
+			if psp, ok := psps[key].(map[string]any); ok {
+				c, err := renameTreeKey(psp, "custodian", "card_vault", "psps."+key+".")
+				if err != nil {
+					return false, err
+				}
+				changed = changed || c
+			}
+		}
+	}
+	return changed, nil
+}
+
+func renameTreeKey(m map[string]any, oldKey, newKey, prefix string) (bool, error) {
+	val, hasOld := m[oldKey]
+	if !hasOld {
+		return false, nil
+	}
+	if _, hasNew := m[newKey]; hasNew {
+		return false, fmt.Errorf("document sets both %s%s and %s%s", prefix, oldKey, prefix, newKey)
+	}
+	m[newKey] = val
+	delete(m, oldKey)
+	return true, nil
+}
+
+func diffTrees(beforeTree, afterTree map[string]any) []string {
 	before, after := map[string]string{}, map[string]string{}
-	flatten(tree, "", before)
-	flatten(written, "", after)
+	flatten(beforeTree, "", before)
+	flatten(afterTree, "", after)
+	var changes []string
 	for _, path := range slices.Sorted(maps.Keys(before)) {
 		if after[path] != before[path] {
 			changes = append(changes, fmt.Sprintf("%s: %s -> %s", path, before[path], or(after[path], "(none)")))
@@ -54,7 +122,7 @@ func RewriteDocument(data []byte) (out []byte, changes, actions []string, err er
 			changes = append(changes, fmt.Sprintf("%s: (none) -> %s", path, after[path]))
 		}
 	}
-	return out, changes, actions, nil
+	return changes
 }
 
 // MerchantRewrite is one merchant document a rewrite plan reads: what it
@@ -91,15 +159,32 @@ func (v *VaultSource) PlanMerchantRewrites(ctx context.Context) ([]MerchantRewri
 		if err != nil {
 			return out, unavailable(err)
 		}
-		if !doc.Found {
-			continue
+		if doc.Found {
+			data, changes, actions, err := RewriteDocument(doc.Data)
+			for i := range actions {
+				actions[i] = "merchant " + id + ", " + actions[i]
+			}
+			if err != nil || len(changes) > 0 {
+				out = append(out, MerchantRewrite{Merchant: id, Changes: changes, Actions: actions, Err: err, rel: rel, read: doc.Version, data: data})
+			}
 		}
-		data, changes, actions, err := RewriteDocument(doc.Data)
-		for i := range actions {
-			actions[i] = "merchant " + id + ", " + actions[i]
+		pspKeys, err := v.keys(ctx, v.prefix+"/merchants/"+id+"/"+pspDir)
+		if err != nil {
+			return out, err
 		}
-		if err != nil || len(changes) > 0 {
-			out = append(out, MerchantRewrite{Merchant: id, Changes: changes, Actions: actions, Err: err, rel: rel, read: doc.Version, data: data})
+		for _, key := range pspKeys {
+			pspRel := v.prefix + "/merchants/" + id + "/" + pspDir + key
+			pspDoc, err := v.kv.ReadDocument(ctx, pspRel)
+			if err != nil {
+				return out, unavailable(err)
+			}
+			if !pspDoc.Found {
+				continue
+			}
+			data, changes, err := RewritePSPDocument(pspDoc.Data)
+			if err != nil || len(changes) > 0 {
+				out = append(out, MerchantRewrite{Merchant: id + "/psps/" + key, Changes: changes, Err: err, rel: pspRel, read: pspDoc.Version, data: data})
+			}
 		}
 	}
 	return out, nil

@@ -244,7 +244,7 @@ func usageSuspended(t *testing.T) {
 	}
 	refusal := func() *billing.Refusal {
 		t.Helper()
-		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, a.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		return out.AllowanceSets[0].Refusal
 	}
 	before, err := a.alpha.Customers().Get(t.Context(), customer)
@@ -264,7 +264,7 @@ func usageSuspended(t *testing.T) {
 	require.Equal(t, "card testing from her account", after.Settings.UsageSuspension.Reason)
 	require.Equal(t, before.DefaultPaymentMethodID, after.DefaultPaymentMethodID, "her card stays")
 	require.Equal(t, before.Settings.CreditLimits, after.Settings.CreditLimits, "her credit line stays")
-	held, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"member"}})
+	held, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"member"}})
 	require.NoError(t, err)
 	require.True(t, held.Entitlements["member"], "her access stays")
 
@@ -282,7 +282,7 @@ func holdEntitlementProduct(t *testing.T, c *openrails.Client, customer billing.
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), c, "CreateProduct", billing.CreateProductParams{Key: "holds-" + key, DisplayName: key, Entitlements: []string{key}})
 	require.NoError(t, err)
-	_, err = c.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("holds-"+key))
+	_, err = c.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("holds-"+key))
 	require.NoError(t, err)
 }
 

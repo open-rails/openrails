@@ -196,7 +196,7 @@ const (
 	CodeProviderOutcomeUnknown         ErrorCode = "provider_outcome_unknown"
 	CodeCardNotSaved                   ErrorCode = "card_not_saved"
 	CodeCardAttemptsBlocked            ErrorCode = "card_attempts_blocked"
-	CodeCustodianCaptureUnavailable    ErrorCode = "custodian_capture_unavailable"
+	CodeCardVaultCaptureUnavailable    ErrorCode = "card_vault_capture_unavailable"
 	CodeCustomerPaymentUnsupported     ErrorCode = "customer_payment_unsupported"
 	CodeInvalidPaymentMethod           ErrorCode = "invalid_payment_method"
 	CodePaymentIdempotencyConflict     ErrorCode = "payment_idempotency_conflict"
@@ -376,7 +376,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCardNotSaved, 409, fault, "The card was not saved; enter it again."},
 	{CodeCardAttemptsBlocked, 429, limit, "Too many declined card attempts; try again later."},
 	{CodeBillingDetailsRequired, 400, invalid, "A billing detail the merchant's checkout.billing_fields require of a new card is missing; param names it."},
-	{CodeCustodianCaptureUnavailable, 503, fault, "The card custodian cannot capture cards right now."},
+	{CodeCardVaultCaptureUnavailable, 503, fault, "The card vault cannot capture cards right now."},
 	{CodeCustomerPaymentUnsupported, 400, invalid, "Customer-present payment is unsupported for this rail or method."},
 	{CodeInvalidPaymentMethod, 400, invalid, "The payment method is not eligible for this operation."},
 	{CodePaymentIdempotencyConflict, 409, invalid, "The idempotency key belongs to another payment request."},
@@ -494,7 +494,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePSPProbeLimited, 429, limit, "The provider refused this login twice within the hour, or it is being checked, and it locks out repeated failed logins; Retry-After says when it may be checked again."},
 	{CodeInvalidPSPReference, 400, invalid, "The PSP reference is invalid."},
 	{CodeMerchantConfigReadOnly, 409, invalid, "The merchant's configuration is read from a file; change the file."},
-	{CodePlatformVaultUnavailable, 409, invalid, "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared custodian."},
+	{CodePlatformVaultUnavailable, 409, invalid, "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared card vault."},
 	{CodePlatformVaultMixedClass, 409, invalid, "PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class."},
 	{CodeWebhookInvalid, 400, invalid, "The outbound webhook is invalid."},
 	{CodeWebhookAccountMismatch, 400, invalid, "The webhook's account does not match its payload."},

@@ -320,9 +320,9 @@ func TestFairGatePrunesExpiredLastActiveUnderMultiTenantLoad(t *testing.T) {
 func TestJSONSizeMatchesMarshalLength(t *testing.T) {
 	samples := []any{
 		&billing.SyncUsageResult{
-			Stream: billing.UsageStream{ID: billing.UsageStreamID(uuid.Must(uuid.NewV7())), ExpiresAt: time.Now().UTC()},
-			Gates:  3,
-			Views:  []billing.View{},
+			Session: billing.GateSession{ID: billing.GateSessionID(uuid.Must(uuid.NewV7())), ExpiresAt: time.Now().UTC()},
+			Gates:   3,
+			Views:   []billing.View{},
 			AllowanceSets: []*billing.AllowanceSet{
 				nil,
 				{CustomerID: billing.CustomerID(uuid.New()), Currency: catalog.Currency("USD"), Allowances: []string{catalog.BalanceAllowance}, CreditLine: "100.00"},

@@ -86,12 +86,12 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		return r
 	}
 	light, heavy, lapsing := s.customers[:plan.PostingCustomers], s.customers[plan.PostingCustomers], s.customers[plan.PostingCustomers+1]
-	if err := grantAll(ctx, c, []billing.CreateWalletGrantParams{grant(heavy, 100_000_000_000, "heavy", nil)}); err != nil {
+	if err := grantAll(ctx, c, []billing.CreateCreditGrantParams{grant(heavy, 100_000_000_000, "heavy", nil)}); err != nil {
 		r.fail("heavy funding: %v", err)
 		return r
 	}
 	lapseAt := clock.Now().Add(time.Hour)
-	grants, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{grant(lapsing, 5_000_000, "lapsing", &lapseAt)})
+	grants, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{grant(lapsing, 5_000_000, "lapsing", &lapseAt)})
 	if err != nil {
 		r.fail("lapsing grant: %v", err)
 		return r
@@ -151,14 +151,14 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	clock.Advance(time.Minute)
 	for i, cu := range light[:min(5, len(light))] {
 		start := time.Now()
-		if _, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{grant(cu, 1_000_000, fmt.Sprintf("top-up-%d", i), nil)}); err != nil {
+		if _, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{grant(cu, 1_000_000, fmt.Sprintf("top-up-%d", i), nil)}); err != nil {
 			r.fail("top-up: %v", err)
 			continue
 		}
 		r.TopUpLight.Add(time.Since(start))
 	}
 	start = time.Now()
-	if _, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{grant(heavy, 1_000_000, "top-up-heavy", nil)}); err != nil {
+	if _, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{grant(heavy, 1_000_000, "top-up-heavy", nil)}); err != nil {
 		r.fail("heavy top-up: %v", err)
 	}
 	r.TopUpHeavyMS = float64(time.Since(start).Microseconds()) / 1000
@@ -235,26 +235,26 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 }
 
 // wallet is the customer's loadCurrency wallet; absent is zero.
-func wallet(ctx context.Context, c *openrails.Client, customer billing.CustomerID) (billing.Wallet, error) {
+func wallet(ctx context.Context, c *openrails.Client, customer billing.CustomerID) (billing.CreditBalance, error) {
 	got, err := c.Customers().Get(ctx, customer)
 	if errors.Is(err, billing.ErrNotFound) {
-		return billing.Wallet{CustomerID: customer, Currency: loadCurrency}, nil
+		return billing.CreditBalance{CustomerID: customer, Currency: loadCurrency}, nil
 	}
 	if err != nil {
-		return billing.Wallet{}, err
+		return billing.CreditBalance{}, err
 	}
-	for _, b := range got.Wallets {
+	for _, b := range got.CreditBalances {
 		if b.Currency == loadCurrency {
 			return b, nil
 		}
 	}
-	return billing.Wallet{CustomerID: customer, Currency: loadCurrency}, nil
+	return billing.CreditBalance{CustomerID: customer, Currency: loadCurrency}, nil
 }
 
 // walletGrant reads a grant over its route: the client has no operation for it.
-func walletGrant(ctx context.Context, c *openrails.Client, id billing.WalletGrantID) (*billing.WalletGrant, error) {
-	var out billing.WalletGrant
-	if err := engine.Send(ctx, c, "GET /v1/wallet-grants/{id}", []string{id.String()}, "", nil, &out); err != nil {
+func walletGrant(ctx context.Context, c *openrails.Client, id billing.CreditGrantID) (*billing.CreditGrant, error) {
+	var out billing.CreditGrant
+	if err := engine.Send(ctx, c, "GET /v1/credit-grants/{id}", []string{id.String()}, "", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -280,11 +280,11 @@ func (e *env) sendAll(ctx context.Context, c *openrails.Client, events []billing
 // syncAll sends events on a stream's first sends, in batches of the most one
 // takes: a first send may be dated up to the ingest window back, where the
 // events route refuses usage older than raw retention less a day.
-func (e *env) syncAll(ctx context.Context, c *openrails.Client, stream billing.UsageStreamID, events []billing.UsageEvent, h *Hist) error {
+func (e *env) syncAll(ctx context.Context, c *openrails.Client, stream billing.GateSessionID, events []billing.UsageEvent, h *Hist) error {
 	for batch := range slices.Chunk(events, billing.MaxUsageEvents) {
 		start := time.Now()
 		var res billing.SyncUsageResult
-		if err := engine.Send(ctx, c, "POST /v1/usage/sync", nil, "", billing.SyncUsageParams{StreamID: stream, Events: batch}, &res); err != nil {
+		if err := engine.Send(ctx, c, "POST /v1/usage/sync", nil, "", billing.SyncUsageParams{SessionID: stream, Events: batch}, &res); err != nil {
 			return err
 		}
 		h.Add(time.Since(start))

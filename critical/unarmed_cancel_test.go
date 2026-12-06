@@ -35,7 +35,7 @@ func TestUnarmedCancels(t *testing.T) {
 	}
 	accessAt := func(t *testing.T, a *authorityWorld, customer billing.CustomerID, entitlement string, at time.Time) bool {
 		t.Helper()
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}, At: at})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}, At: at})
 		require.NoError(t, err)
 		return access.Entitlements[entitlement]
 	}

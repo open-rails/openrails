@@ -23,6 +23,7 @@ export type OpenRailsErrorCode =
   | "card_declined"
   | "card_not_saved"
   | "card_requires_https"
+  | "card_vault_capture_unavailable"
   | "catalog_apply_failed"
   | "catalog_benefit_overlap"
   | "catalog_managed_by_dashboard"
@@ -35,7 +36,6 @@ export type OpenRailsErrorCode =
   | "credential_revoked"
   | "csrf_origin_denied"
   | "currency_unsupported"
-  | "custodian_capture_unavailable"
   | "customer_action_required"
   | "customer_email_required"
   | "customer_issuer_mismatch"
@@ -211,6 +211,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   card_declined: { status: 402, type: "card_error", meaning: "The provider declined the card; metadata.decline_reason says why." },
   card_not_saved: { status: 409, type: "api_error", meaning: "The card was not saved; enter it again." },
   card_requires_https: { status: 400, type: "invalid_request_error", meaning: "Card data is accepted only over HTTPS." },
+  card_vault_capture_unavailable: { status: 503, type: "api_error", meaning: "The card vault cannot capture cards right now." },
   catalog_apply_failed: { status: 422, type: "invalid_request_error", meaning: "Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed." },
   catalog_benefit_overlap: { status: 409, type: "invalid_request_error", meaning: "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group." },
   catalog_managed_by_dashboard: { status: 409, type: "invalid_request_error", meaning: "The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file." },
@@ -223,7 +224,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
   csrf_origin_denied: { status: 403, type: "authorization_error", meaning: "A cookie-authenticated request came from an origin that is not allowed." },
   currency_unsupported: { status: 400, type: "invalid_request_error", meaning: "The currency is not in OpenRails' registry." },
-  custodian_capture_unavailable: { status: 503, type: "api_error", meaning: "The card custodian cannot capture cards right now." },
   customer_action_required: { status: 403, type: "authorization_error", meaning: "Only the customer may take this action, through their own step." },
   customer_email_required: { status: 400, type: "invalid_request_error", meaning: "The rail needs the customer's verified email and username." },
   customer_issuer_mismatch: { status: 403, type: "authorization_error", meaning: "The customer belongs to another issuer's user with the same subject." },
@@ -299,7 +299,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   permission_required: { status: 403, type: "authorization_error", meaning: "The credential lacks the permission the route requires." },
   person_required: { status: 403, type: "authorization_error", meaning: "Only a person signed in, or the embedding host in process, may take this action; an API key or service token may not." },
   platform_vault_mixed_class: { status: 409, type: "invalid_request_error", meaning: "PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class." },
-  platform_vault_unavailable: { status: 409, type: "invalid_request_error", meaning: "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared custodian." },
+  platform_vault_unavailable: { status: 409, type: "invalid_request_error", meaning: "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared card vault." },
   price_change_currency_mismatch: { status: 422, type: "invalid_request_error", meaning: "The target price must be in the subscription's currency." },
   price_change_target_archived: { status: 422, type: "invalid_request_error", meaning: "The target price is archived." },
   price_key_cadence_conflict: { status: 409, type: "invalid_request_error", meaning: "The product's default price key is held by a price on another cadence." },
