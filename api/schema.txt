@@ -10,7 +10,7 @@ migration 0006_currency_credits_contract.up.sql sha256:d3539bd75693bee9485bfa5ca
 migration 0007_usage_period_anchor_contract.up.sql sha256:eae682a5e2eb9400a34e3b7e2e6e37299281faba86609aa0323392e9a6b14cce
 migration 0008_subscription_calendar_anchor.up.sql sha256:7e733098eaa2cdca8f49ed78262698ee6322939272faa2d3959c7bc625c26c6f
 migration 0009_recurring_credit_grants_contract.up.sql sha256:37afb49b6ce3f16ac66a7be9c7ccc77bef2082f2a9f76059fcc3549e124356cb
-migration 0010_invoice_number_on_open.up.sql sha256:530eb08bf4747ae56c064cdec53155b004310fd09ab7f14e752c43d942645901
+migration 0010_invoice_number_on_open_contract.up.sql sha256:fecb84cd7178d141a4ec223bd5cff077066a0a354dce28c068befbe36980b5f0
 
 table billing.allowance_balances
   column merchant_id uuid NOT NULL
@@ -787,6 +787,14 @@ table billing.incidents
   index CREATE INDEX incidents_pull_idx ON billing.incidents USING btree (merchant_id, psp_id, type) WHERE ((type ~~ 'pull.%'::text) AND (state <> 'resolved'::text))
   index CREATE INDEX incidents_resolved_idx ON billing.incidents USING btree (merchant_id, GREATEST(resolved_at, last_seen_at)) WHERE (state = 'resolved'::text)
   index CREATE INDEX incidents_subject_idx ON billing.incidents USING btree (type, subject)
+
+table billing.invoice_counters
+  column merchant_id uuid NOT NULL
+  column last_number bigint NOT NULL
+  constraint invoice_counters_last_number_check CHECK ((last_number >= 0))
+  constraint invoice_counters_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint invoice_counters_pkey PRIMARY KEY (merchant_id)
+  index CREATE UNIQUE INDEX invoice_counters_pkey ON billing.invoice_counters USING btree (merchant_id)
 
 table billing.invoice_lines
   column merchant_id uuid NOT NULL
@@ -2734,6 +2742,3 @@ function billing.require_finished_billing_restore()
 
 sequence billing.destructive_actions_admission_sequence_seq
   bigint START 1 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807
-
-sequence billing.invoice_number_seq
-  bigint START 1001 INCREMENT 1 MINVALUE 1 MAXVALUE 9223372036854775807
