@@ -23,7 +23,7 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/shared/urlcheck"
 )
 
 // A customer token is minted in two steps (RFC 7523): the merchant's backend
@@ -131,7 +131,7 @@ func (c *Client) customerToken(ctx context.Context, params billing.CustomerToken
 
 func (c *Client) assertionKey() (*AssertionKey, error) {
 	switch {
-	case c == nil || c.engine != nil || c.inprocess:
+	case c == nil || c.transport != nil || c.inprocess:
 		return nil, errInprocessCustomerToken
 	case c.assertion == nil:
 		return nil, errNoAssertionKey
@@ -169,7 +169,7 @@ func (k *AssertionKey) validate() error {
 	if _, err := assertionMethod(k.Signer); err != nil {
 		return err
 	}
-	if err := config.ValidatePublicURL(k.TokenURL, true, false); err != nil {
+	if err := urlcheck.ValidatePublicURL(k.TokenURL, true, false); err != nil {
 		return fmt.Errorf("Assertion.TokenURL %q must be the token endpoint's absolute https URL (http only on a loopback host)", k.TokenURL)
 	}
 	return nil

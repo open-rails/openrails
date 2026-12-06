@@ -211,17 +211,17 @@ func TestTermsRefresh(t *testing.T) {
 // amount: min(max, max(min, ending)) + amount.
 func TestRefilledRollover(t *testing.T) {
 	d := Definition{Amount: 10, MaxRolloverAmount: 15, MinRolloverAmount: 2}
-	require.EqualValues(t, 12, d.refilled(0, 1), "the minimum carries")
-	require.EqualValues(t, 17, d.refilled(7, 1))
-	require.EqualValues(t, 25, d.refilled(40, 1), "at most the maximum carries")
-	require.EqualValues(t, 25, d.refilled(7, 5), "refills stop at the most")
-	require.EqualValues(t, 12, d.refilled(-8, 1), "a reset clears an overspend")
+	require.EqualValues(t, 12, d.Refilled(0, 1), "the minimum carries")
+	require.EqualValues(t, 17, d.Refilled(7, 1))
+	require.EqualValues(t, 25, d.Refilled(40, 1), "at most the maximum carries")
+	require.EqualValues(t, 25, d.Refilled(7, 5), "refills stop at the most")
+	require.EqualValues(t, 12, d.Refilled(-8, 1), "a reset clears an overspend")
 	d.PreserveOverageAtReset = true
-	require.EqualValues(t, 2, d.refilled(-8, 1), "an overspend is kept")
-	require.EqualValues(t, 12, d.refilled(-8, 2))
-	require.EqualValues(t, 25, d.refilled(-8, 9))
+	require.EqualValues(t, 2, d.Refilled(-8, 1), "an overspend is kept")
+	require.EqualValues(t, 12, d.Refilled(-8, 2))
+	require.EqualValues(t, 25, d.Refilled(-8, 9))
 	none := Definition{Amount: 10}
-	require.EqualValues(t, 10, none.refilled(4, 1), "no rollover resets to the amount")
+	require.EqualValues(t, 10, none.Refilled(4, 1), "no rollover resets to the amount")
 	require.EqualValues(t, 10, none.Most())
 }
 

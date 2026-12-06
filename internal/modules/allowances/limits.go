@@ -3,7 +3,6 @@ package allowances
 import (
 	"cmp"
 	"context"
-	"strings"
 
 	"github.com/google/uuid"
 
@@ -21,11 +20,6 @@ const limitPrefix = "limit:"
 func LimitDefinition(key, meter, currency string, amount int64, period catalog.UsagePeriod) Definition {
 	return Definition{Key: limitPrefix + key, Meter: meter, Currency: currency, Unit: cmp.Or(currency, MeterUnit(meter)), Amount: amount,
 		Levels: []Level{}, UsagePeriod: period, Overage: catalog.OverageRefuse, Overrun: catalog.OverrunRequireEstimate}
-}
-
-// MerchantLimit is the merchant's limit key d is, if it is one.
-func (d Definition) MerchantLimit() (string, bool) {
-	return strings.CutPrefix(d.Key, limitPrefix)
 }
 
 // LoadOwnLimits reads, in one statement, the customers' own amounts on the

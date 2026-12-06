@@ -1,4 +1,4 @@
-package openrails
+package gate
 
 import (
 	"cmp"
@@ -18,7 +18,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/metering"
 )
 
 // maxColdRounds bounds the syncs one request waits through for its view.
@@ -49,7 +49,7 @@ const (
 	// warmRefreshInterval is the minimum age of a view, allowance set, or
 	// pricing entry before a warm decision asks to refresh it again, keeping
 	// 3,000+ active views inside viewFresh (2s) while collapsing redundant asks.
-	warmRefreshInterval = allowances.SyncInterval / 4
+	warmRefreshInterval = metering.SyncInterval / 4
 	// warmPaceInterval paces follow-up syncs for warm-only wanted leftovers
 	// when no request is waiting and no event backlog needs immediate draining.
 	warmPaceInterval = 100 * time.Millisecond
@@ -67,8 +67,8 @@ const (
 // customerShard; mu, then an admitShard. Neither mu nor amu is taken under
 // the other.
 type gateState struct {
-	c      *Client
-	outbox UsageOutbox
+	b      Backend
+	outbox Outbox
 	stream billing.GateSessionID
 
 	customers [customerShards]customerShard
@@ -183,8 +183,8 @@ type viewWait struct {
 	since    time.Time
 }
 
-func newGateState(c *Client, outbox UsageOutbox) *gateState {
-	g := &gateState{c: c, outbox: outbox, stream: newStreamID(), scales: map[string]int{},
+func newGateState(b Backend, outbox Outbox) *gateState {
+	g := &gateState{b: b, outbox: outbox, stream: newStreamID(), scales: map[string]int{},
 		wanted: map[string]wantedView{}, waiters: map[string]*viewWait{}, carried: map[string]bool{}, viewLimit: billing.MaxSyncViews, eventLimit: billing.MaxUsageEvents,
 		queues: map[billing.GateSessionID]*usageQueue{}, synced: make(chan struct{}), recovered: outbox == nil,
 		kick: make(chan struct{}, 1), wkick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
@@ -360,7 +360,7 @@ func (g *gateState) tryAdmit(attrs string, p billing.AdmitParams, now time.Time,
 	return set, v, d, needsRefresh, nil
 }
 
-func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams) (*Ticket, error) {
+func (g *gateState) admitInto(ctx context.Context, gate *Gate, p billing.AdmitParams, dst *Ticket) error {
 	g.ensureStarted()
 	attrs := attrsKey(p)
 	for round := 0; ; round++ {
@@ -369,30 +369,36 @@ func (g *gateState) admit(ctx context.Context, gate *Gate, p billing.AdmitParams
 		set, v, d, needsRefresh, err := g.tryAdmit(attrs, p, now, g.offline())
 		if err != nil {
 			g.recordDecision(attrs, p, nil, true)
-			return nil, err
+			return err
 		}
 		if set != nil && set.Refusal != nil {
-			return g.recordDecision(attrs, p, refusedTicket(gate, p, set.Refusal), needsRefresh), nil
+			initRefusedTicket(dst, gate, p, set.Refusal)
+			g.recordDecision(attrs, p, dst, needsRefresh)
+			return nil
 		}
 		if set != nil && v != nil {
 			switch d.verdict {
 			case verdictLocal:
-				return g.recordDecision(attrs, p, &Ticket{gate: gate, params: p, view: v, takes: d.takes, spendRates: set.SpendRates, admittedAt: now}, needsRefresh), nil
+				*dst = Ticket{gate: gate, params: p, view: v, takes: d.takes, spendRates: set.SpendRates, admittedAt: now}
+				g.recordDecision(attrs, p, dst, needsRefresh)
+				return nil
 			case verdictRefuse:
-				return g.recordDecision(attrs, p, refusedTicket(gate, p, d.refusal), needsRefresh), nil
+				initRefusedTicket(dst, gate, p, d.refusal)
+				g.recordDecision(attrs, p, dst, needsRefresh)
+				return nil
 			case verdictShort:
 				g.recordDecision(attrs, p, nil, true)
-				return nil, unavailable(g.lastFailure())
+				return unavailable(g.lastFailure())
 			}
 		}
 		if round >= maxColdRounds {
-			return nil, unavailable(errors.New("no view answered the request"))
+			return unavailable(errors.New("no view answered the request"))
 		}
 		if failure := g.recentFailure(now); failure != nil {
-			return nil, unavailable(failure)
+			return unavailable(failure)
 		}
 		if err := g.await(ctx, attrs, p, seen); err != nil {
-			return nil, err
+			return err
 		}
 	}
 }
@@ -448,7 +454,7 @@ func (g *gateState) forget(t *Ticket) {
 func (g *gateState) recentFailure(now time.Time) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.failure != nil && g.unreachable && now.Sub(g.failedAt) < allowances.SyncInterval {
+	if g.failure != nil && g.unreachable && now.Sub(g.failedAt) < metering.SyncInterval {
 		return g.failure
 	}
 	return nil
@@ -783,7 +789,7 @@ func (g *gateState) failWrites(err error) {
 
 func (g *gateState) run() {
 	defer close(g.done)
-	ticker := time.NewTicker(allowances.SyncInterval)
+	ticker := time.NewTicker(metering.SyncInterval)
 	defer ticker.Stop()
 	var paceTimer *time.Timer
 	defer func() {
@@ -1169,7 +1175,7 @@ func (g *gateState) syncOnce() time.Duration {
 	params := billing.SyncUsageParams{SessionID: g.stream, Events: usage, Holds: holds, Views: views, Close: closing, Resend: resend}
 	sent := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
-	res, err := g.c.syncUsage(ctx, params)
+	res, err := g.b.SyncUsage(ctx, params)
 	cancel()
 	acks := g.apply(params, head, keys, res, err, build, sent)
 	g.write(acks)
@@ -1791,7 +1797,7 @@ func (g *gateState) resendOnce(stream billing.GateSessionID) (progress, ok bool)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	// An earlier process may have sent it: always a resend.
-	res, err := g.c.syncUsage(ctx, billing.SyncUsageParams{SessionID: stream, Events: usage, Close: true, Resend: true})
+	res, err := g.b.SyncUsage(ctx, billing.SyncUsageParams{SessionID: stream, Events: usage, Close: true, Resend: true})
 	cancel()
 	if err != nil && unreachable(err) {
 		return false, false
@@ -1879,7 +1885,7 @@ func (g *gateState) flush(ctx context.Context, closing bool) error {
 		if attempted && failure != nil && !errors.Is(failure, billing.ErrResponseTooLarge) && (!closing || !down) {
 			return failure
 		}
-		if time.Since(kicked) >= allowances.SyncInterval {
+		if time.Since(kicked) >= metering.SyncInterval {
 			g.poke()
 			kicked = time.Now()
 		}
@@ -1965,7 +1971,7 @@ func (g *gateState) closeStream(ctx context.Context) error {
 		case tried && failure != nil && !down && !errors.Is(failure, billing.ErrResponseTooLarge):
 			return failure
 		}
-		if wait := allowances.SyncInterval - time.Since(kicked); wait > 0 {
+		if wait := metering.SyncInterval - time.Since(kicked); wait > 0 {
 			select {
 			case <-ctx.Done():
 				return waitErr(ctx)
@@ -1994,7 +2000,7 @@ func (g *gateState) allowances(ctx context.Context, customer billing.CustomerID)
 		c.mu.Unlock()
 	}
 	if len(views) == 0 {
-		page, err := g.c.customerAllowances(ctx, customer)
+		page, err := g.b.CustomerAllowances(ctx, customer)
 		if errors.Is(err, billing.ErrUnreachable) {
 			return nil, unavailable(err)
 		}

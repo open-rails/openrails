@@ -29,9 +29,6 @@ import (
 // billing reads what it leaves, and a gate the room it stands at now
 // (Standings).
 
-// Charge reports an allowance with overage charge.
-func (d Definition) Charge() bool { return d.Overage == catalog.OverageCharge }
-
 // boundary is the grid d's windows start and end on: a moving window's
 // grid, else the step its phase is counted in, within its length.
 func boundary(d Definition) time.Duration {

@@ -80,7 +80,7 @@ func TestRemoteReadsEachRouteUpToItsLimit(t *testing.T) {
 }
 
 func syncCall(c *Client) error {
-	_, err := c.syncUsage(context.Background(), billing.SyncUsageParams{SessionID: newStreamID()})
+	_, err := c.syncUsage(context.Background(), billing.SyncUsageParams{SessionID: billing.GateSessionID(uuid.Must(uuid.NewV7()))})
 	return err
 }
 

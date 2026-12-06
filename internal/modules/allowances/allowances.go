@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,77 +27,26 @@ import (
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/metering"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Level raises an allowance's amount for a customer holding Entitlement:
 // amounts in native units, rollover amounts nil to keep the base's.
-type Level struct {
-	Entitlement       string `json:"entitlement,omitempty"`
-	Amount            int64  `json:"amount"`
-	MaxRolloverAmount *int64 `json:"max_rollover_amount,omitempty"`
-	MinRolloverAmount *int64 `json:"min_rollover_amount,omitempty"`
-}
+type Level = metering.Level
 
 // Definition is a declared allowance as stored, or as resolved for one
 // customer: Amount and the rollover amounts its winning level's.
-type Definition struct {
-	Key string
-	// Meter is a declared meter, catalog.RatedSpendMeter, or "" for credit.
-	Meter string
-	// Currency is rated spend's currency or credit's unit; "" on a meter.
-	Currency string
-	// Unit names a line's unit: Currency, else the meter's name.
-	Unit   string
-	Amount int64
-	Levels []Level
-	// UsagePeriod is the zero period for an allowance that never resets.
-	UsagePeriod            catalog.UsagePeriod
-	Overage                catalog.Overage
-	Overrun                catalog.Overrun
-	MaxRolloverAmount      int64
-	MinRolloverAmount      int64
-	PreserveOverageAtReset bool
-	Revision               int64
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
-}
-
-// Restriction reports a rated-spend allowance.
-func (d Definition) Restriction() bool { return d.Meter == catalog.RatedSpendMeter }
-
-// Credit reports a credit allowance: an amount in a declared unit, no meter.
-func (d Definition) Credit() bool { return d.Meter == "" }
-
-// Throttle reports a counter allowance on a named meter, counted in the
-// admission store: a refuse allowance of a day or less. A charge allowance
-// is never one: its excess is money, which a counter cannot price.
-func (d Definition) Throttle() bool {
-	return !d.Restriction() && !d.Credit() && !d.Charge() && IsThrottle(d.UsagePeriod)
-}
+type Definition = metering.Definition
 
 // Never reports a usage period that never resets.
-func Never(p catalog.UsagePeriod) bool { return p.Interval == "" }
+func Never(p catalog.UsagePeriod) bool { return metering.Never(p) }
 
 // MeterUnit is the unit a meter allowance's lines and holds name: its
 // meter's key in lower case, anything but letters, digits and _ as _,
 // starting with a letter, at most 64 bytes.
-func MeterUnit(meter string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(meter) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	unit := b.String()
-	if unit == "" || unit[0] < 'a' || unit[0] > 'z' {
-		unit = "m" + unit
-	}
-	return unit[:min(len(unit), 64)]
-}
+func MeterUnit(meter string) string { return metering.MeterUnit(meter) }
 
 // Row is a stored allowance's columns.
 type Row struct {

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/metering"
 )
 
 // A metered entitlement (an allowance kept as a balance) issues a customer a
@@ -17,60 +18,11 @@ import (
 // grant and usage lines, so several on one meter each bind at their own
 // bound.
 
-// Balanced reports an allowance kept as a balance: on a named meter, it
-// refills, neither a counter nor rated spend. A charge allowance always is.
-func (d Definition) Balanced() bool {
-	return !d.Restriction() && !d.Credit() && (d.Charge() || !IsThrottle(d.UsagePeriod))
-}
-
 // Terms are what a grant issues each window and keeps of an ending balance
 // at its reset: OpenMeter's min(max rollover, max(min rollover, ending))
 // plus the amount, an overspend carried only with PreserveOverage. They are
 // the one place a definition's amount and rollover bounds are read.
-type Terms struct {
-	Amount, MaxRollover, MinRollover int64
-	PreserveOverage                  bool
-}
-
-// Terms are d's, at the amount its levels give the customer (Resolved).
-func (d Definition) Terms() Terms {
-	return Terms{Amount: d.Amount, MaxRollover: d.MaxRolloverAmount, MinRollover: d.MinRolloverAmount, PreserveOverage: d.PreserveOverageAtReset}
-}
-
-// Most is the most a reset leaves the grant holding.
-func (t Terms) Most() int64 { return addSat(t.MaxRollover, t.Amount) }
-
-// Refresh is a balance after n resets.
-func (t Terms) Refresh(balance, n int64) int64 {
-	a := t.Amount
-	if n <= 0 {
-		return balance
-	}
-	if t.PreserveOverage && balance < 0 {
-		if a <= 0 {
-			return balance
-		}
-		m := (-balance + a - 1) / a
-		if n <= m {
-			return addSat(balance, mulSat(n, a))
-		}
-		balance, n = addSat(balance, mulSat(m, a)), n-m
-	}
-	balance, n = addSat(min(t.MaxRollover, max(t.MinRollover, balance)), a), n-1
-	switch {
-	case n == 0:
-		return balance
-	case balance > t.MaxRollover:
-		return t.Most()
-	}
-	return min(addSat(balance, mulSat(n, a)), t.Most())
-}
-
-// Most is the most a reset leaves the allowance holding.
-func (d Definition) Most() int64 { return d.Terms().Most() }
-
-// refilled is balance after n resets.
-func (d Definition) refilled(balance, n int64) int64 { return d.Terms().Refresh(balance, n) }
+type Terms = metering.Terms
 
 // LimitKey is where the event store counts usage toward d: its own line.
 func LimitKey(d Definition) string { return eventstore.AllowancePrefix + d.Key }
@@ -307,7 +259,7 @@ func (s Settled) Next(d Definition) (start *time.Time, balance int64, ok bool) {
 	if Never(d.UsagePeriod) {
 		return nil, 0, false
 	}
-	return s.Window.EndsAt, d.refilled(s.Balance, 1), s.Window.EndsAt != nil
+	return s.Window.EndsAt, d.Refilled(s.Balance, 1), s.Window.EndsAt != nil
 }
 
 func minTime(a, b time.Time) time.Time {
@@ -315,14 +267,4 @@ func minTime(a, b time.Time) time.Time {
 		return b
 	}
 	return a
-}
-
-func mulSat(a, b int64) int64 {
-	if a == 0 || b == 0 {
-		return 0
-	}
-	if a > 0 && b > 0 && a > maxInt64/b {
-		return maxInt64
-	}
-	return a * b
 }

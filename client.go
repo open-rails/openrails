@@ -2,21 +2,21 @@ package openrails
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
 	"net/http"
-	"reflect"
-	"strings"
+	"net/url"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	auth "github.com/open-rails/authkit/auth"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/clientcache"
 	"github.com/open-rails/openrails/internal/engine"
-	"github.com/open-rails/openrails/internal/http/wireform"
-	"github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/internal/sdktransport"
 )
 
 // Client is a handle on one merchant: its operations, grouped by task
@@ -26,6 +26,9 @@ import (
 // server over HTTP. Each operation runs its route's checks in both. A handle
 // is cheap, safe for concurrent use and owns no lifecycle.
 type Client struct {
+	// transport dispatches in-process SDK operations without HTTP/JSON; nil
+	// for a remote or in-process-HTTP handle.
+	transport sdktransport.Transport
 	// engine is the in-process engine behind an Engine's handle; nil for a
 	// remote one.
 	engine *engine.Engine
@@ -49,7 +52,7 @@ type Client struct {
 	token     func(context.Context) (string, error)
 	assertion *AssertionKey
 	// reads answers cached reads; nil reads everything live.
-	reads                 *reads
+	reads                 *clientcache.Reads
 	entitlementChecks     *entitlementCheckCache
 	entitlementCacheScope string
 	// uncached reads everything live (Uncached).
@@ -110,6 +113,7 @@ func (c *Client) ActingFor(invoker auth.Invoker) (*Client, error) {
 	}
 	d := c.derive()
 	d.invoker = &invoker
+	d.transport = c.engine.NewSDKTransport(c.merchantID, d.invoker, d.tx)
 	return d, nil
 }
 
@@ -144,57 +148,67 @@ func (c *Client) WithTx(tx pgx.Tx) (*Client, error) {
 	}
 	d := c.derive()
 	d.tx = tx
+	d.transport = c.engine.NewSDKTransport(c.merchantID, d.invoker, d.tx)
 	return d, nil
 }
 
-// joinsTx are the operations a WithTx handle runs in its transaction.
-var joinsTx = map[string]bool{routeStartCharge: true, routeStopCharge: true}
-
-var errOutsideTx = errors.New("openrails: a WithTx handle runs only Charges().Start and Stop")
-
-// call runs one operation: in process, the route's gate and then direct,
-// its service call; remote, the route over HTTP, args filling its
-// wildcards, in as its query (GET) or body, key as its Idempotency-Key.
-func call[T any](ctx context.Context, c *Client, route string, args []string, key string, in any, direct func(context.Context, *service.Service) (T, error)) (T, error) {
+// call runs one operation: in process, through c.transport; remote, the route
+// over HTTP, args filling its wildcards, in as its query (GET) or body, key as
+// its Idempotency-Key.
+func call[T any](ctx context.Context, c *Client, route string, args []string, key string, in any) (T, error) {
 	var out T
 	switch {
 	case c == nil:
 		return out, errNoHandle
-	case c.engine == nil:
+	case c.transport != nil:
+		return out, c.transport.Do(ctx, sdktransport.Request{Route: route, Args: args, IdempotencyKey: key, In: in}, &out)
+	default:
 		return out, c.remote(ctx, route, args, key, in, &out)
 	}
-	// An id no path carries is refused before any I/O, as over HTTP.
-	_, path, _ := strings.Cut(route, " ")
-	if _, err := fillPath(path, args); err != nil {
+}
+
+// fetchRead reads a cacheable route live and returns its JSON encoding.
+func (c *Client) fetchRead(ctx context.Context, route string, q url.Values) ([]byte, error) {
+	var out json.RawMessage
+	if c.transport != nil {
+		err := c.transport.Do(ctx, sdktransport.Request{Route: route, In: q}, &out)
 		return out, err
 	}
-	switch {
-	case c.tx != nil && !joinsTx[route]:
-		return out, errOutsideTx
-	}
-	err := c.engine.Do(ctx, engine.Call{Route: route, Merchant: c.merchantID, Invoker: c.invoker, Tx: c.tx, Items: items(in)}, func(ctx context.Context, s *service.Service) error {
-		var err error
-		out, err = direct(ctx, s)
-		return err
-	})
-	if err == nil {
-		// The answer as its route writes it: times in UTC, empty lists [].
-		if wire, ok := wireform.Of(out).(T); ok {
-			out = wire
-		}
-	}
+	err := c.remote(ctx, route, nil, "", q, &out)
 	return out, err
 }
 
-// items is what a batch spends of its route's operation limit: its Items.
-func items(in any) int64 {
-	v := reflect.Indirect(reflect.ValueOf(in))
-	if v.Kind() == reflect.Struct {
-		if f := v.FieldByName("Items"); f.IsValid() && f.Kind() == reflect.Slice {
-			return int64(min(f.Len(), billing.MaxBatchItems))
-		}
+func cachedRead[T any](ctx context.Context, c *Client, read billing.Read, route string, params any) (T, error) {
+	var out T
+	if c == nil {
+		return out, errNoHandle
 	}
-	return 1
+	if c.transport != nil && c.transport.InTx() {
+		return out, sdktransport.ErrOutsideTx
+	}
+	var checkOpen func() error
+	if c.transport != nil {
+		checkOpen = c.transport.CheckOpen
+	}
+	return clientcache.CachedRead(ctx, c.reads, c.merchantID, read, route, params, c.uncached, checkOpen, func(ctx context.Context, q url.Values) (T, error) {
+		return call[T](ctx, c, route, nil, "", q)
+	})
+}
+
+func (c *Client) products(ctx context.Context, params billing.ProductListParams) (billing.ListPage[billing.Product], error) {
+	if c == nil {
+		return billing.ListPage[billing.Product]{}, errNoHandle
+	}
+	if c.transport != nil && c.transport.InTx() {
+		return billing.ListPage[billing.Product]{}, sdktransport.ErrOutsideTx
+	}
+	var checkOpen func() error
+	if c.transport != nil {
+		checkOpen = c.transport.CheckOpen
+	}
+	return clientcache.Products(ctx, c.reads, c.merchantID, params, c.uncached, checkOpen, func(ctx context.Context, q url.Values) (billing.ListPage[billing.Product], error) {
+		return call[billing.ListPage[billing.Product]](ctx, c, sdktransport.RouteProducts, nil, "", q)
+	})
 }
 
 // pages iterates a list from the page *cursor names, one call of next per

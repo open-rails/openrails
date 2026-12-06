@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/clientcache"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/engine"
 )
@@ -77,7 +79,7 @@ type Engine struct {
 	engine *engine.Engine
 	// reads are the handles' cached reads, dropped for a merchant as soon as
 	// the engine commits a change to it.
-	reads *reads
+	reads *clientcache.Reads
 }
 
 // New runs the OpenRails engine in this process: one replica of the billing
@@ -111,17 +113,30 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Engine, error) {
 		return nil, err
 	}
 	e := &Engine{engine: inner}
-	var refused []config.Degradation
-	if e.reads, refused, err = newReads(inProcess, cfg.ReadCache, 0, e.handle); err != nil {
+	var refused []clientcache.Refusal
+	if e.reads, refused, err = clientcache.New(clientcache.InProcess, cfg.ReadCache, 0, func(ctx context.Context, id billing.MerchantID, route string, q url.Values) ([]byte, error) {
+		return e.handle(id).fetchRead(ctx, route, q)
+	}); err != nil {
 		return nil, errors.Join(err, inner.Close(ctx))
 	}
-	inner.App.Runtime.RefuseDegraded(refused)
-	inner.App.Runtime.OnMerchantChange(e.reads.forget)
+	if len(refused) > 0 {
+		degraded := make([]config.Degradation, len(refused))
+		for i, r := range refused {
+			degraded[i] = config.Degradation{Field: r.Field, Err: r.Err}
+		}
+		inner.App.Runtime.RefuseDegraded(degraded)
+	}
+	inner.App.Runtime.OnMerchantChange(e.reads.Forget)
 	return e, nil
 }
 
 func (e *Engine) handle(id billing.MerchantID) *Client {
-	return &Client{engine: e.engine, merchantID: id, reads: e.reads}
+	return &Client{
+		transport:  e.engine.NewSDKTransport(id, nil, nil),
+		engine:     e.engine,
+		merchantID: id,
+		reads:      e.reads,
+	}
 }
 
 // Merchant is the handle of merchant id, acting as the host itself, with no
@@ -169,7 +184,7 @@ func (e *Engine) Close(ctx context.Context) error {
 	if e == nil {
 		return nil
 	}
-	e.reads.close()
+	e.reads.Close()
 	return e.engine.Close(ctx)
 }
 

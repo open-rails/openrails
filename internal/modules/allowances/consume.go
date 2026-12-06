@@ -586,7 +586,7 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 	}
 	balance := max(s.Balance, applied.Amount)
 	if applied.MaxRolloverAmount > 0 {
-		balance = applied.refilled(s.Balance, 1)
+		balance = applied.Refilled(s.Balance, 1)
 	}
 	grant := Stored{Key: applied.Key, Balance: addSat(balance, s.Used), Terms: applied.Terms(), Window: s.Window}
 	if err := SaveBalances(ctx, c.Q, c.MerchantID, []Saved{{Customer: c.CustomerID, Meter: applied.Meter, Stored: grant}}); err != nil {
