@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (254), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (255), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -62,6 +62,7 @@ A customer acting on its own account.
 | POST | `/v1/me/checkout-sessions/{id}/confirm` | customer | — | `ConfirmParams` | 200 `CheckoutSession` |  |
 | POST | `/v1/me/checkout-sessions/{id}/expire` | customer | — | — | 200 `CheckoutSession` |  |
 | POST | `/v1/me/checkout-sessions/{id}/pay-url-failure` | customer | — | — | 204 — |  |
+| POST | `/v1/me/portal-failures` | customer | — | `ReportPortalFailureParams` | 204 — |  |
 | POST | `/v1/me/subscriptions/{id}/cancel` | customer | — | `CustomerCancelSubscriptionParams` | 200 `Subscription` |  |
 | POST | `/v1/me/subscriptions/{id}/resume` | customer | — | — | 200 `Subscription` |  |
 | PUT | `/v1/me/subscriptions/{id}/payment-method` | customer | — | `SetSubscriptionPaymentMethodParams` | 200 `Subscription` |  |

@@ -11,7 +11,11 @@ import {
   reuseNeedsOptIn,
   type BillingFields,
 } from "./lib/billing"
-import { collectCardDisplay, useCollectJS } from "./lib/collect"
+import {
+  collectCardDisplay,
+  useCollectJS,
+  type CollectFailureReason,
+} from "./lib/collect"
 import { useBillingFields } from "./react/config"
 import { cn } from "cn"
 import { useScopeProps } from "./scope-props"
@@ -58,6 +62,7 @@ export interface TokenizedCardFormProps {
   terms?: React.ReactNode
   /** The name the charge carries on the card statement. */
   statementDescriptor?: string
+  onFailure?: (reason: CollectFailureReason) => void
   appearance?: BillingAppearance
   className?: string
 }
@@ -75,6 +80,7 @@ export function TokenizedCardForm({
   saveOptInMerchant,
   terms,
   statementDescriptor,
+  onFailure,
   appearance,
   className,
 }: TokenizedCardFormProps) {
@@ -126,6 +132,7 @@ export function TokenizedCardForm({
       expiry: `#${ids.expiry}`,
       cvv: `#${ids.cvv}`,
     },
+    onFailure,
   })
   // The button stays off until every required billing field is filled.
   const billingComplete = schema.safeParse(billing).success

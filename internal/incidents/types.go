@@ -113,6 +113,9 @@ const (
 	// rose, or NMI refused our account or our renewals (internal/signals'
 	// rules).
 	PaymentsFailing = "payments.failing"
+	// PortalDegraded: client-side payment portal failures rose
+	// (internal/signals' portal_client_failures rule).
+	PortalDegraded = "portal.degraded"
 	// UsageStoreBehind: the event store's usage total for a customer's period
 	// is below what OpenRails already posted (a restore, lost ingestion), so
 	// nothing more is posted or credited for it until the store catches up.
@@ -247,6 +250,8 @@ var registry = []Type{
 		Fix: operator + "review the customer's disputes, answer the waiting protections, or act on the PSP's dispute rate."},
 	{Name: PaymentsFailing, Label: "Payments failing", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix: operator + "check the PSP and the traffic behind the spike the incident names (card testing, an outage, a decline wave)."},
+	{Name: PortalDegraded, Label: "Payment portal failing in browsers", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
+		Fix: operator + "check the checkout page, CSP headers, and payment provider scripts for the surface, driver, and reason the incident names; it resolves once client failures drop below threshold."},
 	{Name: UsageStoreBehind, Label: "Usage store behind posted usage", Severity: High, Audience: AudienceOps, Resolver: ByCondition,
 		Fix: deployment + "check the event store for a restore or lost ingestion; the customer's usage posts again once its total reaches what was posted."},
 	{Name: UsageOverbilled, Label: "Customer overbilled for usage", Severity: Medium, Audience: AudienceMerchant, Resolver: ByPerson,

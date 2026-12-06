@@ -285,6 +285,27 @@ func ReportMyCheckoutPayURLFailure(r *httprequest.Request) {
 	r.NoContent()
 }
 
+// ReportMyPortalFailure records a structured client-side payment portal failure.
+func ReportMyPortalFailure(r *httprequest.Request) {
+	actor := invoiceActor(r, false)
+	if actor == nil {
+		return
+	}
+	var p billing.ReportPortalFailureParams
+	if !r.BindJSON(&p) {
+		return
+	}
+	svc := invoiceService(r)
+	if svc == nil {
+		return
+	}
+	if err := svc.ReportPortalFailure(r.Request.Context(), actor.ClientIP, p); err != nil {
+		writeRefusal(r, err, "portal failure report failed")
+		return
+	}
+	r.NoContent()
+}
+
 func writeCheckout(r *httprequest.Request, session *billing.CheckoutSession, err error) {
 	if err != nil {
 		writeRefusal(r, err, "invoice request failed")

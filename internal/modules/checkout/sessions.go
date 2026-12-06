@@ -456,6 +456,9 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 				return err
 			}
 		}
+		if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionCreated, nil, nil, now); err != nil {
+			return err
+		}
 		if paidNow {
 			_, err := s.complete(ctx, s.deps.db.NewWithPgxTx(tx), row, nil, now)
 			return err
@@ -823,7 +826,7 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, discounts.ReleaseSessionExpired, now); err != nil {
 		return nil, err
 	}
-	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, now); err != nil {
+	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, nil, now); err != nil {
 		return nil, err
 	}
 	if row.CollectionID != nil {

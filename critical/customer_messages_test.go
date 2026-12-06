@@ -322,7 +322,7 @@ func TestEventLog(t *testing.T) {
 			}
 		}
 		for _, kind := range []billing.HostEventType{billing.HostEventPaymentSettled, billing.HostEventInvoicePaid, billing.HostEventInvoicePaymentFailed,
-			billing.HostEventInvoiceVoided, billing.HostEventCheckoutSessionCompleted, billing.HostEventCheckoutSessionExpired,
+			billing.HostEventInvoiceVoided, billing.HostEventCheckoutSessionCreated, billing.HostEventCheckoutSessionCompleted, billing.HostEventCheckoutSessionExpired,
 			billing.HostEventBalanceLow, billing.HostEventBalanceDepleted, billing.HostEventProductEntitlementsChanged} {
 			require.True(t, seen[kind], "missing %s", kind)
 		}
@@ -361,6 +361,7 @@ func requireTypedHostFacts(t *testing.T, events []billing.Event) {
 		billing.HostEventCreditGrantCreated:         func() any { return new(billing.CreditGrantHostEvent) },
 		billing.HostEventCreditGrantRevoked:         func() any { return new(billing.CreditGrantHostEvent) },
 		billing.HostEventCreditGrantExpired:         func() any { return new(billing.CreditGrantHostEvent) },
+		billing.HostEventCheckoutSessionCreated:     func() any { return new(billing.CheckoutSessionHostEvent) },
 		billing.HostEventCheckoutSessionCompleted:   func() any { return new(billing.CheckoutSessionHostEvent) },
 		billing.HostEventCheckoutSessionExpired:     func() any { return new(billing.CheckoutSessionHostEvent) },
 		billing.HostEventDelinquencyGrace:           func() any { return new(billing.DelinquencyHostEvent) },

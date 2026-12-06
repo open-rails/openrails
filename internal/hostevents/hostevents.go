@@ -169,7 +169,7 @@ func check(f Fact) error {
 			return fmt.Errorf("host event %s: needs a positive amount", f.EventType)
 		}
 		want = shape{subject: "credit_note", amount: true, currency: true}
-	case billing.HostEventCheckoutSessionCompleted, billing.HostEventCheckoutSessionExpired:
+	case billing.HostEventCheckoutSessionCreated, billing.HostEventCheckoutSessionCompleted, billing.HostEventCheckoutSessionExpired:
 		if f.Amount != nil && *f.Amount < 0 {
 			return fmt.Errorf("host event %s: a negative amount", f.EventType)
 		}

@@ -59,6 +59,8 @@ const (
 	SubjectPSPOwner = "psp_owner"
 	// SubjectRail: a rail (nmi, stripe, …).
 	SubjectRail = "rail"
+	// SubjectPortalFailure: a client portal failure tuple (<surface>:<driver>:<reason>).
+	SubjectPortalFailure = "portal_failure"
 )
 
 // The signals.
@@ -85,6 +87,10 @@ const (
 	CredentialRefusals = "payments.credential_refusals"
 	// RenewalRefusals: engine renewals NMI refused for our account or request.
 	RenewalRefusals = "payments.renewal_refusals"
+
+	// SignalPortalClientFailure: a browser-side payment portal failure reported
+	// by billing-ui or the hosted payment page.
+	SignalPortalClientFailure = "portal.client_failure"
 )
 
 var registry = []Signal{
@@ -97,6 +103,7 @@ var registry = []Signal{
 	{Name: SystemErrors, Audience: Merchant, Subject: SubjectPSPOwner, Read: systemErrors},
 	{Name: CredentialRefusals, Audience: Merchant, Subject: SubjectPSPOwner, Read: credentialRefusals},
 	{Name: RenewalRefusals, Audience: Merchant, Subject: SubjectPSPOwner, Read: renewalRefusals},
+	{Name: SignalPortalClientFailure, Audience: Merchant, Subject: SubjectPortalFailure},
 }
 
 var byName = func() map[string]Signal {

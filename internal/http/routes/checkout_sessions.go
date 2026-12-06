@@ -66,6 +66,8 @@ var checkoutSessionRoutes = []Route{
 		Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutExpireErrors, Handler: h(handlers.ExpireMyCheckoutSession)},
 	{Method: POST, Path: "/v1/me/checkout-sessions/{id}/pay-url-failure", Group: Customer, Auth: AuthCustomer,
 		Responses: []Reply{{204, nil}}, Errors: checkoutReadErrors, Handler: h(handlers.ReportMyCheckoutPayURLFailure)},
+	{Method: POST, Path: "/v1/me/portal-failures", Group: Customer, Auth: AuthCustomer, PayURL: PayURLMerchant, NoConn: true,
+		Request: billing.ReportPortalFailureParams{}, Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "service_unavailable"), Handler: h(handlers.ReportMyPortalFailure)},
 	{Method: GET, Path: "/v1/checkout-sessions/{id}/solana-pay", Group: Payment, Auth: AuthPublic, Merchant: MerchantCheckoutSession, When: FeatureSolana,
 		Responses: []Reply{{200, handlers.SolanaPayGetResponse{}}}, Errors: codes("checkout_session_not_payable", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.GetCheckoutSolanaPay)},
 	{Method: POST, Path: "/v1/checkout-sessions/{id}/solana-pay", Group: Payment, Auth: AuthPublic, Merchant: MerchantCheckoutSession, When: FeatureSolana,

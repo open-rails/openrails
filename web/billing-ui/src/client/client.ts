@@ -73,6 +73,7 @@ import {
   type Usage,
   type UsageSeries,
   type CreditTransaction,
+  type ReportPortalFailureParams,
 } from "./types"
 
 export interface BillingClientOptions {
@@ -232,6 +233,8 @@ interface RequestOptions {
   headers?: Record<string, string>
   /** A public route: it reads no credential, so none is sent. */
   public?: boolean
+  /** Keep the request alive across page navigation / unload. */
+  keepalive?: boolean
 }
 
 /** Total wait a GET may spend on its one retry. */
@@ -344,11 +347,12 @@ function buildBillingClient(
     const lang = options.language ? options.language() : uiLanguage
     if (lang) headers.set("Accept-Language", lang)
     const method = opts.method ?? "GET"
-    const init = {
+    const init: RequestInit = {
       method,
       headers,
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
       signal: opts.signal,
+      ...(opts.keepalive ? { keepalive: true } : {}),
     }
     // Only a GET is retried: once, on a network error or 502/503/504 (and a
     // 429 that names its wait), within RETRY_BUDGET_MS. Writes never are.
@@ -609,6 +613,25 @@ function buildBillingClient(
       await send(`/me/checkout-sessions/${id(sessionId)}/pay-url-failure`, {
         method: "POST",
       })
+    },
+
+    /**
+     * Fire-and-forget structured client-side payment portal failure report
+     * (`POST /me/portal-failures`, `keepalive: true`). Never throws so telemetry
+     * cannot disrupt checkout.
+     */
+    async reportPortalFailure(
+      input: ReportPortalFailureParams
+    ): Promise<void> {
+      try {
+        await send("/me/portal-failures", {
+          method: "POST",
+          body: input,
+          keepalive: true,
+        })
+      } catch {
+        // Best-effort telemetry: swallow transport or refusal errors.
+      }
     },
 
     /** One page of the customer's subscriptions, newest first. */
