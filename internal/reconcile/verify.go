@@ -115,9 +115,9 @@ func (v *Verifier) lifecycle() *subscriptions.SubscriptionLifecycleService {
 	return lc
 }
 
-// Pass is an operator refresh's verification: every queued read of the
-// merchant, a failed one waiting out its backoff included, falls due now and
-// its PSP's job is woken to read it. The job is a PSP's one reader, so a
+// Pass is an operator refresh's verification: every unblocked queued read of
+// the merchant, a failed one waiting out its backoff included, falls due now
+// and its PSP's job is woken to read it. The job is a PSP's one reader, so a
 // refresh never reads a row beside it.
 func (v *Verifier) Pass(ctx context.Context, mid billing.MerchantID) error {
 	v.init()

@@ -82,8 +82,8 @@ func (q *Queries) DeletePSPReads(ctx context.Context, arg DeletePSPReadsParams) 
 
 const expeditePSPReads = `-- name: ExpeditePSPReads :many
 WITH expedited AS (
-    UPDATE billing.psp_reads SET due_at = LEAST(due_at, $1::timestamptz), blocked_by = NULL, updated_at = now()
-    WHERE merchant_id = $2::uuid
+    UPDATE billing.psp_reads SET due_at = LEAST(due_at, $1::timestamptz), updated_at = now()
+    WHERE merchant_id = $2::uuid AND blocked_by IS NULL
     RETURNING psp_id
 )
 SELECT DISTINCT psp_id FROM expedited ORDER BY psp_id
@@ -94,9 +94,9 @@ type ExpeditePSPReadsParams struct {
 	MerchantID uuid.UUID
 }
 
-// An operator refresh makes the merchant's queued reads due now, a failed
-// one's backoff and a blocked one included (its job blocks it again while its
-// cause holds), and answers their PSPs, each once.
+// An operator refresh makes the merchant's unblocked queued reads due now, a
+// failed one's backoff included, leaving reads parked on a holding incident
+// blocked until that hold closes, and answers their PSPs, each once.
 func (q *Queries) ExpeditePSPReads(ctx context.Context, arg ExpeditePSPReadsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, expeditePSPReads, arg.Now, arg.MerchantID)
 	if err != nil {

@@ -72,7 +72,8 @@ func (im *Importer) Apply(ctx context.Context, id billing.PSPImportID) error {
 	// Applied, its review queue hands what did not land to its orphans.
 	return im.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := im.DB.NewWithPgxTx(tx)
-		if err := d.Gen(ctx).SetPSPImportApplied(ctx, gen.SetPSPImportAppliedParams{MerchantID: row.MerchantID, ID: row.ID, AppliedAt: im.now()}); err != nil {
+		n, err := d.Gen(ctx).SetPSPImportApplied(ctx, gen.SetPSPImportAppliedParams{MerchantID: row.MerchantID, ID: row.ID, AppliedAt: im.now()})
+		if err != nil || n == 0 {
 			return err
 		}
 		return im.handOff(ctx, d, row)

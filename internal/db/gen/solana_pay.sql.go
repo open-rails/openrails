@@ -78,23 +78,34 @@ func (q *Queries) ClaimDueSolanaPayWatches(ctx context.Context, arg ClaimDueSola
 	return items, nil
 }
 
-const endSolanaPayWatch = `-- name: EndSolanaPayWatch :exec
+const endSolanaPayWatch = `-- name: EndSolanaPayWatch :execrows
 UPDATE billing.payment_collections
 SET rail_state = rail_state - ARRAY['watch_ends_at', 'seen_until', 'scan_stack', 'scan_below', 'built_transaction', 'built_valid_height']::text[],
     updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND collection_type = 'solana_pay'
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+  AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
+  AND next_attempt_at = $4::timestamptz
 `
 
 type EndSolanaPayWatchParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
+	Now           time.Time
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+	ExpectedLease time.Time
 }
 
 // The watch is over: its keys go and the poller reads the reference no more.
-func (q *Queries) EndSolanaPayWatch(ctx context.Context, arg EndSolanaPayWatchParams) error {
-	_, err := q.db.Exec(ctx, endSolanaPayWatch, arg.Now, arg.MerchantID, arg.ID)
-	return err
+func (q *Queries) EndSolanaPayWatch(ctx context.Context, arg EndSolanaPayWatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, endSolanaPayWatch,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+		arg.ExpectedLease,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const lockSolanaPayCollection = `-- name: LockSolanaPayCollection :one
@@ -160,18 +171,25 @@ UPDATE billing.payment_collections
 SET rail_state = (rail_state - ARRAY['seen_until', 'scan_stack', 'scan_below']::text[]) || $1::jsonb
 WHERE merchant_id = $2::uuid AND id = $3::uuid
   AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
+  AND next_attempt_at = $4::timestamptz
 `
 
 type SaveSolanaPayScanParams struct {
-	Scan       []byte
-	MerchantID uuid.UUID
-	ID         uuid.UUID
+	Scan          []byte
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+	ExpectedLease time.Time
 }
 
 // How far the reference's history is read: scan holds whichever of
 // seen_until, scan_stack and scan_below are set.
 func (q *Queries) SaveSolanaPayScan(ctx context.Context, arg SaveSolanaPayScanParams) error {
-	_, err := q.db.Exec(ctx, saveSolanaPayScan, arg.Scan, arg.MerchantID, arg.ID)
+	_, err := q.db.Exec(ctx, saveSolanaPayScan,
+		arg.Scan,
+		arg.MerchantID,
+		arg.ID,
+		arg.ExpectedLease,
+	)
 	return err
 }
 
@@ -179,16 +197,23 @@ const scheduleSolanaPayWatch = `-- name: ScheduleSolanaPayWatch :exec
 UPDATE billing.payment_collections SET next_attempt_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid
   AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
+  AND next_attempt_at = $4::timestamptz
 `
 
 type ScheduleSolanaPayWatchParams struct {
 	NextAttemptAt time.Time
 	MerchantID    uuid.UUID
 	ID            uuid.UUID
+	ExpectedLease time.Time
 }
 
 func (q *Queries) ScheduleSolanaPayWatch(ctx context.Context, arg ScheduleSolanaPayWatchParams) error {
-	_, err := q.db.Exec(ctx, scheduleSolanaPayWatch, arg.NextAttemptAt, arg.MerchantID, arg.ID)
+	_, err := q.db.Exec(ctx, scheduleSolanaPayWatch,
+		arg.NextAttemptAt,
+		arg.MerchantID,
+		arg.ID,
+		arg.ExpectedLease,
+	)
 	return err
 }
 

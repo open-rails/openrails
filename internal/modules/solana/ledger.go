@@ -241,13 +241,15 @@ func LockWatch(ctx context.Context, d *db.DB, collectionID uuid.UUID) (Watch, ge
 	return w, row, err
 }
 
-// ScheduleWatch sets a watched collection's next read.
-func ScheduleWatch(ctx context.Context, q *gen.Queries, merchantID, collectionID uuid.UUID, at time.Time) error {
-	return q.ScheduleSolanaPayWatch(ctx, gen.ScheduleSolanaPayWatchParams{MerchantID: merchantID, ID: collectionID, NextAttemptAt: at})
+// ScheduleWatch sets a watched collection's next read if expectedLease still
+// matches its stored next_attempt_at.
+func ScheduleWatch(ctx context.Context, q *gen.Queries, merchantID, collectionID uuid.UUID, expectedLease, at time.Time) error {
+	return q.ScheduleSolanaPayWatch(ctx, gen.ScheduleSolanaPayWatchParams{MerchantID: merchantID, ID: collectionID, ExpectedLease: expectedLease, NextAttemptAt: at})
 }
 
-// SaveScan stores how far the reference's signature history is read.
-func SaveScan(ctx context.Context, d *db.DB, collectionID uuid.UUID, seenUntil string, stack []string, below string) error {
+// SaveScan stores how far the reference's signature history is read if
+// expectedLease still matches the watch's lease.
+func SaveScan(ctx context.Context, d *db.DB, collectionID uuid.UUID, expectedLease time.Time, seenUntil string, stack []string, below string) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -266,7 +268,7 @@ func SaveScan(ctx context.Context, d *db.DB, collectionID uuid.UUID, seenUntil s
 	if err != nil {
 		return err
 	}
-	return d.Gen(ctx).SaveSolanaPayScan(ctx, gen.SaveSolanaPayScanParams{MerchantID: mid.UUID(), ID: collectionID, Scan: raw})
+	return d.Gen(ctx).SaveSolanaPayScan(ctx, gen.SaveSolanaPayScanParams{MerchantID: mid.UUID(), ID: collectionID, ExpectedLease: expectedLease, Scan: raw})
 }
 
 // StoreBuilt records the transaction offered to the wallet, replacing only
@@ -286,9 +288,11 @@ func StoreBuilt(ctx context.Context, d *db.DB, collectionID uuid.UUID, tx string
 	return n == 1, err
 }
 
-// EndWatch stops reading the collection's reference.
-func EndWatch(ctx context.Context, q *gen.Queries, merchantID, collectionID uuid.UUID, now time.Time) error {
-	return q.EndSolanaPayWatch(ctx, gen.EndSolanaPayWatchParams{MerchantID: merchantID, ID: collectionID, Now: now})
+// EndWatch stops reading the collection's reference if expectedLease still
+// matches the watch's lease, reporting whether the watch was ended.
+func EndWatch(ctx context.Context, q *gen.Queries, merchantID, collectionID uuid.UUID, expectedLease, now time.Time) (bool, error) {
+	n, err := q.EndSolanaPayWatch(ctx, gen.EndSolanaPayWatchParams{MerchantID: merchantID, ID: collectionID, ExpectedLease: expectedLease, Now: now})
+	return n == 1, err
 }
 
 // ClaimDue hands this replica the watches due for a chain read, across

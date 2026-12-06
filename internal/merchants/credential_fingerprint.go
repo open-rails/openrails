@@ -75,10 +75,13 @@ func recordCredentialFingerprint(ctx context.Context, tx pgx.Tx, merchantID, psp
 	if err != nil {
 		return false, err
 	}
-	err = gen.New(savepoint).SetPSPCredentialFingerprint(ctx, gen.SetPSPCredentialFingerprintParams{MerchantID: merchantID, ID: pspID, Fingerprint: fingerprint})
+	rows, err := gen.New(savepoint).SetPSPCredentialFingerprint(ctx, gen.SetPSPCredentialFingerprintParams{MerchantID: merchantID, ID: pspID, Fingerprint: fingerprint})
 	if err == nil {
 		if err := savepoint.Commit(ctx); err != nil {
 			return false, err
+		}
+		if rows == 0 {
+			return false, nil
 		}
 		_, err := incidents.ClearSubject(ctx, q, merchantID, incidents.ConfigInvalid, DuplicateAccount, pspID.String())
 		return false, err
@@ -88,22 +91,24 @@ func recordCredentialFingerprint(ctx context.Context, tx pgx.Tx, merchantID, psp
 	if !errors.As(err, &pgErr) || pgErr.Code != "23505" || pgErr.ConstraintName != fingerprintIndex {
 		return false, err
 	}
-	return true, markDuplicate(ctx, q, merchantID, pspID, &fingerprint, now)
+	return markDuplicate(ctx, q, merchantID, pspID, &fingerprint, now)
 }
 
-// markDuplicate disarms the PSP and opens the incident that says why.
-func markDuplicate(ctx context.Context, q *gen.Queries, merchantID, pspID uuid.UUID, fingerprint *string, now time.Time) error {
-	if err := q.MarkPSPCredentialDuplicate(ctx, gen.MarkPSPCredentialDuplicateParams{MerchantID: merchantID, ID: pspID, Fingerprint: fingerprint, FoundAt: now.UTC()}); err != nil {
-		return err
+// markDuplicate disarms the PSP and opens the incident that says why. It
+// reports whether the PSP is still live and was marked.
+func markDuplicate(ctx context.Context, q *gen.Queries, merchantID, pspID uuid.UUID, fingerprint *string, now time.Time) (bool, error) {
+	rows, err := q.MarkPSPCredentialDuplicate(ctx, gen.MarkPSPCredentialDuplicateParams{MerchantID: merchantID, ID: pspID, Fingerprint: fingerprint, FoundAt: now.UTC()})
+	if err != nil || rows == 0 {
+		return false, err
 	}
 	action := "This PSP's credentials name a gateway account another live PSP already declares, so it is disarmed: nothing charges, refunds or cancels through it. Archive it, or give it the credentials of its own account."
 	evidence, err := json.Marshal(map[string]any{"psp_id": pspID.String()})
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: incidents.ConfigInvalid, Subject: DuplicateAccount,
 		Severity: incidents.Critical, Action: action, Evidence: evidence}, incidents.Item{Key: pspID.String(), Body: evidence})
-	return err
+	return err == nil, err
 }
 
 // DeclaredCredential is one declared PSP's account credential.
@@ -134,7 +139,7 @@ func ReconcileDeclaredDuplicates(ctx context.Context, q *gen.Queries, merchantID
 		}
 		key := strings.ToLower(d.Rail) + "\x00" + d.Credential
 		if _, taken := first[key]; taken {
-			if err := markDuplicate(ctx, q, merchantID, d.PSPID, nil, now); err != nil {
+			if _, err := markDuplicate(ctx, q, merchantID, d.PSPID, nil, now); err != nil {
 				return fmt.Errorf("mark duplicate PSP %s: %w", d.PSPID, err)
 			}
 			continue

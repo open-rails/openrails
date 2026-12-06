@@ -70,3 +70,20 @@ func TestCCBillAccountingAmountBoundsImportPrice(t *testing.T) {
 	require.Len(t, book.Subscriptions, 1)
 	require.Equal(t, eur.id, book.Subscriptions[0].Price)
 }
+
+func TestStepStatusMapping(t *testing.T) {
+	status, ok := stepStatus(StepPull)
+	require.True(t, ok)
+	require.Equal(t, billing.PSPImportPulling, status)
+
+	status, ok = stepStatus(StepRelink)
+	require.True(t, ok)
+	require.Equal(t, billing.PSPImportPulling, status)
+
+	status, ok = stepStatus(StepApply)
+	require.True(t, ok)
+	require.Equal(t, billing.PSPImportApplying, status)
+
+	_, ok = stepStatus(Step("unknown"))
+	require.False(t, ok)
+}

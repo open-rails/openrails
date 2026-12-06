@@ -264,34 +264,41 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 		}
 		return false
 	}
-	fields = append(fields, "rail", scope.Rail)
-	fields = append(fields, "account_id", scope.AccountID)
+	settled, _ := r.verifyPSPPostureScope(ctx, mid, scope)
+	return settled
+}
+
+// verifyPSPPostureScope verifies scope's posture and reports whether its
+// verdict is settled (no background retry needed) and whether it is armed.
+func (r *Runtime) verifyPSPPostureScope(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope) (settled, armed bool) {
+	pspID := scope.ID
+	fields := []any{"merchant_id", mid.String(), "psp_id", pspID.String(), "rail", scope.Rail, "account_id", scope.AccountID}
 	verifier, ok := rails.As[rails.PostureVerifier](r.Rails, models.Rail(scope.Rail))
 	if !ok {
-		return true
+		return true, true
 	}
 	res, err := verifier.VerifyPosture(ctx, pspTarget(mid, scope))
 	if err != nil {
 		if res.CredentialsUnavailable {
 			r.noteCredentials(ctx, pspID, fields, rails.Name(models.Rail(scope.Rail)), err)
-			return r.refuseCredentials(mid, scope, err)
+			return r.refuseCredentials(mid, scope, err), false
 		}
 		if postureNoted.Changed(pspID.String(), scope.Rail+": "+errState(err)) {
 			r.Log.With(fields...).ErrorContext(ctx, "provider posture: "+rails.Name(models.Rail(scope.Rail))+" unavailable; PSP disarmed", logx.Err(err))
 		}
-		return false
+		return false, false
 	}
 	if !res.Tracked {
 		if res.Notice != "" && postureNoted.Changed(pspID.String(), scope.Rail) {
 			r.Log.With(fields...).InfoContext(ctx, res.Notice)
 		}
-		return res.Settled
+		return res.Settled, res.Armed
 	}
 	status, check := res.Status, res.Check
 	r.providerPosture.AddPSP(mid.UUID(), pspID, status.Key, check)
 	psphold.Clear(ctx, r.Log, mid.UUID(), pspID)
 	if !postureNoted.Changed(pspID.String(), "verdict: "+status.Verdict.String()) {
-		return status.Verdict != providerposture.Unknown
+		return status.Verdict != providerposture.Unknown, status.Armed()
 	}
 	switch {
 	case status.Armed():
@@ -303,7 +310,7 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 	default:
 		r.Log.With(fields...).ErrorContext(ctx, "provider posture: credentials not verified; PSP disarmed", logx.Err(status.Error()))
 	}
-	return status.Verdict != providerposture.Unknown
+	return status.Verdict != providerposture.Unknown, status.Armed()
 }
 
 // followPSPPosture keeps the verified PSPs in step with a merchant's
@@ -404,8 +411,9 @@ func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []u
 }
 
 // pspHeld reports whether the merchant's psp still cannot be used for its
-// writes: its credentials missing or unreadable, or its posture refused them
-// (holds.Truth.PSPHeld). A PSP no longer served stays held.
+// writes: its credentials missing or unreadable, or its posture not proven
+// armed (holds.Truth.PSPHeld). A PSP no longer served or without an armed
+// verdict stays held (no evidence, no release).
 func (r *Runtime) pspHeld(ctx context.Context, merchantID, psp uuid.UUID) (bool, error) {
 	if r.Merchants == nil {
 		return true, nil
@@ -415,13 +423,39 @@ func (r *Runtime) pspHeld(ctx context.Context, merchantID, psp uuid.UUID) (bool,
 	if err != nil || !ok {
 		return true, err
 	}
+	return r.pspScopeHeld(ctx, mid, scope)
+}
+
+func (r *Runtime) pspScopeHeld(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope) (bool, error) {
 	if verifier, ok := rails.As[rails.PostureVerifier](r.Rails, models.Rail(scope.Rail)); ok {
 		held, err := verifier.CheckHeld(ctx, pspTarget(mid, scope))
 		if held || err != nil {
 			return held, err
 		}
 	}
-	return r.PSPPostureDisarmed(psp), nil
+	if r.verifiesPosture(scope) {
+		registry := providerposture.Process()
+		s, ok := r.providerPosture.PSPStatus(registry, scope.ID)
+		if !ok || s.Verdict == providerposture.Unknown {
+			mctx := merchant.WithID(ctx, mid)
+			if r.probeWrites(scope) && r.Posture().Posture(mctx, mid.UUID()).ReadOnly() {
+				// Write-probing is intentionally deferred under readonly. Release an
+				// unprobed PSP (CheckHeld already confirmed credentials exist, and
+				// writes stay gated by readonly), while keeping any previously
+				// recorded disarmed/unknown verdict held.
+				return ok && !s.Armed(), nil
+			}
+			vctx, cancel := context.WithTimeout(mctx, postureCheckTimeout)
+			_, armed := r.verifyPSPPostureScope(vctx, mid, scope)
+			cancel()
+			if s, ok = r.providerPosture.PSPStatus(registry, scope.ID); ok {
+				return !s.Armed(), nil
+			}
+			return !armed, nil
+		}
+		return !s.Armed(), nil
+	}
+	return r.PSPPostureDisarmed(scope.ID), nil
 }
 
 // now is the runtime's clock.

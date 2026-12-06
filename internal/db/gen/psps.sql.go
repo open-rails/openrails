@@ -362,10 +362,10 @@ func (q *Queries) LockStripePSPWebhook(ctx context.Context, arg LockStripePSPWeb
 	return key, err
 }
 
-const markPSPCredentialDuplicate = `-- name: MarkPSPCredentialDuplicate :exec
+const markPSPCredentialDuplicate = `-- name: MarkPSPCredentialDuplicate :execrows
 UPDATE billing.psps SET credential_fingerprint = $1::text,
     credential_duplicate_at = COALESCE(credential_duplicate_at, $2::timestamptz)
-WHERE merchant_id = $3::uuid AND id = $4::uuid
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND superseded_at IS NULL
 `
 
 type MarkPSPCredentialDuplicateParams struct {
@@ -376,14 +376,17 @@ type MarkPSPCredentialDuplicateParams struct {
 }
 
 // The PSP declares a gateway account another live PSP already declares.
-func (q *Queries) MarkPSPCredentialDuplicate(ctx context.Context, arg MarkPSPCredentialDuplicateParams) error {
-	_, err := q.db.Exec(ctx, markPSPCredentialDuplicate,
+func (q *Queries) MarkPSPCredentialDuplicate(ctx context.Context, arg MarkPSPCredentialDuplicateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markPSPCredentialDuplicate,
 		arg.Fingerprint,
 		arg.FoundAt,
 		arg.MerchantID,
 		arg.ID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const pSPHeldBilling = `-- name: PSPHeldBilling :one
@@ -524,9 +527,9 @@ func (q *Queries) ResolvePSPOwnerByRailIdentity(ctx context.Context, arg Resolve
 	return i, err
 }
 
-const setPSPCredentialFingerprint = `-- name: SetPSPCredentialFingerprint :exec
+const setPSPCredentialFingerprint = `-- name: SetPSPCredentialFingerprint :execrows
 UPDATE billing.psps SET credential_fingerprint = $1::text, credential_duplicate_at = NULL
-WHERE merchant_id = $2::uuid AND id = $3::uuid
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND superseded_at IS NULL
 `
 
 type SetPSPCredentialFingerprintParams struct {
@@ -538,14 +541,17 @@ type SetPSPCredentialFingerprintParams struct {
 // Records the keyed fingerprint of the credential naming the PSP's gateway
 // account. The live fingerprint index refuses it when another PSP on the rail
 // already holds it.
-func (q *Queries) SetPSPCredentialFingerprint(ctx context.Context, arg SetPSPCredentialFingerprintParams) error {
-	_, err := q.db.Exec(ctx, setPSPCredentialFingerprint, arg.Fingerprint, arg.MerchantID, arg.ID)
-	return err
+func (q *Queries) SetPSPCredentialFingerprint(ctx context.Context, arg SetPSPCredentialFingerprintParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPSPCredentialFingerprint, arg.Fingerprint, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setPSPCredentialsValidated = `-- name: SetPSPCredentialsValidated :exec
 UPDATE billing.psps SET credentials_validated_at = $1::timestamptz, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND superseded_at IS NULL
 `
 
 type SetPSPCredentialsValidatedParams struct {
@@ -562,7 +568,7 @@ func (q *Queries) SetPSPCredentialsValidated(ctx context.Context, arg SetPSPCred
 
 const setPSPWebhookDigest = `-- name: SetPSPWebhookDigest :exec
 UPDATE billing.psps SET webhook_digest = $1::text, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND superseded_at IS NULL
 `
 
 type SetPSPWebhookDigestParams struct {
@@ -579,7 +585,7 @@ func (q *Queries) SetPSPWebhookDigest(ctx context.Context, arg SetPSPWebhookDige
 
 const setPSPWebhookEndpoint = `-- name: SetPSPWebhookEndpoint :exec
 UPDATE billing.psps SET webhook_endpoint_id = $1::text, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND superseded_at IS NULL
 `
 
 type SetPSPWebhookEndpointParams struct {

@@ -40,6 +40,10 @@ type PostureResult struct {
 	// Settled reports whether the check reached a settled outcome (no
 	// background retry needed) when Tracked is false.
 	Settled bool
+	// Armed reports whether an untracked settled PSP may write (e.g., a
+	// non-live loopback fixture or nil-RPC Solana). When false (e.g., CCBill
+	// sandbox), mutations remain refused.
+	Armed bool
 	// CredentialsUnavailable marks a credential read error (distinct from a
 	// transient provider/RPC unavailability).
 	CredentialsUnavailable bool

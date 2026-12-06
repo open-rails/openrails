@@ -180,7 +180,7 @@ func (im *Importer) pull(ctx context.Context, row gen.BillingImport, scope merch
 	if err := im.link(ctx, row); err != nil {
 		return err
 	}
-	_, err = q.SetPSPImportStatus(ctx, gen.SetPSPImportStatusParams{MerchantID: row.MerchantID, ID: row.ID, Status: string(billing.PSPImportPulled)})
+	_, err = q.MarkPSPImportPulled(ctx, gen.MarkPSPImportPulledParams{MerchantID: row.MerchantID, ID: row.ID})
 	return err
 }
 

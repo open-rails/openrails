@@ -15,10 +15,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/providerposture"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // A live Stripe key is proven at load like a test one: its mode and its
@@ -199,4 +202,218 @@ func TestNMIMaintenancePageArmsOnceItLifts(t *testing.T) {
 	status := registry.Refresh(t.Context(), client.PostureKey(), client.CheckPosture)
 	require.Equal(t, providerposture.Live, status.Verdict, status.Err)
 	require.True(t, status.Armed())
+}
+
+type stubPostureRail struct {
+	id       models.Rail
+	verifies bool
+	writes   bool
+	check    func(context.Context, rails.PSPTarget) (rails.PostureResult, error)
+	calls    atomic.Int32
+}
+
+func (s *stubPostureRail) ID() models.Rail              { return s.id }
+func (s *stubPostureRail) Descriptor() rails.Descriptor { return rails.Descriptor{} }
+func (s *stubPostureRail) VerifiesPosture(string) bool  { return s.verifies }
+func (s *stubPostureRail) ProbeWrites(string) bool      { return s.writes }
+func (s *stubPostureRail) CheckHeld(context.Context, rails.PSPTarget) (bool, error) {
+	return false, nil
+}
+func (s *stubPostureRail) VerifyPosture(ctx context.Context, target rails.PSPTarget) (rails.PostureResult, error) {
+	s.calls.Add(1)
+	return s.check(ctx, target)
+}
+
+func TestPSPHeldFailsClosedUntilProvenArmed(t *testing.T) {
+	ctx := t.Context()
+	mid := billing.MerchantID(uuid.New())
+	registry := providerposture.Process()
+
+	t.Run("unprobed PSP with unknown verdict probes and stays held", func(t *testing.T) {
+		psp := uuid.New()
+		key := providerposture.Key{Rail: "stripe", MerchantID: mid.UUID(), PSPID: psp, AccountID: "acct_unknown", Expect: providerposture.Simulated}
+		stub := &stubPostureRail{
+			id:       models.RailStripe,
+			verifies: true,
+			check: func(ctx context.Context, _ rails.PSPTarget) (rails.PostureResult, error) {
+				fn := func(context.Context) (providerposture.Verdict, error) {
+					return providerposture.Unknown, errors.New("provider timeout")
+				}
+				return rails.PostureResult{Tracked: true, Status: registry.Verify(ctx, key, fn), Check: fn}, nil
+			},
+		}
+		reg := rails.NewRegistry(stub)
+		r := &Runtime{Rails: reg, Log: slog.New(slog.DiscardHandler)}
+		scope := merchants.PSPScope{ID: psp, Key: "stripe", Rail: string(models.RailStripe), Environment: config.EnvironmentTest, AccountID: "acct_unknown"}
+
+		held, err := r.pspScopeHeld(ctx, mid, scope)
+		require.NoError(t, err)
+		require.True(t, held, "an unprobed or Unknown PSP must fail closed so Recheck never releases its hold")
+		require.EqualValues(t, 1, stub.calls.Load())
+	})
+
+	t.Run("unprobed PSP that verifies armed releases the hold", func(t *testing.T) {
+		psp := uuid.New()
+		key := providerposture.Key{Rail: "stripe", MerchantID: mid.UUID(), PSPID: psp, AccountID: "acct_armed", Expect: providerposture.Simulated}
+		stub := &stubPostureRail{
+			id:       models.RailStripe,
+			verifies: true,
+			check: func(ctx context.Context, _ rails.PSPTarget) (rails.PostureResult, error) {
+				fn := func(context.Context) (providerposture.Verdict, error) {
+					return providerposture.Simulated, nil
+				}
+				return rails.PostureResult{Tracked: true, Status: registry.Verify(ctx, key, fn), Check: fn}, nil
+			},
+		}
+		reg := rails.NewRegistry(stub)
+		r := &Runtime{Rails: reg, Log: slog.New(slog.DiscardHandler)}
+		scope := merchants.PSPScope{ID: psp, Key: "stripe", Rail: string(models.RailStripe), Environment: config.EnvironmentTest, AccountID: "acct_armed"}
+
+		held, err := r.pspScopeHeld(ctx, mid, scope)
+		require.NoError(t, err)
+		require.False(t, held, "a PSP proven armed releases its hold")
+		require.EqualValues(t, 1, stub.calls.Load())
+
+		// Second call uses cached armed verdict without re-probing.
+		held, err = r.pspScopeHeld(ctx, mid, scope)
+		require.NoError(t, err)
+		require.False(t, held)
+		require.EqualValues(t, 1, stub.calls.Load())
+	})
+
+	t.Run("unprobed PSP that verifies mismatched stays held", func(t *testing.T) {
+		psp := uuid.New()
+		key := providerposture.Key{Rail: "stripe", MerchantID: mid.UUID(), PSPID: psp, AccountID: "acct_mismatch", Expect: providerposture.Simulated}
+		stub := &stubPostureRail{
+			id:       models.RailStripe,
+			verifies: true,
+			check: func(ctx context.Context, _ rails.PSPTarget) (rails.PostureResult, error) {
+				fn := func(context.Context) (providerposture.Verdict, error) {
+					return providerposture.Live, nil
+				}
+				return rails.PostureResult{Tracked: true, Status: registry.Verify(ctx, key, fn), Check: fn}, nil
+			},
+		}
+		reg := rails.NewRegistry(stub)
+		r := &Runtime{Rails: reg, Log: slog.New(slog.DiscardHandler)}
+		scope := merchants.PSPScope{ID: psp, Key: "stripe", Rail: string(models.RailStripe), Environment: config.EnvironmentTest, AccountID: "acct_mismatch"}
+
+		held, err := r.pspScopeHeld(ctx, mid, scope)
+		require.NoError(t, err)
+		require.True(t, held)
+		require.EqualValues(t, 1, stub.calls.Load())
+	})
+
+	t.Run("unprobed write-probing PSP under readonly skips probe and releases hold", func(t *testing.T) {
+		psp := uuid.New()
+		stub := &stubPostureRail{
+			id:       models.RailNMI,
+			verifies: true,
+			writes:   true,
+			check: func(context.Context, rails.PSPTarget) (rails.PostureResult, error) {
+				t.Fatal("VerifyPosture must not write-probe while merchant is readonly")
+				return rails.PostureResult{}, nil
+			},
+		}
+		reg := rails.NewRegistry(stub)
+		// r.DB == nil causes controls.View.Posture to fail closed to ReadOnly.
+		r := &Runtime{Rails: reg, Log: slog.New(slog.DiscardHandler)}
+		scope := merchants.PSPScope{ID: psp, Key: "nmi", Rail: string(models.RailNMI), Environment: config.EnvironmentSandbox, AccountID: "acct_nmi"}
+
+		held, err := r.pspScopeHeld(ctx, mid, scope)
+		require.NoError(t, err)
+		require.False(t, held, "unprobed write-probing PSP must release under readonly so hold.psp_credentials does not deadlock")
+		require.Zero(t, stub.calls.Load())
+	})
+
+	t.Run("cached disarmed or unknown write-probing PSP under readonly skips probe and stays held", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			verdict providerposture.Verdict
+		}{
+			{"unknown", providerposture.Unknown},
+			{"mismatched", providerposture.Live},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				psp := uuid.New()
+				key := providerposture.Key{Rail: "nmi", MerchantID: mid.UUID(), PSPID: psp, AccountID: "acct_nmi_" + tc.name, Expect: providerposture.Simulated}
+				fn := func(context.Context) (providerposture.Verdict, error) {
+					return tc.verdict, errors.New("prior posture failure")
+				}
+				registry.Verify(ctx, key, fn)
+				stub := &stubPostureRail{
+					id:       models.RailNMI,
+					verifies: true,
+					writes:   true,
+					check: func(context.Context, rails.PSPTarget) (rails.PostureResult, error) {
+						t.Fatal("VerifyPosture must not write-probe while merchant is readonly")
+						return rails.PostureResult{}, nil
+					},
+				}
+				reg := rails.NewRegistry(stub)
+				r := &Runtime{Rails: reg, Log: slog.New(slog.DiscardHandler)}
+				r.providerPosture.AddPSP(mid.UUID(), psp, key, fn)
+				scope := merchants.PSPScope{ID: psp, Key: "nmi", Rail: string(models.RailNMI), Environment: config.EnvironmentSandbox, AccountID: "acct_nmi_" + tc.name}
+
+				held, err := r.pspScopeHeld(ctx, mid, scope)
+				require.NoError(t, err)
+				require.True(t, held, "prior disarmed/unknown verdict must stay held under readonly")
+				require.Zero(t, stub.calls.Load())
+			})
+		}
+	})
+
+	t.Run("untracked settled armed PSP (loopback NMI or nil-RPC Solana) releases hold", func(t *testing.T) {
+		psp := uuid.New()
+		stub := &stubPostureRail{
+			id:       models.RailNMI,
+			verifies: true,
+			check: func(context.Context, rails.PSPTarget) (rails.PostureResult, error) {
+				return rails.PostureResult{Settled: true, Armed: true}, nil
+			},
+		}
+		reg := rails.NewRegistry(stub)
+		r := &Runtime{Rails: reg, Log: slog.New(slog.DiscardHandler)}
+		scope := merchants.PSPScope{ID: psp, Key: "nmi", Rail: string(models.RailNMI), Environment: config.EnvironmentTest, AccountID: "acct_loopback"}
+
+		held, err := r.pspScopeHeld(ctx, mid, scope)
+		require.NoError(t, err)
+		require.False(t, held, "untracked settled armed PSP must release hold")
+		require.EqualValues(t, 1, stub.calls.Load())
+	})
+
+	t.Run("untracked settled disarmed PSP (CCBill sandbox) stays held", func(t *testing.T) {
+		psp := uuid.New()
+		stub := &stubPostureRail{
+			id:       models.RailCCBill,
+			verifies: true,
+			check: func(context.Context, rails.PSPTarget) (rails.PostureResult, error) {
+				return rails.PostureResult{Settled: true, Armed: false, Notice: "sandbox refused"}, nil
+			},
+		}
+		reg := rails.NewRegistry(stub)
+		r := &Runtime{Rails: reg, Log: slog.New(slog.DiscardHandler)}
+		scope := merchants.PSPScope{ID: psp, Key: "ccbill", Rail: string(models.RailCCBill), Environment: config.EnvironmentSandbox, AccountID: "900000-0000"}
+
+		held, err := r.pspScopeHeld(ctx, mid, scope)
+		require.NoError(t, err)
+		require.True(t, held, "untracked settled disarmed PSP must stay held")
+		require.EqualValues(t, 1, stub.calls.Load())
+	})
+
+	t.Run("rail without posture verification is not held", func(t *testing.T) {
+		psp := uuid.New()
+		stub := &stubPostureRail{
+			id:       models.RailCCBill,
+			verifies: false,
+		}
+		reg := rails.NewRegistry(stub)
+		r := &Runtime{Rails: reg, Log: slog.New(slog.DiscardHandler)}
+		scope := merchants.PSPScope{ID: psp, Key: "ccbill", Rail: string(models.RailCCBill), Environment: config.EnvironmentLive, AccountID: "900000-0000"}
+
+		held, err := r.pspScopeHeld(ctx, mid, scope)
+		require.NoError(t, err)
+		require.False(t, held)
+		require.Zero(t, stub.calls.Load())
+	})
 }
