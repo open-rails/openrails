@@ -37,12 +37,15 @@ WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = waiting.id
 RETURNING waiting.state::text AS prior_state, r.import_id;
 
 -- name: RecoverSubscriptionStart :many
--- The start its provider's record states, where none is recorded or the
--- evidence put it later: never after a paid bill of it.
+-- The start its provider's record states: always replaces an unread
+-- subscription's book-supplied start, and otherwise sets a missing start or
+-- moves a later evidence start earlier, never after a paid bill of it.
 UPDATE billing.subscriptions s
 SET started_at = sqlc.arg(started_at)::timestamptz, row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.deleted_at IS NULL
-  AND (s.started_at IS NULL OR s.started_at > sqlc.arg(started_at)::timestamptz)
+  AND (s.provider_read_at IS NULL AND s.started_at IS DISTINCT FROM sqlc.arg(started_at)::timestamptz
+       OR s.started_at IS NULL
+       OR s.started_at > sqlc.arg(started_at)::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
                     AND b.origin = 'subscription' AND b.status = 'paid' AND b.period_starts_at < sqlc.arg(started_at)::timestamptz)
 RETURNING s.*;

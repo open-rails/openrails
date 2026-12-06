@@ -150,8 +150,9 @@ func applyRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbillint.Dat
 			if err != nil {
 				continue
 			}
-			// A signup dates a start none recorded, or the evidence put later.
-			if sub.StartedAt == nil || at.Before(*sub.StartedAt) {
+			// A signup dates an unread subscription's start, an unknown start,
+			// or a start the evidence put later.
+			if reconcile.ShouldRecoverStart(sub, &at) {
 				if _, err := reconcile.FillSubscriptionUnknowns(ctx, d, sub.ID, nil, &at, now, nil); err != nil {
 					return err
 				}

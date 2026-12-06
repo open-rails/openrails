@@ -167,6 +167,9 @@ type Subscription struct {
 	// ahead of its paid period's end: set, the cancel is final. Written only by
 	// MarkSubscriptionProviderEnded; a row leaving canceled drops it.
 	ProviderEndedAt *time.Time `json:"provider_ended_at,omitempty"`
+	// ProviderReadAt is when a read of its provider last settled this row; nil
+	// while it still awaits its first provider read.
+	ProviderReadAt *time.Time `json:"-"`
 	// ProviderTerms are the terms its provider last stated; nil without.
 	ProviderTerms *ProviderTerms `json:"-"`
 

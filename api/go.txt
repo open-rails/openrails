@@ -1854,6 +1854,9 @@ pkg openrails/billing, type CustomerType string
 pkg openrails/billing, type DatabaseConfig struct
 pkg openrails/billing, type DatabaseConfig struct, Schema string `yaml:"schema"`
 pkg openrails/billing, type DatabaseConfig struct, SkipMigrations bool `yaml:"skip_migrations"`
+pkg openrails/billing, type DeclaredAccessWindow struct
+pkg openrails/billing, type DeclaredAccessWindow struct, EndsAt time.Time `json:"ends_at"`
+pkg openrails/billing, type DeclaredAccessWindow struct, StartsAt time.Time `json:"starts_at"`
 pkg openrails/billing, type DeclaredAdminGrant struct
 pkg openrails/billing, type DeclaredAdminGrant struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredAdminGrant struct, EndsAt *time.Time `json:"ends_at,omitempty"`
@@ -1908,6 +1911,7 @@ pkg openrails/billing, type DeclaredPurchaseLine struct, Product ProductID `json
 pkg openrails/billing, type DeclaredSubscription struct
 pkg openrails/billing, type DeclaredSubscription struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredSubscription struct, End *DeclaredEnd `json:"end,omitempty"`
+pkg openrails/billing, type DeclaredSubscription struct, History []DeclaredAccessWindow `json:"history,omitempty"`
 pkg openrails/billing, type DeclaredSubscription struct, PSP PSPRef `json:"psp,omitzero"`
 pkg openrails/billing, type DeclaredSubscription struct, Price PriceID `json:"price,omitzero"`
 pkg openrails/billing, type DeclaredSubscription struct, Product ProductID `json:"product,omitzero"`
@@ -1915,6 +1919,7 @@ pkg openrails/billing, type DeclaredSubscription struct, Rail Rail `json:"rail"`
 pkg openrails/billing, type DeclaredSubscription struct, RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
 pkg openrails/billing, type DeclaredSubscription struct, RailTransactionID string `json:"rail_transaction_id,omitempty"`
 pkg openrails/billing, type DeclaredSubscription struct, SourceID string `json:"source_id"`
+pkg openrails/billing, type DeclaredSubscription struct, StartedAt *time.Time `json:"started_at,omitempty"`
 pkg openrails/billing, type DeclineCause string
 pkg openrails/billing, type DeclineReason string
 pkg openrails/billing, type DefaultPaymentMethod struct

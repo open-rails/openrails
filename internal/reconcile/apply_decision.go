@@ -45,9 +45,9 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if err != nil || d.ReadAt.IsZero() {
 		return applied, err
 	}
-	// The start the provider states settles an unknown one before the stamp
-	// dates it from the evidence, as a queued read's settlement does.
-	if d.StatedStart != nil && sub.StartedAt == nil {
+	// The start the provider states settles an unread or unknown start before
+	// the stamp dates it from the evidence, as a queued read's settlement does.
+	if ShouldRecoverStart(sub, d.StatedStart) {
 		if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := FillSubscriptionUnknowns(ctx, database.NewWithPgxTx(tx), id, nil, d.StatedStart, now, nil)
 			return err

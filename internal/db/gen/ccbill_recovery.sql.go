@@ -39,7 +39,7 @@ const cCBillHistoryWaitsForStart = `-- name: CCBillHistoryWaitsForStart :one
 SELECT EXISTS (
     SELECT 1 FROM billing.subscriptions
     WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-      AND deleted_at IS NULL AND started_at IS NULL
+      AND deleted_at IS NULL AND (started_at IS NULL OR provider_read_at IS NULL)
 ) AS waits
 `
 
@@ -198,7 +198,7 @@ SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND rail_subscription_key = ANY($3::text[])
   AND rail = 'ccbill' AND deleted_at IS NULL
-  AND (price_id IS NULL OR started_at IS NULL OR rail_subscription_key = ANY($4::text[]) OR status = 'canceled' AND cancel_type = 'unknown')
+  AND (price_id IS NULL OR started_at IS NULL OR provider_read_at IS NULL OR rail_subscription_key = ANY($4::text[]) OR status = 'canceled' AND cancel_type = 'unknown')
 `
 
 type ListCCBillUnknownsByKeyParams struct {

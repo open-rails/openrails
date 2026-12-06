@@ -27,7 +27,7 @@ SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND rail_subscription_key = ANY(sqlc.arg(keys)::text[])
   AND rail = 'ccbill' AND deleted_at IS NULL
-  AND (price_id IS NULL OR started_at IS NULL OR rail_subscription_key = ANY(sqlc.arg(signed)::text[]) OR status = 'canceled' AND cancel_type = 'unknown');
+  AND (price_id IS NULL OR started_at IS NULL OR provider_read_at IS NULL OR rail_subscription_key = ANY(sqlc.arg(signed)::text[]) OR status = 'canceled' AND cancel_type = 'unknown');
 
 -- name: ListCCBillBookAccessHolders :many
 -- The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
@@ -55,7 +55,7 @@ LIMIT 1;
 SELECT EXISTS (
     SELECT 1 FROM billing.subscriptions
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-      AND deleted_at IS NULL AND started_at IS NULL
+      AND deleted_at IS NULL AND (started_at IS NULL OR provider_read_at IS NULL)
 ) AS waits;
 
 -- name: GetPSPHistoryMark :one
