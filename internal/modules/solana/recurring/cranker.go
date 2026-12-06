@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	solanago "github.com/gagliardetto/solana-go"
 
@@ -40,8 +41,11 @@ type Cranker struct {
 // key owns. A plan's owner is fixed when it is published: a cranker whose key
 // changed (a rotated Transit key) owns none of the plans the old key did, so
 // they wait until a listed cranker holds that key again.
+//
+// The underlying slice is stored atomically so live deployment configuration
+// reloads can swap crankers without restarting the process.
 type Crankers struct {
-	list []*cranker
+	list atomic.Pointer[[]*cranker]
 }
 
 // NewCrankers lists crankers. Each signs only for the merchant its context
@@ -49,10 +53,39 @@ type Crankers struct {
 // signs.
 func NewCrankers(postures controls.Reader, crankers ...Cranker) *Crankers {
 	c := &Crankers{}
+	items := make([]*cranker, 0, len(crankers))
 	for _, k := range crankers {
-		c.list = append(c.list, &cranker{name: k.Name, signer: k.Signer, postures: postures})
+		items = append(items, &cranker{name: k.Name, signer: k.Signer, postures: postures})
 	}
+	c.list.Store(&items)
 	return c
+}
+
+// Replace atomically swaps c's cranker list with next's (or clears it when
+// next is nil).
+func (c *Crankers) Replace(next *Crankers) {
+	if c == nil {
+		return
+	}
+	if next == nil {
+		empty := []*cranker{}
+		c.list.Store(&empty)
+		return
+	}
+	items := next.snapshot()
+	copied := append([]*cranker(nil), items...)
+	c.list.Store(&copied)
+}
+
+func (c *Crankers) snapshot() []*cranker {
+	if c == nil {
+		return nil
+	}
+	p := c.list.Load()
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // BuildCrankers builds the configured crankers; none when none is listed.
@@ -82,33 +115,32 @@ func BuildCrankers(cfgs []billing.SolanaCrankerConfig, transit solanaint.Transit
 
 // Len is how many crankers are listed.
 func (c *Crankers) Len() int {
-	if c == nil {
-		return 0
-	}
-	return len(c.list)
+	return len(c.snapshot())
 }
 
 // Publisher is the first cranker: the one new plans are published by.
 func (c *Crankers) Publisher(ctx context.Context) (solanaint.Signer, solanago.PublicKey, error) {
-	if c.Len() == 0 {
+	list := c.snapshot()
+	if len(list) == 0 {
 		return nil, solanago.PublicKey{}, ErrNoCranker
 	}
-	key, err := c.list[0].PublicKey(ctx)
+	key, err := list[0].PublicKey(ctx)
 	if err != nil {
 		return nil, solanago.PublicKey{}, err
 	}
-	return c.list[0], key, nil
+	return list[0], key, nil
 }
 
 // Owner is the listed cranker holding owner's key now. ErrUnheldPlan when
 // every cranker answered and none does; a cranker that cannot answer is
 // reported instead, since it may be the owner.
 func (c *Crankers) Owner(ctx context.Context, owner solanago.PublicKey) (solanaint.Signer, error) {
-	if c.Len() == 0 {
+	list := c.snapshot()
+	if len(list) == 0 {
 		return nil, ErrNoCranker
 	}
 	var errs []error
-	for _, k := range c.list {
+	for _, k := range list {
 		key, err := k.PublicKey(ctx)
 		if err != nil {
 			errs = append(errs, err)
@@ -126,12 +158,13 @@ func (c *Crankers) Owner(ctx context.Context, owner solanago.PublicKey) (solanai
 
 // Keys are the keys of the crankers that answer, with what the others said.
 func (c *Crankers) Keys(ctx context.Context) ([]solanago.PublicKey, error) {
-	if c == nil {
+	list := c.snapshot()
+	if len(list) == 0 {
 		return nil, nil
 	}
 	var keys []solanago.PublicKey
 	var errs []error
-	for _, k := range c.list {
+	for _, k := range list {
 		key, err := k.PublicKey(ctx)
 		if err != nil {
 			errs = append(errs, err)

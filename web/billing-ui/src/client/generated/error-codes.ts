@@ -34,6 +34,7 @@ export type OpenRailsErrorCode =
   | "checkout_session_not_draft"
   | "checkout_session_not_expirable"
   | "checkout_session_not_payable"
+  | "config_field_locked"
   | "credential_expired"
   | "credential_revoked"
   | "credit_note_exceeds_invoice"
@@ -50,6 +51,7 @@ export type OpenRailsErrorCode =
   | "database_busy"
   | "default_payment_method_invalid"
   | "default_payment_method_required"
+  | "deployment_config_read_only"
   | "direct_card_not_enabled"
   | "discount_code_already_exists"
   | "discount_exhausted"
@@ -245,6 +247,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   checkout_session_not_draft: { status: 409, type: "invalid_request_error", meaning: "The checkout session is no longer a draft: it froze when its customer started to pay." },
   checkout_session_not_expirable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or a draft (deleted, not expired), or its payment is processing." },
   checkout_session_not_payable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or expired, or a draft, which is paid once frozen." },
+  config_field_locked: { status: 409, type: "invalid_request_error", meaning: "One or more requested deployment configuration fields are locked by a higher-precedence source (config file, secret file, or environment variable); metadata.locked_fields lists them." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
   credit_note_exceeds_invoice: { status: 409, type: "invalid_request_error", meaning: "The credit note total or line amount exceeds the remaining creditable or refundable balance on the invoice." },
@@ -261,6 +264,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   database_busy: { status: 503, type: "api_error", meaning: "No database connection is available; retry shortly." },
   default_payment_method_invalid: { status: 400, type: "invalid_request_error", meaning: "The card cannot be the customer's default." },
   default_payment_method_required: { status: 400, type: "invalid_request_error", meaning: "The customer has no default card." },
+  deployment_config_read_only: { status: 405, type: "invalid_request_error", meaning: "Deployment configuration is read-only because Vault KV v2 is not configured for this deployment." },
   direct_card_not_enabled: { status: 403, type: "invalid_request_error", meaning: "Direct card pass-through is disabled; configure pci_compliance: saq_d on the deployment or tokenize the card in the browser." },
   discount_code_already_exists: { status: 409, type: "invalid_request_error", meaning: "A promo code with that case-insensitive code already exists for this merchant." },
   discount_exhausted: { status: 409, type: "invalid_request_error", meaning: "The discount or promo code has reached its redemption limit." },

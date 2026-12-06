@@ -82,11 +82,17 @@ const (
 	RootCheckoutSessionsManage     Permission = "root:checkout-sessions:manage"
 	MerchantInvoicesManage         Permission = "merchant:invoices:manage"
 	RootInvoicesManage             Permission = "root:invoices:manage"
+
+	// Deployment configuration (root-only): reading and editing deployment-level
+	// runtime configuration stored in Vault KV v2.
+	RootDeploymentConfigRead   Permission = "root:deployment-config:read"
+	RootDeploymentConfigManage Permission = "root:deployment-config:manage"
 )
 
 // Permissions is every permission a route checks, in both personas but for
-// RootAdminRateLimitsUnlock, which is root's alone: what a host declares in
-// its auth and grants in its roles.
+// root-only operator permissions (RootAdminRateLimitsUnlock,
+// RootDeploymentConfigRead and RootDeploymentConfigManage): what a host
+// declares in its auth and grants in its roles.
 func Permissions() []Permission {
 	return []Permission{
 		MerchantCustomerRead, RootCustomerRead, MerchantCustomerManage, RootCustomerManage,
@@ -97,6 +103,7 @@ func Permissions() []Permission {
 		MerchantUsageRead, RootUsageRead, MerchantUsageManage, RootUsageManage,
 		MerchantEventsRead, RootEventsRead, MerchantInvoicesManage, RootInvoicesManage, MerchantCheckoutSessionsManage, RootCheckoutSessionsManage,
 		RootAdminRateLimitsUnlock,
+		RootDeploymentConfigRead, RootDeploymentConfigManage,
 	}
 }
 

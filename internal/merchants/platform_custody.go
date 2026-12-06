@@ -128,7 +128,8 @@ func (s *Service) refusePSPCustody(ctx context.Context, id billing.MerchantID, p
 		next = map[string]merchantdocs.Doc[merchantdocs.PSP]{}
 	}
 	next[key] = merchantdocs.Doc[merchantdocs.PSP]{Value: doc}
-	if err := PlatformCustodyRefusal(s.platformVault, next); err != nil {
+	pv, _ := s.currentPlatformVault()
+	if err := PlatformCustodyRefusal(pv, next); err != nil {
 		return err
 	}
 	class := config.EnvironmentClass(doc.Rail, doc.Environment)
@@ -140,6 +141,7 @@ func (s *Service) refusePSPCustody(ctx context.Context, id billing.MerchantID, p
 // platformIdentityRefusal refuses when the merchant's identity in the hosted
 // vault names another tenant or money class than class.
 func (s *Service) platformIdentityRefusal(ctx context.Context, q *gen.Queries, id billing.MerchantID, class string) error {
+	pv, _ := s.currentPlatformVault()
 	row, err := q.GetCustodianByKey(ctx, gen.GetCustodianByKeyParams{MerchantID: id.UUID(), Key: config.PlatformCustodianKey})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -147,7 +149,7 @@ func (s *Service) platformIdentityRefusal(ctx context.Context, q *gen.Queries, i
 	if err != nil {
 		return err
 	}
-	if row.Kind != models.CustodianPlatform || models.DerefStr(row.Environment) != class || models.DerefStr(row.AccountID) != config.PlatformCustodianAccountID(s.platformVault, id.UUID()) {
+	if pv == nil || row.Kind != models.CustodianPlatform || models.DerefStr(row.Environment) != class || models.DerefStr(row.AccountID) != config.PlatformCustodianAccountID(pv, id.UUID()) {
 		return fmt.Errorf("the merchant's hosted-vault identity is %s (%s); its cards stay in that vault: %w", models.DerefStr(row.AccountID), models.DerefStr(row.Environment), ErrPlatformVaultUnavailable)
 	}
 	return nil
@@ -161,10 +163,11 @@ func (s *Service) syncPlatformCustody(ctx context.Context, q *gen.Queries, id bi
 	if len(held) == 0 {
 		return nil
 	}
+	pv, _ := s.currentPlatformVault()
 	served := map[string]merchantdocs.PSP{}
 	for _, key := range slices.Sorted(maps.Keys(held)) {
 		switch {
-		case s.platformVault == nil:
+		case pv == nil:
 			reject(merchantdocs.PSPDoc(key), ErrPlatformVaultUnavailable.Message)
 		case !platformReaches(held[key]):
 			reject(merchantdocs.PSPDoc(key), fmt.Sprintf("the hosted vault cannot present cards to its %s account", held[key].Rail))
@@ -184,7 +187,7 @@ func (s *Service) syncPlatformCustody(ctx context.Context, q *gen.Queries, id bi
 	default:
 		class = models.DerefStr(row.Environment)
 	}
-	identity := config.PlatformCustodianAccountID(s.platformVault, id.UUID())
+	identity := config.PlatformCustodianAccountID(pv, id.UUID())
 	for _, key := range slices.Sorted(maps.Keys(served)) {
 		p := served[key]
 		if c := config.EnvironmentClass(p.Rail, p.Environment); c != class {
@@ -227,7 +230,8 @@ func (s *Service) cardStorageOptions(j joined, p PSPScope) []string {
 	}
 	slices.Sort(out[1:])
 	proxy, _ := custodians.DescriptorOf(models.CustodianPlatform)
-	if s.platformVault != nil && proxy.SupportsRail(models.Rail(p.Rail)) && (platform == nil || platform.Environment == class && !platform.Archived) {
+	pv, _ := s.currentPlatformVault()
+	if pv != nil && proxy.SupportsRail(models.Rail(p.Rail)) && (platform == nil || platform.Environment == class && !platform.Archived) {
 		out = append(out, billing.PlatformCardVault)
 	}
 	return out

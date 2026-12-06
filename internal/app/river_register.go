@@ -434,7 +434,11 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// parks rather than fails.
 		intents.NewMethodDeleteHandler(
 			nmirail.NewMethodDeleteAdapter(r.DB, nmiClients, clock),
-			hscust.NewMethodDeleteAdapter(r.DB, r.Config, clock),
+			func() *hscust.MethodDeleteAdapter {
+				a := hscust.NewMethodDeleteAdapter(r.DB, r.Config, clock)
+				a.ConfigFn = r.EffectiveConfig
+				return a
+			}(),
 			btcust.NewMethodDeleteAdapter(r.DB, r.RailPaymentMethodService, clock),
 		),
 		// A declined card's vault, removed on the breaker's cleanup allowance.

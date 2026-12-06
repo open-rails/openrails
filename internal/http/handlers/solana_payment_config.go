@@ -63,7 +63,7 @@ func acceptedSolanaTokens(r *httprequest.Request, solanaConf *config.SolanaRailC
 			Mint:              mint,
 			Decimals:          decimals,
 			Preferred:         symbol == solanatokens.PreferredStablecoin,
-			RecurringEligible: r.State.SolanaPlanService != nil && recurring.IsRecurringStablecoinSymbol(symbol),
+			RecurringEligible: r.State.SolanaRebillingArmed() && recurring.IsRecurringStablecoinSymbol(symbol),
 		})
 	}
 	return tokens

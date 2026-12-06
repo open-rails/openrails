@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +25,29 @@ type Document struct {
 	Found bool
 }
 
+// VersionMeta is one KV v2 version's metadata entry.
+type VersionMeta struct {
+	Version   int64
+	CreatedAt time.Time
+	Destroyed bool
+	Deleted   bool
+}
+
+// DocumentMetadata is a KV v2 path's version metadata.
+type DocumentMetadata struct {
+	CurrentVersion int64
+	OldestVersion  int64
+	Versions       []VersionMeta
+}
+
+// Mount is the KV v2 mount name this adapter addresses.
+func (a *KVv2Adapter) Mount() string {
+	if a == nil {
+		return ""
+	}
+	return a.mount
+}
+
 // ErrCASMismatch refuses a write whose check-and-set version is not the
 // path's current version.
 var ErrCASMismatch = errors.New("vault: check-and-set version mismatch")
@@ -34,13 +59,23 @@ func (a *KVv2Adapter) documentPath(segment, rel string) string {
 // ReadDocument reads the current version of the document at rel, a path
 // under the mount.
 func (a *KVv2Adapter) ReadDocument(ctx context.Context, rel string) (Document, error) {
+	return a.ReadDocumentVersion(ctx, rel, 0)
+}
+
+// ReadDocumentVersion reads a specific KV v2 version of the document at rel
+// (version <= 0 reads the latest version).
+func (a *KVv2Adapter) ReadDocumentVersion(ctx context.Context, rel string, version int64) (Document, error) {
 	if a.refused != nil {
 		return Document{}, fmt.Errorf("vault kv read: %w", a.refused)
 	}
 	if err := a.login.Wait(ctx); err != nil {
 		return Document{}, fmt.Errorf("vault kv read %s: %w", rel, err)
 	}
-	sec, err := a.client.Logical().ReadWithDataWithContext(ctx, a.documentPath("data", rel), nil)
+	var query map[string][]string
+	if version > 0 {
+		query = map[string][]string{"version": {strconv.FormatInt(version, 10)}}
+	}
+	sec, err := a.client.Logical().ReadWithDataWithContext(ctx, a.documentPath("data", rel), query)
 	if err != nil {
 		return Document{}, fmt.Errorf("vault kv read %s: %w", rel, credentialBackendError(err))
 	}
@@ -56,6 +91,78 @@ func (a *KVv2Adapter) ReadDocument(ctx context.Context, rel string) (Document, e
 		doc.Data, doc.Found = raw, true
 	}
 	return doc, nil
+}
+
+// ReadDocumentMetadata reads KV v2 version metadata for rel. When the path
+// does not exist, a zero DocumentMetadata and nil error are returned. When the
+// token lacks metadata read permission, the returned error wraps
+// ErrPermissionDenied so callers may degrade gracefully.
+func (a *KVv2Adapter) ReadDocumentMetadata(ctx context.Context, rel string) (DocumentMetadata, error) {
+	if a.refused != nil {
+		return DocumentMetadata{}, fmt.Errorf("vault kv metadata: %w", a.refused)
+	}
+	if err := a.login.Wait(ctx); err != nil {
+		return DocumentMetadata{}, fmt.Errorf("vault kv metadata %s: %w", rel, err)
+	}
+	sec, err := a.client.Logical().ReadWithDataWithContext(ctx, a.documentPath("metadata", rel), nil)
+	if err != nil {
+		return DocumentMetadata{}, fmt.Errorf("vault kv metadata %s: %w", rel, credentialBackendError(err))
+	}
+	if sec == nil || sec.Data == nil {
+		return DocumentMetadata{}, nil
+	}
+	var out DocumentMetadata
+	out.CurrentVersion = jsonInt64(sec.Data["current_version"])
+	out.OldestVersion = jsonInt64(sec.Data["oldest_version"])
+	if rawVersions, ok := sec.Data["versions"].(map[string]any); ok {
+		for k, v := range rawVersions {
+			ver, err := strconv.ParseInt(k, 10, 64)
+			if err != nil || ver <= 0 {
+				continue
+			}
+			entry, _ := v.(map[string]any)
+			vm := VersionMeta{Version: ver}
+			if entry != nil {
+				if s, ok := entry["created_time"].(string); ok {
+					vm.CreatedAt, _ = time.Parse(time.RFC3339Nano, s)
+				}
+				if d, ok := entry["destroyed"].(bool); ok {
+					vm.Destroyed = d
+				}
+				if dt, ok := entry["deletion_time"].(string); ok && strings.TrimSpace(dt) != "" {
+					vm.Deleted = true
+				}
+			}
+			out.Versions = append(out.Versions, vm)
+		}
+		slices.SortFunc(out.Versions, func(a, b VersionMeta) int {
+			switch {
+			case a.Version < b.Version:
+				return -1
+			case a.Version > b.Version:
+				return 1
+			default:
+				return 0
+			}
+		})
+	}
+	return out, nil
+}
+
+func jsonInt64(v any) int64 {
+	switch n := v.(type) {
+	case json.Number:
+		i, _ := n.Int64()
+		return i
+	case float64:
+		return int64(n)
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	default:
+		return 0
+	}
 }
 
 // WriteDocument writes data, a JSON object, at rel when cas is the path's

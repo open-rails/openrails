@@ -201,7 +201,7 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 				// down: it is listed as temporarily unavailable, without the
 				// values a browser would drive it with.
 				s.notePSP(ctx, slog.LevelWarn, scope.ID, "unchecked", "payment config: PSP credentials could not be checked; listed as temporarily unavailable", logx.Err(err), "merchant_id", id.String(), "rail", scope.Rail, "psp", scope.Key)
-				cfg, _, _ := PublicPSPConfigFor(scope, custodian, s.directCard)
+				cfg, _, _ := PublicPSPConfigFor(scope, custodian, s.isDirectCardEnabled())
 				if cfg.PSPID.IsZero() {
 					cfg.PSPID, cfg.Rail, cfg.Key = billing.PSPID(scope.ID), billing.Rail(strings.ToLower(scope.Rail)), strings.ToLower(scope.Key)
 				}
@@ -233,7 +233,7 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 				continue
 			}
 		}
-		cfg, reason, ok := PublicPSPConfigFor(scope, custodian, s.directCard)
+		cfg, reason, ok := PublicPSPConfigFor(scope, custodian, s.isDirectCardEnabled())
 		if !ok {
 			s.notePSP(ctx, slog.LevelWarn, scope.ID, "withheld: "+reason, "payment config: armed PSP withheld from browsers", "merchant_id", id.String(), "rail", scope.Rail, "psp", scope.Key, "reason", reason)
 			continue

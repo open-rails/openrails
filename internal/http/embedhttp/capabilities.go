@@ -19,7 +19,9 @@ func CapabilitiesFor(rt *app.Runtime, on config.RouteGroups, providerRoutes rout
 		"stripe_billing_portal":          providerRoutes.StripePortal,
 		"solana_one_time_payments":       providerRoutes.Solana,
 		"solana_subscription_management": providerRoutes.SolanaSigning,
+		"solana_rebilling":               rt != nil && rt.SolanaRebillingArmed(),
 		"merchant_config_edits":          config && rt.MerchantConfigManageable(),
+		"deployment_config_edits":        config && rt.DeploymentConfigManageable(),
 	}}
 	for name, on := range extra {
 		caps.Features[name] = on

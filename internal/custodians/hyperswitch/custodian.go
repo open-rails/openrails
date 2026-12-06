@@ -19,11 +19,13 @@ import (
 )
 
 // Deps supplies deployment-level configuration for the HyperSwitch custodian
-// adapter.
+// adapter. When ConfigFn is set, APIBaseURL, SDKURL and Fixture are read live
+// from deployment configuration.
 type Deps struct {
 	APIBaseURL string
 	SDKURL     string
 	Fixture    bool
+	ConfigFn   func() *billing.Config
 }
 
 // Custodian is the HyperSwitch neutral vault adapter.
@@ -69,18 +71,35 @@ func Client(ctx context.Context, cfg *billing.Config, postures controls.Reader, 
 	})
 }
 
+func (c *Custodian) liveDeps() (apiBaseURL, sdkURL string, fixture bool) {
+	if c == nil {
+		return "", "", false
+	}
+	if c.deps.ConfigFn != nil {
+		cfg := c.deps.ConfigFn()
+		if cfg == nil || cfg.HyperSwitch == (billing.HyperSwitchConfig{}) {
+			return "", "", false
+		}
+		canonical, err := custodians.CanonicalDeploymentURL(cfg.HyperSwitch.APIBaseURL)
+		if err != nil {
+			return "", "", false
+		}
+		return canonical, strings.TrimSpace(cfg.HyperSwitch.SDKURL), config.HyperSwitchFixture(cfg)
+	}
+	return strings.TrimSpace(c.deps.APIBaseURL), strings.TrimSpace(c.deps.SDKURL), c.deps.Fixture
+}
+
 func (c *Custodian) deploymentURL(creds custodians.Credentials) string {
 	if u := strings.TrimSpace(creds.DeploymentURL); u != "" {
 		return u
 	}
-	if c != nil {
-		return strings.TrimSpace(c.deps.APIBaseURL)
-	}
-	return ""
+	apiBase, _, _ := c.liveDeps()
+	return apiBase
 }
 
 func (c *Custodian) liveFixtureBlocked(env string) bool {
-	return c != nil && c.deps.Fixture && strings.EqualFold(strings.TrimSpace(env), config.ClassLive)
+	_, _, fixture := c.liveDeps()
+	return fixture && strings.EqualFold(strings.TrimSpace(env), config.ClassLive)
 }
 
 var _ custodians.Adapter = (*Custodian)(nil)

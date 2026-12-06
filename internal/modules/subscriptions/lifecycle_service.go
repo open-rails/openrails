@@ -50,6 +50,7 @@ import (
 type SubscriptionLifecycleService struct {
 	DB                 *db.DB
 	Config             *billing.Config
+	configFn           func() *billing.Config
 	clock              clockwork.Clock
 	ProductService     *catalog.ProductService
 	PriceService       *catalog.PriceService
@@ -118,6 +119,23 @@ func (s *SubscriptionLifecycleService) Clock() clockwork.Clock {
 // SetConfig sets the config for feature flag access
 func (s *SubscriptionLifecycleService) SetConfig(cfg *billing.Config) {
 	s.Config = cfg
+}
+
+// SetConfigFunc installs a live deployment configuration reader.
+func (s *SubscriptionLifecycleService) SetConfigFunc(fn func() *billing.Config) {
+	s.configFn = fn
+}
+
+func (s *SubscriptionLifecycleService) effectiveConfig() *billing.Config {
+	if s == nil {
+		return nil
+	}
+	if s.configFn != nil {
+		if cfg := s.configFn(); cfg != nil {
+			return cfg
+		}
+	}
+	return s.Config
 }
 
 // declinedCardRefresh is the refresh a card declined as expired or reissued

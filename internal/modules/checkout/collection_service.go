@@ -154,7 +154,7 @@ func parseSolanaPlanTerms(cfg map[string]string) (solanaPlanTerms, error) {
 // solanaPlanOwned refuses a plan no listed cranker owns: its renewals could
 // not be pulled, so it is not sold.
 func (s *Collector) solanaPlanOwned(ctx context.Context, terms solanaPlanTerms) error {
-	if s.deps.solanaPrepareSubscribe == nil {
+	if s.deps.solanaPrepareSubscribe == nil || !s.deps.solanaPrepareSubscribe.HasCrankers() {
 		return fmt.Errorf("%w: %v", ErrCollectionValidation, recurring.ErrNoCranker)
 	}
 	err := s.deps.solanaPrepareSubscribe.Holds(ctx, terms.owner)
@@ -562,7 +562,7 @@ func solanaBuildRequestFromSession(session *models.Collection, account, tokenSym
 // RailState so a first-timer's second POST (after init lands) returns the
 // subscribe tx. The poller mirrors the confirmed subscribe via ConfirmEnrollment.
 func (s *Collector) buildSolanaSubscribeTransaction(ctx context.Context, session *models.Collection, account string) (*solanamodule.PayTransactionResponse, error) {
-	if s.deps.solanaPrepareSubscribe == nil || s.deps.solanaEnroll == nil {
+	if !s.deps.solanaRecurringArmed() {
 		return nil, fmt.Errorf("%w: solana recurring billing is not configured", ErrCollectionValidation)
 	}
 	if session.RailState == nil {

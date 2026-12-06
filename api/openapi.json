@@ -18394,6 +18394,277 @@
         ]
       }
     },
+    "/v1/deployment/configuration": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GetDeploymentConfiguration",
+        "description": "Read the deployment's effective runtime configuration, Vault revision, config/env locks, shadowed keys and audit metadata (secrets redacted).",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentConfigurationState"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:deployment-config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "UpdateDeploymentConfiguration",
+        "description": "Merge unlocked deployment runtime configuration fields into Vault KV v2 with check-and-set and hot-reload across replicas.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDeploymentConfigurationParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentConfigurationState"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:deployment-config:manage"
+        },
+        "x-openrails-person": true,
+        "x-openrails-operation-limit": "deployment_config",
+        "x-openrails-error-metadata": {
+          "locked_fields": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DeploymentConfigLock"
+            }
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "x-openrails-errors": [
+          "config_field_locked",
+          "deployment_config_read_only",
+          "invalid_param",
+          "person_required",
+          "rate_limit_exceeded",
+          "revision_mismatch",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/configuration/solana-cranker/generate": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GenerateSolanaCranker",
+        "description": "Explicitly generate a new Solana cranker Ed25519 key in Vault Transit (when available) or Vault KV v2 and append it to solana.crankers.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateSolanaCrankerParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentConfigurationState"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:deployment-config:manage"
+        },
+        "x-openrails-person": true,
+        "x-openrails-operation-limit": "deployment_config",
+        "x-openrails-error-metadata": {
+          "locked_fields": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DeploymentConfigLock"
+            }
+          },
+          "revision": {
+            "type": "integer"
+          }
+        },
+        "x-openrails-errors": [
+          "config_field_locked",
+          "deployment_config_read_only",
+          "invalid_param",
+          "person_required",
+          "rate_limit_exceeded",
+          "revision_mismatch",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/configuration/history": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListDeploymentConfigurationHistory",
+        "description": "List Vault KV v2 deployment configuration revisions with redacted field diffs and per-version audit provenance.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentConfigHistoryPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:deployment-config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
+    "/v1/deployment/configuration/export": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ExportDeploymentConfiguration",
+        "description": "Export the deployment's effective runtime configuration as valid YAML with secrets stripped.",
+        "parameters": [
+          {
+            "name": "clean",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:deployment-config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
     "/v1/events": {
       "get": {
         "tags": [
@@ -20133,6 +20404,8 @@
                 "root:config:read",
                 "root:customer:manage",
                 "root:customer:read",
+                "root:deployment-config:manage",
+                "root:deployment-config:read",
                 "root:entitlements:read",
                 "root:events:read",
                 "root:invoices:manage",
@@ -21631,6 +21904,20 @@
           "token_header"
         ]
       },
+      "CaptchaPatch": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "site_key": {
+            "type": "string"
+          },
+          "secret_key": {
+            "type": "string"
+          }
+        }
+      },
       "CardDetails": {
         "type": "object",
         "properties": {
@@ -21778,6 +22065,17 @@
             "type": "string"
           },
           "token": {
+            "type": "string"
+          }
+        }
+      },
+      "CardVaultPatch": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "kv_mount": {
             "type": "string"
           }
         }
@@ -25342,6 +25640,158 @@
           "deleted"
         ]
       },
+      "DeploymentConfigAudit": {
+        "type": "object",
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "actor_label": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        }
+      },
+      "DeploymentConfigFieldChange": {
+        "type": "object",
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "before": {},
+          "after": {},
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "field"
+        ]
+      },
+      "DeploymentConfigHistoryPage": {
+        "type": "object",
+        "properties": {
+          "revisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentConfigRevision"
+            }
+          },
+          "metadata_degraded": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revisions"
+        ]
+      },
+      "DeploymentConfigLock": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "DeploymentConfigRevision": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "destroyed": {
+            "type": "boolean"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "audit": {
+            "$ref": "#/components/schemas/DeploymentConfigAudit"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentConfigFieldChange"
+            }
+          }
+        },
+        "required": [
+          "revision"
+        ]
+      },
+      "DeploymentConfigurationState": {
+        "type": "object",
+        "properties": {
+          "writable": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "vault_path": {
+            "type": "string"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/EffectiveDeploymentConfig"
+          },
+          "locks": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/DeploymentConfigLock"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vault_shadowed": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          },
+          "audit": {
+            "$ref": "#/components/schemas/DeploymentConfigAudit"
+          },
+          "degraded": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "writable",
+          "revision",
+          "effective",
+          "locks"
+        ]
+      },
       "DeploymentDegradedMerchant": {
         "type": "object",
         "properties": {
@@ -26477,6 +26927,102 @@
           }
         }
       },
+      "EffectiveCaptcha": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "site_key": {
+            "type": "string"
+          },
+          "secret_key_set": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "site_key",
+          "secret_key_set",
+          "enabled"
+        ]
+      },
+      "EffectiveCardVault": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "kv_mount": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "kv_mount"
+        ]
+      },
+      "EffectiveDeploymentConfig": {
+        "type": "object",
+        "properties": {
+          "pci_compliance": {
+            "type": "string",
+            "enum": [
+              "saq_a",
+              "saq_d"
+            ]
+          },
+          "rate_limits": {
+            "$ref": "#/components/schemas/EffectiveRateLimits"
+          },
+          "captcha": {
+            "$ref": "#/components/schemas/EffectiveCaptcha"
+          },
+          "card_vault": {
+            "$ref": "#/components/schemas/EffectiveCardVault"
+          },
+          "hyperswitch": {
+            "$ref": "#/components/schemas/EffectiveHyperSwitch"
+          },
+          "solana": {
+            "$ref": "#/components/schemas/EffectiveSolana"
+          },
+          "solana_rebilling_armed": {
+            "type": "boolean"
+          },
+          "vault_transit_available": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pci_compliance",
+          "rate_limits",
+          "captcha",
+          "card_vault",
+          "hyperswitch",
+          "solana",
+          "solana_rebilling_armed",
+          "vault_transit_available"
+        ]
+      },
+      "EffectiveHyperSwitch": {
+        "type": "object",
+        "properties": {
+          "api_base_url": {
+            "type": "string"
+          },
+          "sdk_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "api_base_url",
+          "sdk_url"
+        ]
+      },
       "EffectiveLowBalanceLine": {
         "type": "object",
         "properties": {
@@ -26500,6 +27046,74 @@
           "currency",
           "amount",
           "source"
+        ]
+      },
+      "EffectiveRateLimit": {
+        "type": "object",
+        "properties": {
+          "requests_per_minute": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requests_per_minute"
+        ]
+      },
+      "EffectiveRateLimits": {
+        "type": "object",
+        "properties": {
+          "purchase": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "payment": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "subscribe": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "webhook": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          }
+        },
+        "required": [
+          "purchase",
+          "payment",
+          "subscribe",
+          "webhook"
+        ]
+      },
+      "EffectiveSolana": {
+        "type": "object",
+        "properties": {
+          "crankers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EffectiveSolanaCranker"
+            }
+          }
+        },
+        "required": [
+          "crankers"
+        ]
+      },
+      "EffectiveSolanaCranker": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "private_key_set": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode"
         ]
       },
       "EnsureCustomersParams": {
@@ -26874,6 +27488,7 @@
               "checkout_session_not_draft",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
+              "config_field_locked",
               "credential_expired",
               "credential_revoked",
               "credit_note_exceeds_invoice",
@@ -26890,6 +27505,7 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
+              "deployment_config_read_only",
               "direct_card_not_enabled",
               "discount_code_already_exists",
               "discount_exhausted",
@@ -27260,6 +27876,20 @@
           "expires_at"
         ]
       },
+      "GenerateSolanaCrankerParams": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "key_name": {
+            "type": "string"
+          }
+        }
+      },
       "Health": {
         "type": "object",
         "properties": {
@@ -27292,6 +27922,17 @@
           "keys",
           "truncated"
         ]
+      },
+      "HyperSwitchPatch": {
+        "type": "object",
+        "properties": {
+          "api_base_url": {
+            "type": "string"
+          },
+          "sdk_url": {
+            "type": "string"
+          }
+        }
       },
       "Incident": {
         "type": "object",
@@ -34799,6 +35440,23 @@
           "environments"
         ]
       },
+      "RateLimitsPatch": {
+        "type": "object",
+        "properties": {
+          "purchase": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "payment": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "subscribe": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          },
+          "webhook": {
+            "$ref": "#/components/schemas/EffectiveRateLimit"
+          }
+        }
+      },
       "RatePrice": {
         "type": "object",
         "properties": {
@@ -35924,6 +36582,34 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "SolanaCrankerInput": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "private_key": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          }
+        }
+      },
+      "SolanaPatch": {
+        "type": "object",
+        "properties": {
+          "crankers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SolanaCrankerInput"
+            }
           }
         }
       },
@@ -37916,6 +38602,42 @@
           }
         }
       },
+      "UpdateDeploymentConfigurationParams": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "attest_saq_d": {
+            "type": "boolean"
+          },
+          "pci_compliance": {
+            "type": "string",
+            "enum": [
+              "saq_a",
+              "saq_d"
+            ]
+          },
+          "rate_limits": {
+            "$ref": "#/components/schemas/RateLimitsPatch"
+          },
+          "captcha": {
+            "$ref": "#/components/schemas/CaptchaPatch"
+          },
+          "card_vault": {
+            "$ref": "#/components/schemas/CardVaultPatch"
+          },
+          "hyperswitch": {
+            "$ref": "#/components/schemas/HyperSwitchPatch"
+          },
+          "solana": {
+            "$ref": "#/components/schemas/SolanaPatch"
+          }
+        }
+      },
       "UpdateDiscountCodeParams": {
         "type": "object",
         "properties": {
@@ -39018,6 +39740,7 @@
               "checkout_session_not_draft",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
+              "config_field_locked",
               "credential_expired",
               "credential_revoked",
               "credit_note_exceeds_invoice",
@@ -39034,6 +39757,7 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
+              "deployment_config_read_only",
               "direct_card_not_enabled",
               "discount_code_already_exists",
               "discount_exhausted",
@@ -39920,6 +40644,7 @@
               "checkout_session_not_draft",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
+              "config_field_locked",
               "credential_expired",
               "credential_revoked",
               "credit_note_exceeds_invoice",
@@ -39936,6 +40661,7 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
+              "deployment_config_read_only",
               "direct_card_not_enabled",
               "discount_code_already_exists",
               "discount_exhausted",
@@ -40426,6 +41152,11 @@
       "type": "invalid_request_error",
       "meaning": "The checkout is complete or expired, or a draft, which is paid once frozen."
     },
+    "config_field_locked": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "One or more requested deployment configuration fields are locked by a higher-precedence source (config file, secret file, or environment variable); metadata.locked_fields lists them."
+    },
     "credential_expired": {
       "status": 401,
       "type": "authentication_error",
@@ -40505,6 +41236,11 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The customer has no default card."
+    },
+    "deployment_config_read_only": {
+      "status": 405,
+      "type": "invalid_request_error",
+      "meaning": "Deployment configuration is read-only because Vault KV v2 is not configured for this deployment."
     },
     "direct_card_not_enabled": {
       "status": 403,

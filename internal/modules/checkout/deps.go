@@ -32,10 +32,11 @@ import (
 // Lightweight callers (such as CLI tools or eligibility checks) need only DB
 // and, optionally, Clock.
 type Deps struct {
-	DB     *db.DB
-	Clock  clockwork.Clock
-	Config *billing.Config
-	Log    *slog.Logger
+	DB       *db.DB
+	Clock    clockwork.Clock
+	Config   *billing.Config
+	ConfigFn func() *billing.Config
+	Log      *slog.Logger
 
 	Products      *catalog.ProductService
 	Prices        *catalog.PriceService
@@ -72,10 +73,11 @@ type Deps struct {
 // direct/hosted/Solana sales, saved-card setup, subscription changes, and
 // recurring/usage money movement).
 type checkoutDeps struct {
-	db     *db.DB
-	clock  clockwork.Clock
-	config *billing.Config
-	log    *slog.Logger
+	db       *db.DB
+	clock    clockwork.Clock
+	config   *billing.Config
+	configFn func() *billing.Config
+	log      *slog.Logger
 
 	products      *catalog.ProductService
 	prices        *catalog.PriceService
@@ -130,6 +132,7 @@ func newCheckoutDeps(deps Deps) *checkoutDeps {
 		db:                    database,
 		clock:                 timeutil.FirstClock(deps.Clock),
 		config:                deps.Config,
+		configFn:              deps.ConfigFn,
 		log:                   logger,
 		products:              deps.Products,
 		prices:                deps.Prices,
@@ -157,6 +160,38 @@ func newCheckoutDeps(deps Deps) *checkoutDeps {
 		solanaMints:           deps.SolanaMintDecimals,
 		solanaMintInfo:        deps.SolanaMintInfo,
 	}
+}
+
+func (d *checkoutDeps) effectiveConfig() *billing.Config {
+	if d == nil {
+		return nil
+	}
+	if d.configFn != nil {
+		if cfg := d.configFn(); cfg != nil {
+			return cfg
+		}
+	}
+	return d.config
+}
+
+func (d *checkoutDeps) hyperSwitchDeploymentURL() string {
+	if d == nil {
+		return ""
+	}
+	if cfg := d.effectiveConfig(); cfg != nil {
+		if cfg.HyperSwitch == (billing.HyperSwitchConfig{}) {
+			return ""
+		}
+		if canonical, err := custodians.CanonicalDeploymentURL(cfg.HyperSwitch.APIBaseURL); err == nil {
+			return canonical
+		}
+		return ""
+	}
+	return d.hyperSwitchDeployment
+}
+
+func (d *checkoutDeps) solanaRecurringArmed() bool {
+	return d != nil && d.solanaPrepareSubscribe != nil && d.solanaEnroll != nil && d.solanaPrepareSubscribe.HasCrankers()
 }
 
 // Collector executes collections, card/hosted/Solana payments, saved-card

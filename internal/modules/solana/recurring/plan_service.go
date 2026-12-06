@@ -65,6 +65,11 @@ func NewSignerSubmitter(crankers *Crankers, resolve RPCResolver) Submitter {
 	return &signerSubmitter{crankers: crankers, resolve: resolve}
 }
 
+// HasCrankers reports whether at least one cranker is currently armed.
+func (s *signerSubmitter) HasCrankers() bool {
+	return s != nil && s.crankers.Len() > 0
+}
+
 func (s *signerSubmitter) rpcFor(ctx context.Context, tenantID billing.MerchantID) (*solanaint.RPCClient, error) {
 	if s.resolve != nil {
 		rpc, err := s.resolve(ctx, tenantID)

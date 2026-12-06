@@ -52,7 +52,8 @@ func (s *Service) validatePSPCustodian(ctx context.Context, mid billing.Merchant
 	}
 	if key == config.PlatformCustodianKey {
 		proxy, _ := custodians.DescriptorOf(models.CustodianPlatform)
-		if s.platformVault == nil {
+		pv, _ := s.currentPlatformVault()
+		if pv == nil {
 			return ErrPlatformVaultUnavailable
 		}
 		if !proxy.SupportsRail(models.Rail(rail)) {

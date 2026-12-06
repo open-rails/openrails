@@ -468,7 +468,7 @@ func (s *Collector) usageCharge(ctx context.Context, q *gen.Queries, merchantID,
 			return usageCharge{kind: usageChargeObserved, method: method, psp: psp, receipt: receipt}, nil
 		}
 	}
-	custody, err := payments.FreezeCustodianBinding(ctx, s.custodiansRegistry(), q, payments.CustodyOf(s.deps.db), *method, psp, s.deps.hyperSwitchDeployment)
+	custody, err := payments.FreezeCustodianBinding(ctx, s.custodiansRegistry(), q, payments.CustodyOf(s.deps.db), *method, psp, s.deps.hyperSwitchDeploymentURL())
 	if err != nil {
 		return usageCharge{}, err
 	}

@@ -82,9 +82,10 @@ const (
 	// scope, or its root: name in the root scope (Can). Admin changes do not
 	// require a recent sign-in.
 	AuthMerchant Tier = "merchant"
-	// AuthRoot: a person or an application holding the route's root:
+	// AuthRoot: a deployment-level operator holding the route's root:
 	// permission in the Authenticator's root scope (Can). Cross-merchant; no
-	// merchant binding is required or pinned.
+	// merchant binding is required or pinned. When UnboundRoot is set,
+	// credentials bound to a non-root scope are refused.
 	AuthRoot Tier = "root"
 	// AuthSignedIn: a person or an application at the request's merchant; no
 	// permission.
@@ -211,6 +212,10 @@ type Route struct {
 	// in-process host, may take; an API key or service token holding the
 	// permission is refused person_required.
 	Person bool
+	// UnboundRoot: an AuthRoot route that refuses credentials bound to any
+	// non-root (merchant) scope even if the authenticator would otherwise
+	// answer Can on root.
+	UnboundRoot bool
 	// Limit meters the operation per human administrator, after authorization.
 	Limit middleware.AdminOperation
 	// When is the configuration the route needs to be mounted.
@@ -284,7 +289,7 @@ var allRoutes, index = func() ([]Route, map[string]Route) {
 	for _, resource := range [][]Route{
 		metaRoutes, configRoutes, invoicesRoutes, creditNotesRoutes, checkoutSessionRoutes, catalogRoutes, discountRoutes, taxRateRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes, customerAddressesRoutes, customerSessionsRoutes,
 		creditsRoutes, meteringRoutes, allowancesRoutes, paymentsRoutes, paymentMethodsRoutes, mandatesRoutes, pspsRoutes,
-		merchantRoutes, opsRoutes, pendingActionsRoutes,
+		merchantRoutes, deploymentConfigRoutes, opsRoutes, pendingActionsRoutes,
 	} {
 		all = append(all, resource...)
 	}
@@ -323,6 +328,8 @@ func (r Route) authority() error {
 		return fmt.Errorf("a %s route checks a permission: a merchant route's is its staff group's, an application route names its own", r.Auth)
 	case free && (needs != (Pair{}) || r.Permission != (Pair{})):
 		return fmt.Errorf("a %s route checks no permission, so it cannot name one", r.Auth)
+	case r.Auth == AuthRoot && (needs.Root == "" || needs.Merchant != ""):
+		return fmt.Errorf("a root route names a root: permission alone")
 	}
 	programmatic := r.Auth == AuthApplication
 	switch {

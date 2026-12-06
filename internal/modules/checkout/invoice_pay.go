@@ -379,7 +379,7 @@ type InvoiceCard struct {
 func (s *Collector) CheckDirectCardOption(option InvoiceOption) error {
 	var cfg *billing.Config
 	if s != nil && s.deps != nil {
-		cfg = s.deps.config
+		cfg = s.deps.effectiveConfig()
 	}
 	if !config.DirectCardEnabled(cfg) {
 		return payments.ErrDirectCardNotEnabled
@@ -522,7 +522,7 @@ type newCard struct {
 func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document payable) (InvoiceCharge, error) {
 	if in.Card != nil {
 		defer in.Card.Card.Zero()
-		if in.Card.Card != nil && (s == nil || s.deps == nil || !config.DirectCardEnabled(s.deps.config)) {
+		if in.Card.Card != nil && (s == nil || s.deps == nil || !config.DirectCardEnabled(s.deps.effectiveConfig())) {
 			return InvoiceCharge{}, payments.ErrDirectCardNotEnabled
 		}
 	}
@@ -742,8 +742,8 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 				}
 			}
 			var deploymentURL string
-			if s.deps.config != nil {
-				deploymentURL = s.deps.config.HyperSwitch.APIBaseURL
+			if cfg := s.deps.effectiveConfig(); cfg != nil {
+				deploymentURL = cfg.HyperSwitch.APIBaseURL
 			}
 			binding, err := payments.FreezeCustodianBinding(ctx, s.deps.custodians, q, payments.CustodyOf(d), row, chosen.PSPID, deploymentURL)
 			if err != nil {
