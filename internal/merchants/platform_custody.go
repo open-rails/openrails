@@ -24,7 +24,7 @@ import (
 
 // A PSP stores the cards it takes where its custodian says: its own vault
 // (""), a declared custodian, or the deployment's hosted vault
-// (billing.PlatformCustodian). The hosted vault is a custodian like any
+// (billing.PlatformCardVault). The hosted vault is a custodian like any
 // other: the merchant's identity in it is the custodians row keyed platform,
 // registered when a PSP first names it.
 
@@ -33,11 +33,11 @@ var (
 	// hosted vault where the deployment has none, or the merchant's identity
 	// in it names another tenant or money class.
 	ErrPlatformVaultUnavailable = apperr.New(http.StatusConflict, billing.CodePlatformVaultUnavailable,
-		"this deployment has no hosted vault for its posture; store the PSP's cards in its own vault or a declared custodian").WithParam("custodian")
+		"this deployment has no hosted vault for its posture; store the PSP's cards in its own vault or a declared card vault").WithParam("card_vault")
 	// ErrPlatformVaultMixedClass refuses live and test PSPs storing cards in
 	// the hosted vault: one identity in it holds one money class.
 	ErrPlatformVaultMixedClass = apperr.New(http.StatusConflict, billing.CodePlatformVaultMixedClass,
-		"PSPs storing cards in the hosted vault mix live and test").WithParam("custodian")
+		"PSPs storing cards in the hosted vault mix live and test").WithParam("card_vault")
 )
 
 // liveCardPSPs are the merchant's live PSPs whose rail charges saved cards.
@@ -94,7 +94,7 @@ func PlatformCustodyRefusal(vault *billing.CardVaultConfig, psps map[string]merc
 	}
 	for _, key := range slices.Sorted(maps.Keys(held)) {
 		if !platformReaches(held[key]) {
-			return apperr.Invalidf("psp %s: the hosted vault cannot present cards to its %s account", key, held[key].Rail).WithParam("custodian")
+			return apperr.Invalidf("psp %s: the hosted vault cannot present cards to its %s account", key, held[key].Rail).WithParam("card_vault")
 		}
 	}
 	if _, mixed := platformClass(held); mixed {
@@ -233,7 +233,7 @@ func (s *Service) cardStorageOptions(j joined, p PSPScope) []string {
 	slices.Sort(out[1:])
 	proxy, _ := custodians.DescriptorOf(models.CustodianPlatform)
 	if s.platformVault != nil && proxy.SupportsRail(models.Rail(p.Rail)) && (platform == nil || platform.Environment == class && !platform.Archived) {
-		out = append(out, billing.PlatformCustodian)
+		out = append(out, billing.PlatformCardVault)
 	}
 	return out
 }

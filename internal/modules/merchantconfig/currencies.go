@@ -22,28 +22,28 @@ import (
 
 // NormalizeCurrencies validates the merchant's own units and returns its
 // currency registry: OpenRails' with them.
-func NormalizeCurrencies(in []billing.MerchantCurrency) (currency.Registry, error) {
+func NormalizeCurrencies(in []billing.PricingUnit) (currency.Registry, error) {
 	units := make([]currency.Units, 0, len(in))
 	for i, c := range in {
 		u, err := currency.Unit(string(c.Code), c.Name, c.Symbol, c.Scale)
 		if err != nil {
-			return currency.Registry{}, fmt.Errorf("currencies[%d]: %w", i, err)
+			return currency.Registry{}, fmt.Errorf("pricing_units[%d]: %w", i, err)
 		}
 		units = append(units, u)
 	}
 	registry, err := currency.NewRegistry(units)
 	if err != nil {
-		return currency.Registry{}, fmt.Errorf("currencies: %w", err)
+		return currency.Registry{}, fmt.Errorf("pricing_units: %w", err)
 	}
 	return registry, nil
 }
 
 // Currencies are a registry's units as the wire shows them, in code order.
-func Currencies(r currency.Registry) []billing.MerchantCurrency {
+func Currencies(r currency.Registry) []billing.PricingUnit {
 	units := r.Units()
-	out := make([]billing.MerchantCurrency, 0, len(units))
+	out := make([]billing.PricingUnit, 0, len(units))
 	for _, u := range units {
-		out = append(out, billing.MerchantCurrency{Code: catalog.Currency(u.Code), Name: u.Name, Symbol: u.Symbol, Scale: u.Decimals})
+		out = append(out, billing.PricingUnit{Code: catalog.Currency(u.Code), Name: u.Name, Symbol: u.Symbol, Scale: u.Decimals})
 	}
 	return out
 }
@@ -51,7 +51,7 @@ func Currencies(r currency.Registry) []billing.MerchantCurrency {
 // UnitsDoc names, among a merchant's refused documents, the units a loaded
 // document removed or rescaled while something counts them: their previous
 // declaration keeps serving.
-const UnitsDoc = "currencies"
+const UnitsDoc = "pricing_units"
 
 // UnitsInUse are the merchant's units something counts: a balance, a price, a
 // product's credit or a rate card.
@@ -97,7 +97,7 @@ func WithCountedUnits(ctx context.Context, q *gen.Queries, merchant uuid.UUID, r
 }
 
 // ChangedUnits are the units held declares that next removes or rescales.
-func ChangedUnits(held []billing.MerchantCurrency, next currency.Registry) []string {
+func ChangedUnits(held []billing.PricingUnit, next currency.Registry) []string {
 	var out []string
 	for _, u := range held {
 		code := strings.ToUpper(strings.TrimSpace(string(u.Code)))
@@ -115,12 +115,12 @@ func ChangedUnits(held []billing.MerchantCurrency, next currency.Registry) []str
 // it, named by its code: configuration is authored in a file or Vault, but a
 // unit's scale is what its stored amounts mean, evidence its grants supply. Another unit in use keeps the declaration served before
 // (previous), and one no declaration served is named alone.
-func KeepCountedUnits(inUse []string, counted map[string]int, previous []billing.MerchantCurrency, doc *billing.MerchantSettings) string {
-	served := map[string]billing.MerchantCurrency{}
+func KeepCountedUnits(inUse []string, counted map[string]int, previous []billing.PricingUnit, doc *billing.MerchantSettings) string {
+	served := map[string]billing.PricingUnit{}
 	for _, u := range previous {
 		served[strings.ToUpper(string(u.Code))] = u
 	}
-	currencies := slices.Clone(doc.Currencies)
+	currencies := slices.Clone(doc.PricingUnits)
 	declared := map[string]int{}
 	for i, u := range currencies {
 		declared[strings.ToUpper(string(u.Code))] = i
@@ -134,7 +134,7 @@ func KeepCountedUnits(inUse []string, counted map[string]int, previous []billing
 			// The served declaration names and shows the unit; the book's
 			// scale is what its amounts were written at.
 			if !kept || old.Scale != scale {
-				old, kept = billing.MerchantCurrency{Code: catalog.Currency(code), Name: code, Scale: scale}, true
+				old, kept = billing.PricingUnit{Code: catalog.Currency(code), Name: code, Scale: scale}, true
 				if ok {
 					old.Name, old.Symbol = currencies[i].Name, currencies[i].Symbol
 				}
@@ -155,7 +155,7 @@ func KeepCountedUnits(inUse []string, counted map[string]int, previous []billing
 	if len(why) == 0 {
 		return ""
 	}
-	doc.Currencies = currencies
+	doc.PricingUnits = currencies
 	return "units that balances, prices, credit or rate cards count keep their declaration (" + strings.Join(why, ", ") + "); declare them as they were"
 }
 

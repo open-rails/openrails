@@ -7,8 +7,8 @@ import type {
   Application,
   Connection,
   CreatePSPParams,
-  Custodian,
-  SetCustodianParams,
+  CardVault,
+  SetCardVaultParams,
   CreatePriceParams,
   Customer,
   CustomerSettingsResult,
@@ -21,7 +21,7 @@ import type {
   ListPage,
   LogEntry,
   MerchantConfigurationState,
-  MerchantCurrency,
+  PricingUnit,
   MerchantControls,
   Meter,
   PSP,
@@ -273,7 +273,7 @@ export function createEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<RawProductAccessGrant>>("/product-access", {
+    api<ListPage<RawProductAccessGrant>>("/entitlement-grants", {
       query: { customer_id: customerId, ...page },
       signal,
     })
@@ -303,7 +303,7 @@ export function createEndpoints(client: AdminClient) {
   // grantProductAccess grants one product free; the customer holds its keys
   // while the grant is live.
   const grantProductAccess = (customerId: string, grant: ProductGrant) =>
-    api<RawProductAccessGrant>(`/product-access`, {
+    api<RawProductAccessGrant>(`/entitlement-grants`, {
       method: "POST",
       headers: { "Idempotency-Key": crypto.randomUUID() },
       body: {
@@ -319,7 +319,7 @@ export function createEndpoints(client: AdminClient) {
   // revokeProductAccess takes a product back; the window keeps its row and the
   // reason.
   const revokeProductAccess = (grantId: string, reason: string) =>
-    api<void>(`/product-access/${grantId}/revoke`, {
+    api<void>(`/entitlement-grants/${grantId}/revoke`, {
       method: "POST",
       body: { reason },
     })
@@ -620,7 +620,7 @@ export function createEndpoints(client: AdminClient) {
   // listUnits reads the merchant's own units: catalog staff price in them
   // without reading its configuration.
   const listUnits = (signal?: AbortSignal) =>
-    api<ListPage<MerchantCurrency>>("/units", { signal })
+    api<ListPage<PricingUnit>>("/pricing-units", { signal })
 
   // --- Ops ---
 
@@ -729,8 +729,8 @@ export function createEndpoints(client: AdminClient) {
   const listPSPs = (signal?: AbortSignal) =>
     api<ListPage<PSP>>("/psps?limit=500", { signal })
 
-  const listCustodians = (signal?: AbortSignal) =>
-    api<{ data: Custodian[] }>("/custodians", { signal })
+  const listCardVaults = (signal?: AbortSignal) =>
+    api<{ data: CardVault[] }>("/card-vaults", { signal })
 
   const deleteCustomerPaymentMethod = (customer: string, method: string) =>
     api<void>(
@@ -738,8 +738,8 @@ export function createEndpoints(client: AdminClient) {
       { method: "DELETE" }
     )
 
-  const putCustodian = (key: string, body: SetCustodianParams) =>
-    api<Custodian>(`/custodians/${encodeURIComponent(key)}`, {
+  const putCardVault = (key: string, body: SetCardVaultParams) =>
+    api<CardVault>(`/card-vaults/${encodeURIComponent(key)}`, {
       method: "PUT",
       body,
     })
@@ -854,8 +854,8 @@ export function createEndpoints(client: AdminClient) {
     listConnections,
     listRails,
     createPSP,
-    listCustodians,
-    putCustodian,
+    listCardVaults,
+    putCardVault,
     deleteCustomerPaymentMethod,
     updatePSP,
     previewPSPRouting,

@@ -317,17 +317,17 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, "20.00", p.core.Schedule(*sub.RailSubscriptionID).Amount)
 		// The proration pays the higher tier's last day: 20.00/7 down less 10.00/7 up.
 		p.money(t, 2, 1000+142)
-		windows, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}, ProductIDs: []billing.ProductID{higher.ID}})
+		windows, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}, ProductIDs: []billing.ProductID{higher.ID}})
 		require.NoError(t, err)
 		paid, grace := 0, 0
 		for _, window := range windows.Items {
 			switch window.SourceType {
-			case billing.ProductAccessSourceSubscription:
+			case billing.EntitlementGrantSourceSubscription:
 				paid++
 				sameInstant(t, upgradedAt, window.StartsAt)
 				require.NotNil(t, window.EndsAt)
 				sameInstant(t, due, *window.EndsAt, "the higher tier's paid access ends where the proration's period does")
-			case billing.ProductAccessSourceGrace:
+			case billing.EntitlementGrantSourceGrace:
 				grace++
 				sameInstant(t, due, window.StartsAt, "renewal grace continues from the paid boundary")
 			}
@@ -339,7 +339,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 			at      time.Time
 			allowed bool
 		}{{"nmi:higher", upgradedAt, true}, {"nmi:member", upgradedAt, false}, {"nmi:higher", due.Add(-time.Microsecond), true}} {
-			access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{sample.key}, At: sample.at})
+			access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{sample.key}, At: sample.at})
 			require.NoError(t, err)
 			require.Equal(t, sample.allowed, access.Entitlements[sample.key], "%s at %s", sample.key, sample.at)
 		}
@@ -561,7 +561,7 @@ func TestEngineInPlaceUpgrades(t *testing.T) {
 		sameInstant(t, upgradedAt.Add(24*time.Hour), *current.CurrentPeriodEndsAt)
 
 		// Entitlements switched atomically.
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: alice, Entitlements: []string{"membership:paid", "membership:higher"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: alice, Entitlements: []string{"membership:paid", "membership:higher"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"])
 		require.True(t, access.Entitlements["membership:higher"])
@@ -612,7 +612,7 @@ func TestEngineInPlaceUpgrades(t *testing.T) {
 		sameInstant(t, *sub.CurrentPeriodStartsAt, *current.CurrentPeriodStartsAt)
 		sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
 
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: alice, Entitlements: []string{"membership:paid", "membership:higher"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: alice, Entitlements: []string{"membership:paid", "membership:higher"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["membership:paid"])
 		require.False(t, access.Entitlements["membership:higher"])
@@ -646,7 +646,7 @@ func TestEngineInPlaceUpgrades(t *testing.T) {
 		require.Equal(t, plusPrice.ID, *current.PriceID)
 		require.Equal(t, plus.ID, current.ProductID)
 
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: alice, Entitlements: []string{"membership:paid", "exact:plus"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: alice, Entitlements: []string{"membership:paid", "exact:plus"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"])
 		require.True(t, access.Entitlements["exact:plus"])
@@ -766,7 +766,7 @@ func TestEngineInPlaceUpgrades(t *testing.T) {
 		sameInstant(t, feb28, *upgraded.CurrentPeriodEndsAt)
 
 		// Access window must be the full 720h (Mar 2 12:00), NOT clamped to Feb 28!
-		windows, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}, ProductIDs: []billing.ProductID{proProd.ID}})
+		windows, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}, ProductIDs: []billing.ProductID{proProd.ID}})
 		require.NoError(t, err)
 		require.Len(t, windows.Items, 1)
 		sameInstant(t, jan31, windows.Items[0].StartsAt)
@@ -812,7 +812,7 @@ func TestEngineInPlaceUpgrades(t *testing.T) {
 		sameInstant(t, jan31, *upgraded.CurrentPeriodStartsAt)
 		sameInstant(t, feb28, *upgraded.CurrentPeriodEndsAt)
 
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: alice, Entitlements: []string{"cal:basic", "cal:pro"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: alice, Entitlements: []string{"cal:basic", "cal:pro"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["cal:basic"])
 		require.True(t, access.Entitlements["cal:pro"])

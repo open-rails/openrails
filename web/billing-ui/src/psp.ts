@@ -8,7 +8,7 @@ export const pspConfigSchema = z.object({
   key: z.string().min(1),
   rail: z.string(),
   /** The vault holding its new cards: its own (its rail) or a neutral one. */
-  custodian: z.string(),
+  card_vault: z.string(),
   display_name: z.string(),
   /** `tokenize | card | elements | redirect | wallet` */
   flow: z.string(),
@@ -47,8 +47,8 @@ export function cardRetryAfter(
     .filter(
       (psp) =>
         !!psp.status &&
-        (psp.custodian === psp.rail ||
-          (psp.custodian === "platform" && psp.rail === "nmi")) &&
+        (psp.card_vault === psp.rail ||
+          (psp.card_vault === "platform" && psp.rail === "nmi")) &&
         flows.has(psp.flow)
     )
     .map((psp) => psp.retry_after ?? 30)
@@ -66,13 +66,13 @@ const stripeKey = (psp: PspConfig) =>
 /** How a card is saved with this PSP in the page, or null when it cannot be. */
 export function cardSetupDriver(psp: PspConfig): CardSetupDriver | null {
   if (psp.status) return null
-  if (psp.custodian === "platform")
+  if (psp.card_vault === "platform")
     return psp.rail === "nmi" &&
       psp.flow === "tokenize" &&
       usable(psp.config?.public_api_key)
       ? "platform"
       : null
-  if (psp.custodian !== psp.rail) return null
+  if (psp.card_vault !== psp.rail) return null
   // The PSP takes cards on OpenRails itself (card_entry: server).
   if (psp.flow === "card" && psp.rail === "nmi") return "card"
   if (

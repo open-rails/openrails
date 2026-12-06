@@ -171,7 +171,7 @@ func foreignAmountRefused(t *testing.T) {
 func writtenUnitAmounts(t *testing.T) {
 	w := newWorld(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.Currencies = []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}}
+		m.PricingUnits = []billing.PricingUnit{{Code: "CREDITS", Name: "Credits", Scale: 2}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	unitCatalog := func(amount string) *catalog.Application {
@@ -210,7 +210,7 @@ func creditGrantInUnit(t *testing.T) {
 	// Writes full: the top-up is sold at the end.
 	a := newAuthorityWorld(t, fullWrites, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.Currencies = []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}}
+		m.PricingUnits = []billing.PricingUnit{{Code: "CREDITS", Name: "Credits", Scale: 2}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	w := a.world
@@ -278,16 +278,16 @@ products:
 func catalogStaffReadUnits(t *testing.T) {
 	a := newAuthorityWorld(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.Currencies = []billing.MerchantCurrency{{Code: "CREDITS", Name: "Credits", Scale: 2}, {Code: "GOLD", Name: "Gold coins", Symbol: "G"}}
+		m.PricingUnits = []billing.PricingUnit{{Code: "CREDITS", Name: "Credits", Scale: 2}, {Code: "GOLD", Name: "Gold coins", Symbol: "G"}}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	staff := consoleStaff(t, a, "catalog-reader", billing.MerchantCatalogRead)
-	status, raw := a.request(t, http.MethodGet, "/v1/units", staff, nil)
+	status, raw := a.request(t, http.MethodGet, "/v1/pricing-units", staff, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
-	var units billing.ListPage[billing.MerchantCurrency]
+	var units billing.ListPage[billing.PricingUnit]
 	require.NoError(t, json.Unmarshal(raw, &units))
 	require.Len(t, units.Items, 2)
-	declared := map[catalog.Currency]billing.MerchantCurrency{}
+	declared := map[catalog.Currency]billing.PricingUnit{}
 	for _, u := range units.Items {
 		declared[u.Code] = u
 	}

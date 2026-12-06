@@ -31,8 +31,8 @@ const (
 
 // CreateWalletGrant grants prepaid credit to one customer, reporting any
 // validation param without a batch prefix.
-func (s *Service) CreateWalletGrant(ctx context.Context, item billing.CreateWalletGrantParams) (*billing.WalletGrant, error) {
-	grants, err := s.CreateWalletGrants(ctx, []billing.CreateWalletGrantParams{item})
+func (s *Service) CreateWalletGrant(ctx context.Context, item billing.CreateCreditGrantParams) (*billing.CreditGrant, error) {
+	grants, err := s.CreateWalletGrants(ctx, []billing.CreateCreditGrantParams{item})
 	if err != nil {
 		return nil, apperr.StripSingleItemParam(err)
 	}
@@ -44,7 +44,7 @@ func (s *Service) CreateWalletGrant(ctx context.Context, item billing.CreateWall
 // Each grant is idempotent on its customer and SourceID: an identical retry
 // answers it Replayed, a changed one refuses the batch. Credit repays
 // outstanding owed first.
-func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.CreateWalletGrantParams) ([]billing.WalletGrant, error) {
+func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.CreateCreditGrantParams) ([]billing.CreditGrant, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		var funding ledger.FundingSource
 		switch item.FundingSource {
 		case "":
-		case billing.WalletGrantFundingGrant, billing.WalletGrantFundingPromotion, billing.WalletGrantFundingImport:
+		case billing.CreditGrantFundingGrant, billing.CreditGrantFundingPromotion, billing.CreditGrantFundingImport:
 			funding = ledger.FundingSource(item.FundingSource)
 		default:
 			return nil, apperr.Invalidf("funding_source must be grant, promotion or import").WithParam(param("funding_source"))
@@ -148,7 +148,7 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 	if err != nil {
 		return nil, err
 	}
-	out := make([]billing.WalletGrant, len(trxs))
+	out := make([]billing.CreditGrant, len(trxs))
 	for i, trx := range trxs {
 		grant, err := s.ledgerService().GetWalletGrant(ctx, trx.ID)
 		if err != nil {
@@ -162,10 +162,10 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 
 // ListWalletGrants lists wallet grants, newest first: those written. A staff
 // or host read issues nothing a credit allowance owes.
-func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGrantListParams) (billing.ListPage[billing.WalletGrant], error) {
+func (s *Service) ListWalletGrants(ctx context.Context, params billing.CreditGrantListParams) (billing.ListPage[billing.CreditGrant], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return billing.ListPage[billing.WalletGrant]{}, err
+		return billing.ListPage[billing.CreditGrant]{}, err
 	}
 	defer release()
 	return s.ledgerService().ListWalletGrants(ctx, params)
@@ -232,7 +232,7 @@ func (s *Service) issueWalletCredit(ctx context.Context, customer billing.Custom
 }
 
 // GetWalletGrant reads one wallet grant.
-func (s *Service) GetWalletGrant(ctx context.Context, id billing.WalletGrantID) (*billing.WalletGrant, error) {
+func (s *Service) GetWalletGrant(ctx context.Context, id billing.CreditGrantID) (*billing.CreditGrant, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -243,16 +243,16 @@ func (s *Service) GetWalletGrant(ctx context.Context, id billing.WalletGrantID) 
 
 // ListWalletTransactions lists a customer's ledger in one currency, newest
 // first.
-func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.CustomerID, params billing.WalletTransactionListParams) (billing.ListPage[billing.WalletTransaction], error) {
+func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.CustomerID, params billing.CreditTransactionListParams) (billing.ListPage[billing.CreditTransaction], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return billing.ListPage[billing.WalletTransaction]{}, err
+		return billing.ListPage[billing.CreditTransaction]{}, err
 	}
 	defer release()
 	if params.IDs == nil {
 		currency, err := s.balanceCurrency(ctx, "currency", string(params.Currency))
 		if err != nil {
-			return billing.ListPage[billing.WalletTransaction]{}, err
+			return billing.ListPage[billing.CreditTransaction]{}, err
 		}
 		params.Currency = catalog.Currency(currency)
 	}

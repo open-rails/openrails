@@ -23,8 +23,8 @@ func TestWorldsDeclareTheWalletUnit(t *testing.T) {
 		for _, client := range clients {
 			served, err := client.Merchant().Get(t.Context())
 			require.NoError(t, err)
-			require.True(t, slices.ContainsFunc(served.Currencies, func(u billing.MerchantCurrency) bool { return u.Code == walletUnit }),
-				"%s serves %s: %+v", client.MerchantID(), walletUnit, served.Currencies)
+			require.True(t, slices.ContainsFunc(served.PricingUnits, func(u billing.PricingUnit) bool { return u.Code == walletUnit }),
+				"%s serves %s: %+v", client.MerchantID(), walletUnit, served.PricingUnits)
 		}
 	}
 	t.Run("file", func(t *testing.T) {

@@ -52,7 +52,7 @@ func ListMyWalletTransactions(r *httprequest.Request) {
 	if !bindList(r, &query, &query.PageRequest) {
 		return
 	}
-	listWalletTransactions(r, customer, billing.WalletTransactionListParams{PageRequest: query.PageRequest, Currency: catalog.Currency(query.Currency)})
+	listWalletTransactions(r, customer, billing.CreditTransactionListParams{PageRequest: query.PageRequest, Currency: catalog.Currency(query.Currency)})
 }
 
 // SetMyLowBalanceLine sets the customer's own low-balance line in one

@@ -291,7 +291,7 @@ The server emails customer notices direct, and account email, through `helpers/m
 | `vault.secrets_path` | a directory whose `VAULT_SECRET_ID` file is re-read at every re-authentication |
 | `vault.token` | a token (development, or one a sidecar manages; `VAULT_TOKEN`) |
 | `vault.auth_mount` | where the auth method is mounted, without `auth/`; default its name |
-| `card_vault.tenant_id` | the operator's hosted card vault, which a PSP stores its cards in with `custodian: platform`: its Basis Theory tenant |
+| `card_vault.tenant_id` | the operator's hosted card vault, which a PSP stores its cards in with `card_vault: platform`: its Basis Theory tenant |
 | `card_vault.kv_mount` | where its credential document lives (`platform_vault/<tenant_id>`); default `vault.kv_mount`. Setting only this keeps merchant configuration in files |
 | `solana.crankers` | the deployment's Solana crankers, in order: `{mode: vault_transit, key}` (the key never leaves Transit) or `{mode: local_keypair, private_key}`. The first publishes new plans; each pulls the plans its key owns, known by the public key it holds now; none turns Solana rebilling off. A plan's owner is fixed when it is published: a plan whose owner no listed cranker holds (a removed cranker, a rotated Transit key) is never signed for, and its pulls wait on its `solana.cranker` incident until one does. `SOLANA_CRANKERS` takes the list as JSON |
 | `hyperswitch.api_base_url`, `hyperswitch.sdk_url` | a deployment's HyperSwitch custodian endpoints; http only on a loopback IP literal, a fixture refused beside a live PSP |
@@ -876,7 +876,7 @@ openrails intents cancel --merchant <name> [--intent <id>]… [--type T] [--orig
 ```
 
 `intents` shows each row's `executes_under` mode and the drain forecast; `--format json` adds who asked, the approval and cancel, when it executed and the evidence.
-`cancel` cancels queued intents that never ran: the pending and retry-waiting ones its filters name together. Each becomes `superseded`, its reason naming who and why, and keeps who canceled it and why (`canceled_by`, `cancel_reason`) if it is queued again. One in flight, unknown or past its submission may have reached its provider, so it is left and reported as skipped, as is a collection (a renewal's, or one paying an invoice or checkout) and a Solana plan change whose transaction may still land. A canceled refund releases what it reserved. `--dry-run` reports what it would cancel. The route is `POST /v1/provider-intents/cancel`, for a person holding `merchant:config:manage` or `root:config:manage`.
+`cancel` cancels queued intents that never ran: the pending and retry-waiting ones its filters name together. Each becomes `superseded`, its reason naming who and why, and keeps who canceled it and why (`canceled_by`, `cancel_reason`) if it is queued again. One in flight, unknown or past its submission may have reached its provider, so it is left and reported as skipped, as is a collection (a renewal's, or one paying an invoice or checkout) and a Solana plan change whose transaction may still land. A canceled refund releases what it reserved. `--dry-run` reports what it would cancel. The route is `POST /v1/provider-operations/cancel`, for a person holding `merchant:config:manage` or `root:config:manage`.
 `resolve` closes an `unknown_needs_verify` operation from an exact provider
 receipt or provider-confirmed non-execution. For an NMI checkout sale, an empty
 order search also allows release with an actor and reason attesting release

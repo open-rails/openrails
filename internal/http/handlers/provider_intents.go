@@ -11,21 +11,21 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 )
 
-// CancelProviderIntents handles POST /v1/provider-intents/cancel: a
+// CancelProviderIntents handles POST /v1/provider-operations/cancel: a
 // person cancels the merchant's queued provider operations that never ran.
 func CancelProviderIntents(r *httprequest.Request) {
 	if r.State == nil || r.State.DB == nil {
-		r.ErrorCode(billing.CodeServiceUnavailable, "provider intents unavailable")
+		r.ErrorCode(billing.CodeServiceUnavailable, "provider operations unavailable")
 		return
 	}
-	var params billing.CancelProviderIntentsParams
+	var params billing.CancelProviderOperationsParams
 	if !r.BindJSON(&params) {
 		return
 	}
 	ids := make([]uuid.UUID, 0, len(params.IDs))
 	for _, id := range params.IDs {
 		if id.IsZero() {
-			r.ErrorCode(billing.CodeInvalidParam, "ids names an empty provider intent id")
+			r.ErrorCode(billing.CodeInvalidParam, "ids names an empty provider operation id")
 			return
 		}
 		ids = append(ids, id.UUID())

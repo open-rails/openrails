@@ -166,7 +166,7 @@ export function useCurrencyScales(): CurrencyScales {
       (config?.currencies ?? []).map((c) => [c.code.toUpperCase(), c.decimals])
     )
     const units = Object.fromEntries(
-      (customer?.currencies ?? []).map((u) => [u.code.toUpperCase(), u.scale])
+      (customer?.pricing_units ?? []).map((u) => [u.code.toUpperCase(), u.scale])
     )
     return { ...served, ...units, ...client.currencies }
   }, [config, customer, client])

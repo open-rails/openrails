@@ -378,7 +378,7 @@ export const invoiceLineSchema = z.object({
   billing_interval_months: z.number().int().positive().nullish(),
   access_duration_hours: z.number().nullish(),
   subscription_id: z.string().nullish(),
-  product_access_id: z.string().nullish(),
+  entitlement_grant_id: z.string().nullish(),
 })
 export type InvoiceLine = z.infer<typeof invoiceLineSchema>
 
@@ -522,7 +522,7 @@ export const checkoutSessionSchema = invoiceSchema.pick({
     id: true,
     source: true,
     subscription_id: true,
-    product_access_id: true,
+    entitlement_grant_id: true,
   }).extend({ price_id: z.string(), refusal: lineRefusalSchema.nullish() })),
 })
 
@@ -535,22 +535,22 @@ export const checkoutSessionSchema = invoiceSchema.pick({
  */
 export type CheckoutSession = z.infer<typeof checkoutSessionSchema>
 
-/** The collection the original payment request made. */
-export const collectionSchema = z.object({
+/** The payment intent the original payment request made. */
+export const paymentIntentSchema = z.object({
   id: z.string(),
   invoice_id: z.string().nullish(),
   checkout_session_id: z.string().nullish(),
   customer_id: z.string(),
-  status: z.enum(["processing", "requires_action", "succeeded", "failed", "expired", "canceled"]),
+  status: z.enum(["requires_payment_method", "processing", "requires_action", "succeeded", "failed", "expired", "canceled"]),
   payment_id: z.string().nullish(),
   payment_method_id: z.string().nullish(),
   psp_id: z.string(),
   amount,
   currency: z.string(),
-}).refine((collection) => Boolean(collection.invoice_id) !== Boolean(collection.checkout_session_id), {
-  message: "A collection must identify one bill or checkout session.",
+}).refine((pi) => Boolean(pi.invoice_id) !== Boolean(pi.checkout_session_id), {
+  message: "A payment intent must identify one bill or checkout session.",
 })
-export type Collection = z.infer<typeof collectionSchema>
+export type PaymentIntent = z.infer<typeof paymentIntentSchema>
 
 /** One line priced as a checkout would freeze it, or why it cannot be bought. */
 export const previewLineSchema = z.object({
@@ -711,7 +711,7 @@ export type Receivable = z.infer<typeof receivableSchema>
  * off `available_amount`; until `depletes_at` (null with no running charge)
  * show `available_amount - accrual_rate_per_hour x hours since as_of`.
  */
-export const walletSchema = z.object({
+export const creditBalanceSchema = z.object({
   currency: z.string(),
   balance: amount,
   overdraft_amount: amount,
@@ -723,10 +723,10 @@ export const walletSchema = z.object({
   depletes_at: z.string().nullable(),
   receivable: receivableSchema.nullable(),
 })
-export type Wallet = z.infer<typeof walletSchema>
+export type CreditBalance = z.infer<typeof creditBalanceSchema>
 
 /**
- * The low-balance line a wallet is judged at: the customer is told once what
+ * The low-balance line a credit balance is judged at: the customer is told once what
  * it may spend is at or under `amount` ("0" is none). `source` is `customer`,
  * `merchant` or `none`.
  */
@@ -738,12 +738,12 @@ export const lowBalanceLineSchema = z.object({
 export type LowBalanceLine = z.infer<typeof lowBalanceLineSchema>
 
 /**
- * The signed-in customer's summary (`GET /me`): its wallet per currency, the
- * default card, and the low-balance line of each wallet.
+ * The signed-in customer's summary (`GET /me`): its credit balance per currency, the
+ * default card, and the low-balance line of each balance.
  */
 export const accountSchema = z.object({
   id: z.string(),
-  wallets: z.array(walletSchema),
+  credit_balances: z.array(creditBalanceSchema),
   default_payment_method_id: z.string().nullable(),
   low_balance_lines: z.array(lowBalanceLineSchema),
 })
@@ -999,8 +999,8 @@ export const customerConfigSchema = z.object({
     .string()
     .nullish()
     .transform((v) => v ?? ""),
-  /** The merchant's own units (credits, tokens, an in-game currency) and their scales. */
-  currencies: z
+  /** The merchant's own pricing units (credits, tokens, an in-game currency) and their scales. */
+  pricing_units: z
     .array(
       z.object({
         code: z.string(),
@@ -1044,7 +1044,7 @@ export type NewCard = NewCardFields &
 
 /** A token issued by the vendor session of an owned pending payment method. */
 export interface CardCaptureReference {
-  custodian_id: string
+  card_vault_id: string
   session_id: string
   token: string
 }
@@ -1096,8 +1096,8 @@ export type SubscriptionRetryNowResult = z.infer<
   typeof subscriptionRetryNowResultSchema
 >
 
-/** One ledger entry on a customer wallet (`GET /me/wallet/transactions`). */
-export const walletTransactionSchema: z.ZodType<wire.WalletTransaction> =
+/** One ledger entry on a customer credit balance (`GET /me/credit-transactions`). */
+export const creditTransactionSchema: z.ZodType<wire.CreditTransaction> =
   z.object({
     id: z.string(),
     customer_id: z.string(),
@@ -1105,7 +1105,7 @@ export const walletTransactionSchema: z.ZodType<wire.WalletTransaction> =
     type: z.enum(["deposit", "expire", "refund", "spend"]),
     amount,
     ending_balance: amount,
-    wallet_grant_id: z.string(),
+    credit_grant_id: z.string(),
     invoker: z.string().nullable(),
     resource: z.string().nullable(),
     source: z.string(),
@@ -1113,7 +1113,7 @@ export const walletTransactionSchema: z.ZodType<wire.WalletTransaction> =
     invoice_id: z.string().nullable(),
     created_at: time,
   })
-export type WalletTransaction = wire.WalletTransaction
+export type CreditTransaction = wire.CreditTransaction
 
 /** Elapsed access in whole seconds per requested entitlement (`GET /me/access-tenure`). */
 export const accessTenureSchema: z.ZodType<wire.AccessTenure> = z.object({

@@ -502,7 +502,7 @@ func stopPending(ctx context.Context, q *gen.Queries, sub *models.Subscription) 
 	case err != nil:
 		return fmt.Errorf("read the pending stops of %s: %w", billing.SubscriptionID(sub.ID), err)
 	}
-	return factsMovedf("a stop of schedule %s is queued already (operation %s)", sub.RailSubscriptionID, billing.ProviderIntentID(id))
+	return factsMovedf("a stop of schedule %s is queued already (operation %s)", sub.RailSubscriptionID, billing.ProviderOperationID(id))
 }
 
 // providerStop is the person's admitted stop of sub's provider schedule for
@@ -645,7 +645,7 @@ func (s *Service) cancelOperation(_ context.Context, _ gen.BillingIncident, item
 		if err != nil {
 			return actionDone{}, err
 		}
-		op := billing.ProviderIntentID(id).String()
+		op := billing.ProviderOperationID(id).String()
 		if len(out.Canceled) == 0 {
 			return actionDone{skipped: "operation " + op + " may be running or have reached its provider: it is read back there"}, nil
 		}

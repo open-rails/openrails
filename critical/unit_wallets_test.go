@@ -60,7 +60,7 @@ func currencyCreditDeclared(t *testing.T) {
 	held := grants(t, a.alpha, s.alice, "USD")
 	require.Len(t, held, 1)
 	require.Equal(t, [3]catalog.Decimal{"25", "25", "25"}, [3]catalog.Decimal{held[0].Amount, held[0].PaidAmount, held[0].RemainingAmount})
-	require.Equal(t, billing.WalletFundingPurchase, held[0].FundingSource)
+	require.Equal(t, billing.CreditFundingPurchase, held[0].FundingSource)
 
 	_, err = invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "usd-priced-top-up", DisplayName: "USD top-up",
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: decUSD(1_000_000), Currency: "USD"}}})
@@ -126,7 +126,7 @@ func topUpAtUnitPrice(t *testing.T) {
 	require.Equal(t, decCredits(3750), held[0].Amount, "37.5 CREDITS")
 	require.Equal(t, decUSD(37_500_000), held[0].PaidAmount)
 	require.Equal(t, catalog.Currency("USD"), *held[0].PaidCurrency)
-	require.Equal(t, billing.WalletFundingPurchase, held[0].FundingSource)
+	require.Equal(t, billing.CreditFundingPurchase, held[0].FundingSource)
 	booksAudited(t, a.world)
 }
 
@@ -153,9 +153,9 @@ func currencyStaffGrant(t *testing.T) {
 	s, _ := unitPaymentWorld(t)
 	a := s.a
 	for name, client := range map[string]*openrails.Client{"http": a.alphaRemote, "go": a.alpha} {
-		_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "USD", Amount: decUSD(5_000_000), Source: "critical", SourceID: "s307-usd-" + name}})
+		_, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "USD", Amount: decUSD(5_000_000), Source: "critical", SourceID: "s307-usd-" + name}})
 		require.NoError(t, err, name)
-		_, err = client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "CREDITS", Amount: decCredits(500), Source: "critical", SourceID: "s307-credits-" + name}})
+		_, err = client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "CREDITS", Amount: decCredits(500), Source: "critical", SourceID: "s307-credits-" + name}})
 		require.NoError(t, err, name)
 	}
 	require.Len(t, grants(t, a.alpha, s.alice, "USD"), 2)
@@ -214,7 +214,7 @@ func dollarCreditThenOwed(t *testing.T) {
 	})
 	w := a.world
 	priceMeter(t, a.alpha, "compute", "compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: decUSD(1_000_000)}})
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: decUSD(5_000_000), Source: "critical", SourceID: "s24-gift"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: decUSD(5_000_000), Source: "critical", SourceID: "s24-gift"}})
 	require.NoError(t, err)
 	require.Equal(t, money("15 USD"), balanceLine(t, a, customer, "USD").Capacity, "$5 held and the $10 line")
 	settleUsage(t, a.alpha, newStream(), usageInput(customer, "s24-usage", 12))
@@ -298,7 +298,7 @@ func priceDropAfterIssue(t *testing.T, paid bool) {
 func creditsNeverDrawTheLine(t *testing.T) {
 	a, _, customer := usageBillingAccountAt(t, false, 12*time.Hour, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.Currencies = []billing.MerchantCurrency{creditsUnit}
+		m.PricingUnits = []billing.PricingUnit{creditsUnit}
 		m.UsageBilling.Currencies[0].CreditLimit = money("100 USD")
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
@@ -330,7 +330,7 @@ func creditPaidPriceDrop(t *testing.T) {
 	})
 	w := a.world
 	pricedMeter(t, a.alpha, tiersIn("USD", catalog.TierModeVolume, 10_000_000, 5_000_000, 10))
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: money("100 USD"), Source: "critical", SourceID: "s239-credit"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: money("100 USD"), Source: "critical", SourceID: "s239-credit"}})
 	require.NoError(t, err)
 	occurred := w.clock.Now()
 	settleUsage(t, a.alpha, newStream(), usageInput(customer, "first", 8))

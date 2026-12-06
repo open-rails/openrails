@@ -166,8 +166,8 @@ try {
     accepted_at: "2026-01-01T00:00:00Z",
     ended_at: null,
   }
-  const sampleInvoiceCollection = {
-    id: "pin_1",
+  const sampleInvoicePaymentIntent = {
+    id: "pi_1",
     invoice_id: "inv_1",
     checkout_session_id: null,
     customer_id: "cus_1",
@@ -178,8 +178,8 @@ try {
     amount: "10",
     currency: "USD",
   }
-  const sampleCheckoutCollection = {
-    id: "pin_2",
+  const sampleCheckoutPaymentIntent = {
+    id: "pi_2",
     invoice_id: null,
     checkout_session_id: "cs_1",
     customer_id: "cus_1",
@@ -219,21 +219,21 @@ try {
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
       }
-      if (pathname === "/v1/me/invoices/inv_1/collection" && (init.method ?? "GET") === "GET") {
+      if (pathname === "/v1/me/invoices/inv_1/payment-intent" && (init.method ?? "GET") === "GET") {
         assert.equal(parsedUrl.searchParams.get("idempotency_key"), "idem_inv_1")
         assert.equal(headers.get("Idempotency-Key"), null)
-        return new Response(JSON.stringify(sampleInvoiceCollection), {
+        return new Response(JSON.stringify(sampleInvoicePaymentIntent), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         })
       }
       if (
-        pathname === "/v1/me/checkout-sessions/cs_1/collection" &&
+        pathname === "/v1/me/checkout-sessions/cs_1/payment-intent" &&
         (init.method ?? "GET") === "GET"
       ) {
         assert.equal(parsedUrl.searchParams.get("idempotency_key"), "idem_cs_1")
         assert.equal(headers.get("Idempotency-Key"), null)
-        return new Response(JSON.stringify(sampleCheckoutCollection), {
+        return new Response(JSON.stringify(sampleCheckoutPaymentIntent), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         })
@@ -252,18 +252,18 @@ try {
           }
         )
       }
-      if (pathname === "/v1/me/wallet/transactions" && (init.method ?? "GET") === "GET") {
+      if (pathname === "/v1/me/credit-transactions" && (init.method ?? "GET") === "GET") {
         return new Response(
           JSON.stringify({
             data: [
               {
-                id: "wtx_1",
+                id: "txn_1",
                 customer_id: "cus_1",
                 currency: "USD",
                 type: "deposit",
                 amount: "5000000",
                 ending_balance: "5000000",
-                wallet_grant_id: "wg_1",
+                credit_grant_id: "wgr_1",
                 invoker: null,
                 resource: null,
                 source: "checkout",
@@ -342,13 +342,13 @@ try {
   assert.equal(retry200.status, "succeeded")
   assert.equal(retry200.replayed, true)
 
-  const walletTxs = await apiClient.listWalletTransactions({
+  const creditTxs = await apiClient.listCreditTransactions({
     currency: "USD",
     limit: 25,
     cursor: "wcur_1",
   })
-  assert.equal(walletTxs.data[0].id, "wtx_1")
-  assert.equal(walletTxs.next_cursor, null)
+  assert.equal(creditTxs.data[0].id, "txn_1")
+  assert.equal(creditTxs.next_cursor, null)
 
   const tenure = await apiClient.getAccessTenure({
     entitlements: ["pro", "library"],
@@ -377,10 +377,10 @@ try {
   assert.equal(failedCs.error?.status, 402)
   assert.equal(failedCs.error?.code, "payment_failed")
 
-  const invCollection = await apiClient.getInvoiceCollection("inv_1", "idem_inv_1")
-  assert.equal(invCollection.id, "pin_1")
-  const csCollection = await apiClient.getCheckoutSessionCollection("cs_1", "idem_cs_1")
-  assert.equal(csCollection.id, "pin_2")
+  const invPaymentIntent = await apiClient.getInvoicePaymentIntent("inv_1", "idem_inv_1")
+  assert.equal(invPaymentIntent.id, "pi_1")
+  const csPaymentIntent = await apiClient.getCheckoutSessionPaymentIntent("cs_1", "idem_cs_1")
+  assert.equal(csPaymentIntent.id, "pi_2")
 
   assert.deepEqual(
     calls.slice(0, 7).map((c) => [c.method, c.url, c.idempotencyKey, c.body]),
@@ -401,7 +401,7 @@ try {
       ],
       [
         "GET",
-        "https://example.test/v1/me/wallet/transactions?limit=25&cursor=wcur_1&currency=USD",
+        "https://example.test/v1/me/credit-transactions?limit=25&cursor=wcur_1&currency=USD",
         null,
         undefined,
       ],
@@ -661,7 +661,7 @@ try {
     psp_id: "psp_nmi_server",
     key: "nmi-server",
     rail: "nmi",
-    custodian: "nmi",
+    card_vault: "nmi",
     display_name: "NMI Server",
     flow: "card",
   }
@@ -669,7 +669,7 @@ try {
     psp_id: "psp_nmi_collect",
     key: "nmi-collect",
     rail: "nmi",
-    custodian: "nmi",
+    card_vault: "nmi",
     display_name: "NMI Collect",
     flow: "tokenize",
     config: {
@@ -681,7 +681,7 @@ try {
     psp_id: "psp_platform",
     key: "platform-nmi",
     rail: "nmi",
-    custodian: "platform",
+    card_vault: "platform",
     display_name: "Platform Card",
     flow: "tokenize",
     config: {
@@ -692,7 +692,7 @@ try {
     psp_id: "psp_stripe",
     key: "stripe",
     rail: "stripe",
-    custodian: "stripe",
+    card_vault: "stripe",
     display_name: "Stripe",
     flow: "elements",
     config: {

@@ -68,7 +68,7 @@ func held(c *gin.Context, bill *openrails.Client, entitlements ...string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	check, err := bill.Access().Check(c, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: entitlements})
+	check, err := bill.Entitlements().Check(c, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: entitlements})
 	if err != nil {
 		return nil, err
 	}

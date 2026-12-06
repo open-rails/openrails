@@ -149,7 +149,7 @@ answers `503`, so the provider retries.
 
 - Go: `Merchant.Get`, `Merchant.Update`, `Merchant.Import`; HTTP: the PSP and custodian routes, `GET /v1/billing-archive`, `POST /v1/billing-archive`; Go types `billing.MerchantDeclaration`, `billing.PSPConfig`.
 - HTTP (`RouteGroups.MerchantConfig`): `/v1/configuration`,
-  `/v1/psps`, `/v1/custodians`,
+  `/v1/psps`, `/v1/card-vaults`,
   `/v1/billing-archive`. No route creates or deletes a merchant.
 - CLI: `openrails merchants`, `merchant controls|writes|rebills|destructive|purge`, `book`, `billing
   export|import|prepare-target`, `get-merchant-config`, `apply-merchant-config`,

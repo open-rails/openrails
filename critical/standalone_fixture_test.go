@@ -79,7 +79,7 @@ func newStandaloneWorld(t *testing.T, configure ...func(map[string]any)) *standa
 	ready := filepath.Join(dir, "ready.json")
 	fx := fixedFX(t).(loopbackWire)
 	settings := map[string]any{"Schema": schema, "Ready": ready, "ControlKey": uuid.NewString(), "FXURL": fx.target.String(), "At": time.Now().UTC(), "RedisURL": os.Getenv("OPENRAILS_CRITICAL_REDIS_URL"),
-		"Units": []billing.MerchantCurrency{creditsUnit}}
+		"Units": []billing.PricingUnit{creditsUnit}}
 	for _, change := range configure {
 		change(settings)
 	}

@@ -249,7 +249,7 @@ func TestUsageEvents(t *testing.T) {
 		pending, err := outbox.Pending(t.Context())
 		require.NoError(t, err)
 		require.Len(t, pending, 1)
-		stream := pending[0].StreamID
+		stream := pending[0].SessionID
 		storedAgo(t, a.world, stream, store.EventsKept())
 
 		// A new process resends it on its stream, marked a resend: an earlier
@@ -404,7 +404,7 @@ products:
 					_, err := w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: events})
 					return err
 				}
-				_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: events, Resend: resend})
+				_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: events, Resend: resend})
 				return err
 			}
 			// The first attempt commits and its answer is lost.
@@ -538,7 +538,7 @@ products:
 			events = append(events, usageInput(taken, route+"-taken", 1))
 			var out []billing.UsageEventRefusal
 			if route == "sync" {
-				out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: events}).Refused
+				out = syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Events: events}).Refused
 			} else {
 				out = createEvents(t, w.alpha, events...).Refused
 			}
@@ -563,7 +563,7 @@ products:
 		stream := newStream()
 		// The store takes the attempt and its commit fails.
 		failAfterStore(t, stream)
-		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{event}})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: []billing.UsageEvent{event}})
 		require.Error(t, err)
 		// The key moves before the gate resends.
 		_, err = setKey(t, w.alpha, first, catalog.Null[string]())
@@ -667,7 +667,7 @@ products:
 					_, err := w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: events})
 					return err
 				}
-				_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: events, Resend: resend})
+				_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: events, Resend: resend})
 				return err
 			}
 			used := func(units int64, why string) {
@@ -734,7 +734,7 @@ products:
 		check("events", postEvents(t, w.alpha, `{"events":[`+strings.ReplaceAll(events, "%s", "events")+`]}`).Refused)
 		var synced billing.SyncUsageResult
 		require.NoError(t, embedded.Send(t.Context(), w.alpha, "POST /v1/usage/sync", nil, "",
-			json.RawMessage(fmt.Sprintf(`{"stream_id":%q,"events":[%s]}`, newStream(), strings.ReplaceAll(events, "%s", "sync"))), &synced))
+			json.RawMessage(fmt.Sprintf(`{"session_id":%q,"events":[%s]}`, newStream(), strings.ReplaceAll(events, "%s", "sync"))), &synced))
 		check("sync", synced.Refused)
 		// Each good event is taken; the refused are stored refused.
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)

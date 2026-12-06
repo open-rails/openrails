@@ -109,10 +109,10 @@ var (
 // view request or event is refused alone, never the sync.
 func validateAndParseHolds(reg currency.Registry, p billing.SyncUsageParams) ([]admissionstate.Hold, error) {
 	switch {
-	case p.StreamID.IsZero():
-		return nil, invalid("stream_id", "stream_id is required")
-	case p.StreamID.UUID().Version() != 7:
-		return nil, invalid("stream_id", "stream_id must be a UUIDv7")
+	case p.SessionID.IsZero():
+		return nil, invalid("session_id", "session_id is required")
+	case p.SessionID.UUID().Version() != 7:
+		return nil, invalid("session_id", "session_id must be a UUIDv7")
 	case len(p.Events) > billing.MaxUsageEvents:
 		return nil, invalid("events", "a sync carries at most %d events", billing.MaxUsageEvents)
 	case len(p.Holds) > billing.MaxSyncHolds:
@@ -171,7 +171,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 		return nil, err
 	}
 	defer release()
-	b, err := s.prepare(ctx, mid.UUID(), p.StreamID.UUID(), p.Events)
+	b, err := s.prepare(ctx, mid.UUID(), p.SessionID.UUID(), p.Events)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +187,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 			return err
 		}
 		now := s.Now()
-		run = &syncRun{intake: s.newIntake(ctx, q, tx, mid.UUID(), now, b, p.StreamID.UUID(), FailpointKind), p: p, parsedHolds: parsedHolds, reg: reg, began: began}
+		run = &syncRun{intake: s.newIntake(ctx, q, tx, mid.UUID(), now, b, p.SessionID.UUID(), FailpointKind), p: p, parsedHolds: parsedHolds, reg: reg, began: began}
 		var err error
 		if out, err = run.sync(); err != nil {
 			return err
@@ -293,7 +293,7 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.result.Stream = billing.UsageStream{ID: r.p.StreamID, ExpiresAt: expires}
+	r.result.Session = billing.GateSession{ID: r.p.SessionID, ExpiresAt: expires}
 	r.result.Gates = int(max(live, 1))
 	if err := r.store(); err != nil {
 		return nil, err
@@ -317,13 +317,13 @@ func mayBeForgotten(id uuid.UUID, now time.Time) bool {
 // unless it was closed. An id older than the replay horizon with no stream
 // names one that may already be forgotten: its events are not taken.
 func (r *syncRun) lockStream() error {
-	id := r.p.StreamID.UUID()
+	id := r.p.SessionID.UUID()
 	row, err := r.q.LockUsageStream(r.ctx, gen.LockUsageStreamParams{MerchantID: r.merchant, ID: id})
 	switch {
 	case err == nil:
 	case errors.Is(err, pgx.ErrNoRows):
 		if mayBeForgotten(id, r.now) {
-			return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "the stream is older than the replay horizon and no longer kept").WithParam("stream_id")
+			return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "the gate session is older than the replay horizon and no longer kept").WithParam("session_id")
 		}
 		row, err = r.q.InsertUsageStream(r.ctx, gen.InsertUsageStreamParams{MerchantID: r.merchant, ID: id, Now: r.now, MintedAt: mintedAt(id)})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -416,8 +416,8 @@ func (r *syncRun) attemptedSince(undated time.Time) time.Time {
 func (r *syncRun) raiseExpired() error {
 	events := r.b.events
 	from, to := events[0].ID, events[len(events)-1].ID
-	stream := billing.UsageStreamID(r.stream.ID).String()
-	evidence, err := json.Marshal(map[string]any{"stream_id": stream, "first_id": from, "last_id": to, "events": len(events),
+	stream := billing.GateSessionID(r.stream.ID).String()
+	evidence, err := json.Marshal(map[string]any{"session_id": stream, "first_id": from, "last_id": to, "events": len(events),
 		"stored_at": r.stream.StoredAt.UTC().Format(time.RFC3339Nano)})
 	if err != nil {
 		return err

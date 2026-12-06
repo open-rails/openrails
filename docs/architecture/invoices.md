@@ -30,12 +30,12 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 
 | Caller | Routes |
 |---|---|
-| Customer | `GET /v1/me/invoices`, `GET /v1/me/invoices/{id}`, `GET …/collection`, `POST …/pay`, `POST …/confirm` |
-| Merchant application | `POST /v1/invoices/preview`, `POST /v1/invoices`, `GET /v1/invoices/{id}/collection`, `POST …/void` |
+| Customer | `GET /v1/me/invoices`, `GET /v1/me/invoices/{id}`, `GET …/payment-intent`, `POST …/pay`, `POST …/confirm` |
+| Merchant application | `POST /v1/invoices/preview`, `POST /v1/invoices`, `GET /v1/invoices/{id}/payment-intent`, `POST …/void` |
 | Staff | `GET /v1/invoices`, `GET /v1/invoices/{id}`, `POST /v1/payments` |
 | Wallet | `GET/POST /v1/invoices/{id}/solana-pay` |
 
-- Go: `Invoices.Create`, `Invoices.Get`; HTTP also `POST /v1/invoices/preview`, `POST /v1/invoices/{id}/void`, `GET /v1/invoices/{id}/collection`, `GET /v1/invoices` and `POST /v1/payments`.
+- Go: `Invoices.Create`, `Invoices.Get`; HTTP also `POST /v1/invoices/preview`, `POST /v1/invoices/{id}/void`, `GET /v1/invoices/{id}/payment-intent`, `GET /v1/invoices` and `POST /v1/payments`.
 - See the [integration guide](../client.md#invoices-and-checkout) and [provider intents](../standalone.md#provider-intents).
 
 ## Guarantees

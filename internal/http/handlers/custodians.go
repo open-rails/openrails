@@ -17,7 +17,7 @@ func ListCustodians(r *httprequest.Request) {
 		writeRefusal(r, err, "Custodian configuration unavailable")
 		return
 	}
-	r.JSON(http.StatusOK, billing.ListPage[billing.Custodian]{Items: items})
+	r.JSON(http.StatusOK, billing.ListPage[billing.CardVault]{Items: items})
 }
 
 func SetCustodian(r *httprequest.Request) {
@@ -25,7 +25,7 @@ func SetCustodian(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	var request billing.SetCustodianParams
+	var request billing.SetCardVaultParams
 	if !r.BindJSON(&request) {
 		return
 	}

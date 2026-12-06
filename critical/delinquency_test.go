@@ -48,7 +48,7 @@ func usageInvoicesOf(t *testing.T, a *authorityWorld, customer billing.CustomerI
 // makes now, nil when admitted for it.
 func delinquencyRefusal(t *testing.T, a *authorityWorld, customer billing.CustomerID) *billing.Refusal {
 	t.Helper()
-	out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
+	out := syncUsage(t, a.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 	if r := out.AllowanceSets[0].Refusal; r != nil && r.DenyCode == billing.DenyDelinquentUnpaidInvoice {
 		return r
 	}

@@ -244,8 +244,8 @@ func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, pending, accrued 
 
 // ListWalletTransactions lists a customer's wallet transactions in one currency,
 // newest first.
-func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.CustomerID, params billing.WalletTransactionListParams) (billing.ListPage[billing.WalletTransaction], error) {
-	var page billing.ListPage[billing.WalletTransaction]
+func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.CustomerID, params billing.CreditTransactionListParams) (billing.ListPage[billing.CreditTransaction], error) {
+	var page billing.ListPage[billing.CreditTransaction]
 	if s == nil || s.db == nil {
 		return page, fmt.Errorf("ledger service not initialized")
 	}
@@ -294,7 +294,7 @@ func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.C
 	if err != nil {
 		return page, err
 	}
-	items := make([]billing.WalletTransaction, 0, len(rows))
+	items := make([]billing.CreditTransaction, 0, len(rows))
 	for _, r := range rows {
 		t, err := walletTransactionFrom(reg, r)
 		if err != nil {
@@ -302,7 +302,7 @@ func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.C
 		}
 		items = append(items, t)
 	}
-	return pagination.Cut(items, limit, func(t billing.WalletTransaction) any {
+	return pagination.Cut(items, limit, func(t billing.CreditTransaction) any {
 		return pagination.TimeID{At: t.CreatedAt, ID: t.ID.UUID()}
 	}), nil
 }

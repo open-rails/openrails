@@ -56,12 +56,12 @@ func TestOpenAPIErrorSchemaAndRouteSemantics(t *testing.T) {
 		t.Fatalf("Error properties = %v, want %v", gotFields, wantFields)
 	}
 
-	// GET .../collection routes read ?idempotency_key= query parameter, never Idempotency-Key header.
+	// GET .../payment-intent routes read ?idempotency_key= query parameter, never Idempotency-Key header.
 	for _, path := range []string{
-		"/v1/me/invoices/{id}/collection",
-		"/v1/invoices/{id}/collection",
-		"/v1/me/checkout-sessions/{id}/collection",
-		"/v1/checkout-sessions/{id}/collection",
+		"/v1/me/invoices/{id}/payment-intent",
+		"/v1/invoices/{id}/payment-intent",
+		"/v1/me/checkout-sessions/{id}/payment-intent",
+		"/v1/checkout-sessions/{id}/payment-intent",
 	} {
 		op, ok := doc.Paths[path]["get"]
 		if !ok {

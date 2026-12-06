@@ -517,12 +517,12 @@ func sellOnce(t *testing.T, a *authorityWorld, p *providerLedger, key string, cu
 func moneyPerCurrency(t *testing.T) {
 	a, p := newPaymentWorld(t, func(w *world) {
 		alpha := cfgMerchant(w.cfg, "alpha")
-		alpha.Currencies = append(alpha.Currencies, goldUnit)
+		alpha.PricingUnits = append(alpha.PricingUnits, goldUnit)
 		setCfgMerchant(&w.cfg, "alpha", alpha)
 	})
 	sub := buyMembership(t, a, a.alpha, p, 24)
 	sellOnce(t, a, p, "euro", "EUR", 50_000_000)
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
 		{CustomerID: sub.CustomerID, Currency: walletUnit, Amount: decCredits(2_000_000), Source: "critical", SourceID: "credits"},
 		{CustomerID: sub.CustomerID, Currency: "GOLD", Amount: "3000000", Source: "critical", SourceID: "gold"},
 	})

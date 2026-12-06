@@ -160,12 +160,12 @@ func TestMerchantHost(t *testing.T) {
 		require.ErrorIs(t, err, billing.ErrConflict)
 		require.ErrorContains(t, err, "paid access still running")
 		// Its access ended, it deletes.
-		access, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+		access, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
 		require.NoError(t, err)
 		for _, w := range access.Items {
 			if w.Status == "active" {
 				{
-					_, err := a.alpha.Access().Revoke(t.Context(), w.ID, billing.RevokeProductAccessParams{Reason: "merchant winding down"})
+					_, err := a.alpha.Entitlements().Revoke(t.Context(), w.ID, billing.RevokeEntitlementGrantParams{Reason: "merchant winding down"})
 					require.NoError(t, err)
 				}
 			}
@@ -833,9 +833,9 @@ products:
 	})
 	t.Run("OR-J32-S25/a-purge-posts-an-arrears-customers-usage-on-her-credit-line-and-raises-no-balance-alert", func(t *testing.T) {
 		a, alice := vaultUsageBillingAccount(t, behindWall(time.Second, "the host CLI's purge posts usage through its own wall clock"))
-		balance := func() *billing.Wallet {
+		balance := func() *billing.CreditBalance {
 			t.Helper()
-			b, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", alice, billing.GetWalletParams{Currency: "USD"})
+			b, err := invoke[*billing.CreditBalance](t.Context(), a.alphaRemote, "GetCreditBalance", alice, billing.GetCreditBalanceParams{Currency: "USD"})
 			require.NoError(t, err)
 			return b
 		}

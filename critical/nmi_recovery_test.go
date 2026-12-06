@@ -348,7 +348,7 @@ func nmiRenewalReadback(t *testing.T, a *authorityWorld, p *nmiJournal, sub *bil
 		require.Equal(t, decUSD(10_000_000), payment.Amount)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 	}
-	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}})
+	access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements["nmi:member"])
 	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
@@ -776,7 +776,7 @@ func TestRecordedRenewals(t *testing.T) {
 			" WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'subscription' AND source_id = $3 AND starts_at <= $4 AND ends_at >= $5 AND revoked_at IS NULL AND deleted_at IS NULL",
 			mid.UUID(), sub.CustomerID.UUID(), sub.ID.UUID().String(), due, next).Scan(&windows))
 		require.Positive(t, windows, "its access covers the renewed period")
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: next.Add(-time.Hour)})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: next.Add(-time.Hour)})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["nmi:member"])
 		ahead := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"renewals_due"}, Range: &billing.MetricsRange{Next: "168h"},

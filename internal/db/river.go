@@ -108,7 +108,7 @@ type MerchantConfig interface {
 	MerchantMessages(ctx context.Context, id billing.MerchantID) (billing.MessageSettings, error)
 	// StoredCurrencies are the units the merchant's document declares in its
 	// file or Vault now, read past any cache: what another replica wrote.
-	StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]billing.MerchantCurrency, error)
+	StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]billing.PricingUnit, error)
 	// MerchantNotifications is where the merchant document sends its
 	// customers' notices; nil when it names nowhere.
 	MerchantNotifications(ctx context.Context, id billing.MerchantID) (*billing.NotificationsConfig, error)

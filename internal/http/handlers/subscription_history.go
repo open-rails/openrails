@@ -96,7 +96,7 @@ func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListS
 	out := billing.SubscriptionHistoryEntry{At: row.At, RecordedAt: row.RecordedAt}
 	if row.AttributionOrigin != "" || row.Actor != "" || row.Executor != "" || (row.Source != 2 && row.OperationID != nil) {
 		out.Attribution = &billing.SubscriptionHistoryAttribution{Origin: row.AttributionOrigin, Actor: row.Actor, Executor: row.Executor}
-		out.Attribution.OperationID = (*billing.ProviderIntentID)(row.OperationID)
+		out.Attribution.OperationID = (*billing.ProviderOperationID)(row.OperationID)
 	}
 	switch {
 	case row.Source == 1 && row.Kind == "status":
@@ -139,11 +139,11 @@ func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListS
 			id := billing.PaymentMethodID(*row.PaymentMethodID)
 			out.Attempt.PaymentMethodID = &id
 		}
-		out.Attempt.OperationID = (*billing.ProviderIntentID)(row.OperationID)
+		out.Attempt.OperationID = (*billing.ProviderOperationID)(row.OperationID)
 	case row.Source == 3:
 		out.Kind = "provider_operation"
-		out.Operation = &billing.SubscriptionHistoryOperation{ID: billing.ProviderIntentID(row.ID), Kind: row.Kind,
-			Status: billing.ProviderIntentStatus(row.Category), ExecutedAt: row.ExecutedAt, Reason: row.Reason}
+		out.Operation = &billing.SubscriptionHistoryOperation{ID: billing.ProviderOperationID(row.ID), Kind: row.Kind,
+			Status: billing.ProviderOperationStatus(row.Category), ExecutedAt: row.ExecutedAt, Reason: row.Reason}
 	case row.Source == 1:
 		out.Kind = "subscription_billing_change"
 		out.Change = &billing.SubscriptionHistoryChange{Kind: row.Kind, Decision: row.Reason,

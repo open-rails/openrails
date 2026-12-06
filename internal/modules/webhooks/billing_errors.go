@@ -11,7 +11,7 @@ import (
 
 // ProviderOperationID reads the pin_ collection id a provider echoes back.
 func ProviderOperationID(raw string) (uuid.UUID, bool) {
-	id, err := billing.ParseProviderIntentID(strings.TrimSpace(raw))
+	id, err := billing.ParseProviderOperationID(strings.TrimSpace(raw))
 	if err != nil || id.IsZero() {
 		return uuid.Nil, false
 	}

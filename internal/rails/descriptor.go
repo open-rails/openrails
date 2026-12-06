@@ -386,7 +386,7 @@ var descriptors = []Descriptor{
 		true,                                // ServerCardEntry (Direct Post customer_vault=add_customer)
 		[]string{"live", "test", "sandbox"}, // test: a gateway account in test mode; sandbox: sandbox.nmi.com
 		[]string{"gateway_id"},              // the dashboard's Gateway ID
-		[]string{"gateway_id", "custodian"},
+		[]string{"gateway_id", "card_vault"},
 		"security_key",               // AccountCredentialKey
 		"webhook_signing_secret",     // WebhookSecretKey
 		[]string{"tokenization_key"}, // APISettingKeys

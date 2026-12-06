@@ -104,7 +104,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		stream := newStream()
 		grantQuota(t, w, customer)
 		outbox := []billing.UsageEvent{walletInput(customer, "a", 1), walletInput(customer, "b", 2), walletInput(customer, "c", 3)}
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: outbox[:2], Views: []billing.ViewParams{walletView(customer)},
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Events: outbox[:2], Views: []billing.ViewParams{walletView(customer)},
 			Holds: quotaHold(customer, 100)})
 		require.Empty(t, out.Refused)
 		walletBalance(t, w.alpha, customer, 700, 300, 1000)
@@ -117,12 +117,12 @@ func TestUsageStreamSyncs(t *testing.T) {
 		// Its successor resends the outbox against the dead stream with close:
 		// the first two answer that they settled, the third settles as late
 		// usage, and the close clears its usage holds for good.
-		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: outbox, Close: true, Resend: true})
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Events: outbox, Close: true, Resend: true})
 		require.Empty(t, out.Refused)
-		require.False(t, out.Stream.ExpiresAt.After(w.clock.Now()), "a closed stream has ended")
+		require.False(t, out.Session.ExpiresAt.After(w.clock.Now()), "a closed stream has ended")
 		walletBalance(t, w.alpha, customer, 400, 600, 1000)
 		require.Equal(t, catalog.Decimal("0"), customerAllowance(t, w.alpha, customer, "quota").Held)
-		again := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: outbox, Resend: true})
+		again := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Events: outbox, Resend: true})
 		require.Empty(t, again.Refused)
 		walletBalance(t, w.alpha, customer, 400, 600, 1000)
 	})
@@ -199,7 +199,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		settleUsage(t, w.alpha, stream, walletInput(customer, "a", 2))
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 		// Until it posts, the usage is pending: a view leaves what remains.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{walletView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Views: []billing.ViewParams{walletView(customer)}})
 		require.Equal(t, decCredits(800), lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)
 
 		// A top-up posts nothing: the usage stays pending.
@@ -240,7 +240,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		walletBalance(t, w.alpha, customer, -500, 1500, 1000)
 		view := walletView(customer)
 		view.Currency = walletUnit
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{view}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{view}})
 		require.Equal(t, decCredits(-500), lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining)
 		// The period's end posting takes the balance and overdraws the wallet
 		// the rest: nothing is owed in a unit.
@@ -261,10 +261,10 @@ func TestUsageStreamSyncs(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "opens", 1))
-		gates := make([]billing.UsageStreamID, 10)
+		gates := make([]billing.GateSessionID, 10)
 		for i := range gates {
 			gates[i] = newStream()
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: gates[i], Views: []billing.ViewParams{workView(customer)}})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: gates[i], Views: []billing.ViewParams{workView(customer)}})
 			require.NotNil(t, out.AllowanceSets[0])
 			require.Nil(t, out.AllowanceSets[0].Refusal)
 			require.Contains(t, out.AllowanceSets[0].Allowances, "quota")
@@ -276,7 +276,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		// A batch settles 95 units: each process's next view shows it.
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "batch", 95))
 		for _, gate := range gates {
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: gate, Views: []billing.ViewParams{workView(customer)}})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: gate, Views: []billing.ViewParams{workView(customer)}})
 			line := lineOf(t, viewOf(t, out, customer), "quota")
 			require.Equal(t, decQty(96*catalog.Unit), line.Used)
 			require.Equal(t, decQty(4*catalog.Unit), line.Remaining)
@@ -288,27 +288,27 @@ func TestUsageStreamSyncs(t *testing.T) {
 		walletMeter(t, w.alpha, 100)
 		grantQuota(t, w, customer)
 		stream := newStream()
-		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Holds: quotaHold(customer, 200)})
+		syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Holds: quotaHold(customer, 200)})
 		require.Equal(t, decQty(200*catalog.Unit), customerAllowance(t, w.alpha, customer, "quota").Held)
 		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// A sync with close settles its usage, then clears its usage holds
 		// and ends it, long before it would expire.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{walletInput(customer, "last", 1)}, Close: true})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Events: []billing.UsageEvent{walletInput(customer, "last", 1)}, Close: true})
 		require.Empty(t, out.Refused)
-		require.False(t, out.Stream.ExpiresAt.After(w.clock.Now()), "a closed stream has ended")
+		require.False(t, out.Session.ExpiresAt.After(w.clock.Now()), "a closed stream has ended")
 		require.Equal(t, catalog.Decimal("0"), customerAllowance(t, w.alpha, customer, "quota").Held)
 		walletBalance(t, w.alpha, customer, 900, 100, 1000)
 
 		// Usage against a closed stream still settles, in full, and its usage
 		// holds stay clear.
-		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{walletInput(customer, "late", 1)},
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Events: []billing.UsageEvent{walletInput(customer, "late", 1)},
 			Holds: quotaHold(customer, 100)})
 		require.Empty(t, out.Refused)
 		require.Equal(t, catalog.Decimal("0"), customerAllowance(t, w.alpha, customer, "quota").Held)
 		walletBalance(t, w.alpha, customer, 800, 200, 1000)
-		again := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
-		sameInstant(t, out.Stream.ExpiresAt, again.Stream.ExpiresAt, "a stream closes once")
+		again := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Close: true})
+		sameInstant(t, out.Session.ExpiresAt, again.Session.ExpiresAt, "a stream closes once")
 	})
 
 	t.Run("OR-J24-S37/a-batch-reporters-events-sent-again-are-answered-as-their-first-copies", func(t *testing.T) {
@@ -351,7 +351,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		work := usageInput(customer, "attributed", 2)
 		work.Invoker = attributed.Invoker
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{
-			StreamID: newStream(), Events: []billing.UsageEvent{usageInput(customer, "batch", 3), work},
+			SessionID: newStream(), Events: []billing.UsageEvent{usageInput(customer, "batch", 3), work},
 			Views: []billing.ViewParams{computeView(customer), attributed},
 		})
 		require.Empty(t, out.Refused)
@@ -380,7 +380,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		goldJPY.Currency, goldJPY.EventType = "JPY", nil
 		// Every customer has the JPY cap, the plain one at its base of 0, so
 		// each USD view needs the rate; the JPY view does not.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{
 			btc, noCustomer, computeView(gold), computeView(plain), goldJPY,
 		}})
 		require.Len(t, out.RefusedViews, 4)
@@ -420,7 +420,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		before, after := usageInput(customer, "before", 1), usageInput(customer, "after", 2)
 		before.AdmittedAt, after.AdmittedAt = ptr(boundary.Add(-time.Millisecond)), ptr(boundary)
 		before.Timestamp, after.Timestamp = boundary.Add(-time.Millisecond), boundary
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{before, after}, Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{before, after}, Views: []billing.ViewParams{computeView(customer)}})
 		require.Empty(t, out.Refused)
 		line := lineOf(t, viewOf(t, out, customer), "weekly")
 		require.True(t, line.WindowStartsAt.Equal(boundary))
@@ -435,17 +435,17 @@ func TestUsageStreamSyncs(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		walletMeter(t, w.alpha, 100)
 		stream := newStream()
-		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream})
+		syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream})
 		// A host transaction holds the customer's spend lock.
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer tx.Rollback(context.Background()) //nolint:errcheck
-		_, err = withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
+		_, err = withTx(t, w.alpha, tx).UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "host", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		require.NoError(t, err)
 		// A sync holding the customer's usage for the first time takes no
 		// lock of the customer and so commits at once.
 		started := time.Now()
-		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Holds: quotaHold(customer, 200)})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Holds: quotaHold(customer, 200)})
 		require.NoError(t, err)
 		require.Less(t, time.Since(started), time.Second)
 		require.NoError(t, tx.Commit(t.Context()))
@@ -477,7 +477,7 @@ func walletView(customer billing.CustomerID) billing.ViewParams {
 // pendingUSD checks what the customer's dollar usage has pending.
 func pendingUSD(t *testing.T, w *world, customer billing.CustomerID, pending int64) {
 	t.Helper()
-	b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+	b, err := invoke[*billing.CreditBalance](t.Context(), w.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.Equal(t, decUSD(pending), b.PendingAmount)
 	require.Equal(t, catalog.Decimal("0"), b.Balance, "no dollar credit")

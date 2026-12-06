@@ -71,9 +71,9 @@ type PSP struct {
 	Freshness PSPFreshness `json:"freshness"`
 	PSPFields
 	// CardStorageOptions are where the PSP may store the cards it takes, the
-	// values its Custodian can name: "" (its own vault) first, then each
-	// declared custodian of its environment whose cards its rail charges,
-	// then PlatformCustodian when the deployment has a hosted vault for it.
+	// values its CardVault can name: "" (its own vault) first, then each
+	// declared card vault of its environment whose cards its rail charges,
+	// then PlatformCardVault when the deployment has a hosted vault for it.
 	// Null when its rail stores no cards.
 	CardStorageOptions []string                 `json:"card_storage_options"`
 	Credentials        map[string]PSPCredential `json:"credentials"`
@@ -125,16 +125,16 @@ func (a PSPAccount) Fields() map[string]string {
 }
 
 // PSPFields are a PSP's own non-secret fields. A rail takes its own:
-// gateway_id, custodian, tokenization_key, tokenization_url, card_entry and
+// gateway_id, card_vault, tokenization_key, tokenization_url, card_entry and
 // webhook_overlap_expires_at on nmi; account_id, publishable_key and
 // webhook_overlap_expires_at on stripe; client_accnum and client_subacc on
 // ccbill; treasury on solana.
 type PSPFields struct {
 	PSPAccount
-	// Custodian is where the PSP stores the cards it takes: a declared
-	// custodian's key, or PlatformCustodian for the hosted vault; empty when
+	// CardVault is where the PSP stores the cards it takes: a declared
+	// card vault's key, or PlatformCardVault for the hosted vault; empty when
 	// the PSP holds its own.
-	Custodian string `json:"custodian,omitempty"`
+	CardVault string `json:"card_vault,omitempty"`
 	// TokenizationKey is NMI's public Collect.js key; TokenizationURL
 	// overrides the script URL.
 	TokenizationKey string `json:"tokenization_key,omitempty"`
@@ -180,9 +180,9 @@ type CreatePSPParams struct {
 	Key         string      `json:"key"`
 	Rail        Rail        `json:"rail"`
 	Environment Environment `json:"environment,omitempty"`
-	// Custodian is where the PSP stores the cards it takes, one of its
+	// CardVault is where the PSP stores the cards it takes, one of its
 	// CardStorageOptions; empty keeps them in its own vault.
-	Custodian string `json:"custodian,omitempty"`
+	CardVault string `json:"card_vault,omitempty"`
 	PSPAccount
 	TokenizationKey string            `json:"tokenization_key,omitempty"`
 	PublishableKey  string            `json:"publishable_key,omitempty"`
@@ -198,10 +198,10 @@ type UpdatePSPParams struct {
 	TokenizationKey  *string           `json:"tokenization_key,omitempty"`
 	PublishableKey   *string           `json:"publishable_key,omitempty"`
 	Credentials      map[string]string `json:"credentials"`
-	// Custodian changes where the PSP stores the cards it takes next, one of
+	// CardVault changes where the PSP stores the cards it takes next, one of
 	// its CardStorageOptions; empty selects its own vault. It moves no saved
 	// card: existing cards and subscriptions keep where they are.
-	Custodian *string `json:"custodian,omitempty"`
+	CardVault *string `json:"card_vault,omitempty"`
 	// TakesNewPayments turns new checkouts through the PSP on or off. Off,
 	// its subscriptions still renew, and refunds and webhooks still work.
 	TakesNewPayments *bool `json:"takes_new_payments,omitempty"`

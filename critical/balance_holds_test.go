@@ -24,16 +24,16 @@ func balanceHold(customer billing.CustomerID, amount int64) []billing.UsageHold 
 
 // balanceView is the customer's CREDITS balance as the observer stream's view
 // reads it: what other streams hold, never the observer's own.
-func balanceView(t *testing.T, w *world, observer billing.UsageStreamID, customer billing.CustomerID) billing.ViewAllowance {
+func balanceView(t *testing.T, w *world, observer billing.GateSessionID, customer billing.CustomerID) billing.ViewAllowance {
 	t.Helper()
 	return balanceLineOf(t, w, observer, walletView(customer))
 }
 
 // balanceLineOf is the balance line of view's customer in its currency, as
 // the observer's view reads it.
-func balanceLineOf(t *testing.T, w *world, observer billing.UsageStreamID, view billing.ViewParams) billing.ViewAllowance {
+func balanceLineOf(t *testing.T, w *world, observer billing.GateSessionID, view billing.ViewParams) billing.ViewAllowance {
 	t.Helper()
-	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: observer, Views: []billing.ViewParams{view}})
+	out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: observer, Views: []billing.ViewParams{view}})
 	line := lineOf(t, viewOf(t, out, view.CustomerID), catalog.BalanceAllowance)
 	scale := decScale(t, w.alpha, line.Unit)
 	require.Equal(t, parseDec(t, line.Capacity, scale)-parseDec(t, line.Used, scale)-parseDec(t, line.Held, scale), parseDec(t, line.Remaining, scale))
@@ -43,7 +43,7 @@ func balanceLineOf(t *testing.T, w *world, observer billing.UsageStreamID, view 
 // balanceHeldReaches waits until other gates hold held of the customer's
 // balance, as the observer's view reads it: an open ticket is a usage hold
 // once a sync has passed it.
-func balanceHeldReaches(t *testing.T, w *world, observer billing.UsageStreamID, customer billing.CustomerID, held int64) billing.ViewAllowance {
+func balanceHeldReaches(t *testing.T, w *world, observer billing.GateSessionID, customer billing.CustomerID, held int64) billing.ViewAllowance {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
@@ -143,7 +143,7 @@ func TestBalanceHolds(t *testing.T) {
 		walletMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1000)
-		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Holds: walletHold(customer, 600)})
+		syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Holds: walletHold(customer, 600)})
 		require.Equal(t, decCredits(400), balanceView(t, w, newStream(), customer).Remaining)
 		require.Equal(t, decCredits(600), customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance).Held)
 		// Its gate stops syncing: once the stream lapses its hold counts

@@ -38,11 +38,11 @@ allowances:
 		require.Equal(t, decQty(10*catalog.Unit), calls.Used)
 
 		// Half a GB a week admits half a unit: a balance.
-		store := func(id, gb string) *billing.Consumption {
+		store := func(id, gb string) *billing.Reservation {
 			t.Helper()
 			p := strict(customer, id, "store")
 			p.Usage.Properties = billing.UsageProperties{"gb": gb}
-			out, err := invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", id, p)
+			out, err := invoke[*billing.Reservation](t.Context(), w.alpha, "CreateReservation", id, p)
 			require.NoError(t, err)
 			return out
 		}

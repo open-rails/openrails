@@ -146,7 +146,7 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
     total: "29.97",
   })
   const receipt = await page.evaluate(
-    (id) => window.billing.getCheckoutSessionCollection(id, "sdk-oneoff"),
+    (id) => window.billing.getCheckoutSessionPaymentIntent(id, "sdk-oneoff"),
     facts.session.id
   )
   expect(receipt).toMatchObject({
@@ -158,7 +158,7 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
     payment_id: invoice.payment.payment_id,
   })
   expect(receipt.invoice_id).toBeNull()
-  expect(receipt.id).toMatch(/^pin_/)
+  expect(receipt.id).toMatch(/^pi_/)
   expect(receipt.payment_method_id).toBeTruthy()
   await page.evaluate(
     (id) => window.billing.reportCheckoutPayURLFailure(id),

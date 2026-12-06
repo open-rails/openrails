@@ -22,7 +22,7 @@ import (
 // GetWallet returns a customer's wallet in one currency, with what it owes
 // there. A staff or host read issues nothing: its balance counts what credit
 // allowances owe the customer and have not issued, as views do.
-func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, currency string) (*billing.Wallet, error) {
+func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, currency string) (*billing.CreditBalance, error) {
 	currency, err := s.balanceCurrency(ctx, "currency", currency)
 	if err != nil {
 		return nil, err
@@ -34,7 +34,7 @@ func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, cu
 	if err != nil {
 		return nil, err
 	}
-	var out *billing.Wallet
+	var out *billing.CreditBalance
 	err = s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		var receivable *billing.Receivable
 		if !ledger.IsMerchantUnit(currency) {
@@ -58,7 +58,7 @@ func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, cu
 	if err != nil {
 		return nil, err
 	}
-	one := []billing.Wallet{*out}
+	one := []billing.CreditBalance{*out}
 	if err := s.withUnits(ctx, one); err != nil {
 		return nil, err
 	}

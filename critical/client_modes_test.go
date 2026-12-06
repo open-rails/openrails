@@ -235,30 +235,30 @@ func TestClientModes(t *testing.T) {
 		})
 
 		// Access. Alice holds the plan, so each comp queues after her paid month.
-		comps := map[string]billing.ProductAccessID{}
+		comps := map[string]billing.EntitlementGrantID{}
 		alike(t, a, true, func(md clientMode) (any, error) {
-			out, err := md.c.Access().Grant(ctx, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("comp-"+md.name))
+			out, err := md.c.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(24), Reason: billing.GrantReasonComp}}, openrails.WithIdempotencyKey("comp-"+md.name))
 			if err == nil && len(out) == 1 {
 				comps[md.name] = out[0].ID
 			}
 			return out, err
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
-			return md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
+			return md.c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
-			return collect(t, md.c.Access().List(ctx, billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}})), nil
+			return collect(t, md.c.Entitlements().List(ctx, billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}})), nil
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
-			return collect(t, md.c.Access().ListGrants(ctx, billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, LiveOnly: true})), nil
+			return collect(t, md.c.Entitlements().ListGrants(ctx, billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{customer}, LiveOnly: true})), nil
 		})
 		require.Len(t, comps, 2, "one comp from each mode")
 		alike(t, a, false, func(md clientMode) (any, error) {
-			return collect(t, md.c.Access().ListGrants(ctx, billing.ProductAccessListParams{IDs: []billing.ProductAccessID{comps["embedded"], comps["remote"]}})), nil
+			return collect(t, md.c.Entitlements().ListGrants(ctx, billing.EntitlementGrantListParams{IDs: []billing.EntitlementGrantID{comps["embedded"], comps["remote"]}})), nil
 		})
 		for _, md := range clientModes(a) {
 			{
-				_, err := md.c.Access().Revoke(ctx, comps[md.name], billing.RevokeProductAccessParams{Reason: "mode check"})
+				_, err := md.c.Entitlements().Revoke(ctx, comps[md.name], billing.RevokeEntitlementGrantParams{Reason: "mode check"})
 				require.NoError(t, err)
 			}
 		}
@@ -269,7 +269,7 @@ func TestClientModes(t *testing.T) {
 			return md.c.Customers().Update(ctx, customer, billing.UpdateCustomerParams{})
 		})
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1_000_000), Source: "critical", SourceID: "modes-" + md.name}})
+			return md.c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1_000_000), Source: "critical", SourceID: "modes-" + md.name}})
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
 			fresh := billing.CustomerID(uuid.New())
@@ -322,14 +322,14 @@ func TestClientModes(t *testing.T) {
 
 		// Charges.
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "rent-" + md.name, CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
+			return md.c.UsageSessions().Start(ctx, billing.StartUsageSessionParams{Reference: "rent-" + md.name, CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		})
-		alike(t, a, false, func(md clientMode) (any, error) { return md.c.Charges().Get(ctx, "rent-embedded") })
+		alike(t, a, false, func(md clientMode) (any, error) { return md.c.UsageSessions().Get(ctx, "rent-embedded") })
 		alike(t, a, false, func(md clientMode) (any, error) {
-			return collect(t, md.c.Charges().List(ctx, billing.RunningChargeListParams{CustomerID: customer})), nil
+			return collect(t, md.c.UsageSessions().List(ctx, billing.UsageSessionListParams{CustomerID: customer})), nil
 		})
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Charges().Stop(ctx, "rent-"+md.name, billing.StopRunningChargeParams{})
+			return md.c.UsageSessions().Stop(ctx, "rent-"+md.name, billing.StopUsageSessionParams{})
 		})
 
 		// Merchant configuration and events.
@@ -416,23 +416,23 @@ func TestClientModes(t *testing.T) {
 			return firstErr(c.Uncached().Catalog().ListPrices(ctx, billing.PriceListParams{Kind: "bogus"}))
 		})
 		refusedAlike(t, a, billing.CodeInvalidParam, func(c *openrails.Client) error {
-			_, err := c.Access().Check(ctx, billing.CheckEntitlementsParams{Entitlements: []string{"modes"}})
+			_, err := c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{Entitlements: []string{"modes"}})
 			return err
 		})
 		refusedAlike(t, a, billing.CodeInvalidParam, func(c *openrails.Client) error {
-			_, err := c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes"}, At: a.clock.Now().Add(time.Hour), Tenure: true})
+			_, err := c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes"}, At: a.clock.Now().Add(time.Hour), Tenure: true})
 			return err
 		})
 		refusedAlike(t, a, billing.CodeIdempotencyKeyRequired, func(c *openrails.Client) error {
-			_, err := c.Access().Grant(ctx, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product}})
+			_, err := c.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: m.product}})
 			return err
 		})
 		refusedAlike(t, a, billing.CodeInvalidParam, func(c *openrails.Client) error {
-			_, err := c.Access().Revoke(ctx, billing.ProductAccessID(uuid.New()), billing.RevokeProductAccessParams{})
+			_, err := c.Entitlements().Revoke(ctx, billing.EntitlementGrantID(uuid.New()), billing.RevokeEntitlementGrantParams{})
 			return err
 		})
 		refusedAlike(t, a, billing.CodeResourceNotFound, func(c *openrails.Client) error {
-			_, err := c.Access().Revoke(ctx, billing.ProductAccessID(uuid.New()), billing.RevokeProductAccessParams{Reason: "none"})
+			_, err := c.Entitlements().Revoke(ctx, billing.EntitlementGrantID(uuid.New()), billing.RevokeEntitlementGrantParams{Reason: "none"})
 			return err
 		})
 		refusedAlike(t, a, billing.CodeResourceNotFound, func(c *openrails.Client) error {
@@ -483,7 +483,7 @@ func TestClientModes(t *testing.T) {
 			return err
 		})
 		refusedAlike(t, a, billing.CodeResourceNotFound, func(c *openrails.Client) error {
-			_, err := c.Charges().Get(ctx, "never-started")
+			_, err := c.UsageSessions().Get(ctx, "never-started")
 			return err
 		})
 		refusedAlike(t, a, billing.CodeAsOfRequired, func(c *openrails.Client) error {
@@ -517,9 +517,9 @@ func TestClientModes(t *testing.T) {
 			replayed, err := then.Checkouts().Create(ctx, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: lines}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
 			require.Equal(t, session.ID, replayed.ID, "the checkout its key made")
-			grants, err := first.Access().Grant(ctx, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(1)}}, openrails.WithIdempotencyKey(key))
+			grants, err := first.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(1)}}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
-			regranted, err := then.Access().Grant(ctx, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(1)}}, openrails.WithIdempotencyKey(key))
+			regranted, err := then.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(1)}}, openrails.WithIdempotencyKey(key))
 			require.NoError(t, err)
 			require.Equal(t, grants[0].ID, regranted[0].ID, "the grant its key made")
 			refund, err := first.Payments().Refund(ctx, payment, billing.RefundPaymentParams{Amount: decUSD(500_000), Reason: "replay"}, openrails.WithIdempotencyKey(key))
@@ -586,7 +586,7 @@ func TestClientModes(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionCanceled, ended.Status, "the account's subscriptions end with it, the unverified one too")
 		}
-		check, err := a.alpha.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
+		check, err := a.alpha.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
 		require.NoError(t, err)
 		require.False(t, check.Entitlements["modes"] || check.Entitlements["extra"], "its access ended now")
 		require.NotEmpty(t, collect(t, a.alpha.Subscriptions().List(ctx, billing.SubscriptionListParams{CustomerID: customer})), "its billing stays")
@@ -600,13 +600,13 @@ func TestClientModes(t *testing.T) {
 		w := newWorld(t)
 		ctx := t.Context()
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(10_000_000), Source: "critical", SourceID: "withtx"}})
+		_, err := w.alpha.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(10_000_000), Source: "critical", SourceID: "withtx"}})
 		require.NoError(t, err)
-		start := billing.StartRunningChargeParams{Reference: "in-tx", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
+		start := billing.StartUsageSessionParams{Reference: "in-tx", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
 		tx, err := w.pool.Begin(ctx)
 		require.NoError(t, err)
 		host := withTx(t, w.alpha, tx)
-		_, err = host.Charges().Start(ctx, start)
+		_, err = host.UsageSessions().Start(ctx, start)
 		require.NoError(t, err)
 		_, err = host.Customers().Get(ctx, customer)
 		require.ErrorContains(t, err, "WithTx")
@@ -614,13 +614,13 @@ func TestClientModes(t *testing.T) {
 		require.ErrorContains(t, err, "WithTx", "a cached read too")
 		require.ErrorContains(t, firstErr(host.Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{"modes-plan"}})), "WithTx", "and a batched catalog read")
 		require.NoError(t, tx.Rollback(ctx))
-		_, err = w.alpha.Charges().Get(ctx, "in-tx")
+		_, err = w.alpha.UsageSessions().Get(ctx, "in-tx")
 		requireCode(t, err, billing.CodeResourceNotFound)
 		require.NoError(t, pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
-			_, err := withTx(t, w.alpha, tx).Charges().Start(ctx, start)
+			_, err := withTx(t, w.alpha, tx).UsageSessions().Start(ctx, start)
 			return err
 		}))
-		charge, err := w.alpha.Charges().Get(ctx, "in-tx")
+		charge, err := w.alpha.UsageSessions().Get(ctx, "in-tx")
 		require.NoError(t, err)
 		require.Equal(t, "in-tx", charge.Reference)
 		_, err = w.alpha.WithTx(nil)
@@ -633,16 +633,16 @@ func TestClientModes(t *testing.T) {
 		m.subscribe(t, "tenure-plan")
 		a.clock.Advance(3 * time.Hour)
 		for _, md := range clientModes(a) {
-			check, err := md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
+			check, err := md.c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
 			require.NoError(t, err)
 			route, err := invoke[*billing.AccessTenure](ctx, md.c, "GetAccessTenure", customer, billing.GetAccessTenureParams{Entitlements: []string{"modes", "absent"}})
 			require.NoError(t, err)
 			require.Equal(t, route.Seconds, check.Tenure, md.name)
 			require.GreaterOrEqual(t, check.Tenure["modes"], int64(3*3600))
-			plain, err := md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes"}})
+			plain, err := md.c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes"}})
 			require.NoError(t, err)
 			require.Nil(t, plain.Tenure, "tenure only when asked")
-			prefixed, err := md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Prefixes: []string{"mod"}, Tenure: true})
+			prefixed, err := md.c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Prefixes: []string{"mod"}, Tenure: true})
 			require.NoError(t, err, "a prefix check may ask for tenure: %s", md.name)
 			require.Equal(t, map[string]int64{}, prefixed.Tenure, "of each requested key: none")
 		}
@@ -651,7 +651,7 @@ func TestClientModes(t *testing.T) {
 	t.Run("OR-J63-S08/a-withtx-call-needs-no-connection-but-the-hosts-transaction", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(10_000_000), Source: "critical", SourceID: "one-connection"}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(10_000_000), Source: "critical", SourceID: "one-connection"}})
 		require.NoError(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
@@ -666,17 +666,17 @@ func TestClientModes(t *testing.T) {
 			held = append(held, conn)
 		}
 		host := withTx(t, w.alpha, tx)
-		_, err = host.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "one-connection", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
+		_, err = host.UsageSessions().Start(ctx, billing.StartUsageSessionParams{Reference: "one-connection", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		require.NoError(t, err)
-		_, err = host.Charges().Stop(ctx, "one-connection", billing.StopRunningChargeParams{})
+		_, err = host.UsageSessions().Stop(ctx, "one-connection", billing.StopUsageSessionParams{})
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit(ctx))
 		for _, conn := range held {
 			conn.Release()
 		}
-		charge, err := w.alpha.Charges().Get(t.Context(), "one-connection")
+		charge, err := w.alpha.UsageSessions().Get(t.Context(), "one-connection")
 		require.NoError(t, err)
-		require.Equal(t, billing.RunningChargeStopped, charge.Status)
+		require.Equal(t, billing.UsageSessionStopped, charge.Status)
 	})
 
 	t.Run("OR-J63-S09/a-deletion-whose-cancels-cannot-all-run-changes-nothing", func(t *testing.T) {
@@ -691,7 +691,7 @@ func TestClientModes(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, sub.Status, "one cancel the limit refuses leaves both subscriptions live")
 		}
-		check, err := a.alpha.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
+		check, err := a.alpha.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
 		require.NoError(t, err)
 		require.True(t, check.Entitlements["modes"] && check.Entitlements["extra"], "and its access")
 	})

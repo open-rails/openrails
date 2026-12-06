@@ -136,7 +136,7 @@ func TestRevenueRecognition(t *testing.T) {
 		ls := serviceOf(t, a.world, owned.Lines[0].ID.UUID())
 		require.NotNil(t, ls)
 		sameInstant(t, ls.Starts, ls.Ends, "delivery at once")
-		require.NotNil(t, bought.Lines[0].ProductAccessID)
+		require.NotNil(t, bought.Lines[0].EntitlementGrantID)
 		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour)}, serviceOf(t, a.world, bought.Lines[0].ID.UUID()))
 		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour)}, serviceOf(t, a.world, seats.Lines[0].ID.UUID()))
 
@@ -338,13 +338,13 @@ func TestRevenueRecognition(t *testing.T) {
 		a, provider := newPaymentWorld(t, atClock(start))
 		pass := oneOffPrice(t, a, "pass", amount("9 USD"), ptr(720))
 		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
-		line, access := invoice.Lines[0].ID.UUID(), *invoice.Lines[0].ProductAccessID
+		line, access := invoice.Lines[0].ID.UUID(), *invoice.Lines[0].EntitlementGrantID
 
 		// Revoked five days in: 120 of 720 hours earned, the rest forfeited.
 		revoked := start.Add(120 * time.Hour)
 		a.clock.advanceTo(revoked)
 		{
-			_, err := a.alpha.Access().Revoke(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"})
+			_, err := a.alpha.Entitlements().Revoke(t.Context(), access, billing.RevokeEntitlementGrantParams{Reason: "Ended by the merchant"})
 			require.NoError(t, err)
 		}
 		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &revoked}, serviceOf(t, a.world, line))
@@ -465,7 +465,7 @@ func TestRevenueRecognition(t *testing.T) {
 
 		// Revoked before it began: forfeited whole at its start.
 		{
-			_, err := a.alpha.Access().Revoke(t.Context(), billing.ProductAccessID(granted.ID), billing.RevokeProductAccessParams{Reason: "Ended by the merchant"})
+			_, err := a.alpha.Entitlements().Revoke(t.Context(), billing.EntitlementGrantID(granted.ID), billing.RevokeEntitlementGrantParams{Reason: "Ended by the merchant"})
 			require.NoError(t, err)
 		}
 		same(t, []lineService{{Starts: from, Ends: until, Ended: &from}}, invoiceServices(t, a.world, paid.Invoice.ID))

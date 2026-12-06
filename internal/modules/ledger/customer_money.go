@@ -29,7 +29,7 @@ import (
 // CustomerMoney is a customer's money: its wallet in every currency it holds
 // money, settings or debt in, with what it owes there.
 type CustomerMoney struct {
-	Wallets []billing.Wallet
+	Wallets []billing.CreditBalance
 }
 
 // CustomersMoney reads the named customers' money: their wallets, receivables
@@ -48,7 +48,7 @@ func (s *Service) CustomersMoney(ctx context.Context, customers []uuid.UUID) (ma
 	}
 	out := make(map[uuid.UUID]*CustomerMoney, len(customers))
 	for _, id := range customers {
-		out[id] = &CustomerMoney{Wallets: []billing.Wallet{}}
+		out[id] = &CustomerMoney{Wallets: []billing.CreditBalance{}}
 	}
 	if len(customers) == 0 {
 		return out, nil

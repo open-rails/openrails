@@ -301,7 +301,7 @@ func ccbillRefundRepair(operation uuid.UUID, original *models.Payment, subscript
 		Provider: string(models.RailCCBill), Operation: intents.TypeRefund, TransactionID: original.TransactionID,
 		CustomerID: original.CustomerID.String(), IdempotencyKey: ccbillRefundRepairKey(original.TransactionID),
 		OriginalPaymentID: &original.ID, Err: errors.New(why), Action: action,
-		Metadata: map[string]any{"rail_subscription_id": subscription, "operation_id": billing.ProviderIntentID(operation).String()},
+		Metadata: map[string]any{"rail_subscription_id": subscription, "operation_id": billing.ProviderOperationID(operation).String()},
 	}
 }
 

@@ -128,7 +128,7 @@ func TestPublicLifecycle(t *testing.T) {
 		_, uncachedErr := invoke[*billing.ListPage[billing.Invoice]](t.Context(), w.alpha, "ListInvoices", billing.InvoiceListParams{})
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
-		_, localErr := withTx(t, w.alpha, tx).Charges().Stop(t.Context(), "closed-owner", billing.StopRunningChargeParams{})
+		_, localErr := withTx(t, w.alpha, tx).UsageSessions().Stop(t.Context(), "closed-owner", billing.StopUsageSessionParams{})
 		require.NoError(t, tx.Rollback(t.Context()))
 		status, raw := a.request(t, "POST", "/v1/products", a.alphaKey.Secret, billing.CreateProductParams{Key: "after-network-close", DisplayName: "Must not commit over mounted HTTP"})
 		t.Logf("after Close: warm read=%v; write=%v; batched cache=%v; uncached read=%v; local transaction=%v", readErr, writeErr, batchErr, uncachedErr, localErr)

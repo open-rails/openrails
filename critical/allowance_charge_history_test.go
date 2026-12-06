@@ -112,7 +112,7 @@ func TestAllowanceChargeHistory(t *testing.T) {
 		old.Timestamp, old.AdmittedAt = now.Add(-time.Hour), ptr(now.Add(-retention.UsageIngestWindow-time.Hour))
 		inside := tokenUse(customer, "admitted-inside", 10)
 		inside.Timestamp, inside.AdmittedAt = now.Add(-time.Hour), ptr(now.Add(-retention.UsageIngestWindow+time.Hour))
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{old, inside}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{old, inside}})
 		require.Len(t, out.Refused, 1, "only the usage admitted before the window")
 		refused := refusedItem(t, out, 0)
 		require.Equal(t, http.StatusBadRequest, refused.Status)
@@ -197,7 +197,7 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		// more at 1,000, all fit the 600 left.
 		at(2 * time.Hour)
 		{
-			_, err := w.alpha.Access().Revoke(t.Context(), lostGrant.ID, billing.RevokeProductAccessParams{Reason: "ended"})
+			_, err := w.alpha.Entitlements().Revoke(t.Context(), lostGrant.ID, billing.RevokeEntitlementGrantParams{Reason: "ended"})
 			require.NoError(t, err)
 		}
 		grantAllowanceProduct(t, w.alpha, gained, "gold", 24*7)
@@ -283,7 +283,7 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		grantAllowanceProduct(t, w.alpha, straddled, "pro", 3)
 		fiveHours := func(c billing.CustomerID) billing.ViewAllowance {
 			t.Helper()
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{tokensView(c)}})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{tokensView(c)}})
 			return lineOf(t, viewOf(t, out, c), "five-hours")
 		}
 

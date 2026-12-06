@@ -8,10 +8,10 @@ const (
 	CardVaultHyperSwitch CardVaultKind = "hyperswitch"
 )
 
-// Custodian is the merchant's declared card-vault account. Credentials report
+// CardVault is the merchant's declared card-vault account. Credentials report
 // presence only. The hosted vault is not a merchant-owned declaration: a PSP
-// selects it by naming PlatformCustodian.
-type Custodian struct {
+// selects it by naming PlatformCardVault.
+type CardVault struct {
 	Key         string                   `json:"key"`
 	Kind        CardVaultKind            `json:"kind"`
 	Environment Environment              `json:"environment"`
@@ -22,11 +22,11 @@ type Custodian struct {
 	Revision    int64                    `json:"revision"`
 }
 
-// SetCustodianParams creates or replaces one merchant-owned vault document.
+// SetCardVaultParams creates or replaces one merchant-owned vault document.
 // ExpectedRevision is zero for a new key; edits name the revision read. Kind,
 // environment and account identity never change. Omitted settings/credentials
 // retain their values; supplied credential values are written, never returned.
-type SetCustodianParams struct {
+type SetCardVaultParams struct {
 	ExpectedRevision int64             `json:"expected_revision"`
 	Kind             CardVaultKind     `json:"kind"`
 	Environment      Environment       `json:"environment"`

@@ -13,12 +13,12 @@ func pspWriteErrors(own ...billing.ErrorCode) []billing.ErrorCode {
 // pspsRoutes is a merchant's PSPs (accounts on rails), the rails they can be
 // armed on, and the callbacks providers send.
 var pspsRoutes = []Route{
-	{Method: PUT, Path: "/v1/custodians/{key}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "SetCustodian", When: FeatureMerchantConfigManages,
-		Doc:     "SetCustodian configures one merchant vault at its explicit revision.",
-		Request: billing.SetCustodianParams{}, Responses: []Reply{{200, billing.Custodian{}}}, Errors: codes("invalid_param", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.SetCustodian)},
-	{Method: GET, Path: "/v1/custodians", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListCustodians",
-		Doc:       "ListCustodians reads the merchant's declared vault accounts without secrets.",
-		Responses: []Reply{{200, billing.ListPage[billing.Custodian]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListCustodians)},
+	{Method: PUT, Path: "/v1/card-vaults/{key}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "SetCardVault", When: FeatureMerchantConfigManages,
+		Doc:     "SetCardVault configures one merchant card vault at its explicit revision.",
+		Request: billing.SetCardVaultParams{}, Responses: []Reply{{200, billing.CardVault{}}}, Errors: codes("invalid_param", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.SetCustodian)},
+	{Method: GET, Path: "/v1/card-vaults", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListCardVaults",
+		Doc:       "ListCardVaults reads the merchant's declared card vault accounts without secrets.",
+		Responses: []Reply{{200, billing.ListPage[billing.CardVault]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListCustodians)},
 	{Method: GET, Path: "/v1/psps", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListPSPs",
 		Doc:   "ListPSPs lists the merchant's PSPs, newest first. Credential values are never returned.",
 		Query: billing.PSPListParams{}, Responses: []Reply{{200, billing.ListPage[billing.PSP]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListPSPs)},

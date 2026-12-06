@@ -73,7 +73,7 @@ func TestSolanaCatalog(t *testing.T) {
 		s := newSolanaWorld(t, true, solanaFixtureOptions{hourly: 1})
 		grants := destructiveAccesses(t, s.authorityWorld, 1, "spent-budget")
 		{
-			_, err := s.alphaRemote.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			_, err := s.alphaRemote.Entitlements().Revoke(t.Context(), grants[0].ID, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
 			require.NoError(t, err)
 		}
 		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
@@ -111,7 +111,7 @@ products:
 		s := newSolanaWorld(t, false, solanaFixtureOptions{hourly: 1})
 		grants := destructiveAccesses(t, s.authorityWorld, 1, "spent-budget")
 		{
-			_, err := s.alphaRemote.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			_, err := s.alphaRemote.Entitlements().Revoke(t.Context(), grants[0].ID, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
 			require.NoError(t, err)
 		}
 		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1

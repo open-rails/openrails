@@ -177,7 +177,7 @@ func disputeOtherScheduleFinal(t *testing.T) {
 	require.Equal(t, billing.CancelTypeMerchant, *canceled.CancelType, "the response cancels the other schedule on the card, whose own payment stands")
 
 	got := finalityOf(t, a, other.ID)
-	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:other"}})
+	access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:other"}})
 	require.NoError(t, err)
 	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
 		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel' ORDER BY created_at", a.alpha.MerchantID().UUID(), other.ID.UUID())
@@ -273,7 +273,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	armMerchant(t, c.a)
 	stopped := subscriptionState(t, c.a, other.ID, "canceled")
 	require.True(t, entitled(t, c.a.alpha, ann.customer, "nmi:extra"), "its own payment was not reversed, so its access stands")
-	before, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:extra"}, At: paidThrough.Add(-time.Minute)})
+	before, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:extra"}, At: paidThrough.Add(-time.Minute)})
 	require.NoError(t, err)
 	require.True(t, before.Entitlements["nmi:extra"], "to the end of its paid period")
 	require.NotNil(t, stopped.CancelType)
@@ -377,7 +377,7 @@ func (m *disputedMembership) reversals(t *testing.T) []billing.Payment {
 
 func (m *disputedMembership) entitled(t *testing.T) bool {
 	t.Helper()
-	access, err := m.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: m.sub.CustomerID, Entitlements: []string{"membership:paid"}})
+	access, err := m.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: m.sub.CustomerID, Entitlements: []string{"membership:paid"}})
 	require.NoError(t, err)
 	return access.Entitlements["membership:paid"]
 }
@@ -1346,7 +1346,7 @@ func disputeOtherCardCredits(t *testing.T) {
 	cardB := saveMethod(t, a, s.p, a.aliceToken, "1111").ID
 	require.NotEqual(t, cardA, cardB)
 
-	buy := func(key string, amount int64, card billing.PaymentMethodID) (billing.PaymentID, billing.WalletGrantID) {
+	buy := func(key string, amount int64, card billing.PaymentMethodID) (billing.PaymentID, billing.CreditGrantID) {
 		price := s.pack(t, key, amount, amount, 365)
 		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decUSD(amount)),
 			Payment: &billing.PaymentParams{PaymentMethodID: &card}}
@@ -1390,14 +1390,14 @@ func disputeOtherCardCredits(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, readB.Refunds)
 	require.EqualValues(t, 5_000_000, grantUnits(t, w, grantB.UUID()))
-	after, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", s.customer, billing.GetWalletParams{Currency: walletUnit})
+	after, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", s.customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 	require.NoError(t, err)
 	require.Equal(t, decCredits(5_000_000), after.Balance)
 	require.Equal(t, decCredits(5_000_000), after.AvailableAmount)
 	require.Equal(t, catalog.Decimal("0"), after.PendingAmount)
 	require.Zero(t, owedOf(after), "the 4 spent from A are owed by no one")
-	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 18_000_000, billing.WalletTransactionSpend: -7_000_000,
-		billing.WalletTransactionRefund: -6_000_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
+	require.Equal(t, map[billing.CreditTransactionType]int64{billing.CreditTransactionDeposit: 18_000_000, billing.CreditTransactionSpend: -7_000_000,
+		billing.CreditTransactionRefund: -6_000_000}, balanceMoves(t, a.alpha, s.customer, walletUnit))
 	require.Equal(t, map[string]int64{"usage_revenue": 7_000_000, "chargebacks": -4_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
 		"the 4 spent from A are the chargeback's contra; nothing is breakage")
 	require.EqualValues(t, 5_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "B's 5 left")
@@ -1634,7 +1634,7 @@ func disputeNMIAttach(t *testing.T) {
 	require.EqualValues(t, 1, findings.Items[0].OpenItems, "and the same item")
 	access := func(customer billing.CustomerID, want bool) {
 		t.Helper()
-		read, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:engine"}})
+		read, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:engine"}})
 		require.NoError(t, err)
 		require.Equal(t, want, read.Entitlements["nmi:engine"])
 	}

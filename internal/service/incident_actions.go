@@ -172,7 +172,7 @@ func (s *Service) actOnItems(ctx context.Context, row gen.BillingIncident, mid u
 			return nil, s.refuseAction(ctx, row, mid, action, actor, items[i].Key, err, ran, done[:i])
 		}
 		ran = true
-		d := billing.IncidentActionDone{Key: items[i].Key, Outcome: billing.IncidentActionCompleted, Operations: []billing.ProviderIntentID{}, Execution: out.execution}
+		d := billing.IncidentActionDone{Key: items[i].Key, Outcome: billing.IncidentActionCompleted, Operations: []billing.ProviderOperationID{}, Execution: out.execution}
 		if d.Execution == nil {
 			d.Execution = map[string]any{}
 		}
@@ -338,7 +338,7 @@ func endOf(item gen.BillingIncidentItem, status map[uuid.UUID]string) ApprovalEn
 func operationNames(ids []uuid.UUID) []string {
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		out = append(out, billing.ProviderIntentID(id).String())
+		out = append(out, billing.ProviderOperationID(id).String())
 	}
 	return out
 }
@@ -474,7 +474,7 @@ func (s *Service) actOnHeld(ctx context.Context, row gen.BillingIncident, mid uu
 		}
 		if in.BlockedBy == nil || *in.BlockedBy != row.ID {
 			detail := "the incident does not hold it"
-			done = append(done, billing.IncidentActionDone{Key: op.String(), Outcome: billing.IncidentActionSkipped, Operations: []billing.ProviderIntentID{op}, Detail: &detail, Execution: map[string]any{}})
+			done = append(done, billing.IncidentActionDone{Key: op.String(), Outcome: billing.IncidentActionSkipped, Operations: []billing.ProviderOperationID{op}, Detail: &detail, Execution: map[string]any{}})
 			continue
 		}
 		ids = append(ids, op.UUID())
@@ -507,8 +507,8 @@ func (s *Service) actOnHeld(ctx context.Context, row gen.BillingIncident, mid uu
 		}
 	}
 	for _, id := range ids {
-		op := billing.ProviderIntentID(id)
-		d := billing.IncidentActionDone{Key: op.String(), Outcome: billing.IncidentActionCompleted, Operations: []billing.ProviderIntentID{op}, Execution: map[string]any{}}
+		op := billing.ProviderOperationID(id)
+		d := billing.IncidentActionDone{Key: op.String(), Outcome: billing.IncidentActionCompleted, Operations: []billing.ProviderOperationID{op}, Execution: map[string]any{}}
 		if !decided[id] {
 			why := skipped[id]
 			if why == "" {

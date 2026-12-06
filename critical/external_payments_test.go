@@ -37,7 +37,7 @@ func TestExternalPayments(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, after.Status)
 		require.Equal(t, payment.ID, *after.Payment.PaymentID)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["sale:owned"])
 		_, err = a.alpha.Payments().Refund(t.Context(), payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Must refund outside the rail"}, openrails.WithIdempotencyKey("manual-refund"))

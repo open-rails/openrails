@@ -81,7 +81,9 @@ func DecodePSPDocument(fields map[string]any) (PSPDocument, error) {
 			d.Secrets, err = documentSecrets(value)
 		case slices.Contains(desc.AccountFields, key):
 			account[key], err = documentString(fields, key)
-		case key == "custodian" && slices.Contains(desc.Fields, key):
+		case key == "custodian":
+			return d, fmt.Errorf("custodian was renamed to card_vault")
+		case key == "card_vault" && slices.Contains(desc.Fields, key):
 			d.Custodian, err = documentString(fields, key)
 		case slices.Contains(desc.SettingKeys, key):
 			if d.Settings == nil {
@@ -115,7 +117,7 @@ func (d PSPDocument) Fields() map[string]any {
 		}
 	}
 	if d.Custodian != "" {
-		out["custodian"] = d.Custodian
+		out["card_vault"] = d.Custodian
 	}
 	if d.Archived {
 		out["archived"] = true
@@ -159,20 +161,20 @@ func decodePSPs(p *billing.PSPs, raw []byte) error {
 	return nil
 }
 
-// decodeCustodians reads each custodian's flat document, naming the custodian
+// decodeCustodians reads each card vault's flat document, naming the vault
 // a refusal is about.
-func decodeCustodians(c *billing.Custodians, raw []byte) error {
+func decodeCustodians(c *billing.CardVaults, raw []byte) error {
 	var docs map[string]map[string]any
 	if err := yaml.Unmarshal(raw, &docs); err != nil {
 		return err
 	}
-	out := make(billing.Custodians, len(docs))
+	out := make(billing.CardVaults, len(docs))
 	for _, key := range slices.Sorted(maps.Keys(docs)) {
 		d, err := DecodeCustodianDocument(docs[key])
 		if err != nil {
-			return fmt.Errorf("custodians.%s: %w", key, err)
+			return fmt.Errorf("card_vaults.%s: %w", key, err)
 		}
-		out[key] = billing.CustodianConfig{Kind: billing.CardVaultKind(d.Kind), Environment: billing.Environment(d.Environment), AccountID: d.AccountID, Archived: d.Archived, Settings: d.Settings, Secrets: d.Secrets}
+		out[key] = billing.CardVaultDeclaration{Kind: billing.CardVaultKind(d.Kind), Environment: billing.Environment(d.Environment), AccountID: d.AccountID, Archived: d.Archived, Settings: d.Settings, Secrets: d.Secrets}
 	}
 	*c = out
 	return nil
@@ -187,7 +189,7 @@ func pspFromDocument(fields map[string]any) (billing.PSPConfig, error) {
 	if !d.TakesNewPayments {
 		takes = &d.TakesNewPayments
 	}
-	return billing.PSPConfig{Rail: billing.Rail(d.Rail), Environment: billing.Environment(d.Environment), AccountID: d.AccountID, Custodian: d.Custodian, Archived: d.Archived, TakesNewPayments: takes, Settings: d.Settings, Secrets: d.Secrets}, nil
+	return billing.PSPConfig{Rail: billing.Rail(d.Rail), Environment: billing.Environment(d.Environment), AccountID: d.AccountID, CardVault: d.Custodian, Archived: d.Archived, TakesNewPayments: takes, Settings: d.Settings, Secrets: d.Secrets}, nil
 }
 
 // decodePSPConfig reads a PSP's flat document.
@@ -207,7 +209,7 @@ func decodePSPConfig(p *billing.PSPConfig, raw []byte) error {
 // encodePSPConfig writes a PSP's flat document.
 func encodePSPConfig(p billing.PSPConfig) ([]byte, error) {
 	first := append([]string{"rail", "environment"}, rails.AccountFields(models.Rail(p.Rail))...)
-	return yaml.Marshal(orderedFields(PSPDocument{Rail: string(p.Rail), Environment: string(p.Environment), AccountID: p.AccountID, Custodian: p.Custodian, Archived: p.Archived, TakesNewPayments: p.NewPayments(), Settings: p.Settings, Secrets: p.Secrets}.Fields(), first...))
+	return yaml.Marshal(orderedFields(PSPDocument{Rail: string(p.Rail), Environment: string(p.Environment), AccountID: p.AccountID, Custodian: p.CardVault, Archived: p.Archived, TakesNewPayments: p.NewPayments(), Settings: p.Settings, Secrets: p.Secrets}.Fields(), first...))
 }
 
 // CustodianDocument is a custodian as its document spells it.
@@ -295,8 +297,8 @@ func (d CustodianDocument) Fields() map[string]any {
 	return out
 }
 
-// decodeCustodianConfig reads a custodian's flat document.
-func decodeCustodianConfig(c *billing.CustodianConfig, raw []byte) error {
+// decodeCustodianConfig reads a card vault's flat document.
+func decodeCustodianConfig(c *billing.CardVaultDeclaration, raw []byte) error {
 	var fields map[string]any
 	if err := yaml.Unmarshal(raw, &fields); err != nil {
 		return err
@@ -305,12 +307,12 @@ func decodeCustodianConfig(c *billing.CustodianConfig, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	*c = billing.CustodianConfig{Kind: billing.CardVaultKind(d.Kind), Environment: billing.Environment(d.Environment), AccountID: d.AccountID, Archived: d.Archived, Settings: d.Settings, Secrets: d.Secrets}
+	*c = billing.CardVaultDeclaration{Kind: billing.CardVaultKind(d.Kind), Environment: billing.Environment(d.Environment), AccountID: d.AccountID, Archived: d.Archived, Settings: d.Settings, Secrets: d.Secrets}
 	return nil
 }
 
-// encodeCustodianConfig writes a custodian's flat document.
-func encodeCustodianConfig(c billing.CustodianConfig) ([]byte, error) {
+// encodeCustodianConfig writes a card vault's flat document.
+func encodeCustodianConfig(c billing.CardVaultDeclaration) ([]byte, error) {
 	return yaml.Marshal(orderedFields(CustodianDocument{Kind: string(c.Kind), Environment: string(c.Environment), AccountID: c.AccountID, Archived: c.Archived, Settings: c.Settings, Secrets: c.Secrets}.Fields(), "kind", "environment", "account_id"))
 }
 

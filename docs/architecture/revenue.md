@@ -6,7 +6,7 @@ OpenRails is a billing engine, not an accounting system. Money's record is `paym
 
 - **Wallet and receivable.** A customer's money in one currency or unit is its `wallets` row, `balance` what its wallet grants hold; what it owes in a registry currency (never a merchant's unit) is its `receivables` row, `amount_due` what its draft, open and uncollectible usage invoices leave due, with its billing settings and usage schedule. Any writer opens either. Admission reads both in one row.
 - **Wallet grant.** A `wallet_grants` row: a face `amount` bought, given, imported or given back, with its priority, its own expiry and the scale its amounts were written at (`unit_scale`). Its facts never change; `remaining` only falls, and `emptied_at` is set once it reaches zero. A paid grant's face is worth `paid_amount − ⌊paid_amount × consumed ÷ amount⌋`, so the last unit carries the remainder; a grant of usage given back (`source` `usage_reversal`) is worth what the grant its credit first came from was (its `source_id` names it; at face when no draw explains it), so a gift's is worth nothing; a free grant (`paid_amount` 0) is worth nothing.
-- **Wallet transaction.** One movement of a wallet, single-entry and immutable: `amount` moves the wallet and the grant it names, `ending_balance` is the wallet's balance after it. Types are the public `billing.WalletTransactionType`: `deposit`, `spend` (naming the invoice it paid, a usage invoice's posting or what it had due; positive: usage given back as a new grant), `expire` and `refund` (what a settled reversal withdrew from the grant its purchase bought). Each happens once at its key `(operation, source, source_id)`, one per grant drawn, and is dated `occurred_at` on the clock of the write that made it, as payments are.
+- **Wallet transaction.** One movement of a wallet, single-entry and immutable: `amount` moves the wallet and the grant it names, `ending_balance` is the wallet's balance after it. Types are the public `billing.CreditTransactionType`: `deposit`, `spend` (naming the invoice it paid, a usage invoice's posting or what it had due; positive: usage given back as a new grant), `expire` and `refund` (what a settled reversal withdrew from the grant its purchase bought). Each happens once at its key `(operation, source, source_id)`, one per grant drawn, and is dated `occurred_at` on the clock of the write that made it, as payments are.
 - **Service.** What a paid line sells, set by fulfilment on the line (`service_starts_at`, `service_ends_at`): a subscription's period, a purchase's access window, or the payment instant for delivery at once. An immediate cancellation or a revocation writes `service_ended_at`, only ever earlier.
 - **Recognition.** A line earns its money over its service: an equal share per calendar month for a service sold by the month, else by elapsed time, rounded down. It is recognised as the accounting month ends in `accounting.timezone` (dated the instant before the 1st), at the payment, at each change to the line's money and at its end, where an early end earns the rest; nothing past the clock.
 
@@ -20,8 +20,8 @@ OpenRails is a billing engine, not an accounting system. Money's record is `paym
 
 ## Interfaces
 
-- Go: `Customers.Get` (`billing.Wallet` per currency); HTTP: `GET /v1/customers/{customer_id}/wallet` and `GET /v1/customers/{customer_id}/wallet/transactions` (`billing.WalletTransaction`) read wallets; `GET /v1/wallet-grants` and `GET /v1/wallet-grants/{id}` read grants; `GET /v1/revenue-report` (`billing.RevenueReport`) reads a month's figures.
-- HTTP: `GET /v1/customers/{customer_id}/wallet` and `GET /v1/customers/{customer_id}/wallet/transactions` (`merchant:customer:read`); the customer's `GET /v1/me` and `GET /v1/me/wallet/transactions`; `GET /v1/revenue-report` (`merchant:metrics:read`).
+- Go: `Customers.Get` (`billing.CreditBalance` per currency); HTTP: `GET /v1/customers/{customer_id}/credit-balance` and `GET /v1/customers/{customer_id}/credit-transactions` (`billing.CreditTransaction`) read wallets; `GET /v1/credit-grants` and `GET /v1/credit-grants/{id}` read grants; `GET /v1/revenue-report` (`billing.RevenueReport`) reads a month's figures.
+- HTTP: `GET /v1/customers/{customer_id}/credit-balance` and `GET /v1/customers/{customer_id}/credit-transactions` (`merchant:customer:read`); the customer's `GET /v1/me` and `GET /v1/me/credit-transactions`; `GET /v1/revenue-report` (`merchant:metrics:read`).
 - Metrics: `recognized_revenue`, `scheduled_revenue`, `balance`, `credits_sold`, `cash` ([reporting](reporting.md#measures)).
 - Jobs: the `openrails.credit_expiry` scan of `openrails.billing_pass` ([River jobs](../river-jobs.md)).
 - Configuration: `accounting.timezone` ([merchant configuration](merchant-configuration.md)).
@@ -50,7 +50,7 @@ Checks:
 - The metrics loaders filter `merchant_id` (`TestEveryMeasureCompiles`).
 
 ### 5. Contracts match the code
-`billing.Wallet`, `billing.Receivable`, `billing.WalletTransaction`, `billing.WalletGrant`, `billing.RevenueReport` and the routes above are in `api/go.txt` and `api/openapi.json`; the tables are in `api/schema.txt`.
+`billing.CreditBalance`, `billing.Receivable`, `billing.CreditTransaction`, `billing.CreditGrant`, `billing.RevenueReport` and the routes above are in `api/go.txt` and `api/openapi.json`; the tables are in `api/schema.txt`.
 
 Checks:
 - `go -C tools run ./contracts` shows no removed line for these types and routes.

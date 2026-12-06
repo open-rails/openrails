@@ -72,7 +72,7 @@ func TestSubscriptions(t *testing.T) {
 		require.Equal(t, "active", string(sub.Status))
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		require.Equal(t, customer, sub.CustomerID)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"membership:paid"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["membership:paid"])
 		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
@@ -131,7 +131,7 @@ func TestSubscriptions(t *testing.T) {
 			at      time.Time
 			allowed bool
 		}{{a.clock.Now(), true}, {end.Add(-time.Microsecond), true}, {end, false}} {
-			access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}, At: sample.at})
+			access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}, At: sample.at})
 			require.NoError(t, err)
 			require.Equal(t, sample.allowed, access.Entitlements["membership:paid"], sample.at.String())
 		}

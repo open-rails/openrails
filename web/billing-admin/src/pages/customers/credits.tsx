@@ -89,7 +89,7 @@ function CreditSupport({
     retry: false,
   })
   const units = React.useMemo(
-    () => ({ ...declaredUnits(configuration.data?.currencies), ...held }),
+    () => ({ ...declaredUnits(configuration.data?.pricing_units), ...held }),
     [configuration.data, held]
   )
 

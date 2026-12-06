@@ -19,12 +19,12 @@ import (
 
 // CustodianConfigurations projects only the selected merchant's own vaults;
 // platform custody has a separate deployment-owned configuration boundary.
-func (s *Service) CustodianConfigurations(ctx context.Context, merchant billing.MerchantID) ([]billing.Custodian, error) {
+func (s *Service) CustodianConfigurations(ctx context.Context, merchant billing.MerchantID) ([]billing.CardVault, error) {
 	scopes, err := s.ListCustodians(ctx, merchant)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]billing.Custodian, 0, len(scopes))
+	out := make([]billing.CardVault, 0, len(scopes))
 	for _, scope := range scopes {
 		if desc, ok := custodians.DescriptorOf(scope.Kind); ok && desc.Hosted {
 			continue
@@ -37,9 +37,9 @@ func (s *Service) CustodianConfigurations(ctx context.Context, merchant billing.
 				}
 			}
 		}
-		out = append(out, billing.Custodian{Key: scope.Key, Kind: billing.CardVaultKind(scope.Kind), Environment: billing.Environment(scope.Environment), AccountID: scope.AccountID, Settings: maps.Clone(scope.Settings), Credentials: credentials, Archived: scope.Archived, Revision: scope.Revision})
+		out = append(out, billing.CardVault{Key: scope.Key, Kind: billing.CardVaultKind(scope.Kind), Environment: billing.Environment(scope.Environment), AccountID: scope.AccountID, Settings: maps.Clone(scope.Settings), Credentials: credentials, Archived: scope.Archived, Revision: scope.Revision})
 	}
-	slices.SortFunc(out, func(a, b billing.Custodian) int { return strings.Compare(a.Key, b.Key) })
+	slices.SortFunc(out, func(a, b billing.CardVault) int { return strings.Compare(a.Key, b.Key) })
 	return out, nil
 }
 
@@ -48,7 +48,7 @@ func (s *Service) validatePSPCustodian(ctx context.Context, mid billing.Merchant
 		return nil
 	}
 	if !storesCards(rail) {
-		return apperr.Invalidf("a %s PSP stores no cards", rail).WithParam("custodian")
+		return apperr.Invalidf("a %s PSP stores no cards", rail).WithParam("card_vault")
 	}
 	if key == config.PlatformCustodianKey {
 		proxy, _ := custodians.DescriptorOf(models.CustodianPlatform)
@@ -56,29 +56,29 @@ func (s *Service) validatePSPCustodian(ctx context.Context, mid billing.Merchant
 			return ErrPlatformVaultUnavailable
 		}
 		if !proxy.SupportsRail(models.Rail(rail)) {
-			return apperr.Invalidf("the hosted vault cannot present cards to a %s account", rail).WithParam("custodian")
+			return apperr.Invalidf("the hosted vault cannot present cards to a %s account", rail).WithParam("card_vault")
 		}
 		return nil
 	}
 	if !merchantdocs.KeyShape.MatchString(key) {
-		return apperr.Invalidf("custodian must name this merchant's declared vault").WithParam("custodian")
+		return apperr.Invalidf("card_vault must name this merchant's declared vault").WithParam("card_vault")
 	}
 	scope, found, err := s.CustodianScopeByKey(ctx, mid, key)
 	if err != nil {
 		return err
 	}
 	if !found || scope.Archived || scope.Environment != config.EnvironmentClass(rail, environment) {
-		return apperr.Invalidf("custodian must be active in the PSP's environment").WithParam("custodian")
+		return apperr.Invalidf("card_vault must be active in the PSP's environment").WithParam("card_vault")
 	}
 	descriptor, ok := custodians.Get(scope.Kind)
 	if !ok || !descriptor.SupportsRail(models.Rail(rail)) {
-		return apperr.Invalidf("custodian cannot charge through this PSP rail").WithParam("custodian")
+		return apperr.Invalidf("card_vault cannot charge through this PSP rail").WithParam("card_vault")
 	}
 	return nil
 }
 
-func (s *Service) SetCustodianConfiguration(ctx context.Context, mid billing.MerchantID, key string, request billing.SetCustodianParams) (billing.Custodian, error) {
-	var zero billing.Custodian
+func (s *Service) SetCustodianConfiguration(ctx context.Context, mid billing.MerchantID, key string, request billing.SetCardVaultParams) (billing.CardVault, error) {
+	var zero billing.CardVault
 	if !s.config.Writable() {
 		return zero, ErrConfigReadOnly
 	}

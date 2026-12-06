@@ -72,7 +72,7 @@ type config struct {
 	Notices string
 	At      time.Time
 	// Units are the units every merchant declares: the parent's default.
-	Units []billing.MerchantCurrency
+	Units []billing.PricingUnit
 }
 type merchant struct {
 	ID                                          billing.MerchantID
@@ -148,7 +148,7 @@ func (n *noticeFile) Withdraw(context.Context, []notify.Withdrawal, ...pgx.Tx) e
 // declareUnits declares units in the merchant's configuration where it
 // lives, as its operator would: Vault's document, or else the file's. No edit
 // is admitted or recorded as an actor's.
-func declareUnits(t *testing.T, engine *openrails.Engine, id billing.MerchantID, units []billing.MerchantCurrency) {
+func declareUnits(t *testing.T, engine *openrails.Engine, id billing.MerchantID, units []billing.PricingUnit) {
 	t.Helper()
 	require.NotEmpty(t, units, "the parent names the units every merchant declares")
 	config := embedded.Graph(engine).Runtime.MerchantConfig
@@ -156,7 +156,7 @@ func declareUnits(t *testing.T, engine *openrails.Engine, id billing.MerchantID,
 	held, err := config.Reload(ctx, id)
 	require.NoError(t, err)
 	doc := held.Merchant.Value
-	doc.Currencies = units
+	doc.PricingUnits = units
 	switch source := config.Source().(type) {
 	case *merchantdocs.VaultSource:
 		_, err = source.PutMerchant(ctx, id, doc, held.Merchant.Revision)
@@ -170,7 +170,7 @@ func declareUnits(t *testing.T, engine *openrails.Engine, id billing.MerchantID,
 	served, err := config.Reload(ctx, id)
 	require.NoError(t, err)
 	require.NotContains(t, served.Rejected, merchantdocs.MerchantDoc)
-	require.Len(t, served.Merchant.Value.Currencies, len(units), "%s serves its units", id)
+	require.Len(t, served.Merchant.Value.PricingUnits, len(units), "%s serves its units", id)
 }
 
 // Only a parent critical scenario launches this owned process. Setup uses

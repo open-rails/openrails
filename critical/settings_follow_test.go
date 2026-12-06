@@ -47,7 +47,7 @@ func followed(t *testing.T, fleet *river.Client[pgx.Tx]) {
 // setVault rewrites the merchant's vault with settings, as an operator does.
 func setVault(t *testing.T, v *vaultCards, settings map[string]any) {
 	t.Helper()
-	vaults, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), v.alphaRemote, "ListCustodians")
+	vaults, err := invoke[*billing.ListPage[billing.CardVault]](t.Context(), v.alphaRemote, "ListCardVaults")
 	require.NoError(t, err)
 	var revision int64
 	for _, item := range vaults.Items {
@@ -59,7 +59,7 @@ func setVault(t *testing.T, v *vaultCards, settings map[string]any) {
 	for key, value := range settings {
 		all[key] = value
 	}
-	_, err = invoke[*billing.Custodian](t.Context(), v.alphaRemote, "SetCustodian", "owned", billing.SetCustodianParams{ExpectedRevision: revision, Kind: "basis_theory", Environment: "test",
+	_, err = invoke[*billing.CardVault](t.Context(), v.alphaRemote, "SetCardVault", "owned", billing.SetCardVaultParams{ExpectedRevision: revision, Kind: "basis_theory", Environment: "test",
 		AccountID: merchantBTTenant, Settings: all, Credentials: map[string]string{"api_key": "private-merchant"}})
 	require.NoError(t, err)
 }
@@ -217,7 +217,7 @@ func TestSettingsFollow(t *testing.T) {
 		// period it belongs to: its third unit.
 		available := func() int64 {
 			t.Helper()
-			b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+			b, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "USD"})
 			require.NoError(t, err)
 			return parseUSD(t, b.AvailableAmount)
 		}

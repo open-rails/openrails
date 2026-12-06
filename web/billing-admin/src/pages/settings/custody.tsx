@@ -30,10 +30,10 @@ import {
   toneClass,
   type Tone,
 } from "#orba/lib/psp-words"
-import type { Custodian } from "@openrails/billing-ui/wire"
+import type { CardVault } from "@openrails/billing-ui/wire"
 
 // vaultStatus is what the vault's configuration lets it do.
-function vaultStatus(vault: Custodian): { label: string; tone: Tone } {
+function vaultStatus(vault: CardVault): { label: string; tone: Tone } {
   if (vault.archived) return { label: "Archived", tone: "muted" }
   const missing = Object.values(vault.credentials ?? {}).some(
     (c) => c.required && !c.configured
@@ -48,11 +48,11 @@ export function CustodySettings() {
   const services = useAdminServices()
   const client = useQueryClient()
   const edits = useMerchantConfigEdits()
-  const custodians = useQuery(services.adminQueries.custodians())
-  const [editing, setEditing] = React.useState<Custodian | "new" | null>(null)
+  const cardVaults = useQuery(services.adminQueries.cardVaults())
+  const [editing, setEditing] = React.useState<CardVault | "new" | null>(null)
   const refresh = () =>
     client.invalidateQueries({ queryKey: services.queryKeys.settings() })
-  if (!custodians.data) return null
+  if (!cardVaults.data) return null
   return (
     <section className="grid gap-5" aria-label="Card vaults">
       <div>
@@ -63,7 +63,7 @@ export function CustodySettings() {
           they are.
         </p>
       </div>
-      {custodians.data.data.length > 0 && (
+      {cardVaults.data.data.length > 0 && (
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
@@ -77,7 +77,7 @@ export function CustodySettings() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {custodians.data.data.map((vault) => {
+            {cardVaults.data.data.map((vault) => {
               const status = vaultStatus(vault)
               return (
                 <TableRow key={vault.key} data-vault={vault.key}>
@@ -160,7 +160,7 @@ function CustodianDialog({
   close,
   saved,
 }: {
-  current?: Custodian
+  current?: CardVault
   close: () => void
   saved: () => Promise<unknown>
 }) {
@@ -172,7 +172,7 @@ function CustodianDialog({
       if (merchant !== services.selectedMerchant())
         throw new Error("Merchant changed; reopen this form")
       const secret = String(form.get("private_key") ?? "").trim()
-      return services.putCustodian(
+      return services.putCardVault(
         current?.key ?? String(form.get("key") ?? "").trim(),
         {
           expected_revision: current?.revision ?? 0,
@@ -181,7 +181,7 @@ function CustodianDialog({
             current?.environment ??
             (String(
               form.get("environment") ?? "test"
-            ) as Custodian["environment"]),
+            ) as CardVault["environment"]),
           account_id:
             current?.account_id ?? String(form.get("account_id") ?? "").trim(),
           settings: {

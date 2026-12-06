@@ -133,10 +133,10 @@ func TestGateSyncReply(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyAllowances(t, a.alpha, pricedPlan)
 		customers := make([]billing.CustomerID, billing.MaxSyncViews)
-		var grants []billing.CreateWalletGrantParams
+		var grants []billing.CreateCreditGrantParams
 		for i := range customers {
 			customers[i] = billing.CustomerID(uuid.New())
-			grants = append(grants, billing.CreateWalletGrantParams{CustomerID: customers[i], Currency: "USD", Amount: decUSD(1_000_000), Source: "critical", SourceID: "fund-" + customers[i].String()})
+			grants = append(grants, billing.CreateCreditGrantParams{CustomerID: customers[i], Currency: "USD", Amount: decUSD(1_000_000), Source: "critical", SourceID: "fund-" + customers[i].String()})
 		}
 		for i := 0; i < len(grants); i += billing.MaxBatchItems {
 			_, err := a.alpha.Customers().Credit(t.Context(), grants[i:min(i+billing.MaxBatchItems, len(grants))])

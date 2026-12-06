@@ -69,18 +69,18 @@ func (c *failingConn) Exec(ctx context.Context, query string, args ...any) error
 
 func TestUsageRecovery(t *testing.T) {
 	t.Run("OR-J24-S61/a-grant-lapsing-mid-month-funds-exactly-the-usage-before-its-lapse", func(t *testing.T) {
-		lapsing := func(t *testing.T, w *world, customer billing.CustomerID, amount int64) (billing.WalletGrantID, time.Time) {
+		lapsing := func(t *testing.T, w *world, customer billing.CustomerID, amount int64) (billing.CreditGrantID, time.Time) {
 			t.Helper()
 			lapse := w.clock.Now().UTC().Add(time.Hour)
-			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(amount),
+			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(amount),
 				Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 			require.NoError(t, err)
 			return grants[0].ID, lapse
 		}
-		expired := func(t *testing.T, w *world, grantID billing.WalletGrantID) billing.WalletGrant {
+		expired := func(t *testing.T, w *world, grantID billing.CreditGrantID) billing.CreditGrant {
 			t.Helper()
 			eventually(t, func() bool { return grantExpired(t, w.alpha, grantID) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the grant")
-			grant, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", grantID)
+			grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", grantID)
 			require.NoError(t, err)
 			return *grant
 		}
@@ -110,7 +110,7 @@ func TestUsageRecovery(t *testing.T) {
 			walletMeter(t, w.alpha, 1)
 			customer := billing.CustomerID(uuid.New())
 			grantID, lapse := lapsing(t, w, customer, 100)
-			_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapsing", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(30)})
+			_, err := w.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: "lapsing", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(30)})
 			require.NoError(t, err)
 			stream := newStream()
 			settleUsage(t, w.alpha, stream, walletInput(customer, "before", 50))
@@ -131,7 +131,7 @@ func TestUsageRecovery(t *testing.T) {
 		walletMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().UTC().Add(time.Hour).Truncate(time.Second)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100),
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100),
 			Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		// One sync after the lapse, before any look expired the grant, carries
@@ -145,7 +145,7 @@ func TestUsageRecovery(t *testing.T) {
 		fleet := quietFleet(t, w)
 		require.False(t, runPass(t, fleet))
 		eventually(t, func() bool { return grantExpired(t, w.alpha, grants[0].ID) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the grant")
-		grant, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", grants[0].ID)
+		grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", grants[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, decCredits(60), grant.SpentAmount, "the posting before the lapse took only the usage before it")
 		require.Equal(t, decCredits(40), grant.ExpiredAmount)
@@ -159,7 +159,7 @@ func TestUsageRecovery(t *testing.T) {
 		walletMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().UTC().Add(time.Hour)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100),
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100),
 			Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "before", 30))
@@ -170,7 +170,7 @@ func TestUsageRecovery(t *testing.T) {
 		// transaction, and the load runs on its own.
 		embedded.Graph(w.engine).Runtime.MerchantConfig.Forget(w.alpha.MerchantID())
 		require.False(t, runPass(t, fleet), "every look of the pass succeeds")
-		grant, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", grants[0].ID)
+		grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", grants[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, decCredits(30), grant.SpentAmount, "the grant funds the usage before its lapse")
 		require.Equal(t, decCredits(70), grant.ExpiredAmount, "the look expired the rest")
@@ -295,7 +295,7 @@ func TestUsageRecovery(t *testing.T) {
 		// The store refuses the sync's insert, its last step: the sync rolls
 		// back and answers 503.
 		conn.refuse.Store(1)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: items})
 		requireUnavailable(t, err)
 		storeAnswers(t, w)
 		require.Zero(t, readUsage(t, w, w.alpha.MerchantID()), "the store counts nothing")
@@ -322,7 +322,7 @@ func TestUsageRecovery(t *testing.T) {
 		settleUsage(t, w.alpha, stream, walletInput(customer, "settled", 10))
 		items := walletItems(customer, 2, 251)
 		conn.refuse.Store(1)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: items})
 		requireUnavailable(t, err)
 		storeAnswers(t, w)
 		walletBalance(t, w.alpha, customer, 990, 10, 1000)
@@ -358,7 +358,7 @@ func unitItems(customer billing.CustomerID, first int64, count int) []billing.Us
 // failAfterCommit stops the stream's next sync once it committed, before
 // it answers, as a crash there would: its usage is stored and settled, and
 // its answer is lost.
-func failAfterCommit(t *testing.T, stream billing.UsageStreamID) {
+func failAfterCommit(t *testing.T, stream billing.GateSessionID) {
 	t.Helper()
 	var failed atomic.Bool
 	t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
@@ -372,7 +372,7 @@ func failAfterCommit(t *testing.T, stream billing.UsageStreamID) {
 // failAfterStore fails the stream's next sync once the event store took its
 // usage, before it commits: the sync rolls back and the store keeps the
 // copies.
-func failAfterStore(t *testing.T, stream billing.UsageStreamID) {
+func failAfterStore(t *testing.T, stream billing.GateSessionID) {
 	t.Helper()
 	var failed atomic.Bool
 	t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {

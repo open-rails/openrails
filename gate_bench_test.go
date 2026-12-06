@@ -33,8 +33,8 @@ type benchViews struct {
 
 func (f *benchViews) RoundTrip(r *http.Request) (*http.Response, error) {
 	var p struct {
-		StreamID billing.UsageStreamID `json:"stream_id"`
-		Views    []billing.ViewParams  `json:"views"`
+		SessionID billing.GateSessionID `json:"session_id"`
+		Views     []billing.ViewParams  `json:"views"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 		return nil, err
@@ -61,12 +61,12 @@ func (f *benchViews) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	f.mu.Unlock()
-	stream, err := json.Marshal(billing.UsageStream{ID: p.StreamID, ExpiresAt: time.Now().Add(10 * time.Second).UTC()})
+	stream, err := json.Marshal(billing.GateSession{ID: p.SessionID, ExpiresAt: time.Now().Add(10 * time.Second).UTC()})
 	if err != nil {
 		return nil, err
 	}
 	var body bytes.Buffer
-	body.WriteString(`{"stream":` + string(stream) + `,"gates":1,"refused":[],"views":[`)
+	body.WriteString(`{"session":` + string(stream) + `,"gates":1,"refused":[],"views":[`)
 	body.Write(views.Bytes())
 	body.WriteString(`],"allowance_sets":[`)
 	body.Write(sets.Bytes())

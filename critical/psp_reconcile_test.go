@@ -276,7 +276,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:read"}})
 		require.NoError(t, err)
 		start := a.clock.Now().UTC().Truncate(time.Microsecond)
-		native, err := a.alpha.Access().Grant(t.Context(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonStaff}}, openrails.WithIdempotencyKey("native-staff"))
+		native, err := a.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonStaff}}, openrails.WithIdempotencyKey("native-staff"))
 		require.NoError(t, err)
 		require.Len(t, native, 1)
 		database, err := producerDB(a.pool, a.schema)

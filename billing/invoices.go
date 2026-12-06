@@ -221,11 +221,11 @@ type InvoiceLine struct {
 	Ownership  *catalog.Ownership `json:"ownership"`
 	// BillingIntervalHours is set on a recurring line, whose subscription
 	// renews every interval (for Quantity seats on a per-seat price).
-	BillingIntervalHours  *int             `json:"billing_interval_hours"`
-	BillingIntervalMonths *int             `json:"billing_interval_months"`
-	AccessDurationHours   *int             `json:"access_duration_hours"`
-	SubscriptionID        *SubscriptionID  `json:"subscription_id"`
-	ProductAccessID       *ProductAccessID `json:"product_access_id"`
+	BillingIntervalHours  *int                `json:"billing_interval_hours"`
+	BillingIntervalMonths *int                `json:"billing_interval_months"`
+	AccessDurationHours   *int                `json:"access_duration_hours"`
+	SubscriptionID        *SubscriptionID     `json:"subscription_id"`
+	EntitlementGrantID    *EntitlementGrantID `json:"entitlement_grant_id"`
 	// Usage is what a usage line bills; null on any other line.
 	Usage *InvoiceLineUsage `json:"usage"`
 }
@@ -233,16 +233,16 @@ type InvoiceLine struct {
 // InvoiceLineUsage is what a usage invoice's line bills over
 // [PeriodStartsAt, PeriodEndsAt): a meter cell's quantity in that pricing
 // period under the line's price version (MeterKey, Cell, Quantity in
-// micro-units of the meter's unit: 0.25 is 250000), or a running charge over
-// that span (RunningChargeID). A metered line is negative where a volume
+// micro-units of the meter's unit: 0.25 is 250000), or a usage session over
+// that span (UsageSessionID). A metered line is negative where a volume
 // tier's price fell below what earlier invoices billed of the period.
 type InvoiceLineUsage struct {
-	MeterKey        *string          `json:"meter_key"`
-	Cell            *string          `json:"cell"`
-	Quantity        *catalog.Decimal `json:"quantity"`
-	RunningChargeID *RunningChargeID `json:"running_charge_id"`
-	PeriodStartsAt  time.Time        `json:"period_starts_at"`
-	PeriodEndsAt    time.Time        `json:"period_ends_at"`
+	MeterKey       *string          `json:"meter_key"`
+	Cell           *string          `json:"cell"`
+	Quantity       *catalog.Decimal `json:"quantity"`
+	UsageSessionID *UsageSessionID  `json:"usage_session_id"`
+	PeriodStartsAt time.Time        `json:"period_starts_at"`
+	PeriodEndsAt   time.Time        `json:"period_ends_at"`
 }
 
 // InvoiceListParams selects invoices, newest first; every filter is optional.

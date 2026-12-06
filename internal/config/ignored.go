@@ -12,7 +12,7 @@ import (
 // RetiredMerchantKeys are keys a merchant document no longer takes, with
 // what replaced them. A document naming one loads without it.
 var RetiredMerchantKeys = map[string]string{
-	"card_vault":             "retired: each card PSP names where its new cards go (psps.<key>.custodian)",
+	"card_vault":             "retired: each card PSP names where its new cards go (psps.<key>.card_vault)",
 	"charge_psps":            "retired: a PSP takes new payments unless its takes_new_payments is false",
 	"rail_merchant_accounts": "renamed psps",
 	"provider_accounts":      "renamed psps",
@@ -28,6 +28,9 @@ var RemovedMerchantKeys = map[string]string{
 	"arrears_grace_days":                    "each usage_billing.currencies entry names its delinquency_grace_days",
 	"delegated_invoker_wasted_spend_limits": failedUsageRemoved,
 	"trust_tiers":                           trustTiersRemoved,
+	"currencies":                            "renamed pricing_units",
+	"custodians":                            "renamed card_vaults",
+	"psps.*.custodian":                      "renamed card_vault",
 }
 
 // failedUsageRemoved is why failed usage's grace and cutoff windows refuse a
@@ -50,14 +53,14 @@ const trustTiersRemoved = "OpenRails has no trust tiers: a level names an entitl
 // repairs.
 var GuardedTypes = []reflect.Type{reflect.TypeFor[billing.PSPRoutingMatch]()}
 
-// DocumentKeys are the keys a flat PSP or custodian declaration takes
-// (billing.PSPConfig, billing.CustodianConfig); ok is false for any other
+// DocumentKeys are the keys a flat PSP or card vault declaration takes
+// (billing.PSPConfig, billing.CardVaultDeclaration); ok is false for any other
 // type, and for an unknown rail or kind, which its decoder refuses.
 func DocumentKeys(t reflect.Type, object map[string]any) ([]string, bool) {
 	switch t {
 	case reflect.TypeFor[billing.PSPConfig]():
 		return PSPKeys(object)
-	case reflect.TypeFor[billing.CustodianConfig]():
+	case reflect.TypeFor[billing.CardVaultDeclaration]():
 		return CustodianKeys(object)
 	}
 	return nil, false

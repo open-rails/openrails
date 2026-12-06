@@ -151,26 +151,26 @@ func newOrphanedSchedule(t *testing.T, canceled bool) *orphanedSchedule {
 }
 
 // stops are the provider stops of the membership, oldest first.
-func (o *orphanedSchedule) stops(t *testing.T) []billing.ProviderIntentID {
+func (o *orphanedSchedule) stops(t *testing.T) []billing.ProviderOperationID {
 	t.Helper()
 	return providerStops(t, o.a, o.sub.ID)
 }
 
 // providerStops are sub's provider stops, oldest first.
-func providerStops(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []billing.ProviderIntentID {
+func providerStops(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []billing.ProviderOperationID {
 	t.Helper()
 	rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
 		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel' ORDER BY id", a.alpha.MerchantID().UUID(), sub.UUID())
 	require.NoError(t, err)
-	out, err := pgx.CollectRows(rows, pgx.RowTo[billing.ProviderIntentID])
+	out, err := pgx.CollectRows(rows, pgx.RowTo[billing.ProviderOperationID])
 	require.NoError(t, err)
 	return out
 }
 
 // cancel cancels ops as alice, before they run.
-func (o *orphanedSchedule) cancel(t *testing.T, ops []billing.ProviderIntentID) {
+func (o *orphanedSchedule) cancel(t *testing.T, ops []billing.ProviderOperationID) {
 	t.Helper()
-	status, raw := o.a.request(t, http.MethodPost, "/v1/provider-intents/cancel", o.a.aliceToken, billing.CancelProviderIntentsParams{IDs: ops, Reason: "not now"})
+	status, raw := o.a.request(t, http.MethodPost, "/v1/provider-operations/cancel", o.a.aliceToken, billing.CancelProviderOperationsParams{IDs: ops, Reason: "not now"})
 	require.Equal(t, http.StatusOK, status, string(raw))
 }
 
@@ -231,8 +231,8 @@ func TestIncidentItemActions(t *testing.T) {
 		require.False(t, waiting.ActionFailed)
 		// A person cancels the waiting refund: the approval failed, and the
 		// record is offered again.
-		status, raw := a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.aliceToken,
-			billing.CancelProviderIntentsParams{IDs: waiting.Operations, Reason: "not now"})
+		status, raw := a.request(t, http.MethodPost, "/v1/provider-operations/cancel", a.aliceToken,
+			billing.CancelProviderOperationsParams{IDs: waiting.Operations, Reason: "not now"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		failed := itemOf(t, a, a.aliceToken, incident)
 		require.True(t, failed.ActionFailed)
@@ -341,7 +341,7 @@ func TestIncidentItemActions(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		stops := providerStops(t, a, sub.ID)
 		require.NotEmpty(t, stops)
-		status, raw = a.request(t, http.MethodPost, "/v1/provider-intents/cancel", a.aliceToken, billing.CancelProviderIntentsParams{IDs: stops, Reason: "not now"})
+		status, raw = a.request(t, http.MethodPost, "/v1/provider-operations/cancel", a.aliceToken, billing.CancelProviderOperationsParams{IDs: stops, Reason: "not now"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		accounts.accounts["sk_test_old"].core.CancelSubscription(remote)
 		psp := sub.PSPID.UUID()
@@ -404,10 +404,10 @@ func TestIncidentItemActions(t *testing.T) {
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		rec := recommend.GrantAccessRec(customer, product.ID, "legitimize")
-		live := func() []billing.ProductAccessGrant {
+		live := func() []billing.EntitlementGrant {
 			t.Helper()
-			page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess",
-				billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}, LiveOnly: true})
+			page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants",
+				billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{customer}, ProductIDs: []billing.ProductID{product.ID}, LiveOnly: true})
 			require.NoError(t, err)
 			return page.Items
 		}

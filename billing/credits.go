@@ -7,53 +7,53 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// WalletGrantID names one wallet grant: a grant of prepaid credit.
-type WalletGrantID uuid.UUID
+// CreditGrantID names one credit grant: a grant of prepaid credit.
+type CreditGrantID uuid.UUID
 
-// WalletTransactionID names one movement on a customer's balance.
-type WalletTransactionID uuid.UUID
+// CreditTransactionID names one movement on a customer's credit balance.
+type CreditTransactionID uuid.UUID
 
 const (
-	walletGrantIDPrefix       = "wgr_"
-	walletTransactionIDPrefix = "txn_"
+	creditGrantIDPrefix       = "wgr_"
+	creditTransactionIDPrefix = "txn_"
 )
 
-func ParseWalletGrantID(s string) (WalletGrantID, error) {
-	u, err := parsePrefixedID("wallet grant", walletGrantIDPrefix, s)
-	return WalletGrantID(u), err
+func ParseCreditGrantID(s string) (CreditGrantID, error) {
+	u, err := parsePrefixedID("credit grant", creditGrantIDPrefix, s)
+	return CreditGrantID(u), err
 }
-func (id WalletGrantID) UUID() uuid.UUID { return uuid.UUID(id) }
-func (id WalletGrantID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
-func (id WalletGrantID) String() string  { return formatPrefixedID(walletGrantIDPrefix, uuid.UUID(id)) }
-func (id WalletGrantID) MarshalText() ([]byte, error) {
+func (id CreditGrantID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id CreditGrantID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id CreditGrantID) String() string  { return formatPrefixedID(creditGrantIDPrefix, uuid.UUID(id)) }
+func (id CreditGrantID) MarshalText() ([]byte, error) {
 	return []byte(id.String()), nil
 }
-func (id *WalletGrantID) UnmarshalText(text []byte) error {
-	parsed, err := ParseWalletGrantID(string(text))
+func (id *CreditGrantID) UnmarshalText(text []byte) error {
+	parsed, err := ParseCreditGrantID(string(text))
 	*id = parsed
 	return err
 }
 
-func ParseWalletTransactionID(s string) (WalletTransactionID, error) {
-	u, err := parsePrefixedID("wallet transaction", walletTransactionIDPrefix, s)
-	return WalletTransactionID(u), err
+func ParseCreditTransactionID(s string) (CreditTransactionID, error) {
+	u, err := parsePrefixedID("credit transaction", creditTransactionIDPrefix, s)
+	return CreditTransactionID(u), err
 }
-func (id WalletTransactionID) UUID() uuid.UUID { return uuid.UUID(id) }
-func (id WalletTransactionID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
-func (id WalletTransactionID) String() string {
-	return formatPrefixedID(walletTransactionIDPrefix, uuid.UUID(id))
+func (id CreditTransactionID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id CreditTransactionID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id CreditTransactionID) String() string {
+	return formatPrefixedID(creditTransactionIDPrefix, uuid.UUID(id))
 }
-func (id WalletTransactionID) MarshalText() ([]byte, error) {
+func (id CreditTransactionID) MarshalText() ([]byte, error) {
 	return []byte(id.String()), nil
 }
-func (id *WalletTransactionID) UnmarshalText(text []byte) error {
-	parsed, err := ParseWalletTransactionID(string(text))
+func (id *CreditTransactionID) UnmarshalText(text []byte) error {
+	parsed, err := ParseCreditTransactionID(string(text))
 	*id = parsed
 	return err
 }
 
-// CreateWalletGrantParams grants a customer prepaid credit, in a registry
-// currency or a merchant's unit. SourceID identifies the grant per customer
+// CreateCreditGrantParams grants a customer prepaid credit, in a registry
+// currency or a merchant's pricing unit. SourceID identifies the grant per customer
 // and must be reproducible across retries: an identical retry returns the
 // existing grant (Replayed), one whose amount, currency, expiry, priority or
 // named funding source differs is ErrIdempotencyKeyReused; a retry that names no funding source or priority
@@ -61,60 +61,60 @@ func (id *WalletTransactionID) UnmarshalText(text []byte) error {
 // records who granted it (default: the customer), at most 512 bytes.
 // Priority orders spending, 0 to 255, lowest first; absent, a staff grant
 // takes 1, before paid credit's 2.
-type CreateWalletGrantParams struct {
+type CreateCreditGrantParams struct {
 	CustomerID    CustomerID         `json:"customer_id"`
 	Currency      catalog.Currency   `json:"currency"`
 	Amount        catalog.Decimal    `json:"amount"`
 	SourceID      string             `json:"source_id"`
 	Source        string             `json:"source"`
-	FundingSource WalletGrantFunding `json:"funding_source,omitempty"`
+	FundingSource CreditGrantFunding `json:"funding_source,omitempty"`
 	Priority      *int               `json:"priority,omitempty"`
 	Invoker       string             `json:"invoker,omitempty"`
 	ExpiresAt     *time.Time         `json:"expires_at,omitempty"`
 	Description   *string            `json:"description,omitempty"`
 }
 
-// WalletGrantFunding is where a staff grant's units came from: given by the
+// CreditGrantFunding is where a staff grant's units came from: given by the
 // merchant (grant, the default; promotion) or brought from another system
 // (import). Bought grants come from invoices.
-type WalletGrantFunding string
+type CreditGrantFunding string
 
 const (
-	WalletGrantFundingGrant     WalletGrantFunding = "grant"
-	WalletGrantFundingPromotion WalletGrantFunding = "promotion"
-	WalletGrantFundingImport    WalletGrantFunding = "import"
+	CreditGrantFundingGrant     CreditGrantFunding = "grant"
+	CreditGrantFundingPromotion CreditGrantFunding = "promotion"
+	CreditGrantFundingImport    CreditGrantFunding = "import"
 )
 
-// WalletFundingSource is where a wallet grant's amount came from: bought
+// CreditFundingSource is where a credit grant's amount came from: bought
 // (purchase, or recurring for a recurring price's cycle), given (grant,
 // promotion) or brought from another system (import).
-type WalletFundingSource string
+type CreditFundingSource string
 
 const (
-	WalletFundingPurchase  WalletFundingSource = "purchase"
-	WalletFundingRecurring WalletFundingSource = "recurring"
-	WalletFundingGrant     WalletFundingSource = "grant"
-	WalletFundingPromotion WalletFundingSource = "promotion"
-	WalletFundingImport    WalletFundingSource = "import"
+	CreditFundingPurchase  CreditFundingSource = "purchase"
+	CreditFundingRecurring CreditFundingSource = "recurring"
+	CreditFundingGrant     CreditFundingSource = "grant"
+	CreditFundingPromotion CreditFundingSource = "promotion"
+	CreditFundingImport    CreditFundingSource = "import"
 )
 
-// WalletGrantStatus is where a wallet grant stands. The first that holds
+// CreditGrantStatus is where a credit grant stands. The first that holds
 // wins: refunded, when settled refunds or chargebacks took all of it,
 // whatever its expiry; voided, once voided; expired, past its expiry; spent,
 // when nothing is left (what refunds took is in RefundedAmount); scheduled,
 // before it is effective; else active.
-type WalletGrantStatus string
+type CreditGrantStatus string
 
 const (
-	WalletGrantActive    WalletGrantStatus = "active"
-	WalletGrantScheduled WalletGrantStatus = "scheduled"
-	WalletGrantSpent     WalletGrantStatus = "spent"
-	WalletGrantExpired   WalletGrantStatus = "expired"
-	WalletGrantRefunded  WalletGrantStatus = "refunded"
-	WalletGrantVoided    WalletGrantStatus = "voided"
+	CreditGrantActive    CreditGrantStatus = "active"
+	CreditGrantScheduled CreditGrantStatus = "scheduled"
+	CreditGrantSpent     CreditGrantStatus = "spent"
+	CreditGrantExpired   CreditGrantStatus = "expired"
+	CreditGrantRefunded  CreditGrantStatus = "refunded"
+	CreditGrantVoided    CreditGrantStatus = "voided"
 )
 
-// WalletGrant is one grant of prepaid credit in a customer's wallet, spent
+// CreditGrant is one grant of prepaid credit in a customer's credit balance, spent
 // in priority order (lowest first), then soonest expiry, then oldest. Amount
 // is its face value; RemainingAmount what is left, and the spent, expired
 // and refunded amounts what left it. RefundedAmount is what settled refunds
@@ -123,8 +123,8 @@ const (
 // as its face is spent. SourceID is the funding's id: the payment that
 // bought it, or the caller's key. Replayed: a create that found the grant
 // already made.
-type WalletGrant struct {
-	ID              WalletGrantID       `json:"id"`
+type CreditGrant struct {
+	ID              CreditGrantID       `json:"id"`
 	CustomerID      CustomerID          `json:"customer_id"`
 	Currency        catalog.Currency    `json:"currency"`
 	Amount          catalog.Decimal     `json:"amount"`
@@ -133,8 +133,8 @@ type WalletGrant struct {
 	ExpiredAmount   catalog.Decimal     `json:"expired_amount"`
 	RefundedAmount  catalog.Decimal     `json:"refunded_amount"`
 	Priority        int                 `json:"priority"`
-	Status          WalletGrantStatus   `json:"status"`
-	FundingSource   WalletFundingSource `json:"funding_source"`
+	Status          CreditGrantStatus   `json:"status"`
+	FundingSource   CreditFundingSource `json:"funding_source"`
 	PaidAmount      catalog.Decimal     `json:"paid_amount"`
 	PaidCurrency    *catalog.Currency   `json:"paid_currency"`
 	SourceID        *string             `json:"source_id"`
@@ -146,72 +146,72 @@ type WalletGrant struct {
 	Replayed        bool                `json:"replayed"`
 }
 
-// WalletGrantListParams filters a customer's wallet grants, newest first.
-type WalletGrantListParams struct {
+// CreditGrantListParams filters a customer's credit grants, newest first.
+type CreditGrantListParams struct {
 	// CustomerID is whose grants to list; required unless IDs is set.
 	CustomerID CustomerID       `form:"customer_id"`
 	Currency   catalog.Currency `form:"currency"`
 	SourceID   string           `form:"source_id"`
 	// IDs instead reads 1 to MaxBatchItems named grants in one page, whatever
 	// their state; unknown ones are absent.
-	IDs []WalletGrantID `form:"ids,comma"`
+	IDs []CreditGrantID `form:"ids,comma"`
 	PageRequest
 }
 
-// CreateWalletGrantBatchParams grants 1 to MaxBatchItems credits, across any
+// CreateCreditGrantBatchParams grants 1 to MaxBatchItems credits, across any
 // customers, all or none.
-type CreateWalletGrantBatchParams struct {
-	Items []CreateWalletGrantParams `json:"items"`
+type CreateCreditGrantBatchParams struct {
+	Items []CreateCreditGrantParams `json:"items"`
 }
 
-// CreateWalletGrantBatchResult is every grant, in request order.
-type CreateWalletGrantBatchResult struct {
-	Items []WalletGrant `json:"items"`
+// CreateCreditGrantBatchResult is every grant, in request order.
+type CreateCreditGrantBatchResult struct {
+	Items []CreditGrant `json:"items"`
 }
 
-// WalletTransactionType is what a wallet movement did.
-type WalletTransactionType string
+// CreditTransactionType is what a credit balance movement did.
+type CreditTransactionType string
 
 const (
-	WalletTransactionDeposit WalletTransactionType = "deposit"
+	CreditTransactionDeposit CreditTransactionType = "deposit"
 	// Spend draws a grant: usage, an invoice it paid, or what a usage
 	// invoice had due (InvoiceID names it). Positive, it is usage given back.
-	WalletTransactionSpend  WalletTransactionType = "spend"
-	WalletTransactionExpire WalletTransactionType = "expire"
+	CreditTransactionSpend  CreditTransactionType = "spend"
+	CreditTransactionExpire CreditTransactionType = "expire"
 	// Refund withdraws from a grant when a refund or chargeback of the
 	// purchase that bought it settles.
-	WalletTransactionRefund WalletTransactionType = "refund"
+	CreditTransactionRefund CreditTransactionType = "refund"
 )
 
-// WalletTransaction is one change to a customer's wallet. Amount is the
+// CreditTransaction is one change to a customer's credit balance. Amount is the
 // signed change to its balance and to the grant it names; EndingBalance is
-// the wallet's balance after it.
-type WalletTransaction struct {
-	ID            WalletTransactionID   `json:"id"`
+// the balance after it.
+type CreditTransaction struct {
+	ID            CreditTransactionID   `json:"id"`
 	CustomerID    CustomerID            `json:"customer_id"`
 	Currency      catalog.Currency      `json:"currency"`
-	Type          WalletTransactionType `json:"type"`
+	Type          CreditTransactionType `json:"type"`
 	Amount        catalog.Decimal       `json:"amount"`
 	EndingBalance catalog.Decimal       `json:"ending_balance"`
-	WalletGrantID WalletGrantID         `json:"wallet_grant_id"`
+	CreditGrantID CreditGrantID         `json:"credit_grant_id"`
 	Invoker       *string               `json:"invoker"`
 	Resource      *string               `json:"resource"`
 	Source        string                `json:"source"`
 	SourceID      string                `json:"source_id"`
 	// InvoiceID is the invoice the movement pays: every draw of a usage
-	// posting names its usage invoice, whose lines list the usage and running
-	// charges it took, and a payment of what a usage invoice had due names
+	// posting names its usage invoice, whose lines list the usage and usage
+	// sessions it took, and a payment of what a usage invoice had due names
 	// it. Null on other movements.
 	InvoiceID *InvoiceID `json:"invoice_id"`
 	CreatedAt time.Time  `json:"created_at"`
 }
 
-// WalletTransactionListParams selects a customer's movements in one currency,
+// CreditTransactionListParams selects a customer's movements in one currency,
 // newest first. IDs instead reads 1 to MaxBatchItems of the customer's named
 // transactions in one page, in any currency; unknown ones are absent.
-type WalletTransactionListParams struct {
+type CreditTransactionListParams struct {
 	Currency catalog.Currency      `form:"currency"`
-	IDs      []WalletTransactionID `form:"ids,comma"`
+	IDs      []CreditTransactionID `form:"ids,comma"`
 	PageRequest
 }
 
@@ -224,12 +224,12 @@ const (
 	BillingModeArrears BillingMode = "arrears"
 )
 
-// GetWalletParams names the currency of a customer's wallet.
-type GetWalletParams struct {
+// GetCreditBalanceParams names the currency of a customer's credit balance.
+type GetCreditBalanceParams struct {
 	Currency catalog.Currency `form:"currency"`
 }
 
-// Wallet is a customer's credit in one currency or merchant unit, as of
+// CreditBalance is a customer's credit in one currency or merchant pricing unit, as of
 // AsOf: a closed-loop offset against the merchant's own invoices, never
 // withdrawn as cash or transferred. Balance is what its grants hold;
 // OverdraftAmount what a unit's usage took beyond them, which its next
@@ -238,32 +238,32 @@ type GetWalletParams struct {
 // where usage has gone beyond the credit: in a currency owed, in Receivable,
 // once a posting bills it.
 //
-// PendingAmount is usage the wallet has not taken yet, at the prices intake
+// PendingAmount is usage the balance has not taken yet, at the prices intake
 // gave it: it posts at the end of the merchant's accounting day, before a
 // usage invoice, and before a grant's expiry, revocation or refund.
-// AccruedAmount is what the customer's running charges have accrued and the
-// wallet has not taken, and AccrualRatePerHour their rates summed: until
+// AccruedAmount is what the customer's usage sessions have accrued and the
+// balance has not taken, and AccrualRatePerHour their rates summed: until
 // DepletesAt a page shows AvailableAmount - AccrualRatePerHour x hours since
 // AsOf, without reading again. DepletesAt is when the customer's capacity
 // (what is available less what it owes, plus its overdraft or credit line)
 // reaches zero at that rate, counting each grant's expiry; null with no
-// running charge. Receivable is what the customer owes in the currency and
-// how it is billed; null in a merchant's unit, which is never owed.
-type Wallet struct {
+// usage session. Receivable is what the customer owes in the currency and
+// how it is billed; null in a merchant's pricing unit, which is never owed.
+type CreditBalance struct {
 	CustomerID CustomerID       `json:"customer_id"`
 	Currency   catalog.Currency `json:"currency"`
-	// Unit is the merchant's own unit Currency is, with the name, symbol and
+	// Unit is the merchant's own pricing unit Currency is, with the name, symbol and
 	// scale its amounts show at; null for a currency of OpenRails' registry.
-	Unit               *MerchantCurrency `json:"unit"`
-	Balance            catalog.Decimal   `json:"balance"`
-	OverdraftAmount    catalog.Decimal   `json:"overdraft_amount"`
-	PendingAmount      catalog.Decimal   `json:"pending_amount"`
-	AccruedAmount      catalog.Decimal   `json:"accrued_amount"`
-	AvailableAmount    catalog.Decimal   `json:"available_amount"`
-	AccrualRatePerHour catalog.Decimal   `json:"accrual_rate_per_hour"`
-	AsOf               time.Time         `json:"as_of"`
-	DepletesAt         *time.Time        `json:"depletes_at"`
-	Receivable         *Receivable       `json:"receivable"`
+	Unit               *PricingUnit    `json:"unit"`
+	Balance            catalog.Decimal `json:"balance"`
+	OverdraftAmount    catalog.Decimal `json:"overdraft_amount"`
+	PendingAmount      catalog.Decimal `json:"pending_amount"`
+	AccruedAmount      catalog.Decimal `json:"accrued_amount"`
+	AvailableAmount    catalog.Decimal `json:"available_amount"`
+	AccrualRatePerHour catalog.Decimal `json:"accrual_rate_per_hour"`
+	AsOf               time.Time       `json:"as_of"`
+	DepletesAt         *time.Time      `json:"depletes_at"`
+	Receivable         *Receivable     `json:"receivable"`
 }
 
 // Receivable is what a customer owes in a registry currency: AmountDue is
@@ -362,9 +362,9 @@ type BalanceNoticeAmount struct {
 	Amount catalog.Decimal `json:"amount"`
 }
 
-// PlatformCustodian is the custodian a PSP names to store its new cards in
+// PlatformCardVault is the card vault a PSP names to store its new cards in
 // the deployment's hosted vault, in the merchant's partition.
-const PlatformCustodian = "platform"
+const PlatformCardVault = "platform"
 
 // MerchantSettings is the policy part of a merchant's configuration, beside
 // its display name, PSPs and custodians. Merchant
@@ -424,11 +424,11 @@ type MerchantSettings struct {
 	// Accounting is how the merchant's books are dated; a patch replaces it
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
-	// Currencies are the merchant's own units (MerchantCurrency), at most 32.
-	// They join the currency registry for this merchant alone: wallets,
-	// wallet grants and prices may count them; receivables and the money
+	// PricingUnits are the merchant's own units (PricingUnit), at most 32.
+	// They join the currency registry for this merchant alone: credit balances,
+	// credit grants and prices may count them; receivables and the money
 	// settings refuse them (merchant_unit_unsupported).
-	Currencies []MerchantCurrency `json:"currencies,omitempty"`
+	PricingUnits []PricingUnit `json:"pricing_units,omitempty"`
 	// Limits are the abuse limits every customer is held to, by key; a
 	// patch replaces them whole.
 	Limits map[string]Limit `json:"limits,omitempty"`

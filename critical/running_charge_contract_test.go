@@ -34,21 +34,21 @@ func TestRunningChargeContracts(t *testing.T) {
 				midnight := w.clock.Now().Add(10 * time.Minute)
 				customer, _ := fundedCustomer(t, w)
 				provider := newProviderLedger(t, w)
-				input := billing.StartRunningChargeParams{Reference: "crashed-stop", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
-				started, err := w.alpha.Charges().Start(t.Context(), input)
+				input := billing.StartUsageSessionParams{Reference: "crashed-stop", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
+				started, err := w.alpha.UsageSessions().Start(t.Context(), input)
 				require.NoError(t, err)
 				w.clock.Advance(900 * time.Second)
 				stopAt := w.clock.Now()
 				child := startWorkerProcess(t, w, provider, func(c *workerProcessConfig) {
 					c.StopReference, c.BeforeStop = input.Reference, profile == "before-stop"
 				})
-				state, err := w.alpha.Charges().Get(t.Context(), input.Reference)
+				state, err := w.alpha.UsageSessions().Get(t.Context(), input.Reference)
 				require.NoError(t, err)
 				if profile == "before-stop" {
-					require.Equal(t, billing.RunningChargeRunning, state.Status)
+					require.Equal(t, billing.UsageSessionRunning, state.Status)
 					require.Equal(t, decCredits(0), state.PostedAmount)
 				} else {
-					require.Equal(t, billing.RunningChargeStopped, state.Status)
+					require.Equal(t, billing.UsageSessionStopped, state.Status)
 					require.Equal(t, decCredits(0), state.PostedAmount, "a stop posts nothing")
 				}
 				child.kill(t)
@@ -56,10 +56,10 @@ func TestRunningChargeContracts(t *testing.T) {
 				// No application row or financial result is repaired by the fixture.
 				w.clock.Advance(time.Hour)
 				restarted := startWorkerProcess(t, w, provider, func(c *workerProcessConfig) { c.StopReference, c.At = input.Reference, stopAt })
-				final, err := w.alpha.Charges().Get(t.Context(), input.Reference)
+				final, err := w.alpha.UsageSessions().Get(t.Context(), input.Reference)
 				require.NoError(t, err)
 				require.Equal(t, started.ID, final.ID)
-				require.Equal(t, billing.RunningChargeStopped, final.Status)
+				require.Equal(t, billing.UsageSessionStopped, final.Status)
 				require.Equal(t, decCredits(0), final.PostedAmount)
 				require.Equal(t, decCredits(900), final.ChargedAmount)
 				require.WithinDuration(t, stopAt, *final.StoppedAt, time.Microsecond)
@@ -77,7 +77,7 @@ func TestRunningChargeContracts(t *testing.T) {
 				postDays(t, fleet)
 				require.Equal(t, []int64{-300, -600, 1000}, ledgerAmounts(t, w.alpha, customer))
 				walletBalance(t, w.alpha, customer, 100, 0, 100)
-				final, err = w.alpha.Charges().Get(t.Context(), input.Reference)
+				final, err = w.alpha.UsageSessions().Get(t.Context(), input.Reference)
 				require.NoError(t, err)
 				require.Equal(t, decCredits(900), final.PostedAmount)
 				invoices := periodUsageInvoices(t, w.alpha, customer)
@@ -85,7 +85,7 @@ func TestRunningChargeContracts(t *testing.T) {
 				for i, want := range [][3]any{{decCredits(600), started.StartedAt, midnight}, {decCredits(300), midnight, stopAt}} {
 					lines := chargeLines(invoices[i])
 					require.Len(t, lines, 1)
-					require.Equal(t, started.ID, *lines[0].Usage.RunningChargeID)
+					require.Equal(t, started.ID, *lines[0].Usage.UsageSessionID)
 					require.Equal(t, want[0].(catalog.Decimal), lines[0].Amount)
 					require.True(t, lines[0].Usage.PeriodStartsAt.Equal(want[1].(time.Time)) && lines[0].Usage.PeriodEndsAt.Equal(want[2].(time.Time)),
 						"invoice %d's line: %s to %s", i, lines[0].Usage.PeriodStartsAt, lines[0].Usage.PeriodEndsAt)
@@ -96,30 +96,30 @@ func TestRunningChargeContracts(t *testing.T) {
 	t.Run("OR-J25-S01/whole-seconds-post-once-at-explicit-stop", func(t *testing.T) {
 		w := runningChargeWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		input := billing.StartRunningChargeParams{Reference: "compute/session-1", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600), MinimumAmount: decCredits(1000), Resource: "gpu"}
-		started, err := w.alpha.Charges().Start(t.Context(), input)
+		input := billing.StartUsageSessionParams{Reference: "compute/session-1", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600), MinimumAmount: decCredits(1000), Resource: "gpu"}
+		started, err := w.alpha.UsageSessions().Start(t.Context(), input)
 		require.NoError(t, err)
-		require.Equal(t, billing.RunningChargeRunning, started.Status)
+		require.Equal(t, billing.UsageSessionRunning, started.Status)
 		require.Equal(t, decCredits(0), started.ChargedAmount)
 		w.clock.Advance(900*time.Second + 500*time.Millisecond)
-		accruing, err := w.alpha.Charges().Get(t.Context(), input.Reference)
+		accruing, err := w.alpha.UsageSessions().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
 		require.Equal(t, decCredits(900), accruing.ChargedAmount)
 		require.Equal(t, decCredits(0), accruing.PostedAmount)
-		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+		b, err := invoke[*billing.CreditBalance](t.Context(), w.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Equal(t, decCredits(1000), b.Balance)
 		require.Equal(t, decCredits(900), b.AccruedAmount)
 		require.Equal(t, decCredits(100), b.AvailableAmount)
 		startedAt := accruing.StartedAt
-		stopped, err := w.alpha.Charges().Stop(t.Context(), input.Reference, billing.StopRunningChargeParams{StoppedAt: ptr(w.clock.Now())})
+		stopped, err := w.alpha.UsageSessions().Stop(t.Context(), input.Reference, billing.StopUsageSessionParams{StoppedAt: ptr(w.clock.Now())})
 		require.NoError(t, err)
-		require.Equal(t, billing.RunningChargeStopped, stopped.Status)
+		require.Equal(t, billing.UsageSessionStopped, stopped.Status)
 		require.Equal(t, decCredits(900), stopped.ChargedAmount)
 		require.Equal(t, decCredits(0), stopped.PostedAmount)
 		walletBalance(t, w.alpha, customer, 100, 0, 1000)
 		w.clock.Advance(2 * time.Hour)
-		final, err := w.alpha.Charges().Get(t.Context(), input.Reference)
+		final, err := w.alpha.UsageSessions().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
 		require.Equal(t, decCredits(900), final.ChargedAmount)
 		same(t, stopped.StoppedAt, final.StoppedAt)
@@ -133,7 +133,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		postDays(t, fleet)
 		postDays(t, fleet)
 		walletBalance(t, w.alpha, customer, 100, 0, 100)
-		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
+		ledger, err := invoke[*billing.ListPage[billing.CreditTransaction]](t.Context(), w.alpha, "ListCreditTransactions", customer, billing.CreditTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2)
 		require.ElementsMatch(t, []int64{1000, -900}, []int64{parseCredits(t, ledger.Items[0].Amount), parseCredits(t, ledger.Items[1].Amount)})
@@ -143,25 +143,25 @@ func TestRunningChargeContracts(t *testing.T) {
 		require.Empty(t, meteredLines(t, *invoice))
 		lines := chargeLines(*invoice)
 		require.Len(t, lines, 1)
-		require.Equal(t, [2]any{started.ID, decCredits(900)}, [2]any{*lines[0].Usage.RunningChargeID, lines[0].Amount})
+		require.Equal(t, [2]any{started.ID, decCredits(900)}, [2]any{*lines[0].Usage.UsageSessionID, lines[0].Amount})
 		require.True(t, lines[0].Usage.PeriodStartsAt.Equal(startedAt) && lines[0].Usage.PeriodEndsAt.Equal(*stopped.StoppedAt), "%+v", lines[0].Usage)
-		final, err = w.alpha.Charges().Get(t.Context(), input.Reference)
+		final, err = w.alpha.UsageSessions().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
 		require.Equal(t, decCredits(900), final.PostedAmount)
 		require.Equal(t, ptr("gpu"), final.Resource, "the charge the line names keeps its resource")
-		_, err = w.beta.Charges().Get(t.Context(), input.Reference)
+		_, err = w.beta.UsageSessions().Get(t.Context(), input.Reference)
 		require.ErrorIs(t, err, billing.ErrNotFound)
 	})
 	t.Run("OR-J25-S02/concurrent-stops-retain-one-final-segment", func(t *testing.T) {
 		w := runningChargeWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		input := billing.StartRunningChargeParams{Reference: "concurrent-stop", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
-		started, err := w.alpha.Charges().Start(t.Context(), input)
+		input := billing.StartUsageSessionParams{Reference: "concurrent-stop", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
+		started, err := w.alpha.UsageSessions().Start(t.Context(), input)
 		require.NoError(t, err)
 		w.clock.Advance(300 * time.Second)
-		stop := billing.StopRunningChargeParams{StoppedAt: ptr(w.clock.Now())}
+		stop := billing.StopUsageSessionParams{StoppedAt: ptr(w.clock.Now())}
 		type outcome struct {
-			charge *billing.RunningCharge
+			charge *billing.UsageSession
 			err    error
 		}
 		begin := make(chan struct{})
@@ -169,7 +169,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		for range 6 {
 			go func() {
 				<-begin
-				charge, err := w.alpha.Charges().Stop(t.Context(), input.Reference, stop)
+				charge, err := w.alpha.UsageSessions().Stop(t.Context(), input.Reference, stop)
 				result <- outcome{charge, err}
 			}()
 		}
@@ -182,8 +182,8 @@ func TestRunningChargeContracts(t *testing.T) {
 			require.Equal(t, decCredits(0), done.charge.PostedAmount)
 		}
 		walletBalance(t, w.alpha, customer, 700, 0, 1000)
-		late := billing.StopRunningChargeParams{StoppedAt: ptr(w.clock.Now().Add(time.Second))}
-		_, err = w.alpha.Charges().Stop(t.Context(), input.Reference, late)
+		late := billing.StopUsageSessionParams{StoppedAt: ptr(w.clock.Now().Add(time.Second))}
+		_, err = w.alpha.UsageSessions().Stop(t.Context(), input.Reference, late)
 		require.ErrorIs(t, err, billing.ErrIdempotencyKeyReused)
 		code, ok := billing.ErrorCodeFrom(err)
 		require.True(t, ok)
@@ -191,18 +191,18 @@ func TestRunningChargeContracts(t *testing.T) {
 		// The in-process refusal names the same code.
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
-		_, err = withTx(t, w.alpha, tx).Charges().Stop(t.Context(), input.Reference, late)
+		_, err = withTx(t, w.alpha, tx).UsageSessions().Stop(t.Context(), input.Reference, late)
 		require.NoError(t, tx.Rollback(t.Context()))
 		require.ErrorIs(t, err, billing.ErrIdempotencyKeyReused)
 		code, ok = billing.ErrorCodeFrom(err)
 		require.True(t, ok)
 		require.Equal(t, billing.CodeIdempotencyKeyReused, code)
-		replay, err := w.alpha.Charges().Start(t.Context(), input)
+		replay, err := w.alpha.UsageSessions().Start(t.Context(), input)
 		require.NoError(t, err)
-		require.Equal(t, billing.RunningChargeStopped, replay.Status)
+		require.Equal(t, billing.UsageSessionStopped, replay.Status)
 		require.Equal(t, decCredits(300), replay.ChargedAmount)
 		input.RatePerHour = decCredits(7200)
-		_, err = w.alpha.Charges().Start(t.Context(), input)
+		_, err = w.alpha.UsageSessions().Start(t.Context(), input)
 		require.ErrorIs(t, err, billing.ErrIdempotencyKeyReused)
 		walletBalance(t, w.alpha, customer, 700, 0, 1000)
 		fleet := quietFleet(t, w)
@@ -215,20 +215,20 @@ func TestRunningChargeContracts(t *testing.T) {
 	t.Run("OR-J25-S04/depletion-notifies-host-and-explicit-stop-never-reopens", func(t *testing.T) {
 		w := newWorld(t, futureNoon)
 		customer, _ := fundedCustomer(t, w)
-		input := billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600), MinimumAmount: decCredits(1001)}
-		_, err := w.alpha.Charges().Start(t.Context(), input)
+		input := billing.StartUsageSessionParams{Reference: "host-work", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600), MinimumAmount: decCredits(1001)}
+		_, err := w.alpha.UsageSessions().Start(t.Context(), input)
 		require.ErrorIs(t, err, billing.ErrInsufficientCredits)
-		list, err := invoke[*billing.ListPage[billing.RunningCharge]](t.Context(), w.alpha, "ListRunningCharges", billing.RunningChargeListParams{CustomerID: customer})
+		list, err := invoke[*billing.ListPage[billing.UsageSession]](t.Context(), w.alpha, "ListUsageSessions", billing.UsageSessionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, list.Items)
 		input.MinimumAmount = decCredits(1000)
-		_, err = w.alpha.Charges().Start(t.Context(), input)
+		_, err = w.alpha.UsageSessions().Start(t.Context(), input)
 		require.NoError(t, err)
 		w.clock.Advance(1000 * time.Second)
-		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+		b, err := invoke[*billing.CreditBalance](t.Context(), w.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Equal(t, decCredits(0), b.AvailableAmount)
-		list, err = invoke[*billing.ListPage[billing.RunningCharge]](t.Context(), w.alpha, "ListRunningCharges", billing.RunningChargeListParams{CustomerID: customer, Depleted: true})
+		list, err = invoke[*billing.ListPage[billing.UsageSession]](t.Context(), w.alpha, "ListUsageSessions", billing.UsageSessionListParams{CustomerID: customer, Depleted: true})
 		require.NoError(t, err)
 		require.Len(t, list.Items, 1)
 		require.Equal(t, input.Reference, list.Items[0].Reference)
@@ -239,14 +239,14 @@ func TestRunningChargeContracts(t *testing.T) {
 		require.Len(t, events.Data, 1)
 		// The host owns stopping the resource. OpenRails reports depletion and
 		// continues accounting actual elapsed work until this explicit stop.
-		stopped, err := w.alpha.Charges().Stop(t.Context(), input.Reference, billing.StopRunningChargeParams{})
+		stopped, err := w.alpha.UsageSessions().Stop(t.Context(), input.Reference, billing.StopUsageSessionParams{})
 		require.NoError(t, err)
 		require.Equal(t, decCredits(1000), stopped.ChargedAmount)
 		w.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		final, err := w.alpha.Charges().Get(t.Context(), input.Reference)
+		final, err := w.alpha.UsageSessions().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
-		require.Equal(t, billing.RunningChargeStopped, final.Status)
+		require.Equal(t, billing.UsageSessionStopped, final.Status)
 		require.Equal(t, decCredits(1000), final.ChargedAmount)
 		// Its accrual is pending until its period's end posts it.
 		walletBalance(t, w.alpha, customer, 0, 0, 1000)
@@ -256,9 +256,9 @@ func TestRunningChargeContracts(t *testing.T) {
 	})
 	t.Run("depleted-pagination-skips-newer-active-charges-with-capacity", func(t *testing.T) {
 		w := newWorld(t, futureNoon)
-		start := func(reference string, rate int64) *billing.RunningCharge {
+		start := func(reference string, rate int64) *billing.UsageSession {
 			customer, _ := fundedCustomer(t, w)
-			charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: reference, CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(rate)})
+			charge, err := w.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: reference, CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(rate)})
 			require.NoError(t, err)
 			return charge
 		}
@@ -267,18 +267,18 @@ func TestRunningChargeContracts(t *testing.T) {
 		// A full candidate batch can precede the two depleted balances.
 		active, _ := fundedCustomer(t, w)
 		for i := range 201 {
-			_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: fmt.Sprintf("active-%d", i), CustomerID: active, Currency: walletUnit, RatePerHour: decCredits(1)})
+			_, err := w.alpha.UsageSessions().Start(t.Context(), billing.StartUsageSessionParams{Reference: fmt.Sprintf("active-%d", i), CustomerID: active, Currency: walletUnit, RatePerHour: decCredits(1)})
 			require.NoError(t, err)
 		}
 		w.clock.Advance(time.Hour)
-		params := billing.RunningChargeListParams{PageRequest: billing.PageRequest{Limit: 1}, Depleted: true}
-		first, err := invoke[*billing.ListPage[billing.RunningCharge]](t.Context(), w.alpha, "ListRunningCharges", params)
+		params := billing.UsageSessionListParams{PageRequest: billing.PageRequest{Limit: 1}, Depleted: true}
+		first, err := invoke[*billing.ListPage[billing.UsageSession]](t.Context(), w.alpha, "ListUsageSessions", params)
 		require.NoError(t, err)
 		require.Len(t, first.Items, 1)
 		require.Equal(t, newer.ID, first.Items[0].ID)
 		require.NotEmpty(t, first.Next)
 		params.Cursor = first.Next
-		last, err := invoke[*billing.ListPage[billing.RunningCharge]](t.Context(), w.alpha, "ListRunningCharges", params)
+		last, err := invoke[*billing.ListPage[billing.UsageSession]](t.Context(), w.alpha, "ListUsageSessions", params)
 		require.NoError(t, err)
 		require.Len(t, last.Items, 1)
 		require.Equal(t, oldest.ID, last.Items[0].ID)

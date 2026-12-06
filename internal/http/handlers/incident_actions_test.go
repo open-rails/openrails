@@ -78,6 +78,6 @@ func TestActOnIncidentHTTPValidation(t *testing.T) {
 	})
 
 	t.Run("grant_access route limit mapping preserved", func(t *testing.T) {
-		require.Equal(t, "POST /v1/product-access", IncidentActionRoutes[incidents.ActionGrantAccess])
+		require.Equal(t, "POST /v1/entitlement-grants", IncidentActionRoutes[incidents.ActionGrantAccess])
 	})
 }

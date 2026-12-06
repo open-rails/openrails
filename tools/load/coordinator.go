@@ -699,8 +699,8 @@ func meteredCatalog(plan Plan) *catalog.Application {
 }
 
 // grant is a wallet grant of amount loadCurrency.
-func grant(customer billing.CustomerID, amount int64, sourceID string, expiresAt *time.Time) billing.CreateWalletGrantParams {
-	return billing.CreateWalletGrantParams{CustomerID: customer, Currency: loadCurrency, Amount: usdDecimal(amount), Source: "load", SourceID: sourceID, ExpiresAt: expiresAt}
+func grant(customer billing.CustomerID, amount int64, sourceID string, expiresAt *time.Time) billing.CreateCreditGrantParams {
+	return billing.CreateCreditGrantParams{CustomerID: customer, Currency: loadCurrency, Amount: usdDecimal(amount), Source: "load", SourceID: sourceID, ExpiresAt: expiresAt}
 }
 
 // seed gives a merchant its meter (UnitPrice per unit) and funds its
@@ -709,7 +709,7 @@ func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, custom
 	if _, err := c.Catalog().Apply(ctx, meteredCatalog(plan)); err != nil {
 		return fmt.Errorf("catalog: %w", err)
 	}
-	var grants []billing.CreateWalletGrantParams
+	var grants []billing.CreateCreditGrantParams
 	for i := range customers + drains {
 		id := billing.CustomerID(uuid.New())
 		amount := int64(steadyFunding)
@@ -725,7 +725,7 @@ func seed(ctx context.Context, c *openrails.Client, plan Plan, s *seeded, custom
 }
 
 // grantAll makes grants in batches, a few at a time.
-func grantAll(ctx context.Context, c *openrails.Client, grants []billing.CreateWalletGrantParams) error {
+func grantAll(ctx context.Context, c *openrails.Client, grants []billing.CreateCreditGrantParams) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	sem := make(chan struct{}, 8)

@@ -1,10 +1,10 @@
 export type {
-  WalletGrant,
-  WalletTransaction,
+  CreditGrant,
+  CreditTransaction,
   ListPage,
 } from "@openrails/billing-ui/wire"
 
-export interface WalletGrantInput {
+export interface CreditGrantInput {
   currency: string
   // Major-unit decimal string (docs/client.md#without-the-go-client).
   amount: string

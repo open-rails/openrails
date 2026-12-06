@@ -195,7 +195,7 @@ func TestVerificationBinding(t *testing.T) {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the owning account's renewal is the evidence the row converges on")
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"])
 	})
@@ -233,7 +233,7 @@ func TestVerificationBinding(t *testing.T) {
 		held, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionStatus("unverified"), held.Status)
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"], "a held cancel keeps access")
 		armDestructive(t, a, true)
@@ -257,7 +257,7 @@ func TestVerificationBinding(t *testing.T) {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionStatus("unverified")
 		}, 30*time.Second, 50*time.Millisecond, "a cancel the switch holds parks the row for another read")
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"], "a held cancel keeps access")
 		armDestructive(t, a, true)
@@ -381,7 +381,7 @@ func TestVerificationBinding(t *testing.T) {
 				t.Fatal("provider refresh did not finish")
 			}
 		}
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements[key], "a switch turned off before the pull's convergence holds its retractions")
 		drift := incidentsOf(t, a.alpha, incidents.AccessUnjustified, converge.KindGrantEffect.Subject, "")
@@ -418,7 +418,7 @@ func chargebackLiveAccess(t *testing.T, a *authorityWorld, sub *billing.Subscrip
 			" VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6, false)", a.alpha.MerchantID().UUID(), customer.UUID(), product, id.String(), now.Add(-time.Hour), end)
 		return err
 	}))
-	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
+	access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements[key])
 	return customer, key

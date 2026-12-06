@@ -112,7 +112,7 @@ func (s *solanaWorld) changedTo(t *testing.T, from *billing.Subscription, price 
 
 func (s *solanaWorld) entitled(t *testing.T, customer billing.CustomerID, entitlement string) bool {
 	t.Helper()
-	access, err := s.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
+	access, err := s.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
 	require.NoError(t, err)
 	return access.Entitlements[entitlement]
 }
@@ -335,11 +335,11 @@ func TestSolanaPlanChanges(t *testing.T) {
 		change, tx := s.prepareChange(t, sub, gold)
 		var id uuid.UUID
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id FROM "+operations+" WHERE intent_type = 'tier_change'").Scan(&id))
-		for _, filter := range []billing.CancelProviderIntentsParams{
+		for _, filter := range []billing.CancelProviderOperationsParams{
 			{Type: "tier_change", Reason: "set aside"},
-			{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(id)}, Reason: "set aside"},
+			{IDs: []billing.ProviderOperationID{billing.ProviderOperationID(id)}, Reason: "set aside"},
 		} {
-			result, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), s.alpha, "CancelProviderIntents", filter)
+			result, err := invoke[*billing.ProviderOperationCancelResult](t.Context(), s.alpha, "CancelProviderOperations", filter)
 			require.NoError(t, err)
 			require.Empty(t, result.Canceled)
 			require.Len(t, result.Skipped, 1)
@@ -368,7 +368,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, result_evidence)"+
 			" VALUES ($1, 'solana', 'tier_change', $2, 'pending', now() + interval '1 day', 'user', $3, jsonb_build_object('never_landed', now()::text)) RETURNING id",
 			s.alpha.MerchantID().UUID(), "critical-"+uuid.NewString(), psp.UUID()).Scan(&expired))
-		result, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), s.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(expired)}, Reason: "expired"})
+		result, err := invoke[*billing.ProviderOperationCancelResult](t.Context(), s.alpha, "CancelProviderOperations", billing.CancelProviderOperationsParams{IDs: []billing.ProviderOperationID{billing.ProviderOperationID(expired)}, Reason: "expired"})
 		require.NoError(t, err)
 		require.Len(t, result.Canceled, 1)
 		require.Empty(t, s.unbooked(t))

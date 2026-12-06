@@ -536,12 +536,12 @@ func TestMerchantConsoleActions(t *testing.T) {
 		grants := destructiveAccesses(t, a, 6, "console-hold-access")
 		for _, grant := range grants[:5] {
 			{
-				_, err := a.alphaRemote.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+				_, err := a.alphaRemote.Entitlements().Revoke(t.Context(), grant.ID, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
 				require.NoError(t, err)
 			}
 		}
 		{
-			_, err := a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			_, err := a.alphaRemote.Entitlements().Revoke(t.Context(), grants[5].ID, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
 			require.Error(t, err, "the sixth revoke trips the merchant's breaker")
 		}
 		trip := onlyTrip(t, a.alpha)
@@ -588,7 +588,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 
 		// Approving cancels and refunds: it also needs customer support's manage.
 		// Cancel is a person canceling the approval's held operations.
-		var canceled []billing.ProviderIntentID
+		var canceled []billing.ProviderOperationID
 		cancel := func(ctx context.Context) (any, error) {
 			items, err := invoke[*billing.ListPage[billing.IncidentItem]](ctx, w.a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{})
 			if err != nil {
@@ -598,8 +598,8 @@ func TestMerchantConsoleActions(t *testing.T) {
 				if item.Key != w.subject() || len(item.Operations) == 0 {
 					continue
 				}
-				status, raw, err := w.a.do(ctx, http.MethodPost, "/v1/provider-intents/cancel", w.a.aliceToken,
-					billing.CancelProviderIntentsParams{IDs: item.Operations, Reason: "not now"}, nil)
+				status, raw, err := w.a.do(ctx, http.MethodPost, "/v1/provider-operations/cancel", w.a.aliceToken,
+					billing.CancelProviderOperationsParams{IDs: item.Operations, Reason: "not now"}, nil)
 				if err == nil && status != http.StatusOK {
 					err = fmt.Errorf("cancel: %d %s", status, raw)
 				}
@@ -668,11 +668,11 @@ func TestMerchantConsoleActions(t *testing.T) {
 		}
 		// One refund never goes out: a person cancels it while it waits. The
 		// delete and the other refund run.
-		var undone billing.ProviderIntentID
+		var undone billing.ProviderOperationID
 		require.NoError(t, w.a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.a.schema, "provider_intents"}.Sanitize()+
 			" WHERE merchant_id = $1 AND id = ANY($2) AND intent_type = 'refund' ORDER BY id LIMIT 1", w.a.alpha.MerchantID().UUID(), ids).Scan(&undone))
-		status, raw := w.a.request(t, http.MethodPost, "/v1/provider-intents/cancel", w.a.aliceToken,
-			billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{undone}, Reason: "refunded by hand"})
+		status, raw := w.a.request(t, http.MethodPost, "/v1/provider-operations/cancel", w.a.aliceToken,
+			billing.CancelProviderOperationsParams{IDs: []billing.ProviderOperationID{undone}, Reason: "refunded by hand"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		setWritePosture(t, w.a.world, "full", w.a.alpha.MerchantID())
 		eventually(t, func() bool {
@@ -689,7 +689,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		_, items := w.duplicates(t, "")
 		require.Len(t, items, 1)
 		require.True(t, items[0].ActionFailed)
-		require.Equal(t, []billing.ProviderIntentID{undone}, items[0].FailedOperations)
+		require.Equal(t, []billing.ProviderOperationID{undone}, items[0].FailedOperations)
 		require.Empty(t, items[0].Actions, "a partly done approval is not retried")
 		require.Nil(t, items[0].ClearedAt)
 		again := approve()
@@ -894,7 +894,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		tag := uuid.NewString()[:8]
 		carol, dave := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		for _, id := range []billing.CustomerID{carol, dave} {
-			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: id, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "named-" + id.String()}})
+			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: walletUnit, Amount: decCredits(1000), Source: "host", SourceID: "named-" + id.String()}})
 			require.NoError(t, err)
 		}
 		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
@@ -916,9 +916,9 @@ func TestMerchantConsoleLists(t *testing.T) {
 		// Carol and thirty more customers hold credit, not access: no member.
 		tag := uuid.NewString()[:8]
 		carol := billing.CustomerID(uuid.New())
-		grants := []billing.CreateWalletGrantParams{{CustomerID: carol, Currency: walletUnit, Amount: decCredits(100), Source: "host", SourceID: "book-carol"}}
+		grants := []billing.CreateCreditGrantParams{{CustomerID: carol, Currency: walletUnit, Amount: decCredits(100), Source: "host", SourceID: "book-carol"}}
 		for i := range 30 {
-			grants = append(grants, billing.CreateWalletGrantParams{CustomerID: billing.CustomerID(uuid.New()), Currency: walletUnit, Amount: decCredits(100), Source: "host", SourceID: fmt.Sprintf("book-%d", i)})
+			grants = append(grants, billing.CreateCreditGrantParams{CustomerID: billing.CustomerID(uuid.New()), Currency: walletUnit, Amount: decCredits(100), Source: "host", SourceID: fmt.Sprintf("book-%d", i)})
 		}
 		_, err = a.alpha.Customers().Credit(t.Context(), grants)
 		require.NoError(t, err)

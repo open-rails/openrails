@@ -99,7 +99,7 @@ func TestCustomerKeys(t *testing.T) {
 
 		// Usage naming it is refused and charges nothing; a read by it finds
 		// no one.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{byKey(walletInput(customer, "after-clearing", 1), "acct-cleared")}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: stream, Events: []billing.UsageEvent{byKey(walletInput(customer, "after-clearing", 1), "acct-cleared")}})
 		refused := refusedItem(t, out, 0)
 		require.Equal(t, http.StatusNotFound, refused.Status)
 		require.Equal(t, billing.CodeResourceNotFound, refused.Error.Code)
@@ -157,7 +157,7 @@ func TestUsageByCustomerKey(t *testing.T) {
 		require.NoError(t, err)
 		both := byKey(walletInput(customer, "both", 4), "acct-known")
 		both.CustomerID = customer
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{byKey(walletInput(customer, "known", 2), "acct-known"),
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{byKey(walletInput(customer, "known", 2), "acct-known"),
 			byKey(walletInput(customer, "unknown", 3), "acct-unknown"),
 			both,
 			byKey(walletInput(customer, "uuid-shaped", 5), uuid.NewString()),

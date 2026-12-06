@@ -199,7 +199,7 @@ func TestForecast(t *testing.T) {
 		require.Equal(t, before, ledgerFootprint(t, a), "a forecast writes nothing")
 		require.Equal(t, writes, providerWrites(p, n.schedule), "a forecast asks no provider for anything")
 
-		var deletes []billing.ProviderIntentID
+		var deletes []billing.ProviderOperationID
 		for _, item := range f.Items {
 			if item.Kind == "provider_cancel" && item.Intent != nil {
 				deletes = append(deletes, *item.Intent)
@@ -319,7 +319,7 @@ func newPendingWorld(t *testing.T) *pendingWorld {
 }
 
 // forecastIntent is f's item of the queued operation id.
-func forecastIntent(t *testing.T, f *billing.Forecast, id billing.ProviderIntentID) billing.ForecastItem {
+func forecastIntent(t *testing.T, f *billing.Forecast, id billing.ProviderOperationID) billing.ForecastItem {
 	t.Helper()
 	for _, item := range f.Items {
 		if item.Intent != nil && *item.Intent == id {
@@ -362,7 +362,7 @@ func (w *pendingWorld) act(t *testing.T, control string, action incidents.Action
 
 // pendingDecision is what an intent records of a person's decision: who
 // approved it and why, and its reason (a denial's who and why).
-func pendingDecision(t *testing.T, a *authorityWorld, intent billing.ProviderIntentID) (approvedBy, approvalReason, reason string) {
+func pendingDecision(t *testing.T, a *authorityWorld, intent billing.ProviderOperationID) (approvedBy, approvalReason, reason string) {
 	t.Helper()
 	var by, why, last *string
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT approved_by, approval_reason, last_failure_reason FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
@@ -387,7 +387,7 @@ func TestPendingActions(t *testing.T) {
 		alice, bob, recovery := waiting[w.alice.ID], waiting[w.bob.ID], waiting[w.schedule.ID]
 		sales, bobs := approvedSales(w.p, "1111"), approvedSales(w.p, "2222")
 
-		status, out, raw := w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*alice.Intent}, Reason: "reviewed: the customer renews"})
+		status, out, raw := w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderOperationID{*alice.Intent}, Reason: "reviewed: the customer renews"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Len(t, out.Done, 1)
 		require.Equal(t, billing.IncidentActionCompleted, out.Done[0].Outcome)
@@ -402,7 +402,7 @@ func TestPendingActions(t *testing.T) {
 		require.Equal(t, bobs, approvedSales(w.p, "2222"), "bob's renewal, not released, still waits")
 		require.Equal(t, *bob.Intent, *w.held(t, w.a.aliceToken)[w.bob.ID].Intent)
 
-		status, out, raw = w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*alice.Intent}, Reason: "again"})
+		status, out, raw = w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderOperationID{*alice.Intent}, Reason: "again"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, billing.IncidentActionSkipped, out.Done[0].Outcome, "a released operation is not released twice")
 		_, why, _ = pendingDecision(t, w.a, *alice.Intent)
@@ -413,7 +413,7 @@ func TestPendingActions(t *testing.T) {
 		status, _, raw = w.act(t, incidents.ControlLimited, incidents.ActionDiscardHeld, billing.IncidentActionParams{Reason: "legacy schedule"})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"param":"expect"`)
-		status, out, raw = w.act(t, incidents.ControlLimited, incidents.ActionDiscardHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*bob.Intent, *recovery.Intent}, Reason: "legacy schedule"})
+		status, out, raw = w.act(t, incidents.ControlLimited, incidents.ActionDiscardHeld, billing.IncidentActionParams{Operations: []billing.ProviderOperationID{*bob.Intent, *recovery.Intent}, Reason: "legacy schedule"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Len(t, out.Done, 2)
 		require.Equal(t, billing.IncidentActionSkipped, out.Done[0].Outcome, "bob's renewal is not discarded")
@@ -479,10 +479,10 @@ func TestPendingActions(t *testing.T) {
 		waiting := w.held(t, w.a.aliceToken)
 		require.Len(t, waiting, 3, "the two renewals and the schedule's recovery wait")
 		recovery := waiting[w.schedule.ID]
-		statuses := func() map[billing.ProviderIntentID]string {
+		statuses := func() map[billing.ProviderOperationID]string {
 			t.Helper()
 			all := merchantIntents(t, w.a)
-			out := map[billing.ProviderIntentID]string{}
+			out := map[billing.ProviderOperationID]string{}
 			for _, item := range waiting {
 				out[*item.Intent] = all[item.Intent.UUID()].Status
 			}
@@ -527,7 +527,7 @@ func TestPendingActions(t *testing.T) {
 		a := newAuthorityWorld(t)
 		hold := openControlsHold(t, a)
 		authtest.GrantRole(t, a.auth, a.alphaGroup, iam.UserSubject(a.bob.ID), a.reader)
-		body := billing.IncidentActionParams{Operations: []billing.ProviderIntentID{billing.ProviderIntentID(uuid.New())}, Reason: "attempt"}
+		body := billing.IncidentActionParams{Operations: []billing.ProviderOperationID{billing.ProviderOperationID(uuid.New())}, Reason: "attempt"}
 		status, raw := a.request(t, http.MethodGet, "/v1/pending-actions", a.bobToken, nil)
 		require.Equal(t, http.StatusForbidden, status, "the forecast as a customer-support viewer: %s", raw)
 		require.Contains(t, string(raw), string(billing.CodePermissionRequired))
@@ -562,7 +562,7 @@ func TestPendingActions(t *testing.T) {
 		alice := w.held(t, w.a.aliceToken)[w.alice.ID]
 		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly}, alice.Blockers)
 		writes := providerWrites(w.p, *w.schedule.RailSubscriptionID)
-		status, out, raw := w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*alice.Intent}, Reason: "release before lifting readonly"})
+		status, out, raw := w.act(t, incidents.ControlLimited, incidents.ActionReleaseHeld, billing.IncidentActionParams{Operations: []billing.ProviderOperationID{*alice.Intent}, Reason: "release before lifting readonly"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, billing.IncidentActionCompleted, out.Done[0].Outcome)
 		require.Equal(t, []billing.PendingActionBlocker{billing.BlockerReadonly}, w.held(t, w.a.aliceToken)[w.alice.ID].Blockers, "released, readonly still holds it")

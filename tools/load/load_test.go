@@ -78,8 +78,8 @@ func TestFileOutboxReplaysWhatWasNotAcked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream := billing.UsageStreamID(uuid.Must(uuid.NewV7()))
-	items := []billing.OutboxItem{{StreamID: stream, Event: billing.UsageEvent{ID: "a"}}, {StreamID: stream, Event: billing.UsageEvent{ID: "b"}}}
+	stream := billing.GateSessionID(uuid.Must(uuid.NewV7()))
+	items := []billing.OutboxItem{{SessionID: stream, Event: billing.UsageEvent{ID: "a"}}, {SessionID: stream, Event: billing.UsageEvent{ID: "b"}}}
 	if err := o.Put(ctx, items); err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestScalePlanSplitsTheHotMerchant(t *testing.T) {
 }
 
 func TestUnsentAtCloseReadsTheGatesCount(t *testing.T) {
-	err := errors.New("openrails: gate: closed with 12989 usage items unsent (stream ust_1 items 3183 to 16171): context deadline exceeded")
+	err := errors.New("openrails: gate: closed with 12989 usage items unsent (stream gs_1 items 3183 to 16171): context deadline exceeded")
 	if n := unsentAtClose(err); n != 12989 {
 		t.Fatalf("%d unsent", n)
 	}

@@ -358,7 +358,7 @@ func (s *Collector) renderCapturedCard(ctx context.Context, method *models.Payme
 // ConfirmCustodianCard reads the token back from its exact vendor session,
 // then attaches the instrument under the customer and custodian handle locks.
 // It never charges or creates a card-on-file mandate.
-func (s *Collector) ConfirmCustodianCard(ctx context.Context, id uuid.UUID, user *CustomerIdentity, reference *billing.CustodianCaptureReference) (SavedCard, error) {
+func (s *Collector) ConfirmCustodianCard(ctx context.Context, id uuid.UUID, user *CustomerIdentity, reference *billing.CardVaultCaptureReference) (SavedCard, error) {
 	if reference == nil {
 		return SavedCard{}, fmt.Errorf("%w: capture reference required", ErrCollectionValidation)
 	}
@@ -378,7 +378,7 @@ func (s *Collector) ConfirmCustodianCard(ctx context.Context, id uuid.UUID, user
 	if err != nil {
 		return SavedCard{}, err
 	}
-	if reference.CustodianID != state.CustodianID.String() || reference.SessionID != state.VendorSessionID || reference.Token == "" || cardguard.ContainsPAN(reference.Token) {
+	if reference.CardVaultID != state.CustodianID.String() || reference.SessionID != state.VendorSessionID || reference.Token == "" || cardguard.ContainsPAN(reference.Token) {
 		return SavedCard{}, ErrCollectionConflict
 	}
 	tokenHash := captureTokenHash(reference.Token)

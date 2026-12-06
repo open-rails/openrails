@@ -43,7 +43,7 @@ func (s *Service) ownRunningChargeTx(ctx context.Context, fn func(context.Contex
 
 // StartRunningCharge starts a charge, or answers the one its reference names;
 // started is false for one that already existed.
-func (s *Service) StartRunningCharge(ctx context.Context, params billing.StartRunningChargeParams) (charge *billing.RunningCharge, started bool, err error) {
+func (s *Service) StartRunningCharge(ctx context.Context, params billing.StartUsageSessionParams) (charge *billing.UsageSession, started bool, err error) {
 	err = s.ownRunningChargeTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		charge, started, err = s.StartRunningChargeTx(ctx, tx, params)
 		return err
@@ -52,7 +52,7 @@ func (s *Service) StartRunningCharge(ctx context.Context, params billing.StartRu
 }
 
 // StartRunningChargeTx is the host-transaction form.
-func (s *Service) StartRunningChargeTx(ctx context.Context, tx pgx.Tx, params billing.StartRunningChargeParams) (charge *billing.RunningCharge, started bool, err error) {
+func (s *Service) StartRunningChargeTx(ctx context.Context, tx pgx.Tx, params billing.StartUsageSessionParams) (charge *billing.UsageSession, started bool, err error) {
 	err = s.inRunningChargeTx(ctx, tx, func(ctx context.Context, txDB *db.DB) error {
 		charge, started, err = s.ledgerService().StartRunningChargeInTx(ctx, txDB, params)
 		return err
@@ -61,7 +61,7 @@ func (s *Service) StartRunningChargeTx(ctx context.Context, tx pgx.Tx, params bi
 }
 
 // StopRunningCharge stops a charge and posts the rest of it.
-func (s *Service) StopRunningCharge(ctx context.Context, reference string, params billing.StopRunningChargeParams) (charge *billing.RunningCharge, err error) {
+func (s *Service) StopRunningCharge(ctx context.Context, reference string, params billing.StopUsageSessionParams) (charge *billing.UsageSession, err error) {
 	err = s.ownRunningChargeTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		charge, err = s.StopRunningChargeTx(ctx, tx, reference, params)
 		return err
@@ -70,7 +70,7 @@ func (s *Service) StopRunningCharge(ctx context.Context, reference string, param
 }
 
 // StopRunningChargeTx is the host-transaction form.
-func (s *Service) StopRunningChargeTx(ctx context.Context, tx pgx.Tx, reference string, params billing.StopRunningChargeParams) (charge *billing.RunningCharge, err error) {
+func (s *Service) StopRunningChargeTx(ctx context.Context, tx pgx.Tx, reference string, params billing.StopUsageSessionParams) (charge *billing.UsageSession, err error) {
 	err = s.inRunningChargeTx(ctx, tx, func(ctx context.Context, txDB *db.DB) error {
 		charge, err = s.ledgerService().StopRunningChargeInTx(ctx, txDB, reference, params)
 		return err
@@ -79,7 +79,7 @@ func (s *Service) StopRunningChargeTx(ctx context.Context, tx pgx.Tx, reference 
 }
 
 // GetRunningCharge reads one charge by the host's reference.
-func (s *Service) GetRunningCharge(ctx context.Context, reference string) (*billing.RunningCharge, error) {
+func (s *Service) GetRunningCharge(ctx context.Context, reference string) (*billing.UsageSession, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -89,10 +89,10 @@ func (s *Service) GetRunningCharge(ctx context.Context, reference string) (*bill
 }
 
 // ListRunningCharges pages the merchant's charges, newest first.
-func (s *Service) ListRunningCharges(ctx context.Context, params billing.RunningChargeListParams) (billing.ListPage[billing.RunningCharge], error) {
+func (s *Service) ListRunningCharges(ctx context.Context, params billing.UsageSessionListParams) (billing.ListPage[billing.UsageSession], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return billing.ListPage[billing.RunningCharge]{}, err
+		return billing.ListPage[billing.UsageSession]{}, err
 	}
 	defer release()
 	return s.ledgerService().ListRunningCharges(ctx, params)

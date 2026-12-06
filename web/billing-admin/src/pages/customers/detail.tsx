@@ -193,7 +193,7 @@ export function CustomerDetailPage() {
         </Card>
         {/* A wallet shows when it holds or owes anything, or the merchant
             sells credit. */}
-        {customer.wallets
+        {customer.credit_balances
           .filter(
             (b) =>
               sells?.credit ||
@@ -226,7 +226,7 @@ export function CustomerDetailPage() {
 
       <SpendingLimits customer={customer} />
 
-      {customer.wallets.some((b) => isPositiveDecimal(b.receivable?.amount_due ?? "0")) && (
+      {customer.credit_balances.some((b) => isPositiveDecimal(b.receivable?.amount_due ?? "0")) && (
         <p className="text-sm">
           <Link
             className="underline-offset-2 hover:underline"
@@ -242,8 +242,8 @@ export function CustomerDetailPage() {
       {sells?.credit && (
         <CustomerCreditSupportSection
           customerId={customerId}
-          currencies={customer.wallets.map((wallet) => wallet.currency)}
-          units={unitScales(customer.wallets)}
+          currencies={customer.credit_balances.map((balance) => balance.currency)}
+          units={unitScales(customer.credit_balances)}
         />
       )}
       {sells?.usage && (

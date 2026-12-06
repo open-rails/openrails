@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var goldUnit = billing.MerchantCurrency{Code: "GOLD", Name: "Gold coins", Symbol: "🪙"}
+var goldUnit = billing.PricingUnit{Code: "GOLD", Name: "Gold coins", Symbol: "🪙"}
 
 // unitWorld declares GOLD (whole coins) and CREDITS (hundredths) in alpha's
 // file configuration; alice is alpha's customer.
@@ -25,25 +25,25 @@ func unitWorld(t *testing.T, configure ...func(*world)) *authorityWorld {
 	t.Helper()
 	return newAuthorityWorld(t, append([]func(*world){func(w *world) {
 		alpha := cfgMerchant(w.cfg, "alpha")
-		alpha.Currencies = []billing.MerchantCurrency{goldUnit, creditsUnit}
+		alpha.PricingUnits = []billing.PricingUnit{goldUnit, creditsUnit}
 		setCfgMerchant(&w.cfg, "alpha", alpha)
 	}}, configure...)...)
 }
 
-func customerUnits(t *testing.T, a *authorityWorld, token string) []billing.MerchantCurrency {
+func customerUnits(t *testing.T, a *authorityWorld, token string) []billing.PricingUnit {
 	t.Helper()
 	status, raw := a.request(t, http.MethodGet, "/v1/me/config", token, nil)
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var doc billing.CustomerConfig
 	require.NoError(t, json.Unmarshal(raw, &doc))
-	require.NotNil(t, doc.Currencies, "an empty list is [], never null")
-	return doc.Currencies
+	require.NotNil(t, doc.PricingUnits, "an empty list is [], never null")
+	return doc.PricingUnits
 }
 
 func TestMerchantCurrencies(t *testing.T) {
 	t.Run("OR-J05-S06/declared-units-are-served-to-the-merchant-at-their-scale", func(t *testing.T) {
 		a := unitWorld(t)
-		require.Equal(t, []billing.MerchantCurrency{
+		require.Equal(t, []billing.PricingUnit{
 			{Code: "CREDITS", Name: "Credits", Symbol: "CREDITS", Scale: 2},
 			{Code: "GOLD", Name: "Gold coins", Symbol: "🪙", Scale: 0},
 		}, customerUnits(t, a, a.aliceToken), "each unit with its scale; the symbol defaults to the code")
@@ -65,50 +65,50 @@ func TestMerchantCurrencies(t *testing.T) {
 
 		state, err := a.alphaRemote.Merchant().Get(t.Context())
 		require.NoError(t, err)
-		require.Equal(t, []billing.MerchantCurrency{goldUnit, creditsUnit}, state.Currencies, "staff read the declaration as written")
+		require.Equal(t, []billing.PricingUnit{goldUnit, creditsUnit}, state.PricingUnits, "staff read the declaration as written")
 	})
 
 	t.Run("OR-J05-S07/an-invalid-or-colliding-unit-is-refused-at-load-and-on-edit", func(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			alpha := cfgMerchant(w.cfg, "alpha")
-			alpha.Currencies = []billing.MerchantCurrency{goldUnit}
+			alpha.PricingUnits = []billing.PricingUnit{goldUnit}
 			setCfgMerchant(&w.cfg, "alpha", alpha)
 			beta := cfgMerchant(w.cfg, "beta")
-			beta.Currencies = []billing.MerchantCurrency{{Code: "USDC", Name: "Coins"}}
+			beta.PricingUnits = []billing.PricingUnit{{Code: "USDC", Name: "Coins"}}
 			setCfgMerchant(&w.cfg, "beta", beta)
 			setCfgMerchant(&w.cfg, "gamma", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Gamma",
-				MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{{Code: "GEM", Name: "Gems"}}}}})
+				MerchantSettings: billing.MerchantSettings{PricingUnits: []billing.PricingUnit{{Code: "GEM", Name: "Gems"}}}}})
 			setCfgMerchant(&w.cfg, "delta", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Delta",
-				MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{goldUnit},
+				MerchantSettings: billing.MerchantSettings{PricingUnits: []billing.PricingUnit{goldUnit},
 					UsageBilling: &billing.UsageBillingSettings{Currencies: []billing.UsageBillingCurrency{{Currency: "GOLD", CreditLimit: catalog.Decimal("1000")}}}}}})
 		})
 		state := configurationState(t, w.engine)
-		require.ErrorContains(t, state, "merchants.beta.merchant: settings: currencies[0]: code USDC is a currency in OpenRails' registry")
-		require.ErrorContains(t, state, `merchants.gamma.merchant: settings: currencies[0]: code "GEM" must be 4 to 12`)
+		require.ErrorContains(t, state, "merchants.beta.merchant: settings: pricing_units[0]: code USDC is a currency in OpenRails' registry")
+		require.ErrorContains(t, state, `merchants.gamma.merchant: settings: pricing_units[0]: code "GEM" must be 4 to 12`)
 		require.ErrorContains(t, state, "merchants.delta.merchant: settings: usage_billing.currencies[0].currency: GOLD is a merchant's own unit")
 		require.NotContains(t, state.Error(), "merchants.alpha.", "a valid declaration serves")
 		served, err := w.alpha.Merchant().Get(t.Context())
 		require.NoError(t, err)
-		require.Equal(t, []billing.MerchantCurrency{goldUnit}, served.Currencies)
+		require.Equal(t, []billing.PricingUnit{goldUnit}, served.PricingUnits)
 
 		a, _ := newPSPWorld(t)
 		edited, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha"),
-			MerchantSettings: &billing.MerchantSettings{Currencies: []billing.MerchantCurrency{goldUnit}}})
+			MerchantSettings: &billing.MerchantSettings{PricingUnits: []billing.PricingUnit{goldUnit}}})
 		require.NoError(t, err)
-		require.Equal(t, []billing.MerchantCurrency{goldUnit}, edited.Currencies)
-		require.Equal(t, []billing.MerchantCurrency{{Code: "GOLD", Name: "Gold coins", Symbol: "🪙"}}, customerUnits(t, a, a.aliceToken), "a Vault edit serves the unit")
+		require.Equal(t, []billing.PricingUnit{goldUnit}, edited.PricingUnits)
+		require.Equal(t, []billing.PricingUnit{{Code: "GOLD", Name: "Gold coins", Symbol: "🪙"}}, customerUnits(t, a, a.aliceToken), "a Vault edit serves the unit")
 		// Once a balance counts it, a unit is neither removed nor rescaled.
-		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Currency: "GOLD", Amount: catalog.Decimal("400"), Source: "critical", SourceID: "gold"}})
+		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Currency: "GOLD", Amount: catalog.Decimal("400"), Source: "critical", SourceID: "gold"}})
 		require.NoError(t, err)
-		for name, currencies := range map[string][]billing.MerchantCurrency{
+		for name, currencies := range map[string][]billing.PricingUnit{
 			"rescaled": {{Code: "GOLD", Name: "Gold coins", Symbol: "🪙", Scale: 2}},
 			"removed":  {creditsUnit},
 		} {
-			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{Currencies: currencies}})
+			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{PricingUnits: currencies}})
 			refusal := requireCode(t, err, billing.CodeInvalidParam)
-			require.Equal(t, "settings.currencies", *refusal.Param, name)
+			require.Equal(t, "settings.pricing_units", *refusal.Param, name)
 		}
-		for name, invalid := range map[string][]billing.MerchantCurrency{
+		for name, invalid := range map[string][]billing.PricingUnit{
 			"registry":  {{Code: "USD", Name: "Dollars"}},
 			"iso-space": {{Code: "GEM", Name: "Gems"}},
 			"lowercase": {{Code: "gold", Name: "Gold"}},
@@ -117,9 +117,9 @@ func TestMerchantCurrencies(t *testing.T) {
 			"money":     {{Code: "GOLD", Name: "Gold", Symbol: "$"}},
 			"nameless":  {{Code: "GOLD"}},
 		} {
-			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{Currencies: invalid}})
+			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{PricingUnits: invalid}})
 			requireCode(t, err, billing.CodeInvalidParam)
-			require.ErrorContains(t, err, "currencies", name)
+			require.ErrorContains(t, err, "pricing_units", name)
 		}
 		for param, settings := range map[string]billing.MerchantSettings{
 			"usage_billing.currencies[0].currency":    {UsageBilling: &billing.UsageBillingSettings{Currencies: []billing.UsageBillingCurrency{{Currency: "GOLD", CreditLimit: catalog.Decimal("1000")}}}},
@@ -134,7 +134,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		after, err := a.alphaRemote.Merchant().Get(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, edited.Revision, after.Revision, "a refused edit writes nothing")
-		require.Equal(t, []billing.MerchantCurrency{goldUnit}, after.Currencies)
+		require.Equal(t, []billing.PricingUnit{goldUnit}, after.PricingUnits)
 		require.Nil(t, after.UsageBilling)
 
 		// A Vault edit made outside OpenRails that removes the counted unit
@@ -143,7 +143,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		stored, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), path)
 		require.NoError(t, err)
 		data := stored.Data["data"].(map[string]any)
-		data["currencies"] = []any{map[string]any{"code": "CREDITS", "name": "Credits", "scale": 2}}
+		data["pricing_units"] = []any{map[string]any{"code": "CREDITS", "name": "Credits", "scale": 2}}
 		_, err = a.deps.Vault.Logical().WriteWithContext(t.Context(), path, map[string]any{"data": data})
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "SELECT pg_notify($1, $2)", merchantdocs.Channel(a.schema), a.alpha.MerchantID().UUID().String())
@@ -154,15 +154,15 @@ func TestMerchantCurrencies(t *testing.T) {
 				return false
 			}
 			for _, f := range page.Items {
-				if f.Subject == merchantdocs.RefusedDocument+"currencies" {
+				if f.Subject == merchantdocs.RefusedDocument+"pricing_units" {
 					return true
 				}
 			}
 			return false
 		}, 20*time.Second, 50*time.Millisecond, "the operator is told the unit is still counted")
 		units := customerUnits(t, a, a.aliceToken)
-		require.Contains(t, units, billing.MerchantCurrency{Code: "GOLD", Name: "Gold coins", Symbol: "🪙"}, "GOLD keeps the declaration its balances are counted in")
-		gold, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.GetWalletParams{Currency: "GOLD"})
+		require.Contains(t, units, billing.PricingUnit{Code: "GOLD", Name: "Gold coins", Symbol: "🪙"}, "GOLD keeps the declaration its balances are counted in")
+		gold, err := invoke[*billing.CreditBalance](t.Context(), a.alphaRemote, "GetCreditBalance", billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.GetCreditBalanceParams{Currency: "GOLD"})
 		require.NoError(t, err)
 		require.Equal(t, catalog.Decimal("400"), gold.Balance)
 	})
@@ -170,14 +170,14 @@ func TestMerchantCurrencies(t *testing.T) {
 	t.Run("OR-J05-S08/a-unit-is-never-owed-never-a-packs-price-and-only-the-merchants-own", func(t *testing.T) {
 		a := unitWorld(t)
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GEMS", Amount: catalog.Decimal("400"), Source: "critical", SourceID: "gems"}})
+		_, err := a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GEMS", Amount: catalog.Decimal("400"), Source: "critical", SourceID: "gems"}})
 		refusal := requireCode(t, err, billing.CodeCurrencyUnsupported)
 		require.Equal(t, "items[0].currency", *refusal.Param, "a unit the merchant does not declare is an unknown currency")
-		_, err = invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", alice, billing.GetWalletParams{Currency: "GEMS"})
+		_, err = invoke[*billing.CreditBalance](t.Context(), a.alphaRemote, "GetCreditBalance", alice, billing.GetCreditBalanceParams{Currency: "GEMS"})
 		requireCode(t, err, billing.CodeCurrencyUnsupported)
 		_, err = a.alphaRemote.Customers().Update(t.Context(), alice, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "GOLD", Amount: catalog.Decimal("100")}}})
 		requireCode(t, err, billing.CodeCurrencyUnsupported)
-		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: catalog.Decimal("400"), Source: "critical", SourceID: "gold"}})
+		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: catalog.Decimal("400"), Source: "critical", SourceID: "gold"}})
 		require.NoError(t, err, "a declared unit is granted")
 
 		shop, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "shop", DisplayName: "Shop", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"shop:sword"}})
@@ -227,43 +227,43 @@ func TestMerchantCurrencies(t *testing.T) {
 	t.Run("OR-J05-S09/another-merchant-does-not-see-a-merchants-units", func(t *testing.T) {
 		a := unitWorld(t, func(w *world) {
 			beta := cfgMerchant(w.cfg, "beta")
-			beta.Currencies = []billing.MerchantCurrency{{Code: "GOLD", Name: "Beta gold", Scale: 2}}
+			beta.PricingUnits = []billing.PricingUnit{{Code: "GOLD", Name: "Beta gold", Scale: 2}}
 			setCfgMerchant(&w.cfg, "beta", beta)
 		})
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.betaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "CREDITS", Amount: decCredits(100), Source: "critical", SourceID: "credits"}})
+		_, err := a.betaRemote.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "CREDITS", Amount: decCredits(100), Source: "critical", SourceID: "credits"}})
 		requireCode(t, err, billing.CodeCurrencyUnsupported)
-		_, err = a.betaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: catalog.FormatDecimal(150, 2), Source: "critical", SourceID: "gold"}})
+		_, err = a.betaRemote.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: catalog.FormatDecimal(150, 2), Source: "critical", SourceID: "gold"}})
 		require.NoError(t, err)
-		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: catalog.Decimal("7"), Source: "critical", SourceID: "gold"}})
+		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: catalog.Decimal("7"), Source: "critical", SourceID: "gold"}})
 		require.NoError(t, err)
-		betaGold, err := invoke[*billing.Wallet](t.Context(), a.betaRemote, "GetWallet", alice, billing.GetWalletParams{Currency: "GOLD"})
+		betaGold, err := invoke[*billing.CreditBalance](t.Context(), a.betaRemote, "GetCreditBalance", alice, billing.GetCreditBalanceParams{Currency: "GOLD"})
 		require.NoError(t, err)
 		require.Equal(t, catalog.Decimal("1.5"), betaGold.Balance, "1.50 of beta's gold")
-		require.Equal(t, &billing.MerchantCurrency{Code: "GOLD", Name: "Beta gold", Symbol: "GOLD", Scale: 2}, betaGold.Unit)
-		alphaGold, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", alice, billing.GetWalletParams{Currency: "GOLD"})
+		require.Equal(t, &billing.PricingUnit{Code: "GOLD", Name: "Beta gold", Symbol: "GOLD", Scale: 2}, betaGold.Unit)
+		alphaGold, err := invoke[*billing.CreditBalance](t.Context(), a.alphaRemote, "GetCreditBalance", alice, billing.GetCreditBalanceParams{Currency: "GOLD"})
 		require.NoError(t, err)
 		require.Equal(t, catalog.Decimal("7"), alphaGold.Balance, "alpha's gold is its own balance")
 		require.Equal(t, 0, alphaGold.Unit.Scale)
 		state, err := a.betaRemote.Merchant().Get(t.Context())
 		require.NoError(t, err)
-		require.Equal(t, []billing.MerchantCurrency{{Code: "GOLD", Name: "Beta gold", Scale: 2}}, state.Currencies)
+		require.Equal(t, []billing.PricingUnit{{Code: "GOLD", Name: "Beta gold", Scale: 2}}, state.PricingUnits)
 
 		a.bindCustomers(t, "beta")
-		require.Equal(t, []billing.MerchantCurrency{{Code: "GOLD", Name: "Beta gold", Symbol: "GOLD", Scale: 2}}, customerUnits(t, a, a.aliceToken),
+		require.Equal(t, []billing.PricingUnit{{Code: "GOLD", Name: "Beta gold", Symbol: "GOLD", Scale: 2}}, customerUnits(t, a, a.aliceToken),
 			"beta's customers see beta's GOLD at its own scale, never alpha's units")
 	})
 
 	t.Run("OR-J05-S10/a-restart-on-a-file-that-rescales-a-counted-unit-keeps-its-recorded-scale", func(t *testing.T) {
 		a := unitWorld(t)
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: catalog.Decimal("400"), Source: "critical", SourceID: "gold"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: catalog.Decimal("400"), Source: "critical", SourceID: "gold"}})
 		require.NoError(t, err)
 		// The file now declares GOLD in hundredths, and the process restarts:
 		// nothing served before is left to compare it with but the units
 		// book's record.
 		alpha := cfgMerchant(a.cfg, "alpha")
-		alpha.Currencies = []billing.MerchantCurrency{{Code: "GOLD", Name: "Gold bars", Symbol: "🪙", Scale: 2}, creditsUnit}
+		alpha.PricingUnits = []billing.PricingUnit{{Code: "GOLD", Name: "Gold bars", Symbol: "🪙", Scale: 2}, creditsUnit}
 		setCfgMerchant(&a.cfg, "alpha", alpha)
 		a.restart(t)
 		eventually(t, func() bool {
@@ -272,17 +272,17 @@ func TestMerchantCurrencies(t *testing.T) {
 				return false
 			}
 			for _, f := range page.Items {
-				if f.Subject == merchantdocs.RefusedDocument+"currencies" {
+				if f.Subject == merchantdocs.RefusedDocument+"pricing_units" {
 					return true
 				}
 			}
 			return false
 		}, 20*time.Second, 50*time.Millisecond, "the operator is told GOLD keeps its scale")
-		gold, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", alice, billing.GetWalletParams{Currency: "GOLD"})
+		gold, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", alice, billing.GetCreditBalanceParams{Currency: "GOLD"})
 		require.NoError(t, err)
 		require.Equal(t, catalog.Decimal("400"), gold.Balance)
-		require.Equal(t, &billing.MerchantCurrency{Code: "GOLD", Name: "Gold bars", Symbol: "🪙", Scale: 0}, gold.Unit, "400 whole coins, never 4.00")
-		require.Contains(t, customerUnits(t, a, a.aliceToken), billing.MerchantCurrency{Code: "GOLD", Name: "Gold bars", Symbol: "🪙", Scale: 0})
+		require.Equal(t, &billing.PricingUnit{Code: "GOLD", Name: "Gold bars", Symbol: "🪙", Scale: 0}, gold.Unit, "400 whole coins, never 4.00")
+		require.Contains(t, customerUnits(t, a, a.aliceToken), billing.PricingUnit{Code: "GOLD", Name: "Gold bars", Symbol: "🪙", Scale: 0})
 	})
 
 	t.Run("OR-J05-S11/a-unit-only-prices-name-takes-a-rescaled-files-scale-on-restart", func(t *testing.T) {
@@ -299,16 +299,16 @@ func TestMerchantCurrencies(t *testing.T) {
 		// A restart on a file that rescales it serves the file's scale: no
 		// stored amount was written at the old one.
 		alpha := cfgMerchant(a.cfg, "alpha")
-		alpha.Currencies = []billing.MerchantCurrency{{Code: "GOLD", Name: "Gold bars", Scale: 2}, creditsUnit}
+		alpha.PricingUnits = []billing.PricingUnit{{Code: "GOLD", Name: "Gold bars", Scale: 2}, creditsUnit}
 		setCfgMerchant(&a.cfg, "alpha", alpha)
 		a.restart(t)
-		require.Contains(t, customerUnits(t, a, a.aliceToken), billing.MerchantCurrency{Code: "GOLD", Name: "Gold bars", Symbol: "GOLD", Scale: 2}, "no grant holds GOLD")
+		require.Contains(t, customerUnits(t, a, a.aliceToken), billing.PricingUnit{Code: "GOLD", Name: "Gold bars", Symbol: "GOLD", Scale: 2}, "no grant holds GOLD")
 	})
 
 	t.Run("OR-J05-S12/a-units-first-count-reads-its-declaration-where-it-is-stored", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha"),
-			MerchantSettings: &billing.MerchantSettings{Currencies: []billing.MerchantCurrency{goldUnit}}})
+			MerchantSettings: &billing.MerchantSettings{PricingUnits: []billing.PricingUnit{goldUnit}}})
 		require.NoError(t, err)
 		// Another replica declares GOLD in hundredths and its announcement
 		// is lost: this one still serves whole coins.
@@ -316,14 +316,14 @@ func TestMerchantCurrencies(t *testing.T) {
 		stored, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), path)
 		require.NoError(t, err)
 		data := stored.Data["data"].(map[string]any)
-		data["currencies"] = []any{map[string]any{"code": "GOLD", "name": "Gold coins", "symbol": "🪙", "scale": 2}}
+		data["pricing_units"] = []any{map[string]any{"code": "GOLD", "name": "Gold coins", "symbol": "🪙", "scale": 2}}
 		_, err = a.deps.Vault.Logical().WriteWithContext(t.Context(), path, map[string]any{"data": data})
 		require.NoError(t, err)
 		served, err := a.alphaRemote.Merchant().Get(t.Context())
 		require.NoError(t, err)
-		require.Equal(t, []billing.MerchantCurrency{goldUnit}, served.Currencies, "this replica's copy is stale")
+		require.Equal(t, []billing.PricingUnit{goldUnit}, served.PricingUnits, "this replica's copy is stale")
 
-		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Currency: "GOLD", Amount: catalog.Decimal("400"), Source: "critical", SourceID: "gold"}})
+		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Currency: "GOLD", Amount: catalog.Decimal("400"), Source: "critical", SourceID: "gold"}})
 		require.NoError(t, err)
 		require.Equal(t, 2, countedScale(t, a.world, a.alpha.MerchantID(), "GOLD"), "the first grant records GOLD as Vault declares it, not as a stale copy does")
 	})

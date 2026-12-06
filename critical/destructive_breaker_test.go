@@ -193,30 +193,30 @@ func withGamma(w *world) {
 }
 
 // accessGrants are n product-access windows at client's merchant.
-func accessGrants(t *testing.T, client *openrails.Client, n int, key string) []billing.ProductAccessGrant {
+func accessGrants(t *testing.T, client *openrails.Client, n int, key string) []billing.EntitlementGrant {
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key})
 	require.NoError(t, err)
-	items := make([]billing.CreateProductAccessParams, n)
+	items := make([]billing.CreateEntitlementGrantParams, n)
 	for i := range items {
-		items[i] = billing.CreateProductAccessParams{CustomerID: billing.CustomerID(uuid.New()), ProductID: product.ID}
+		items[i] = billing.CreateEntitlementGrantParams{CustomerID: billing.CustomerID(uuid.New()), ProductID: product.ID}
 	}
-	grants, err := client.Access().Grant(t.Context(), items, openrails.WithIdempotencyKey("breaker-"+key))
+	grants, err := client.Entitlements().Grant(t.Context(), items, openrails.WithIdempotencyKey("breaker-"+key))
 	require.NoError(t, err)
 	require.Len(t, grants, n)
 	return grants
 }
 
-func accessOf(t *testing.T, client *openrails.Client, id billing.ProductAccessID) billing.ProductAccessGrant {
+func accessOf(t *testing.T, client *openrails.Client, id billing.EntitlementGrantID) billing.EntitlementGrant {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), client, "ListProductAccess", billing.ProductAccessListParams{IDs: []billing.ProductAccessID{id}})
+	page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), client, "ListEntitlementGrants", billing.EntitlementGrantListParams{IDs: []billing.EntitlementGrantID{id}})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	return page.Items[0]
 }
 
-func revokeAccess(ctx context.Context, client *openrails.Client, grant billing.ProductAccessGrant) error {
-	_, err := client.Access().Revoke(ctx, grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+func revokeAccess(ctx context.Context, client *openrails.Client, grant billing.EntitlementGrant) error {
+	_, err := client.Entitlements().Revoke(ctx, grant.ID, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
 	return err
 }
 
@@ -520,8 +520,8 @@ func TestDestructiveBreaker(t *testing.T) {
 			a := newAuthorityWorld(t, merchantHourly(2))
 			grants := destructiveAccesses(t, a, 5, "reset-access")
 			// Alice, who holds the merchant's configuration authority, trips it.
-			revoke := func(g billing.ProductAccessGrant) (int, []byte) {
-				return a.request(t, "POST", "/v1/product-access/"+g.ID.String()+"/revoke", a.aliceToken, billing.RevokeProductAccessParams{Reason: "operator correction"})
+			revoke := func(g billing.EntitlementGrant) (int, []byte) {
+				return a.request(t, "POST", "/v1/entitlement-grants/"+g.ID.String()+"/revoke", a.aliceToken, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
 			}
 			for _, g := range grants[:2] {
 				status, raw := revoke(g)
@@ -767,7 +767,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Len(t, p.core.Vaults(), 2, "limited writes hold them")
 		held := incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlLimited, "")
 		require.Len(t, held, 1)
-		release := billing.IncidentActionParams{Reason: "reviewed: declined cards' vaults", Operations: []billing.ProviderIntentID{billing.ProviderIntentID(ids[0]), billing.ProviderIntentID(ids[1])}}
+		release := billing.IncidentActionParams{Reason: "reviewed: declined cards' vaults", Operations: []billing.ProviderOperationID{billing.ProviderOperationID(ids[0]), billing.ProviderOperationID(ids[1])}}
 		status, raw := actOn(t, a, a.aliceToken, held[0].ID, incidents.ActionReleaseHeld, release)
 		require.Equal(t, http.StatusOK, status, string(raw))
 

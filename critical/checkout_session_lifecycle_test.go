@@ -107,11 +107,11 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 			input := billing.PayParams{ExpectedTotal: session.Total, Payment: billing.PaymentParams{Token: token}}
 			return a.request(t, http.MethodPost, base+"/pay", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 		}
-		receipt := func(key string) billing.Collection {
+		receipt := func(key string) billing.PaymentIntent {
 			t.Helper()
-			status, raw := a.request(t, http.MethodGet, base+"/collection?idempotency_key="+key, a.aliceToken, nil)
+			status, raw := a.request(t, http.MethodGet, base+"/payment-intent?idempotency_key="+key, a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
-			var result billing.Collection
+			var result billing.PaymentIntent
 			require.NoError(t, json.Unmarshal(raw, &result))
 			require.Equal(t, &session.ID, result.CheckoutSessionID)
 			require.Nil(t, result.InvoiceID)
@@ -130,7 +130,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionOpen, failure.Error.CheckoutSession.Status)
 		require.NotNil(t, failure.Error.CheckoutSession.Payment.LastPaymentError)
 		declined := receipt("checkout-declined")
-		require.Equal(t, billing.CollectionFailed, declined.Status)
+		require.Equal(t, billing.PaymentIntentFailed, declined.Status)
 		require.Empty(t, provider.effects(t))
 
 		success := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
@@ -150,7 +150,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodeIdempotencyKeyReused))
 		paid := receipt("checkout-succeeded")
-		require.Equal(t, billing.CollectionSucceeded, paid.Status)
+		require.Equal(t, billing.PaymentIntentSucceeded, paid.Status)
 		require.Equal(t, session.Payment.PaymentID, paid.PaymentID)
 	})
 

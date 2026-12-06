@@ -459,14 +459,14 @@ func TestMerchantCardRemoval(t *testing.T) {
 				return method, vaultID
 			}
 			rt := embedded.Graph(a.engine).Runtime
-			resolve := func(reference billing.ProviderIntentID, resolution intents.Resolution) error {
+			resolve := func(reference billing.ProviderOperationID, resolution intents.Resolution) error {
 				resolution.Actor, resolution.Reason = "support", "NMI's dashboard shows the card deleted under the merchant's current key"
 				return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					_, err := rt.IntentRunner().Resolve(ctx, reference.UUID(), resolution)
 					return err
 				})
 			}
-			removed := func(reference billing.ProviderIntentID, token string) {
+			removed := func(reference billing.ProviderOperationID, token string) {
 				t.Helper()
 				var state, actor string
 				var attested bool

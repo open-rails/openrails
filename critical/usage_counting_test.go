@@ -144,7 +144,7 @@ func syncStatements(t *testing.T, w *world, counter *statementCounter, items []b
 	t.Helper()
 	first := items[0]
 	warmReplica(t, w, billing.ViewParams{CustomerID: first.CustomerID, Invoker: first.Invoker, Currency: first.Currency, EventType: ptr(first.EventType)})
-	out, ran, carried := countedSync(t, w, counter, billing.SyncUsageParams{StreamID: newStream(), Events: items})
+	out, ran, carried := countedSync(t, w, counter, billing.SyncUsageParams{SessionID: newStream(), Events: items})
 	require.Empty(t, out.Refused)
 	return ran, carried
 }
@@ -154,7 +154,7 @@ func syncStatements(t *testing.T, w *world, counter *statementCounter, items []b
 func viewStatements(t *testing.T, w *world, counter *statementCounter, views []billing.ViewParams) map[string]int {
 	t.Helper()
 	warmReplica(t, w, views[0])
-	out, ran, _ := countedSync(t, w, counter, billing.SyncUsageParams{StreamID: newStream(), Views: views})
+	out, ran, _ := countedSync(t, w, counter, billing.SyncUsageParams{SessionID: newStream(), Views: views})
 	require.Empty(t, out.RefusedViews)
 	require.Len(t, out.Views, len(views))
 	return ran
@@ -166,7 +166,7 @@ func viewStatements(t *testing.T, w *world, counter *statementCounter, views []b
 // as cold as it was.
 func warmReplica(t *testing.T, w *world, view billing.ViewParams) {
 	t.Helper()
-	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{view}})
+	out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{view}})
 	require.Empty(t, out.RefusedViews)
 }
 
@@ -233,7 +233,7 @@ func TestUsageCounting(t *testing.T) {
 		}))
 		done := make(chan error, 1)
 		go func() {
-			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Events: unitItems(customer, 1, 2)})
+			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: held, Events: unitItems(customer, 1, 2)})
 			done <- err
 		}()
 		<-entered
@@ -264,7 +264,7 @@ func TestUsageCounting(t *testing.T) {
 		// the sync takes nothing.
 		forgotten := billing.CustomerID(uuid.New())
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{
-			StreamID: streamMintedAt(w.clock.Now().Add(-retention.UsageStreams - time.Hour)), Events: unitItems(forgotten, 1, 1)})
+			SessionID: streamMintedAt(w.clock.Now().Add(-retention.UsageStreams - time.Hour)), Events: unitItems(forgotten, 1, 1)})
 		require.Error(t, err)
 		require.Zero(t, accounts(forgotten), "a forgotten stream's customer")
 
@@ -272,7 +272,7 @@ func TestUsageCounting(t *testing.T) {
 		taken, dated := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		old := usageInput(dated, "too-old", 1)
 		old.Timestamp = w.clock.Now().Add(-retention.UsageIngestWindow - time.Hour)
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{usageInput(taken, "taken", 1), old}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{usageInput(taken, "taken", 1), old}})
 		require.Len(t, out.Refused, 1)
 		require.Equal(t, 1, accounts(taken), "the taken event's customer")
 		require.Zero(t, accounts(dated), "an event dated outside the ingest window")
@@ -285,7 +285,7 @@ func TestUsageCounting(t *testing.T) {
 		store, _ := usageStore(t, w)
 		require.Error(t, store.Availability(), "the failed read marked the store down")
 		down := billing.CustomerID(uuid.New())
-		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: unitItems(down, 1, 1)})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: newStream(), Events: unitItems(down, 1, 1)})
 		requireUnavailable(t, err)
 		require.Zero(t, accounts(down), "a sync the store could not take")
 		conn.down.Store(false)
@@ -320,7 +320,7 @@ func TestUsageCounting(t *testing.T) {
 		}))
 		done := make(chan error, 1)
 		go func() {
-			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Events: []billing.UsageEvent{walletInput(customer, "held", 1)}})
+			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: held, Events: []billing.UsageEvent{walletInput(customer, "held", 1)}})
 			done <- err
 		}()
 		<-entered
@@ -454,7 +454,7 @@ func TestUsageCounting(t *testing.T) {
 		viewStatements(t, w, counter, views[20:])
 		ranFew := viewStatements(t, w, counter, views[:2])
 		warmReplica(t, w, views[0])
-		out, ranMany, _ := countedSync(t, w, counter, billing.SyncUsageParams{StreamID: newStream(), Views: views[:20]})
+		out, ranMany, _ := countedSync(t, w, counter, billing.SyncUsageParams{SessionID: newStream(), Views: views[:20]})
 		require.Empty(t, out.RefusedViews)
 		require.Len(t, out.Views, 20)
 		require.Equal(t, 1, ranFew["ListCustomersLevelEntitlements"], "the levels of two customers are read once")

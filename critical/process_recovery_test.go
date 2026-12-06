@@ -171,7 +171,7 @@ func TestWorkerProcess(t *testing.T) {
 		if !config.BeforeStop {
 			client, err := declaredMerchant(engine, "alpha")
 			require.NoError(t, err)
-			_, err = client.Charges().Stop(t.Context(), config.StopReference, billing.StopRunningChargeParams{StoppedAt: &config.At})
+			_, err = client.UsageSessions().Stop(t.Context(), config.StopReference, billing.StopUsageSessionParams{StoppedAt: &config.At})
 			require.NoError(t, err)
 		}
 	} else if config.AfterWork == "" {

@@ -87,7 +87,7 @@ func TestConcurrentRepairs(t *testing.T) {
 			t.Fatal("convergence did not finish")
 		}
 
-		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:member"}})
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["nmi:member"], "the repair grants from the revoked period, not the scanned one")
 		var live int
@@ -126,8 +126,8 @@ func TestConcurrentRepairs(t *testing.T) {
 	t.Run("OR-J25-S301/a-stop-naming-no-instant-after-a-replica-ahead-posted-the-charge-stops-where-it-was-posted", func(t *testing.T) {
 		w := runningChargeWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		input := billing.StartRunningChargeParams{Reference: "skewed-stop", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
-		_, err := w.alpha.Charges().Start(t.Context(), input)
+		input := billing.StartUsageSessionParams{Reference: "skewed-stop", CustomerID: customer, Currency: walletUnit, RatePerHour: decCredits(3600)}
+		_, err := w.alpha.UsageSessions().Start(t.Context(), input)
 		require.NoError(t, err)
 		w.clock.Advance(600 * time.Second)
 		// Replica one's clock runs two seconds ahead: its billing (an
@@ -137,16 +137,16 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, invoice)
 		require.EqualValues(t, 602, invoice.Total)
-		posted, err := w.alpha.Charges().Get(t.Context(), input.Reference)
+		posted, err := w.alpha.UsageSessions().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
 		require.EqualValues(t, 602, parseCredits(t, posted.PostedAmount))
 		// Replica two's host stops it at once, naming no instant.
-		stopped, err := w.alpha.Charges().Stop(t.Context(), input.Reference, billing.StopRunningChargeParams{})
+		stopped, err := w.alpha.UsageSessions().Stop(t.Context(), input.Reference, billing.StopUsageSessionParams{})
 		require.NoError(t, err, "a stop is never refused for another replica's clock")
-		require.Equal(t, billing.RunningChargeStopped, stopped.Status)
+		require.Equal(t, billing.UsageSessionStopped, stopped.Status)
 		require.EqualValues(t, 602, parseCredits(t, stopped.ChargedAmount))
 		w.clock.Advance(time.Hour)
-		final, err := w.alpha.Charges().Get(t.Context(), input.Reference)
+		final, err := w.alpha.UsageSessions().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
 		require.EqualValues(t, 602, parseCredits(t, final.ChargedAmount), "a stopped charge accrues nothing more")
 		require.EqualValues(t, 602, parseCredits(t, final.PostedAmount))
@@ -155,7 +155,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		soon := w.clock.Now().Add(24 * time.Hour)
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
 			{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100), Source: "critical", SourceID: "sooner", ExpiresAt: &soon},
 			{CustomerID: customer, Currency: walletUnit, Amount: decCredits(100), Source: "critical", SourceID: "later"},
 		})
@@ -179,7 +179,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		// live, at a key of its own.
 		require.True(t, spend())
 		require.False(t, spend(), "a replay at the spend's key is that spend")
-		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+		b, err := invoke[*billing.CreditBalance](t.Context(), w.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.EqualValues(t, 100, parseCredits(t, b.Balance), "one spend of 100")
 		var legs int

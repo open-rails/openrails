@@ -97,7 +97,7 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 			for _, id := range ids {
 				row, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: mid.UUID(), ID: id})
 				if errors.Is(err, pgx.ErrNoRows) {
-					return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "provider operation "+billing.ProviderIntentID(id).String()+" is not the merchant's")
+					return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "provider operation "+billing.ProviderOperationID(id).String()+" is not the merchant's")
 				}
 				if err != nil {
 					return fmt.Errorf("intents: load for approval: %w", err)

@@ -36,7 +36,7 @@ func NormalizePSPDeclaration(psp string, p billing.PSPConfig) (billing.PSPConfig
 	if err := ValidatePSPKeys(psp, p); err != nil {
 		return p, err
 	}
-	if err := ValidatePSPFields(psp, string(p.Rail), map[string]bool{"custodian": strings.TrimSpace(p.Custodian) != ""}); err != nil {
+	if err := ValidatePSPFields(psp, string(p.Rail), map[string]bool{"card_vault": strings.TrimSpace(p.CardVault) != ""}); err != nil {
 		return p, err
 	}
 	if err := ValidatePSPAccount(psp, string(p.Rail), p.AccountID); err != nil {
@@ -261,8 +261,8 @@ func ConfigurationFields(m billing.MerchantDocument) []string {
 	if len(m.PSPs) > 0 {
 		out = append(out, "psps")
 	}
-	if len(m.Custodians) > 0 {
-		out = append(out, "custodians")
+	if len(m.CardVaults) > 0 {
+		out = append(out, "card_vaults")
 	}
 	settings := reflect.ValueOf(m.MerchantSettings)
 	for i := range settings.NumField() {

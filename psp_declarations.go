@@ -29,10 +29,10 @@ type NMIPSP struct {
 	// TakesNewPayments (absent: on) false keeps new checkouts off the PSP;
 	// its subscriptions still renew.
 	TakesNewPayments *bool `psp:"takes_new_payments"`
-	// Custodian is where this PSP stores the cards it takes: a declared
-	// custodian's key, or billing.PlatformCustodian for the deployment's
+	// CardVault is where this PSP stores the cards it takes: a declared
+	// card vault's key, or billing.PlatformCardVault for the deployment's
 	// hosted vault; "" means NMI's customer vault.
-	Custodian string `psp:"custodian"`
+	CardVault string `psp:"card_vault"`
 
 	// SecurityKey is the gateway's private API key.
 	SecurityKey string `psp:"secrets.security_key,required"`
@@ -60,7 +60,7 @@ type NMIPSP struct {
 // PSPConfig returns the declaration.
 func (p NMIPSP) PSPConfig() billing.PSPConfig {
 	return billing.PSPConfig{
-		Rail: billing.RailNMI, Environment: p.Environment, AccountID: p.GatewayID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments, Custodian: p.Custodian,
+		Rail: billing.RailNMI, Environment: p.Environment, AccountID: p.GatewayID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments, CardVault: p.CardVault,
 		Secrets: secretSlots(map[string]string{
 			"security_key":                    p.SecurityKey,
 			"webhook_signing_secret":          p.WebhookSigningSecret,

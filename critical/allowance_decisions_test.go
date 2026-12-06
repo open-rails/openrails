@@ -206,7 +206,7 @@ func setTierSpendAllowance(t *testing.T, client *openrails.Client, key, entitlem
 
 func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, id string, amount int64) {
 	t.Helper()
-	_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(amount), Source: "critical", SourceID: id}})
+	_, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(amount), Source: "critical", SourceID: id}})
 	require.NoError(t, err)
 }
 
@@ -221,10 +221,10 @@ func TestAllowanceDecisions(t *testing.T) {
 		// the balance alike: a hold lasts a moment, so the sync takes it rather
 		// than failing every customer the gate serves, and a view still answers.
 		for _, amount := range []int64{most, bound} {
-			syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "work", Amount: decQty(amount)},
+			syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "work", Amount: decQty(amount)},
 				{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: "USD", Amount: decUSD(amount)}}})
 		}
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{workView(customer)}})
 		require.LessOrEqual(t, parseQty(t, lineOf(t, viewOf(t, out, customer), "quota").Remaining), int64(0), "the usage holds fill the limit")
 		require.EqualValues(t, 2*bound, parseUSD(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Held), "each balance hold claims at most the bound")
 
@@ -236,7 +236,7 @@ func TestAllowanceDecisions(t *testing.T) {
 			return billing.UsageEvent{CustomerID: other, Invoker: other.String(), Currency: "USD",
 				EventType: "work", Properties: billing.UsageProperties{"units": units}, Amount: ptr(decUSD(0)), Source: "critical", ID: id}
 		}
-		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{work("most", most), work("one", 1)}})
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{work("most", most), work("one", 1)}})
 		require.Len(t, out.Refused, 1)
 		require.Equal(t, 0, out.Refused[0].Index)
 		require.Equal(t, billing.CodeInvalidParam, out.Refused[0].Error.Code)
@@ -531,7 +531,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		setTierSpendAllowance(t, a.alpha, "hourly", "free", "USD", 15_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
 		view := func() (*billing.AllowanceSet, billing.ViewAllowance) {
 			t.Helper()
-			out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
+			out := syncUsage(t, a.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 			set := out.AllowanceSets[0]
 			require.Nil(t, set.Refusal)
 			require.Contains(t, set.Allowances, "hourly")
@@ -560,7 +560,7 @@ func TestAllowanceDecisions(t *testing.T) {
 
 		// Another gate's $20 of open requests fills the window while the line
 		// has room.
-		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(),
+		syncUsage(t, a.alpha, billing.SyncUsageParams{SessionID: newStream(),
 			Holds: []billing.UsageHold{{CustomerID: customer, Allowance: window.Allowance, Unit: window.Unit, Amount: decUSD(20_000_000)}}})
 		set, window = view()
 		require.EqualValues(t, 20_000_000, parseUSD(t, window.Held))

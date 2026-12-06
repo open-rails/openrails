@@ -109,7 +109,7 @@ func proCustomer(t *testing.T, w *world, credits int64) billing.CustomerID {
 // pendingCredits is the customer's credit usage not yet posted.
 func pendingCredits(t *testing.T, client *openrails.Client, customer billing.CustomerID) int64 {
 	t.Helper()
-	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+	b, err := invoke[*billing.CreditBalance](t.Context(), client, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 	require.NoError(t, err)
 	return parseCredits(t, b.PendingAmount)
 }
@@ -243,7 +243,7 @@ func TestAllowanceOverage(t *testing.T) {
 
 		// The sync's view: the five hours are 30 past; the week has 120; the
 		// credits have the thirty's 300 spent.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{tokensView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{tokensView(customer)}})
 		require.Nil(t, out.AllowanceSets[0].Refusal)
 		view := viewOf(t, out, customer)
 		five := lineOf(t, view, "five-hours")
@@ -388,7 +388,7 @@ func TestAllowanceOverage(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "first", 60))
 		fiveHours := func() billing.ViewAllowance {
 			t.Helper()
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{tokensView(customer)}})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{tokensView(customer)}})
 			return lineOf(t, viewOf(t, out, customer), "five-hours")
 		}
 

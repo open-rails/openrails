@@ -578,7 +578,7 @@ func kindOfPrefix(id string) string {
 
 // checkExpiring checks each lapsed grant: it paid for exactly the usage before
 // its lapse (it is drawn first, and the customer had no usage before it).
-func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, admin map[string]*openrails.Client, seeds map[string]*seeded, grants []billing.WalletGrant) {
+func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, admin map[string]*openrails.Client, seeds map[string]*seeded, grants []billing.CreditGrant) {
 	if len(grants) == 0 || len(e.plan.Normal) == 0 {
 		return
 	}

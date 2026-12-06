@@ -218,8 +218,8 @@ func TestCardGuard(t *testing.T) {
 		refused(http.MethodPatch, "/v1/me/payment-methods/"+method.ID.String(), billing.UpdatePaymentMethodParams{BillingDetails: &billing.BillingDetails{Phone: ptr("4111 1111 1111 1111")}}, "billing_details.phone")
 		status, raw = a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, billing.UpdatePaymentMethodParams{BillingDetails: legit})
 		passed(status, raw)
-		refused(http.MethodPost, "/v1/me/payment-methods/"+method.ID.String()+"/confirm", billing.ConfirmPaymentMethodParams{Capture: &billing.CustodianCaptureReference{CustodianID: reference, SessionID: "ps_" + solana, Token: "4111111111111111"}}, "capture.token")
-		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods/"+method.ID.String()+"/confirm", a.aliceToken, billing.ConfirmPaymentMethodParams{Capture: &billing.CustodianCaptureReference{CustodianID: reference, SessionID: "ps_" + solana, Token: "pm_" + solana}})
+		refused(http.MethodPost, "/v1/me/payment-methods/"+method.ID.String()+"/confirm", billing.ConfirmPaymentMethodParams{Capture: &billing.CardVaultCaptureReference{CardVaultID: reference, SessionID: "ps_" + solana, Token: "4111111111111111"}}, "capture.token")
+		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods/"+method.ID.String()+"/confirm", a.aliceToken, billing.ConfirmPaymentMethodParams{Capture: &billing.CardVaultCaptureReference{CardVaultID: reference, SessionID: "ps_" + solana, Token: "pm_" + solana}})
 		passed(status, raw)
 
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}})

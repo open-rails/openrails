@@ -108,11 +108,11 @@ type Dispute struct {
 
 // CreditGrant is billing.CreditGrantHostEvent as stored.
 type CreditGrant struct {
-	CreditGrantID billing.WalletGrantID       `json:"credit_grant_id"`
+	CreditGrantID billing.CreditGrantID       `json:"credit_grant_id"`
 	CustomerID    billing.CustomerID          `json:"customer_id"`
 	Currency      catalog.Currency            `json:"currency"`
 	Amount        int64                       `json:"amount,string"`
-	FundingSource billing.WalletFundingSource `json:"funding_source"`
+	FundingSource billing.CreditFundingSource `json:"funding_source"`
 	ProductID     *billing.ProductID          `json:"product_id,omitempty"`
 	PaymentID     *billing.PaymentID          `json:"payment_id,omitempty"`
 	EffectiveAt   *time.Time                  `json:"effective_at,omitempty"`

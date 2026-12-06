@@ -26,7 +26,7 @@ func EmbeddedJob(ctx context.Context, pool *pgxpool.Pool, bill *openrails.Engine
 	if err != nil {
 		return err
 	}
-	if _, err := inTx.Charges().Start(ctx, billing.StartRunningChargeParams{
+	if _, err := inTx.UsageSessions().Start(ctx, billing.StartUsageSessionParams{
 		Reference: jobID, CustomerID: customer, Currency: "USD", RatePerHour: "3.6",
 	}); err != nil {
 		return err

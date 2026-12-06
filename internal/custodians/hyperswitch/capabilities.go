@@ -117,7 +117,7 @@ func (c *Custodian) RenderCaptureState(in custodians.CaptureRenderInput) map[str
 	}
 	return map[string]string{
 		"kind":              kind,
-		"custodian_id":      in.CustodianID,
+		"card_vault_id":     in.CustodianID,
 		"session_id":        in.SessionID,
 		"customer_id":       in.CustomerID,
 		"api_base_url":      in.APIBaseURL,

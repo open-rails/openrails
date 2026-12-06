@@ -601,7 +601,7 @@ func TestGate(t *testing.T) {
 		for _, g := range gates {
 			gateFlush(t, g)
 		}
-		b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+		b, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Equal(t, admitted.Load(), 40_000-parseCredits(t, b.AvailableAmount), "every admitted request settled once")
 		// The bound: what the other gates admit in four sync intervals, plus
@@ -677,7 +677,7 @@ func TestGate(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 			next.free()
 			require.NoError(t, <-flushed, "a flush begun after OpenRails came back")
-			b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+			b, err := invoke[*billing.CreditBalance](t.Context(), a.alpha, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 			require.NoError(t, err)
 			require.GreaterOrEqual(t, parseCredits(t, b.AvailableAmount), int64(0), "the two gates together spent at most what was left, each its share: %v units", spent)
 		}
@@ -698,7 +698,7 @@ func TestGate(t *testing.T) {
 		require.Equal(t, quiet, wire.syncs.Load(), "an idle gate stops syncing")
 		// Its stream lapses: another stream's sync no longer counts it.
 		a.clock.Advance(allowances.StreamLifetime + time.Second)
-		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream()})
+		out := syncUsage(t, a.alpha, billing.SyncUsageParams{SessionID: newStream()})
 		require.Equal(t, 1, out.Gates)
 		// Its stale view decides one request with no sync, and the next waits
 		// for a sync to answer it.

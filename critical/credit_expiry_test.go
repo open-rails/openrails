@@ -25,11 +25,11 @@ func TestCreditExpiry(t *testing.T) {
 		w := newWorld(t)
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
-		expiring, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
+		expiring, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
 		require.NoError(t, err)
 		spend(t, w.alpha, customer, "already-spent", 450)
 		w.clock.Advance(time.Second)
-		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(500), Source: "critical", SourceID: "lasting"}})
+		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(500), Source: "critical", SourceID: "lasting"}})
 		require.NoError(t, err)
 		// The usage is pending; the grant did not post it.
 		walletBalance(t, w.alpha, customer, 1050, 450, 1500)
@@ -37,7 +37,7 @@ func TestCreditExpiry(t *testing.T) {
 		runRegistered(t, startFleet(t, w), "openrails.billing_pass", 1)
 		// The expiry posted the usage first, through the lapse: it drew the
 		// expiring grant, and only the rest expired.
-		grant, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", expiring[0].ID)
+		grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", expiring[0].ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 450, parseCredits(t, grant.SpentAmount))
 		require.EqualValues(t, 550, parseCredits(t, grant.ExpiredAmount))
@@ -46,11 +46,11 @@ func TestCreditExpiry(t *testing.T) {
 		// Usage after the lapse is pending against what is left.
 		spend(t, w.alpha, customer, "after-the-lapse", 100)
 		walletBalance(t, w.alpha, customer, 400, 100, 500)
-		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
+		ledger, err := invoke[*billing.ListPage[billing.CreditTransaction]](t.Context(), w.alpha, "ListCreditTransactions", customer, billing.CreditTransactionListParams{Currency: walletUnit})
 		require.NoError(t, err)
 		expiredEntries := 0
 		for _, entry := range ledger.Items {
-			if entry.Type == billing.WalletTransactionExpire {
+			if entry.Type == billing.CreditTransactionExpire {
 				expiredEntries++
 				require.EqualValues(t, -550, parseCredits(t, entry.Amount))
 			}
@@ -61,19 +61,19 @@ func TestCreditExpiry(t *testing.T) {
 		w := newWorld(t)
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(500), Source: "critical", SourceID: "lasting"}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(500), Source: "critical", SourceID: "lasting"}})
 		require.NoError(t, err)
 		endsAt := w.clock.Now().Add(time.Hour)
-		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapsing", ExpiresAt: &endsAt}})
+		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapsing", ExpiresAt: &endsAt}})
 		require.NoError(t, err)
 		// The lapsed grant is in the balance, and a view offers it, until
 		// its expiry posts.
 		w.clock.Advance(time.Hour + time.Second)
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
 		require.EqualValues(t, 1500, parseCredits(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining))
 		walletBalance(t, w.alpha, customer, 1500, 0, 1500)
 		runRegistered(t, startFleet(t, w), "openrails.billing_pass", 1)
-		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
 		require.EqualValues(t, 500, parseCredits(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Remaining))
 		walletBalance(t, w.alpha, customer, 500, 0, 500)
 	})
@@ -83,10 +83,10 @@ func TestCreditExpiry(t *testing.T) {
 		// Credit expiry applies to an arrears customer too.
 		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{Reason: "credit line", CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: decUSD(5000)}}})
 		require.NoError(t, err)
-		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(500), Source: "critical", SourceID: "lasting"}})
+		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(500), Source: "critical", SourceID: "lasting"}})
 		require.NoError(t, err)
 		endsAt := w.clock.Now().Add(time.Hour)
-		lapsing, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapsing", ExpiresAt: &endsAt}})
+		lapsing, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "lapsing", ExpiresAt: &endsAt}})
 		require.NoError(t, err)
 		walletBalance(t, w.alpha, customer, 1500, 0, 1500)
 		fleet := quietFleet(t, w)
@@ -98,7 +98,7 @@ func TestCreditExpiry(t *testing.T) {
 		w.clock.Advance(time.Second)
 		walletBalance(t, w.alpha, customer, 1500, 0, 1500)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		grant, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", lapsing[0].ID)
+		grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", lapsing[0].ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 1000, parseCredits(t, grant.ExpiredAmount))
 		require.Zero(t, parseCredits(t, grant.RemainingAmount))

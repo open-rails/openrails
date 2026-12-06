@@ -216,7 +216,7 @@ export type BillingImportResult = {
   reasons: Record<string, string> | null
 }
 
-export type CancelProviderIntentsParams = {
+export type CancelProviderOperationsParams = {
   ids?: string[]
   type?: string
   origin_reason?: string
@@ -231,7 +231,7 @@ export type CancelSubscriptionParams = {
   stop_dunning?: boolean
 }
 
-export type CanceledProviderIntent = {
+export type CanceledProviderOperation = {
   id: string
   type: string
   rail: "ccbill" | "nmi" | "solana" | "stripe"
@@ -271,6 +271,23 @@ export type CardEntry = {
   exp_month?: number
   exp_year?: number
   cvc?: string
+}
+
+export type CardVault = {
+  key: string
+  kind: "basis_theory" | "hyperswitch"
+  environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
+  account_id: string
+  settings: Record<string, unknown> | null
+  credentials: Record<string, PSPCredential> | null
+  archived: boolean
+  revision: number
+}
+
+export type CardVaultCaptureReference = {
+  card_vault_id?: string
+  session_id?: string
+  token?: string
 }
 
 export type CatalogApplicationReceipt = {
@@ -385,25 +402,12 @@ export type CheckoutSessionLine = {
   refusal: LineRefusal | null
 }
 
-export type Collection = {
-  id: string
-  invoice_id: string | null
-  checkout_session_id: string | null
-  customer_id: string
-  status: "canceled" | "expired" | "failed" | "processing" | "requires_action" | "succeeded"
-  payment_id: string | null
-  payment_method_id: string | null
-  psp_id: string
-  amount: string
-  currency: string
-}
-
 export type ConfirmParams = {
   signature?: string
 }
 
 export type ConfirmPaymentMethodParams = {
-  capture?: CustodianCaptureReference
+  capture?: CardVaultCaptureReference
 }
 
 export type Connection = {
@@ -422,16 +426,6 @@ export type ConnectionWebhooks = {
   errors_since: string
 }
 
-export type Consumption = {
-  id: string
-  customer_id: string
-  units: Record<string, string> | null
-  allowances: CustomerAllowance[]
-  refusal: Refusal | null
-  consumed_at: string | null
-  reversed_at: string | null
-}
-
 export type CreateCheckoutSessionParams = {
   customer_id?: string
   lines?: LineParams[]
@@ -440,8 +434,46 @@ export type CreateCheckoutSessionParams = {
   attribution?: Attribution
 }
 
+export type CreateCreditGrantBatchParams = {
+  items?: CreateCreditGrantParams[]
+}
+
+export type CreateCreditGrantBatchResult = {
+  items: CreditGrant[]
+}
+
+export type CreateCreditGrantParams = {
+  customer_id?: string
+  currency?: string
+  amount?: string
+  source_id?: string
+  source?: string
+  funding_source?: "grant" | "import" | "promotion"
+  priority?: number
+  invoker?: string
+  expires_at?: string
+  description?: string
+}
+
 export type CreateCustomerParams = {
   customer_id?: string
+}
+
+export type CreateEntitlementGrantBatchParams = {
+  items?: CreateEntitlementGrantParams[]
+}
+
+export type CreateEntitlementGrantBatchResult = {
+  items: EntitlementGrant[]
+}
+
+export type CreateEntitlementGrantParams = {
+  customer_id?: string
+  product_id?: string
+  hours?: number | null
+  ends_at?: string | null
+  reason?: "comp" | "import" | "migration" | "staff"
+  note?: string | null
 }
 
 export type CreateInvoiceParams = {
@@ -473,7 +505,7 @@ export type CreatePSPParams = {
   key?: string
   rail?: "ccbill" | "nmi" | "solana" | "stripe"
   environment?: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
-  custodian?: string
+  card_vault?: string
   gateway_id?: string
   account_id?: string
   client_accnum?: string
@@ -518,23 +550,6 @@ export type CreatePriceProduct = {
   key?: string
   display_name?: string
   description?: string
-}
-
-export type CreateProductAccessBatchParams = {
-  items?: CreateProductAccessParams[]
-}
-
-export type CreateProductAccessBatchResult = {
-  items: ProductAccessGrant[]
-}
-
-export type CreateProductAccessParams = {
-  customer_id?: string
-  product_id?: string
-  hours?: number | null
-  ends_at?: string | null
-  reason?: "comp" | "import" | "migration" | "staff"
-  note?: string | null
 }
 
 export type CreateProductParams = {
@@ -583,31 +598,48 @@ export type CreateUsageEventsResult = {
   refused: UsageEventRefusal[]
 }
 
-export type CreateWalletGrantBatchParams = {
-  items?: CreateWalletGrantParams[]
-}
-
-export type CreateWalletGrantBatchResult = {
-  items: WalletGrant[]
-}
-
-export type CreateWalletGrantParams = {
-  customer_id?: string
-  currency?: string
-  amount?: string
-  source_id?: string
-  source?: string
-  funding_source?: "grant" | "import" | "promotion"
-  priority?: number
-  invoker?: string
-  expires_at?: string
-  description?: string
-}
-
 export type CreateWebhookEndpointParams = {
   url?: string
   description?: string
   event_types?: string[]
+}
+
+export type CreditBalance = {
+  customer_id: string
+  currency: string
+  unit: PricingUnit | null
+  balance: string
+  overdraft_amount: string
+  pending_amount: string
+  accrued_amount: string
+  available_amount: string
+  accrual_rate_per_hour: string
+  as_of: string
+  depletes_at: string | null
+  receivable: Receivable | null
+}
+
+export type CreditGrant = {
+  id: string
+  customer_id: string
+  currency: string
+  amount: string
+  spent_amount: string
+  remaining_amount: string
+  expired_amount: string
+  refunded_amount: string
+  priority: number
+  status: "active" | "expired" | "refunded" | "scheduled" | "spent" | "voided"
+  funding_source: "grant" | "import" | "promotion" | "purchase" | "recurring"
+  paid_amount: string
+  paid_currency: string | null
+  source_id: string | null
+  description: string | null
+  effective_at: string
+  expires_at: string | null
+  voided_at: string | null
+  created_at: string
+  replayed: boolean
 }
 
 export type CreditGrantDocument = {
@@ -632,27 +664,26 @@ export type CreditLimit = {
   amount: string
 }
 
+export type CreditTransaction = {
+  id: string
+  customer_id: string
+  currency: string
+  type: "deposit" | "expire" | "refund" | "spend"
+  amount: string
+  ending_balance: string
+  credit_grant_id: string
+  invoker: string | null
+  resource: string | null
+  source: string
+  source_id: string
+  invoice_id: string | null
+  created_at: string
+}
+
 export type CurrencyUnits = {
   code: string
   decimals: number
   minor_decimals: number
-}
-
-export type Custodian = {
-  key: string
-  kind: "basis_theory" | "hyperswitch"
-  environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
-  account_id: string
-  settings: Record<string, unknown> | null
-  credentials: Record<string, PSPCredential> | null
-  archived: boolean
-  revision: number
-}
-
-export type CustodianCaptureReference = {
-  custodian_id?: string
-  session_id?: string
-  token?: string
 }
 
 export type Customer = {
@@ -661,14 +692,14 @@ export type Customer = {
   contact: CustomerContact | null
   created_at: string
   settings: CustomerSettings
-  wallets: Wallet[]
+  credit_balances: CreditBalance[]
   default_payment_method_id: string | null
   payment_summaries: CustomerPaymentSummary[]
 }
 
 export type CustomerAccount = {
   id: string
-  wallets: Wallet[]
+  credit_balances: CreditBalance[]
   default_payment_method_id: string | null
   low_balance_lines: EffectiveLowBalanceLine[]
 }
@@ -711,7 +742,7 @@ export type CustomerConfig = {
   payment: PaymentConfig
   merchant: PublicMerchant
   client_country: string
-  currencies: MerchantCurrency[]
+  pricing_units: PricingUnit[]
 }
 
 export type CustomerContact = {
@@ -1018,6 +1049,28 @@ export type EntitlementCheck = {
   tenure: Record<string, number> | null
 }
 
+export type EntitlementGrant = {
+  id: string
+  customer_id: string
+  product_id: string
+  product_key: string
+  product_name: string
+  source_type: "grace" | "grant" | "purchase" | "subscription"
+  source_id: string
+  payment_id: string | null
+  quantity: number | null
+  grant_reason: "comp" | "import" | "migration" | "staff" | null
+  granted_by: string | null
+  note: string | null
+  status: string
+  starts_at: string
+  ends_at: string | null
+  revoked_at: string | null
+  revoke_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
 export type EntitlementReplacement = {
   from: string
   to?: string
@@ -1025,7 +1078,7 @@ export type EntitlementReplacement = {
 
 export type ErrorDetails = {
   type: "api_error" | "authentication_error" | "authorization_error" | "card_error" | "invalid_request_error" | "rate_limit_error"
-  code: "allowance_not_granted" | "already_owned" | "application_required" | "as_of_required" | "authentication_required" | "authentication_unavailable" | "authorization_unavailable" | "billing_archive_integrity" | "billing_archive_invalid_artifact" | "billing_archive_merchant_mismatch" | "billing_archive_not_empty" | "billing_archive_platform_cards" | "billing_archive_unavailable" | "billing_archive_unsupported_state" | "billing_details_required" | "cancel_unsupported_on_rail" | "captcha_invalid" | "captcha_required" | "card_attempts_blocked" | "card_declined" | "card_not_saved" | "card_requires_https" | "catalog_apply_failed" | "catalog_benefit_overlap" | "catalog_managed_by_dashboard" | "catalog_managed_by_file" | "catalog_revision_conflict" | "checkout_session_not_draft" | "checkout_session_not_expirable" | "checkout_session_not_payable" | "credential_expired" | "credential_revoked" | "csrf_origin_denied" | "currency_unsupported" | "custodian_capture_unavailable" | "customer_action_required" | "customer_email_required" | "customer_issuer_mismatch" | "customer_key_taken" | "customer_payment_unsupported" | "customer_session_required" | "dashboard_invalid" | "database_busy" | "default_payment_method_invalid" | "default_payment_method_required" | "embed_origins_required" | "entitlement_required" | "event_cursor_expired" | "event_store_required" | "expected_count_mismatch" | "host_principal_invalid" | "idempotency_key_in_use" | "idempotency_key_required" | "idempotency_key_reused" | "incident_action_failed" | "incident_facts_moved" | "incident_not_actionable" | "insufficient_credits" | "insufficient_funds" | "internal_error" | "invalid_cursor" | "invalid_customer_id" | "invalid_param" | "invalid_payment_method" | "invalid_psp_reference" | "invalid_query" | "invalid_request_body" | "invalid_settlement_status_request" | "invoice_action_not_allowed" | "invoice_has_recurring_line" | "invoice_not_payable" | "invoice_not_voidable" | "invoker_scoped_principal" | "line_unavailable" | "merchant_config_read_only" | "merchant_mismatch" | "merchant_unit_unsupported" | "merchant_unresolved" | "meter_in_use" | "meter_price_conflict" | "meter_priced" | "metered_price_overlap" | "method_not_allowed" | "metrics_query_invalid" | "pay_url_attempts_exhausted" | "pay_url_expired" | "pay_url_not_found" | "pay_url_unavailable" | "payment_duplicate_refused" | "payment_exceeds_due" | "payment_failed" | "payment_idempotency_conflict" | "payment_in_progress" | "payment_method_delete_failed" | "payment_method_delete_unsupported" | "payment_method_not_psp_vaulted" | "payment_method_not_usable" | "payment_method_psp_mismatch" | "payment_method_required" | "payment_method_same_vault" | "payment_method_stale" | "payment_method_update_failed" | "payment_method_update_unsupported" | "payment_not_refundable" | "payment_not_retryable" | "payment_option_unavailable" | "payment_provider_rejected" | "permission_required" | "person_required" | "platform_vault_mixed_class" | "platform_vault_unavailable" | "price_change_currency_mismatch" | "price_change_target_archived" | "price_key_cadence_conflict" | "price_migration_in_progress" | "price_not_sellable" | "product_in_use" | "product_tier_group_conflict" | "product_tier_group_in_use" | "provider_outcome_unknown" | "provider_price_unreadable" | "provider_writes_disabled" | "psp_claim_requires_proof" | "psp_credentials_rejected" | "psp_environment_refused" | "psp_exists" | "psp_import_in_progress" | "psp_key_taken" | "psp_last_active" | "psp_probe_limited" | "purchase_review_resolved" | "quantity_not_allowed" | "rate_limit_exceeded" | "rebill_terms_committed" | "refund_failed" | "refund_rail_unavailable" | "refund_unsupported" | "request_body_too_large" | "resource_access_denied" | "resource_conflict" | "resource_not_found" | "revision_mismatch" | "route_not_found" | "scheduled_change_exists" | "service_credential_customer_scope_denied" | "service_unavailable" | "solana_rpc_unavailable" | "solana_transaction_refused" | "step_up_required" | "step_up_unavailable" | "stored_credential_required" | "subscription_change_already_scheduled" | "subscription_change_cadence_unsupported" | "subscription_change_credit_exceeds_price" | "subscription_change_cycle_unknown" | "subscription_change_idempotency_conflict" | "subscription_change_idempotency_key_required" | "subscription_change_in_flight" | "subscription_change_period_unknown" | "subscription_change_provider_conflict" | "subscription_change_refused" | "subscription_change_renewal_due" | "subscription_change_requires_linked_plan" | "subscription_change_target_inactive" | "subscription_change_unsupported_on_rail" | "subscription_not_active" | "subscription_paid_through" | "subscription_resumable" | "too_many_buckets" | "total_changed" | "unknown_field" | "unsupported_media_type" | "usage_events_expired" | "usage_expired" | "usage_meter_invalid" | "usage_not_priced" | "usage_value_missing" | "webhook_account_mismatch" | "webhook_endpoint_limit_reached" | "webhook_invalid"
+  code: "allowance_not_granted" | "already_owned" | "application_required" | "as_of_required" | "authentication_required" | "authentication_unavailable" | "authorization_unavailable" | "billing_archive_integrity" | "billing_archive_invalid_artifact" | "billing_archive_merchant_mismatch" | "billing_archive_not_empty" | "billing_archive_platform_cards" | "billing_archive_unavailable" | "billing_archive_unsupported_state" | "billing_details_required" | "cancel_unsupported_on_rail" | "captcha_invalid" | "captcha_required" | "card_attempts_blocked" | "card_declined" | "card_not_saved" | "card_requires_https" | "card_vault_capture_unavailable" | "catalog_apply_failed" | "catalog_benefit_overlap" | "catalog_managed_by_dashboard" | "catalog_managed_by_file" | "catalog_revision_conflict" | "checkout_session_not_draft" | "checkout_session_not_expirable" | "checkout_session_not_payable" | "credential_expired" | "credential_revoked" | "csrf_origin_denied" | "currency_unsupported" | "customer_action_required" | "customer_email_required" | "customer_issuer_mismatch" | "customer_key_taken" | "customer_payment_unsupported" | "customer_session_required" | "dashboard_invalid" | "database_busy" | "default_payment_method_invalid" | "default_payment_method_required" | "embed_origins_required" | "entitlement_required" | "event_cursor_expired" | "event_store_required" | "expected_count_mismatch" | "host_principal_invalid" | "idempotency_key_in_use" | "idempotency_key_required" | "idempotency_key_reused" | "incident_action_failed" | "incident_facts_moved" | "incident_not_actionable" | "insufficient_credits" | "insufficient_funds" | "internal_error" | "invalid_cursor" | "invalid_customer_id" | "invalid_param" | "invalid_payment_method" | "invalid_psp_reference" | "invalid_query" | "invalid_request_body" | "invalid_settlement_status_request" | "invoice_action_not_allowed" | "invoice_has_recurring_line" | "invoice_not_payable" | "invoice_not_voidable" | "invoker_scoped_principal" | "line_unavailable" | "merchant_config_read_only" | "merchant_mismatch" | "merchant_unit_unsupported" | "merchant_unresolved" | "meter_in_use" | "meter_price_conflict" | "meter_priced" | "metered_price_overlap" | "method_not_allowed" | "metrics_query_invalid" | "pay_url_attempts_exhausted" | "pay_url_expired" | "pay_url_not_found" | "pay_url_unavailable" | "payment_duplicate_refused" | "payment_exceeds_due" | "payment_failed" | "payment_idempotency_conflict" | "payment_in_progress" | "payment_method_delete_failed" | "payment_method_delete_unsupported" | "payment_method_not_psp_vaulted" | "payment_method_not_usable" | "payment_method_psp_mismatch" | "payment_method_required" | "payment_method_same_vault" | "payment_method_stale" | "payment_method_update_failed" | "payment_method_update_unsupported" | "payment_not_refundable" | "payment_not_retryable" | "payment_option_unavailable" | "payment_provider_rejected" | "permission_required" | "person_required" | "platform_vault_mixed_class" | "platform_vault_unavailable" | "price_change_currency_mismatch" | "price_change_target_archived" | "price_key_cadence_conflict" | "price_migration_in_progress" | "price_not_sellable" | "product_in_use" | "product_tier_group_conflict" | "product_tier_group_in_use" | "provider_outcome_unknown" | "provider_price_unreadable" | "provider_writes_disabled" | "psp_claim_requires_proof" | "psp_credentials_rejected" | "psp_environment_refused" | "psp_exists" | "psp_import_in_progress" | "psp_key_taken" | "psp_last_active" | "psp_probe_limited" | "purchase_review_resolved" | "quantity_not_allowed" | "rate_limit_exceeded" | "rebill_terms_committed" | "refund_failed" | "refund_rail_unavailable" | "refund_unsupported" | "request_body_too_large" | "resource_access_denied" | "resource_conflict" | "resource_not_found" | "revision_mismatch" | "route_not_found" | "scheduled_change_exists" | "service_credential_customer_scope_denied" | "service_unavailable" | "solana_rpc_unavailable" | "solana_transaction_refused" | "step_up_required" | "step_up_unavailable" | "stored_credential_required" | "subscription_change_already_scheduled" | "subscription_change_cadence_unsupported" | "subscription_change_credit_exceeds_price" | "subscription_change_cycle_unknown" | "subscription_change_idempotency_conflict" | "subscription_change_idempotency_key_required" | "subscription_change_in_flight" | "subscription_change_period_unknown" | "subscription_change_provider_conflict" | "subscription_change_refused" | "subscription_change_renewal_due" | "subscription_change_requires_linked_plan" | "subscription_change_target_inactive" | "subscription_change_unsupported_on_rail" | "subscription_not_active" | "subscription_paid_through" | "subscription_resumable" | "too_many_buckets" | "total_changed" | "unknown_field" | "unsupported_media_type" | "usage_events_expired" | "usage_expired" | "usage_meter_invalid" | "usage_not_priced" | "usage_value_missing" | "webhook_account_mismatch" | "webhook_endpoint_limit_reached" | "webhook_invalid"
   message: string
   request_id?: string
   param?: string
@@ -1112,6 +1165,11 @@ export type ForecastTotal = {
   count: number
   currency: string | null
   amount: string | null
+}
+
+export type GateSession = {
+  id: string
+  expires_at: string
 }
 
 export type Health = {
@@ -1244,7 +1302,7 @@ export type InvoiceLine = {
   billing_interval_months: number | null
   access_duration_hours: number | null
   subscription_id: string | null
-  product_access_id: string | null
+  entitlement_grant_id: string | null
   usage: InvoiceLineUsage | null
 }
 
@@ -1252,7 +1310,7 @@ export type InvoiceLineUsage = {
   meter_key: string | null
   cell: string | null
   quantity: string | null
-  running_charge_id: string | null
+  usage_session_id: string | null
   period_starts_at: string
   period_ends_at: string
 }
@@ -1435,7 +1493,7 @@ export type MerchantConfigurationState = {
   checkout?: MerchantCheckoutSettings
   balance_notices?: BalanceNoticeSettings
   accounting?: AccountingSettings
-  currencies?: MerchantCurrency[]
+  pricing_units?: PricingUnit[]
   limits?: Record<string, Limit>
 }
 
@@ -1449,13 +1507,6 @@ export type MerchantControls = {
   changed_by: string | null
   reason: string | null
   changed_at: string | null
-}
-
-export type MerchantCurrency = {
-  code: string
-  name: string
-  symbol?: string
-  scale: number
 }
 
 export type MerchantProfile = {
@@ -1677,7 +1728,7 @@ export type PSP = {
   client_accnum?: string
   client_subacc?: string
   treasury?: string
-  custodian?: string
+  card_vault?: string
   tokenization_key?: string
   tokenization_url?: string
   card_entry?: string
@@ -1815,7 +1866,7 @@ export type PSPPaymentConfig = {
   psp_id: string
   key: string
   rail: "ccbill" | "nmi" | "solana" | "stripe"
-  custodian: string
+  card_vault: string
   display_name: string
   flow: string
   routed: boolean
@@ -1950,6 +2001,19 @@ export type PaymentFailure = {
   field?: "cvc" | "expiry" | "number" | "postal_code"
 }
 
+export type PaymentIntent = {
+  id: string
+  invoice_id: string | null
+  checkout_session_id: string | null
+  customer_id: string
+  status: "canceled" | "expired" | "failed" | "processing" | "requires_action" | "requires_payment_method" | "succeeded"
+  payment_id: string | null
+  payment_method_id: string | null
+  psp_id: string
+  amount: string
+  currency: string
+}
+
 export type PaymentMethod = {
   id: string
   customer_id: string
@@ -2015,7 +2079,7 @@ export type PaymentRecovery = {
 }
 
 export type PaymentState = {
-  status: "processing" | "requires_action" | "requires_payment_method" | "succeeded"
+  status: "canceled" | "expired" | "failed" | "processing" | "requires_action" | "requires_payment_method" | "succeeded"
   next_action: NextAction | null
   last_payment_error: PaymentFailure | null
   payment_method_id: string | null
@@ -2161,6 +2225,13 @@ export type PriceProvider = {
   drift: DriftField[]
 }
 
+export type PricingUnit = {
+  code: string
+  name: string
+  symbol?: string
+  scale: number
+}
+
 export type Product = {
   revision: number
   id: string
@@ -2175,28 +2246,6 @@ export type Product = {
   ownership: "consumable" | "extend" | "unique" | null
   archived: boolean
   prices: Price[]
-  created_at: string
-  updated_at: string
-}
-
-export type ProductAccessGrant = {
-  id: string
-  customer_id: string
-  product_id: string
-  product_key: string
-  product_name: string
-  source_type: "grace" | "grant" | "purchase" | "subscription"
-  source_id: string
-  payment_id: string | null
-  quantity: number | null
-  grant_reason: "comp" | "import" | "migration" | "staff" | null
-  granted_by: string | null
-  note: string | null
-  status: string
-  starts_at: string
-  ends_at: string | null
-  revoked_at: string | null
-  revoke_reason: string | null
   created_at: string
   updated_at: string
 }
@@ -2243,7 +2292,7 @@ export type ProviderDailyRead = {
   next_at: string | null
 }
 
-export type ProviderIntent = {
+export type ProviderOperation = {
   id: string
   type: string
   rail: "ccbill" | "nmi" | "solana" | "stripe"
@@ -2257,9 +2306,9 @@ export type ProviderIntent = {
   created_at: string
 }
 
-export type ProviderIntentCancelResult = {
-  canceled: CanceledProviderIntent[]
-  skipped: ProviderIntent[]
+export type ProviderOperationCancelResult = {
+  canceled: CanceledProviderOperation[]
+  skipped: ProviderOperation[]
   dry_run: boolean
 }
 
@@ -2416,6 +2465,16 @@ export type Renewal = {
   attempts: PaymentAttempt[]
 }
 
+export type Reservation = {
+  id: string
+  customer_id: string
+  units: Record<string, string> | null
+  allowances: CustomerAllowance[]
+  refusal: Refusal | null
+  reserved_at: string | null
+  reversed_at: string | null
+}
+
 export type ResolveIncidentParams = {
   reason?: string
   item?: string
@@ -2440,30 +2499,12 @@ export type RevenueReportLine = {
   amount: string
 }
 
-export type RevokeProductAccessParams = {
+export type RevokeEntitlementGrantParams = {
   reason?: string
 }
 
 export type RotateWebhookSecretParams = {
   grace_period_seconds?: number
-}
-
-export type RunningCharge = {
-  id: string
-  reference: string
-  customer_id: string
-  currency: string
-  rate_per_hour: string
-  status: "running" | "stopped"
-  started_at: string
-  stopped_at: string | null
-  charged_amount: string
-  posted_amount: string
-  as_of: string
-  overdraft_amount: string
-  resource: string | null
-  created_at: string
-  updated_at: string
 }
 
 export type ScheduledChange = {
@@ -2511,7 +2552,7 @@ export type SetAllowanceParams = {
   expected_revision?: number
 }
 
-export type SetCustodianParams = {
+export type SetCardVaultParams = {
   expected_revision?: number
   kind?: "basis_theory" | "hyperswitch"
   environment?: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
@@ -2607,7 +2648,7 @@ export type SolanaPaymentToken = {
   recurring_eligible: boolean
 }
 
-export type StartRunningChargeParams = {
+export type StartUsageSessionParams = {
   reference?: string
   customer_id?: string
   currency?: string
@@ -2618,7 +2659,7 @@ export type StartRunningChargeParams = {
   resource?: string
 }
 
-export type StopRunningChargeParams = {
+export type StopUsageSessionParams = {
   stopped_at?: string
 }
 
@@ -2832,7 +2873,7 @@ export type SubscriptionTerms = {
 }
 
 export type SyncUsageParams = {
-  stream_id?: string
+  session_id?: string
   events?: UsageEvent[]
   holds?: UsageHold[]
   views?: ViewParams[]
@@ -2841,7 +2882,7 @@ export type SyncUsageParams = {
 }
 
 export type SyncUsageResult = {
-  stream: UsageStream
+  session: GateSession
   refused: UsageEventRefusal[]
   views: View[]
   allowance_sets: AllowanceSet[]
@@ -2893,7 +2934,7 @@ export type UpdateMerchantConfigurationParams = {
   checkout?: MerchantCheckoutSettings
   balance_notices?: BalanceNoticeSettings
   accounting?: AccountingSettings
-  currencies?: MerchantCurrency[]
+  pricing_units?: PricingUnit[]
   limits?: Record<string, Limit>
 }
 
@@ -2914,7 +2955,7 @@ export type UpdatePSPParams = {
   tokenization_key?: string
   publishable_key?: string
   credentials?: Record<string, string> | null
-  custodian?: string
+  card_vault?: string
   takes_new_payments?: boolean
   retire_webhook_overlap?: boolean
   archived?: boolean
@@ -3064,9 +3105,22 @@ export type UsageSeries = {
   buckets: UsageBucket[]
 }
 
-export type UsageStream = {
+export type UsageSession = {
   id: string
-  expires_at: string
+  reference: string
+  customer_id: string
+  currency: string
+  rate_per_hour: string
+  status: "running" | "stopped"
+  started_at: string
+  stopped_at: string | null
+  charged_amount: string
+  posted_amount: string
+  as_of: string
+  overdraft_amount: string
+  resource: string | null
+  created_at: string
+  updated_at: string
 }
 
 export type UsageSuspension = {
@@ -3148,60 +3202,6 @@ export type ViewWindow = {
   starts_at: string | null
   ends_at: string | null
   remaining: string
-}
-
-export type Wallet = {
-  customer_id: string
-  currency: string
-  unit: MerchantCurrency | null
-  balance: string
-  overdraft_amount: string
-  pending_amount: string
-  accrued_amount: string
-  available_amount: string
-  accrual_rate_per_hour: string
-  as_of: string
-  depletes_at: string | null
-  receivable: Receivable | null
-}
-
-export type WalletGrant = {
-  id: string
-  customer_id: string
-  currency: string
-  amount: string
-  spent_amount: string
-  remaining_amount: string
-  expired_amount: string
-  refunded_amount: string
-  priority: number
-  status: "active" | "expired" | "refunded" | "scheduled" | "spent" | "voided"
-  funding_source: "grant" | "import" | "promotion" | "purchase" | "recurring"
-  paid_amount: string
-  paid_currency: string | null
-  source_id: string | null
-  description: string | null
-  effective_at: string
-  expires_at: string | null
-  voided_at: string | null
-  created_at: string
-  replayed: boolean
-}
-
-export type WalletTransaction = {
-  id: string
-  customer_id: string
-  currency: string
-  type: "deposit" | "expire" | "refund" | "spend"
-  amount: string
-  ending_balance: string
-  wallet_grant_id: string
-  invoker: string | null
-  resource: string | null
-  source: string
-  source_id: string
-  invoice_id: string | null
-  created_at: string
 }
 
 export type WebhookEndpoint = {

@@ -13,7 +13,7 @@ import (
 // separated, any when absent); ?live=true keeps those live now, ?ids reads
 // named ones.
 func ListProductAccess(r *httprequest.Request) {
-	var params billing.ProductAccessListParams
+	var params billing.EntitlementGrantListParams
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
@@ -31,7 +31,7 @@ func ListProductAccess(r *httprequest.Request) {
 
 // CreateProductAccess grants one product free to one customer.
 func CreateProductAccess(r *httprequest.Request) {
-	var req billing.CreateProductAccessParams
+	var req billing.CreateEntitlementGrantParams
 	if !r.BindJSON(&req) {
 		return
 	}
@@ -50,7 +50,7 @@ func CreateProductAccess(r *httprequest.Request) {
 // CreateProductAccessBatch grants a batch of products free, across any
 // customers, all or none in one transaction.
 func CreateProductAccessBatch(r *httprequest.Request) {
-	var req billing.CreateProductAccessBatchParams
+	var req billing.CreateEntitlementGrantBatchParams
 	if !r.BindJSON(&req) {
 		return
 	}
@@ -63,18 +63,18 @@ func CreateProductAccessBatch(r *httprequest.Request) {
 		writeRefusal(r, err, "failed to grant product access")
 		return
 	}
-	r.JSON(http.StatusCreated, billing.CreateProductAccessBatchResult{Items: granted})
+	r.JSON(http.StatusCreated, billing.CreateEntitlementGrantBatchResult{Items: granted})
 }
 
 // RevokeProductAccess revokes a product-access window with the reason; a window
 // not yet started is removed. Revoking again changes nothing.
 func RevokeProductAccess(r *httprequest.Request) {
-	id, err := billing.ParseProductAccessID(r.Param("id"))
+	id, err := billing.ParseEntitlementGrantID(r.Param("id"))
 	if err != nil || id.IsZero() {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid product access id").WithParam("id"))
+		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid entitlement grant id").WithParam("id"))
 		return
 	}
-	var params billing.RevokeProductAccessParams
+	var params billing.RevokeEntitlementGrantParams
 	if !r.BindJSON(&params) {
 		return
 	}

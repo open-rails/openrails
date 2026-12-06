@@ -144,7 +144,7 @@ again.
 	return cmd
 }
 
-func printIntentsCancel(out io.Writer, res billing.ProviderIntentCancelResult, format string) error {
+func printIntentsCancel(out io.Writer, res billing.ProviderOperationCancelResult, format string) error {
 	if format == "json" {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
@@ -157,7 +157,7 @@ func printIntentsCancel(out io.Writer, res billing.ProviderIntentCancelResult, f
 	fmt.Fprintf(out, "%s %d provider intents; %d skipped (in flight, unknown or past submission)\n\n", verb, len(res.Canceled), len(res.Skipped))
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "INTENT\tTYPE\tWAS\tNOW\tSUBSCRIPTION\tORIGIN REASON")
-	row := func(in billing.ProviderIntent, was billing.ProviderIntentStatus) {
+	row := func(in billing.ProviderOperation, was billing.ProviderOperationStatus) {
 		sub, origin := "", ""
 		if in.SubscriptionID != nil {
 			sub = in.SubscriptionID.String()
@@ -168,7 +168,7 @@ func printIntentsCancel(out io.Writer, res billing.ProviderIntentCancelResult, f
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", in.ID, in.Type, was, in.Status, sub, origin)
 	}
 	for _, c := range res.Canceled {
-		row(c.ProviderIntent, c.WasStatus)
+		row(c.ProviderOperation, c.WasStatus)
 	}
 	for _, s := range res.Skipped {
 		row(s, s.Status)

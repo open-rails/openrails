@@ -187,7 +187,7 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 			}
 		}
 		put := func(ctx context.Context) (merchantdocs.Set, error) { return cache.PutMerchant(ctx, mid, next, cas) }
-		if changed := merchantconfig.ChangedUnits(held.Value.MerchantSettings.Currencies, settings.Currencies); len(changed) > 0 {
+		if changed := merchantconfig.ChangedUnits(held.Value.MerchantSettings.PricingUnits, settings.Currencies); len(changed) > 0 {
 			set, err = s.putUnitChange(ctx, mid, changed, put)
 		} else {
 			set, err = put(ctx)
@@ -248,7 +248,7 @@ func (s *Service) putUnitChange(ctx context.Context, mid billing.MerchantID, cha
 		}
 		for _, code := range changed {
 			if slices.Contains(inUse, code) {
-				return apperr.Invalidf("unit %s counts balances, prices or credit: it cannot be removed or rescaled", code).WithParam("settings.currencies")
+				return apperr.Invalidf("unit %s counts balances, prices or credit: it cannot be removed or rescaled", code).WithParam("settings.pricing_units")
 			}
 		}
 		set, err = put(ctx)
@@ -325,8 +325,8 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	if patch.BalanceNotices != nil {
 		current.BalanceNotices = patch.BalanceNotices
 	}
-	if patch.Currencies != nil {
-		current.Currencies = patch.Currencies
+	if patch.PricingUnits != nil {
+		current.PricingUnits = patch.PricingUnits
 	}
 	return current
 }

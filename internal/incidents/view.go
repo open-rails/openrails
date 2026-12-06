@@ -82,7 +82,7 @@ func View(row gen.BillingIncident, tally gen.TallyIncidentItemsRow, now time.Tim
 func ItemView(row gen.BillingIncidentItem) billing.IncidentItem {
 	v := billing.IncidentItem{Key: row.Key, Body: map[string]any{}, FirstSeenAt: row.CreatedAt, LastSeenAt: row.LastSeenAt, ClearedAt: row.ClearedAt,
 		DismissedAt: row.DismissedAt, DismissedBy: row.DismissedBy, Action: row.Action, ActedBy: row.ActedBy, ActedAt: row.ActedAt, Operations: Operations(row.IntentIds),
-		FailedOperations: []billing.ProviderIntentID{}, Actions: []string{}}
+		FailedOperations: []billing.ProviderOperationID{}, Actions: []string{}}
 	if len(row.Body) > 0 {
 		_ = json.Unmarshal(row.Body, &v.Body)
 	}
@@ -90,10 +90,10 @@ func ItemView(row gen.BillingIncidentItem) billing.IncidentItem {
 }
 
 // Operations are ids as the API names provider operations.
-func Operations(ids []uuid.UUID) []billing.ProviderIntentID {
-	out := make([]billing.ProviderIntentID, 0, len(ids))
+func Operations(ids []uuid.UUID) []billing.ProviderOperationID {
+	out := make([]billing.ProviderOperationID, 0, len(ids))
 	for _, id := range ids {
-		out = append(out, billing.ProviderIntentID(id))
+		out = append(out, billing.ProviderOperationID(id))
 	}
 	return out
 }

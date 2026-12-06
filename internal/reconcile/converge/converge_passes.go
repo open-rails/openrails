@@ -437,7 +437,7 @@ func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFi
 	}
 	if intents.RemovalNeedsSupport(*si) {
 		card, customer, vault := target()
-		ref := billing.ProviderIntentID(si.ID)
+		ref := billing.ProviderOperationID(si.ID)
 		f.RecommendedAction = fmt.Sprintf("NMI cannot confirm card removal %s (payment method %s, customer %s) under the key that saw the card, and no retry will. Once NMI shows, under the PSP's current key, that vault %s no longer holds the card, finish it: openrails intents resolve --merchant id:%s --intent %s --receipt %s --reason <evidence>", ref, card, customer, vault, si.MerchantID, ref, vault)
 		return f
 	}

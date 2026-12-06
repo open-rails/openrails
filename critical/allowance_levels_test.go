@@ -55,9 +55,9 @@ func capacities(t *testing.T, client *openrails.Client, customer billing.Custome
 }
 
 // consumeOne consumes one event of eventType of the customer's under key.
-func consumeOne(t *testing.T, client *openrails.Client, customer billing.CustomerID, key, eventType string) *billing.Consumption {
+func consumeOne(t *testing.T, client *openrails.Client, customer billing.CustomerID, key, eventType string) *billing.Reservation {
 	t.Helper()
-	out, err := invoke[*billing.Consumption](t.Context(), client, "Consume", key, strict(customer, key, eventType))
+	out, err := invoke[*billing.Reservation](t.Context(), client, "CreateReservation", key, strict(customer, key, eventType))
 	require.NoError(t, err)
 	return out
 }
@@ -110,7 +110,7 @@ func TestAllowanceLevels(t *testing.T) {
 		// Losing premium: the base's one vote, and the week's vote counts
 		// against it.
 		{
-			_, err := w.alpha.Access().Revoke(t.Context(), premium.ID, billing.RevokeProductAccessParams{Reason: "plan ended"})
+			_, err := w.alpha.Entitlements().Revoke(t.Context(), premium.ID, billing.RevokeEntitlementGrantParams{Reason: "plan ended"})
 			require.NoError(t, err)
 		}
 		votes := customerAllowance(t, w.alpha, customer, "votes")
@@ -121,7 +121,7 @@ func TestAllowanceLevels(t *testing.T) {
 
 		// Losing trusted: the base's ten a minute and two hundred an hour.
 		{
-			_, err := w.alpha.Access().Revoke(t.Context(), trusted.ID, billing.RevokeProductAccessParams{Reason: "plan ended"})
+			_, err := w.alpha.Entitlements().Revoke(t.Context(), trusted.ID, billing.RevokeEntitlementGrantParams{Reason: "plan ended"})
 			require.NoError(t, err)
 		}
 		got := capacities(t, w.alpha, customer)
@@ -294,13 +294,13 @@ allowances:
 		require.Nil(t, consumeOne(t, w.alpha, customer, "first", "vote").Refusal)
 		require.Nil(t, consumeOne(t, w.alpha, customer, "second", "vote").Refusal)
 		const racers = 8
-		results := make([]*billing.Consumption, racers)
+		results := make([]*billing.Reservation, racers)
 		errs := make([]error, racers)
 		var wg sync.WaitGroup
 		for i := range racers {
 			wg.Go(func() {
 				key := fmt.Sprintf("racer-%d", i)
-				results[i], errs[i] = invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", key, strict(customer, key, "vote"))
+				results[i], errs[i] = invoke[*billing.Reservation](t.Context(), w.alpha, "CreateReservation", key, strict(customer, key, "vote"))
 			})
 		}
 		wg.Wait()
@@ -326,18 +326,18 @@ allowances:
   votes-daily: {meter: votes, usage_period: {interval: "1 day"}, amount: "3"}
 `)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		first, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "retried", strict(customer, "retried", "vote"))
+		first, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "CreateReservation", "retried", strict(customer, "retried", "vote"))
 		require.NoError(t, err)
 		require.Nil(t, first.Refusal)
-		again, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "retried", strict(customer, "retried", "vote"))
+		again, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "CreateReservation", "retried", strict(customer, "retried", "vote"))
 		require.NoError(t, err)
 		require.Equal(t, first.ID, again.ID, "a retry answers the consumption it made")
 		require.Equal(t, catalog.Decimal("1"), customerAllowance(t, a.alpha, customer, "votes-daily").Used, "and takes nothing again")
-		reversed, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", first.ID)
+		reversed, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "ReverseReservation", first.ID)
 		require.NoError(t, err)
 		require.NotNil(t, reversed.ReversedAt)
 		require.Equal(t, catalog.Decimal("0"), customerAllowance(t, a.alpha, customer, "votes-daily").Used, "the reversal gives the unit back")
-		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", first.ID)
+		_, err = invoke[*billing.Reservation](t.Context(), a.alphaRemote, "ReverseReservation", first.ID)
 		require.NoError(t, err)
 		require.Equal(t, catalog.Decimal("0"), customerAllowance(t, a.alpha, customer, "votes-daily").Used, "once")
 	})
@@ -381,7 +381,7 @@ allowances:
 		for i := range 9 {
 			require.Nil(t, consumeOne(t, w.alpha, customer, fmt.Sprintf("late-%d", i), "call").Refusal, "late call %d", i)
 		}
-		_, err := invoke[*billing.Consumption](t.Context(), w.alpha, "ReverseConsumption", first.ID)
+		_, err := invoke[*billing.Reservation](t.Context(), w.alpha, "ReverseReservation", first.ID)
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{"calls": 0}, reversalUnits(t, w, first.ID), "the drained unit is not given back")
 		require.Equal(t, ptr("pace"), consumeOne(t, w.alpha, customer, "after-reverse", "call").Refusal.Allowance, "nor admitted again")
@@ -405,7 +405,7 @@ allowances:
 		require.NoError(t, err)
 		require.Nil(t, consumeOne(t, w.alpha, customer, "hour", "call").Refusal)
 		require.Equal(t, catalog.Decimal("1"), customerAllowance(t, w.alpha, customer, "calls-window").Used)
-		_, err = invoke[*billing.Consumption](t.Context(), w.alpha, "ReverseConsumption", first.ID)
+		_, err = invoke[*billing.Reservation](t.Context(), w.alpha, "ReverseReservation", first.ID)
 		require.NoError(t, err)
 		require.Equal(t, catalog.Decimal("1"), customerAllowance(t, w.alpha, customer, "calls-window").Used, "the minute's take goes back to the minute, not the hour")
 	})
@@ -423,7 +423,7 @@ allowances:
 		require.Nil(t, yesterday.Refusal)
 		w.clock.advanceTo(nextReset(t, w, customer, "1 day").Add(time.Hour))
 		require.Nil(t, consumeOne(t, w.alpha, customer, "today", "vote").Refusal)
-		_, err := invoke[*billing.Consumption](t.Context(), w.alpha, "ReverseConsumption", yesterday.ID)
+		_, err := invoke[*billing.Reservation](t.Context(), w.alpha, "ReverseReservation", yesterday.ID)
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{"votes": 0}, reversalUnits(t, w, yesterday.ID), "the day it was taken in has ended")
 		require.Equal(t, catalog.Decimal("1"), customerAllowance(t, w.alpha, customer, "votes-daily").Used, "today's count stands")

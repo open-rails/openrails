@@ -119,7 +119,7 @@ an optional section is on once set.
 | `RateLimits` | `billing.RateLimitsConfig`, one `*billing.RateLimit` per bucket: `Purchase` (10 a minute), `Payment` (40), `Subscribe` (20), `Webhook` (1200). Nil takes the default; `&billing.RateLimit{}` (`RequestsPerMinute` 0) leaves the bucket unlimited, so a host fronting billing with its own limiter sets every bucket to it. |
 | `Captcha` | `billing.CaptchaAccount`: `SiteKey`, `SecretKey`, `Provider` (`turnstile`, `recaptcha-v3`, `hcaptcha`); both keys turn it on. It challenges a subject at 3× a bucket's limit. |
 | `Vault` | `KVMount` (merchant configuration in Vault), `ScopePrefix` (default `openrails`), `TransitMount` (Solana signing, default `transit`). The client is `Deps.Vault`, which turns it on. |
-| `CardVault`, `HyperSwitch` | The hosted card vault a PSP can store its cards in (`custodian: platform`) and HyperSwitch ([custody](client.md#merchant-configuration-and-psps)). |
+| `CardVault`, `HyperSwitch` | The hosted card vault a PSP can store its cards in (`card_vault: platform`) and HyperSwitch ([custody](client.md#merchant-configuration-and-psps)). |
 | `Solana` | The deployment's crankers: they publish plans and pull renewals. Without one, Solana rebilling is off. |
 | `ReadCache` | Overrides how long a handle serves catalog and configuration reads from memory ([caching](client.md#caching)); code only. |
 
@@ -398,7 +398,7 @@ one merchant, declare your issuer; with several, mint sessions bound to the stor
 
 ### Transactions
 
-`Client.WithTx(tx)` returns a handle whose `Charges.Start` and `Charges.Stop` join `tx`, a transaction from your pool on the engine's database, so a crash leaves both your row and the billing change, or neither; every other call on it is refused:
+`Client.WithTx(tx)` returns a handle whose `UsageSessions.Start` and `UsageSessions.Stop` join `tx`, a transaction from your pool on the engine's database, so a crash leaves both your row and the billing change, or neither; every other call on it is refused:
 
 ```go guide:embedded-tx
 shop, err := bill.Merchant(merchant)
@@ -414,7 +414,7 @@ inTx, err := shop.WithTx(tx) // Charges().Start and Stop join tx; nothing else r
 if err != nil {
 	return err
 }
-if _, err := inTx.Charges().Start(ctx, billing.StartRunningChargeParams{
+if _, err := inTx.UsageSessions().Start(ctx, billing.StartUsageSessionParams{
 	Reference: jobID, CustomerID: customer, Currency: "USD", RatePerHour: "3.6",
 }); err != nil {
 	return err

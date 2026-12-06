@@ -73,7 +73,7 @@ func billingService(r *httprequest.Request) (*billingservice.Service, bool) {
 // CreateWalletGrant grants prepaid credit to one customer. It answers 201, or
 // 200 when the grant replayed one already made.
 func CreateWalletGrant(r *httprequest.Request) {
-	var params billing.CreateWalletGrantParams
+	var params billing.CreateCreditGrantParams
 	if !r.BindJSON(&params) {
 		return
 	}
@@ -96,7 +96,7 @@ func CreateWalletGrant(r *httprequest.Request) {
 // CreateWalletGrants grants prepaid credit across customers, all or none.
 // It answers 201, or 200 when every grant replayed one already made.
 func CreateWalletGrants(r *httprequest.Request) {
-	var params billing.CreateWalletGrantBatchParams
+	var params billing.CreateCreditGrantBatchParams
 	if !r.BindJSON(&params) {
 		return
 	}
@@ -115,12 +115,12 @@ func CreateWalletGrants(r *httprequest.Request) {
 			status = http.StatusCreated
 		}
 	}
-	r.JSON(status, billing.CreateWalletGrantBatchResult{Items: grants})
+	r.JSON(status, billing.CreateCreditGrantBatchResult{Items: grants})
 }
 
 // ListWalletGrants lists a customer's wallet grants, newest first.
 func ListWalletGrants(r *httprequest.Request) {
-	var params billing.WalletGrantListParams
+	var params billing.CreditGrantListParams
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
@@ -151,11 +151,11 @@ func ListWalletGrants(r *httprequest.Request) {
 	r.SuccessJSON(page)
 }
 
-func walletGrantParam(r *httprequest.Request) (billing.WalletGrantID, bool) {
-	id, err := billing.ParseWalletGrantID(r.Param("id"))
+func walletGrantParam(r *httprequest.Request) (billing.CreditGrantID, bool) {
+	id, err := billing.ParseCreditGrantID(r.Param("id"))
 	if err != nil || id.IsZero() {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid wallet grant id").WithParam("id"))
-		return billing.WalletGrantID{}, false
+		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid credit grant id").WithParam("id"))
+		return billing.CreditGrantID{}, false
 	}
 	return id, requireMerchantRoutePrincipal(r)
 }
@@ -184,7 +184,7 @@ func ListWalletTransactions(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	var params billing.WalletTransactionListParams
+	var params billing.CreditTransactionListParams
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
@@ -200,7 +200,7 @@ type MyWalletTransactionListQuery struct {
 	Currency string `form:"currency"`
 }
 
-func listWalletTransactions(r *httprequest.Request, customer billing.CustomerID, params billing.WalletTransactionListParams) {
+func listWalletTransactions(r *httprequest.Request, customer billing.CustomerID, params billing.CreditTransactionListParams) {
 	svc, ok := billingService(r)
 	if !ok {
 		return
@@ -220,7 +220,7 @@ func GetWallet(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	var q billing.GetWalletParams
+	var q billing.GetCreditBalanceParams
 	if !r.BindQuery(&q) {
 		return
 	}

@@ -101,11 +101,11 @@ var opsRoutes = []Route{
 		Request: billing.IncidentActionParams{}, Responses: []Reply{{200, billing.IncidentActionResult{}}},
 		Errors: codes("authorization_unavailable", "expected_count_mismatch", "idempotency_key_reused", "incident_action_failed", "incident_facts_moved", "incident_not_actionable", "invalid_param", "payment_not_refundable", "permission_required", "person_required", "rate_limit_exceeded", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"),
 		Bind:   func(e *Env) router.Handler { return h(handlers.ActOnIncident(e.rootCan, e.permCan, e.staffCan)) }},
-	{Method: POST, Path: "/v1/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
-		Doc: "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, " +
+	{Method: POST, Path: "/v1/provider-operations/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderOperations", Level: LevelUpdate, Person: true,
+		Doc: "CancelProviderOperations cancels the merchant's queued provider operations that never ran: those IDs, " +
 			"Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or " +
 			"past its submission is left and reported as skipped. Each canceled operation's reason names who and why; " +
 			"DryRun reports what would be canceled and changes nothing. Only a person signed in, or the in-process host, " +
 			"cancels.",
-		Request: billing.CancelProviderIntentsParams{}, Responses: []Reply{{200, billing.ProviderIntentCancelResult{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.CancelProviderIntents)},
+		Request: billing.CancelProviderOperationsParams{}, Responses: []Reply{{200, billing.ProviderOperationCancelResult{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.CancelProviderIntents)},
 }

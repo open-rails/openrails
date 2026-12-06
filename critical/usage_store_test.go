@@ -213,7 +213,7 @@ func tiers(mode catalog.TierMode, first, rest, upTo int64) catalog.RatePrice {
 // owed is the customer's owed USD.
 func owed(t *testing.T, client *openrails.Client, customer billing.CustomerID) int64 {
 	t.Helper()
-	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+	b, err := invoke[*billing.CreditBalance](t.Context(), client, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	return owedOf(b)
 }
@@ -363,13 +363,13 @@ func TestUsageStore(t *testing.T) {
 		// The sync commits and the process dies before it answers: the store
 		// took its usage before the commit, so it counts at once.
 		failAfterCommit(t, stream)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: items})
 		require.Error(t, err)
 		walletBalance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 
 		// Another stream's views of its customer and of another answer at once.
-		views := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(customer), walletView(other)}})
+		views := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Views: []billing.ViewParams{walletView(customer), walletView(other)}})
 		require.NotNil(t, views.AllowanceSets[0])
 		require.NotNil(t, views.AllowanceSets[1])
 		require.Len(t, views.Views, 2)
@@ -405,7 +405,7 @@ func TestUsageStore(t *testing.T) {
 		// copies and takes none again.
 		first := walletItems(customer, 1, 3)
 		conn.loseAck.Store(1)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: first})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: first})
 		requireUnavailable(t, err)
 		require.Zero(t, conn.loseAck.Load())
 		storeAnswers(t, w)
@@ -419,7 +419,7 @@ func TestUsageStore(t *testing.T) {
 		// nothing; once the store answers, the resend settles it once.
 		conn.refuse.Store(1 << 20)
 		retry := walletItems(customer, 4, 2)
-		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: retry})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: retry})
 		requireUnavailable(t, err)
 		conn.refuse.Store(0)
 		storeAnswers(t, w)
@@ -446,11 +446,11 @@ func TestUsageStore(t *testing.T) {
 		fleet := quietFleet(t, w)
 
 		conn.down.Store(true)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{walletInput(user, "during", 2)}})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: []billing.UsageEvent{walletInput(user, "during", 2)}})
 		requireUnavailable(t, err)
 		// Pending usage is the store's: a balance with usage to post waits
 		// for it, while funding still moves it.
-		_, err = invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", user, billing.GetWalletParams{Currency: walletUnit})
+		_, err = invoke[*billing.CreditBalance](t.Context(), w.alpha, "GetCreditBalance", user, billing.GetCreditBalanceParams{Currency: walletUnit})
 		requireUnavailable(t, err)
 		fund(t, w.alpha, user, "top-up", 500)
 		// A balance without usage to post is PostgreSQL's alone.
@@ -462,7 +462,7 @@ func TestUsageStore(t *testing.T) {
 		conn.down.Store(false)
 		// The store answers again once the health probe hears it.
 		eventually(t, func() bool {
-			_, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", user, billing.GetWalletParams{Currency: walletUnit})
+			_, err := invoke[*billing.CreditBalance](t.Context(), w.alpha, "GetCreditBalance", user, billing.GetCreditBalanceParams{Currency: walletUnit})
 			return err == nil
 		}, 45*time.Second, 200*time.Millisecond, "usage resumes after the event store's next successful probe")
 		require.Empty(t, usageDeductions(t, w.alpha, user), "nothing posted without the store")
@@ -819,9 +819,9 @@ products:
 		require.NoError(t, err)
 		require.Empty(t, applied.Failed)
 		require.Equal(t, 1, applied.ProductsChanged)
-		_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{walletInput(other, "metered", 1)}})
+		_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{walletInput(other, "metered", 1)}})
 		requireNoStore(t, err)
-		_, err = invoke[*billing.Wallet](ctx, client, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+		_, err = invoke[*billing.CreditBalance](ctx, client, "GetCreditBalance", customer, billing.GetCreditBalanceParams{Currency: walletUnit})
 		requireNoStore(t, err)
 		walletBalance(t, client, other, 500, 0, 500)
 		w.engine = degraded
@@ -833,7 +833,7 @@ products:
 		require.NoError(t, w.pool.QueryRow(ctx, "SELECT post_due_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
 			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3", w.alpha.MerchantID().UUID(), customer.UUID(), walletUnit).Scan(&queued))
 		require.True(t, queued, "the account stays queued")
-		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: walletUnit, RatePerHour: decCredits(3600)})
+		_, err = client.UsageSessions().Start(ctx, billing.StartUsageSessionParams{Reference: "without-the-store", CustomerID: other, Currency: walletUnit, RatePerHour: decCredits(3600)})
 		require.NoError(t, err, "running charges need only PostgreSQL")
 		require.NoError(t, fleet.Stop(ctx))
 		require.NoError(t, degraded.Close(context.Background()))
@@ -889,7 +889,7 @@ products:
 		stream := newStream()
 		queued := []billing.UsageEvent{walletInput(customer, "queued-personal", 1)}
 		failAfterStore(t, stream)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: queued})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: queued})
 		require.Error(t, err)
 
 		// The store's part is a job River retries until the store answers; it
@@ -937,7 +937,7 @@ products:
 		stream := newStream()
 		queued := []billing.UsageEvent{workReport(customer, "erased-work", 10)}
 		failAfterStore(t, stream)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: queued})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{SessionID: stream, Events: queued})
 		require.Error(t, err)
 
 		events := erasureEvents(t, w)
@@ -971,7 +971,7 @@ products:
 		require.NoError(t, err)
 		customer, _ := fundedCustomer(t, source)
 		// A live stream refuses the archive: this one closes.
-		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: newStream(), Close: true, Events: []billing.UsageEvent{walletInput(customer, "archived", 3)}})
+		syncUsage(t, source.alpha, billing.SyncUsageParams{SessionID: newStream(), Close: true, Events: []billing.UsageEvent{walletInput(customer, "archived", 3)}})
 		walletBalance(t, source.alpha, customer, 700, 300, 1000)
 		archived, err := invoke[*billing.Price](t.Context(), source.alpha, "UpdatePrice", initial.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(true), ExpectedRevision: &initial.Revision})
@@ -1068,7 +1068,7 @@ products:
 		walletMeter(t, w.beta, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "alpha", 1000)
-		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "beta"}})
+		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000), Source: "critical", SourceID: "beta"}})
 		require.NoError(t, err)
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, walletInput(customer, "same", 2))
@@ -1171,7 +1171,7 @@ products:
 		room := billing.MaxUsagePropertiesBytes - len(`{"note":"","units":1}`)
 		fits, over := walletInput(customer, "fits", 1), walletInput(customer, "over", 2)
 		fits.Properties, over.Properties = billing.UsageProperties{"units": 1, "note": strings.Repeat("a", room)}, billing.UsageProperties{"units": 2, "note": strings.Repeat("a", room+1)}
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{fits, over}})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{SessionID: newStream(), Events: []billing.UsageEvent{fits, over}})
 		require.Len(t, out.Refused, 1)
 		refused := refusedItem(t, out, 1)
 		require.Equal(t, http.StatusBadRequest, refused.Status)

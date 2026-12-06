@@ -69,7 +69,7 @@ func ActOnIncident(root RootCan, can PermCan, staff StaffCan) func(r *httpreques
 // IncidentActionRoutes are the routes whose operation limit an action spends, as
 // running their effect.
 var IncidentActionRoutes = map[incidents.Action]string{
-	incidents.ActionGrantAccess: "POST /v1/product-access",
+	incidents.ActionGrantAccess: "POST /v1/entitlement-grants",
 }
 
 // incidentActionWeight is how many operations an incident action spends

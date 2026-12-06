@@ -55,7 +55,7 @@ func custodyWorld(t *testing.T, hosted ...bool) (*authorityWorld, *nmiJournal, *
 			"collection_applications": map[string]any{a.alpha.MerchantID().UUID().String(): map[string]string{"id": merchantBTApplication, "public_api_key": "public-merchant"}}}})
 		require.NoError(t, err)
 	}
-	_, err := invoke[*billing.Custodian](t.Context(), a.alphaRemote, "SetCustodian", "owned", billing.SetCustodianParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant,
+	_, err := invoke[*billing.CardVault](t.Context(), a.alphaRemote, "SetCardVault", "owned", billing.SetCardVaultParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant,
 		Settings: map[string]any{"public_api_key": "public-merchant"}, Credentials: map[string]string{"api_key": "private-merchant"}})
 	require.NoError(t, err)
 	return a, journal, vendor
@@ -117,13 +117,13 @@ func TestCardCustody(t *testing.T) {
 		// Neither PSP is keyed "nmi": a PSP keyed by its rail is what the rail
 		// selector routes to, so it would shadow the second gateway.
 		first := nmiAccount("primary", "critical-primary")
-		first.Custodian = "owned"
+		first.CardVault = "owned"
 		primary, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", first)
 		require.NoError(t, err)
 		setNewPayments(t, a, primary.ID, true)
 		backup, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiAccount("backup", "critical-backup"))
 		require.NoError(t, err)
-		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", backup.ID, billing.UpdatePSPParams{Custodian: ptr("owned")})
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", backup.ID, billing.UpdatePSPParams{CardVault: ptr("owned")})
 		require.NoError(t, err)
 		card := saveStoredCard(t, a, a.aliceToken, primary.ID, vendor.collect(merchantBTTenant))
 
@@ -369,7 +369,7 @@ func TestCardCustody(t *testing.T) {
 
 	t.Run("OR-J12-S94/a-removal-set-aside-keeps-a-platform-card-from-export-until-a-retry-erases-it", func(t *testing.T) {
 		a, _, vendor := custodyWorld(t, true)
-		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP(billing.PlatformCustodian))
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP(billing.PlatformCardVault))
 		require.NoError(t, err)
 		setNewPayments(t, a, psp.ID, true)
 		card := saveStoredCard(t, a, a.aliceToken, psp.ID, vendor.collect(merchantBTTenant))
@@ -387,8 +387,8 @@ func TestCardCustody(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.id, m.status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" i JOIN "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+
 			" m ON m.merchant_id = i.merchant_id AND i.idempotency_key = 'payment_method_delete:' || m.id::text WHERE m.merchant_id = $1 AND m.id = $2", a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&operation, &cardStatus))
 		require.Equal(t, "removed", cardStatus)
-		require.Equal(t, billing.ProviderIntentID(operation), removal.Reference, "the pending removal names its operation")
-		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(operation)}, Reason: "set aside by hand"})
+		require.Equal(t, billing.ProviderOperationID(operation), removal.Reference, "the pending removal names its operation")
+		canceled, err := invoke[*billing.ProviderOperationCancelResult](t.Context(), a.alpha, "CancelProviderOperations", billing.CancelProviderOperationsParams{IDs: []billing.ProviderOperationID{billing.ProviderOperationID(operation)}, Reason: "set aside by hand"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)
 		operator(t, a.world, "writes", "full", "alpha", "review done")

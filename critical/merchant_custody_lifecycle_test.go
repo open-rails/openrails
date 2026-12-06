@@ -398,14 +398,14 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			})
 			custody := "owned"
 			if profile == "hosted-isolated-vault" {
-				custody = billing.PlatformCustodian
+				custody = billing.PlatformCardVault
 				_, err := a.deps.Vault.Logical().WriteWithContext(t.Context(), a.cfg.Vault.KVMount+"/data/openrails/platform_vault/"+merchantBTTenant, map[string]any{"data": map[string]any{"api_key": "private-merchant", "collection_applications": map[string]any{a.alpha.MerchantID().UUID().String(): map[string]string{"id": merchantBTApplication, "public_api_key": "public-merchant"}}}})
 				require.NoError(t, err)
 			} else {
-				_, err := invoke[*billing.Custodian](t.Context(), a.alphaRemote, "SetCustodian", "owned", billing.SetCustodianParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant, Settings: map[string]any{"public_api_key": "public-merchant"}, Credentials: map[string]string{"api_key": "private-merchant"}})
+				_, err := invoke[*billing.CardVault](t.Context(), a.alphaRemote, "SetCardVault", "owned", billing.SetCardVaultParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant, Settings: map[string]any{"public_api_key": "public-merchant"}, Credentials: map[string]string{"api_key": "private-merchant"}})
 				require.NoError(t, err)
 			}
-			_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "nmi", Rail: billing.RailNMI, Environment: "test", Custodian: custody, PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"}, TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"}})
+			_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "nmi", Rail: billing.RailNMI, Environment: "test", CardVault: custody, PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"}, TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"}})
 			require.NoError(t, err)
 			psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 			require.NoError(t, err)
@@ -483,7 +483,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.Equal(t, "engine", string(sub.CollectionPolicy))
 			require.NotNil(t, sub.CurrentPeriodEndsAt)
 			due := *sub.CurrentPeriodEndsAt
-			_, err = invoke[*billing.PSP](t.Context(), a.alpha, "UpdatePSP", psps.Items[0].ID, billing.UpdatePSPParams{Custodian: ptr("")})
+			_, err = invoke[*billing.PSP](t.Context(), a.alpha, "UpdatePSP", psps.Items[0].ID, billing.UpdatePSPParams{CardVault: ptr("")})
 			require.NoError(t, err, "changing new-card custody must preserve existing mandates")
 			status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))

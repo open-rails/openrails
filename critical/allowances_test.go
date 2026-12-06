@@ -39,9 +39,9 @@ func strict(customer billing.CustomerID, key, eventType string) billing.AdmitPar
 }
 
 // vote consumes one vote of customer's under key.
-func vote(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string) *billing.Consumption {
+func vote(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string) *billing.Reservation {
 	t.Helper()
-	out, err := invoke[*billing.Consumption](t.Context(), client, "Consume", key, strict(customer, key, "translation-vote"))
+	out, err := invoke[*billing.Reservation](t.Context(), client, "CreateReservation", key, strict(customer, key, "translation-vote"))
 	require.NoError(t, err)
 	require.Equal(t, customer, out.CustomerID)
 	require.Equal(t, map[string]catalog.Decimal{"translation-votes": "1"}, out.Units, "a vote takes one unit of the meter reading it")
@@ -90,7 +90,7 @@ func allowanceRows(t *testing.T, w *world, customer billing.CustomerID) []allowa
 }
 
 // reversalUnits are what a consumption's reversal gave back of each meter.
-func reversalUnits(t *testing.T, w *world, id billing.ConsumptionID) map[string]int64 {
+func reversalUnits(t *testing.T, w *world, id billing.ReservationID) map[string]int64 {
 	t.Helper()
 	rows, err := w.pool.Query(t.Context(), "SELECT meter_key, units FROM "+pgx.Identifier{w.schema, "allowance_log"}.Sanitize()+
 		" WHERE merchant_id = $1 AND id = $2 AND type = 'reversal'", w.alpha.MerchantID().UUID(), id.UUID())
@@ -142,7 +142,7 @@ func aiSpend(t *testing.T, client *openrails.Client, customer billing.CustomerID
 	t.Helper()
 	for i := range n {
 		k := fmt.Sprintf("%s-%d", key, i)
-		out, err := invoke[*billing.Consumption](t.Context(), client, "Consume", k, strict(customer, k, "ai-request"))
+		out, err := invoke[*billing.Reservation](t.Context(), client, "CreateReservation", k, strict(customer, k, "ai-request"))
 		require.NoError(t, err)
 		require.Nil(t, out.Refusal, k)
 	}
@@ -163,7 +163,7 @@ func TestAllowances(t *testing.T) {
 		first := vote(t, a.alphaRemote, customer, "vote-1")
 		require.Nil(t, first.Refusal)
 		require.False(t, first.ID.IsZero())
-		require.NotNil(t, first.ConsumedAt)
+		require.NotNil(t, first.ReservedAt)
 		require.Len(t, first.Allowances, 1)
 		require.Equal(t, catalog.Decimal("1"), first.Allowances[0].Used)
 		require.Equal(t, catalog.Decimal("0"), first.Allowances[0].Remaining)
@@ -176,12 +176,12 @@ func TestAllowances(t *testing.T) {
 		require.NotNil(t, second.Refusal.RetryAfterSeconds)
 		require.Positive(t, *second.Refusal.RetryAfterSeconds)
 		require.True(t, second.ID.IsZero(), "a refusal records nothing")
-		require.Nil(t, second.ConsumedAt)
+		require.Nil(t, second.ReservedAt)
 		require.Equal(t, catalog.Decimal("1"), voteLine(t, a.alphaRemote, customer).Used, "a refusal takes nothing")
 
 		// Premium's level alone gives translation requests: a base of 0
 		// refuses them.
-		requests, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "request-1", strict(customer, "request-1", "translation-request"))
+		requests, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "CreateReservation", "request-1", strict(customer, "request-1", "translation-request"))
 		require.NoError(t, err)
 		require.Equal(t, billing.DenyAllowanceNotGranted, requests.Refusal.DenyCode)
 		require.Equal(t, ptr("requests"), requests.Refusal.Allowance)
@@ -218,7 +218,7 @@ func TestAllowances(t *testing.T) {
 
 		// Losing premium reads the same week's count against the base.
 		{
-			_, err := w.alpha.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "plan ended"})
+			_, err := w.alpha.Entitlements().Revoke(t.Context(), grant.ID, billing.RevokeEntitlementGrantParams{Reason: "plan ended"})
 			require.NoError(t, err)
 		}
 		require.Equal(t, []string{"requests", "votes"}, allowanceKeys(mustAllowances(t, w.alpha, customer)))
@@ -278,7 +278,7 @@ func TestAllowances(t *testing.T) {
 				client = a.alphaRemote
 			}
 			wg.Go(func() {
-				out, err := invoke[*billing.Consumption](t.Context(), client, "Consume", fmt.Sprintf("race-%d", i), strict(customer, fmt.Sprintf("race-%d", i), "translation-vote"))
+				out, err := invoke[*billing.Reservation](t.Context(), client, "CreateReservation", fmt.Sprintf("race-%d", i), strict(customer, fmt.Sprintf("race-%d", i), "translation-vote"))
 				if err != nil {
 					t.Errorf("consume %d: %v", i, err)
 					return
@@ -309,9 +309,9 @@ func TestAllowances(t *testing.T) {
 		applyAllowances(t, a.alphaRemote, votesCatalog)
 		customer := billing.CustomerID(uuid.New())
 		body := strict(customer, "", "translation-vote")
-		consume := func(key string) (int, billing.Consumption) {
-			status, raw := a.request(t, http.MethodPost, "/v1/consumptions", a.alphaKey.Secret, body, map[string]string{"Idempotency-Key": key})
-			var out billing.Consumption
+		consume := func(key string) (int, billing.Reservation) {
+			status, raw := a.request(t, http.MethodPost, "/v1/reservations", a.alphaKey.Secret, body, map[string]string{"Idempotency-Key": key})
+			var out billing.Reservation
 			if status < 300 {
 				require.NoError(t, json.Unmarshal(raw, &out), string(raw))
 			}
@@ -322,26 +322,26 @@ func TestAllowances(t *testing.T) {
 		status, again := consume("vote")
 		require.Equal(t, http.StatusOK, status, "a retry answers the consumption it took")
 		require.Equal(t, first.ID, again.ID)
-		same(t, first.ConsumedAt, again.ConsumedAt)
+		same(t, first.ReservedAt, again.ReservedAt)
 		require.Equal(t, catalog.Decimal("1"), voteLine(t, a.alphaRemote, customer).Used, "once")
-		status, _ = a.request(t, http.MethodPost, "/v1/consumptions", a.alphaKey.Secret, body)
+		status, _ = a.request(t, http.MethodPost, "/v1/reservations", a.alphaKey.Secret, body)
 		require.Equal(t, http.StatusBadRequest, status, "the Idempotency-Key is required")
-		_, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "vote", strict(customer, "vote", "translation-request"))
+		_, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "CreateReservation", "vote", strict(customer, "vote", "translation-request"))
 		requireCode(t, err, billing.CodeIdempotencyKeyReused)
-		refused, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "second", body)
+		refused, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "CreateReservation", "second", body)
 		require.NoError(t, err)
 		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal.DenyCode)
 
 		// The action failed: the vote comes back, and the next takes it.
-		reversed, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", first.ID)
+		reversed, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "ReverseReservation", first.ID)
 		require.NoError(t, err)
 		require.Equal(t, first.ID, reversed.ID)
 		require.NotNil(t, reversed.ReversedAt)
 		require.Equal(t, catalog.Decimal("0"), reversed.Allowances[0].Used)
-		again2, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", first.ID)
+		again2, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "ReverseReservation", first.ID)
 		require.NoError(t, err)
 		same(t, reversed.ReversedAt, again2.ReversedAt, "reversing again answers it reversed")
-		retried, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "vote", body)
+		retried, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "CreateReservation", "vote", body)
 		require.NoError(t, err)
 		require.Equal(t, first.ID, retried.ID, "a reversed consumption still replays")
 		require.NotNil(t, retried.ReversedAt)
@@ -354,9 +354,9 @@ func TestAllowances(t *testing.T) {
 		// unavailable and takes nothing, while a reversal, which gives back
 		// to the stored grant alone, still commits.
 		conn.down.Store(true)
-		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "down", body)
+		_, err = invoke[*billing.Reservation](t.Context(), a.alphaRemote, "CreateReservation", "down", body)
 		requireUnavailable(t, err)
-		reversedThird, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", third.ID)
+		reversedThird, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "ReverseReservation", third.ID)
 		require.NoError(t, err)
 		require.NotNil(t, reversedThird.ReversedAt)
 		require.Empty(t, reversedThird.Allowances, "its lines wait for the store")
@@ -371,18 +371,18 @@ func TestAllowances(t *testing.T) {
 		require.Nil(t, before.Refusal)
 		_, err = invoke[*billing.CustomerAllowance](t.Context(), a.alphaRemote, "RefillCustomerAllowance", customer, billing.RefillCustomerAllowanceParams{Allowance: "votes", SourceID: "refill", Reason: "support ticket"})
 		require.NoError(t, err)
-		afterRefill, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", before.ID)
+		afterRefill, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "ReverseReservation", before.ID)
 		require.NoError(t, err)
 		require.NotNil(t, afterRefill.ReversedAt)
 		line := voteLine(t, a.alphaRemote, customer)
 		require.Equal(t, catalog.Decimal("1"), line.Remaining, "one vote a week, not two")
 		require.Equal(t, map[string]int64{"translation-votes": 0}, reversalUnits(t, a.world, before.ID), "the reversal gave nothing back")
 
-		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", billing.ConsumptionID(uuid.Must(uuid.NewV7())))
+		_, err = invoke[*billing.Reservation](t.Context(), a.alphaRemote, "ReverseReservation", billing.ReservationID(uuid.Must(uuid.NewV7())))
 		requireCode(t, err, billing.CodeResourceNotFound)
-		_, err = invoke[*billing.Consumption](t.Context(), a.betaRemote, "ReverseConsumption", first.ID)
+		_, err = invoke[*billing.Reservation](t.Context(), a.betaRemote, "ReverseReservation", first.ID)
 		requireCode(t, err, billing.CodeResourceNotFound)
-		_, err = invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "unknown", strict(customer, "unknown", "undeclared"))
+		_, err = invoke[*billing.Reservation](t.Context(), a.alphaRemote, "CreateReservation", "unknown", strict(customer, "unknown", "undeclared"))
 		requireCode(t, err, billing.CodeInvalidParam)
 	})
 
@@ -425,7 +425,7 @@ func TestAllowances(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []billing.UsageRow{{Key: "translation-vote", EventCount: 1, Amount: "0"}}, report.Data, "shown at amount 0")
 
-		_, err = invoke[*billing.Consumption](t.Context(), a.alpha, "Consume", "compute", strict(customer, "compute", "compute"))
+		_, err = invoke[*billing.Reservation](t.Context(), a.alpha, "CreateReservation", "compute", strict(customer, "compute", "compute"))
 		requireCode(t, err, billing.CodeMeterPriced)
 	})
 
@@ -501,7 +501,7 @@ products:
 		require.NoError(t, err)
 
 		// Usage reporting and metered prices still need one.
-		_, err = invoke[*billing.SyncUsageResult](t.Context(), a.alphaRemote, "SyncUsage", billing.SyncUsageParams{StreamID: newStream()})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), a.alphaRemote, "SyncUsage", billing.SyncUsageParams{SessionID: newStream()})
 		requireNoStore(t, err)
 	})
 
@@ -522,7 +522,7 @@ allowances:
 		spend := func(key string, n int) {
 			t.Helper()
 			for i := range n {
-				out, err := invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", fmt.Sprintf("%s-%d", key, i), strict(customer, fmt.Sprintf("%s-%d", key, i), "ai-request"))
+				out, err := invoke[*billing.Reservation](t.Context(), w.alpha, "CreateReservation", fmt.Sprintf("%s-%d", key, i), strict(customer, fmt.Sprintf("%s-%d", key, i), "ai-request"))
 				require.NoError(t, err)
 				require.Nil(t, out.Refusal, "%s %d", key, i)
 			}
@@ -546,7 +546,7 @@ allowances:
 
 		// Thirty spend; the thirty-first waits for the next week's ten.
 		spend("full", 30)
-		refused, err := invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", "past", strict(customer, "past", "ai-request"))
+		refused, err := invoke[*billing.Reservation](t.Context(), w.alpha, "CreateReservation", "past", strict(customer, "past", "ai-request"))
 		require.NoError(t, err)
 		require.Equal(t, billing.DenyAllowanceExhausted, refused.Refusal.DenyCode)
 		same(t, ptr(reset()), refused.Refusal.ResetsAt)
@@ -656,7 +656,7 @@ products:
 		w.clock.advanceTo(t0.AddDate(0, 0, 1))
 		grantAllowanceProduct(t, w.alpha, rolled, "basic", 24*60)
 		{
-			_, err := w.alpha.Access().Revoke(t.Context(), proroll.ID, billing.RevokeProductAccessParams{Reason: "downgrade"})
+			_, err := w.alpha.Entitlements().Revoke(t.Context(), proroll.ID, billing.RevokeEntitlementGrantParams{Reason: "downgrade"})
 			require.NoError(t, err)
 		}
 		require.Equal(t, catalog.Decimal("30"), aiLine(t, w.alpha, rolled).Capacity, "basic's level")
@@ -704,7 +704,7 @@ allowances:
 		for i := range 20 {
 			wg.Go(func() {
 				key := fmt.Sprintf("exact-%d", i)
-				out, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", key, strict(customer, key, "translation-vote"))
+				out, err := invoke[*billing.Reservation](t.Context(), a.alphaRemote, "CreateReservation", key, strict(customer, key, "translation-vote"))
 				if err != nil || out.Refusal != nil {
 					t.Errorf("consume %d: %v %+v", i, err, out)
 				}

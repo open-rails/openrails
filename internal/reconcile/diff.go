@@ -1812,7 +1812,7 @@ func diffPaymentMethods(provider Provider, local *LocalState, ridx *remoteIndex,
 // wire id; a memo that is not a UUID stays verbatim.
 func operationRef(memoLocalID string) string {
 	if u, err := uuid.Parse(memoLocalID); err == nil {
-		return billing.ProviderIntentID(u).String()
+		return billing.ProviderOperationID(u).String()
 	}
 	return memoLocalID
 }

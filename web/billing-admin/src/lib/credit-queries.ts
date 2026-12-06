@@ -6,7 +6,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query"
 
-import type { WalletGrantInput } from "#orba/lib/api/credit-types"
+import type { CreditGrantInput } from "#orba/lib/api/credit-types"
 
 export const creditCustomerKey = (merchant: string, customer: string) =>
   ["merchant", merchant, "customers", customer] as const
@@ -15,9 +15,9 @@ export function createCreditQueries(client: AdminClient, api: AdminAPI) {
   const scopedCustomerKey = (merchant: string, customer: string) =>
     [...client.queryRoot(merchant), "customers", customer] as const
   const {
-    createWalletGrant,
-    listWalletGrants,
-    listWalletTransactions,
+    createCreditGrant,
+    listCreditGrants,
+    listCreditTransactions,
   } = api
 
   // An embedded console with no merchant prop has the empty slug; it is still
@@ -40,7 +40,7 @@ export function createCreditQueries(client: AdminClient, api: AdminAPI) {
       queryOptions({
         queryKey: [
           ...scopedCustomerKey(merchant, customer),
-          "wallet-grants",
+          "credit-grants",
           currency,
           limit,
           cursor,
@@ -48,7 +48,7 @@ export function createCreditQueries(client: AdminClient, api: AdminAPI) {
         enabled: Boolean(customer && currency),
         queryFn: ({ signal }) => {
           assertMerchant(merchant)
-          return listWalletGrants(customer, currency, limit, cursor, signal)
+          return listCreditGrants(customer, currency, limit, cursor, signal)
         },
       }),
     transactions: (
@@ -69,7 +69,7 @@ export function createCreditQueries(client: AdminClient, api: AdminAPI) {
         enabled: Boolean(customer && currency),
         queryFn: ({ signal }) => {
           assertMerchant(merchant)
-          return listWalletTransactions(
+          return listCreditTransactions(
             customer,
             currency,
             limit,
@@ -83,9 +83,9 @@ export function createCreditQueries(client: AdminClient, api: AdminAPI) {
   const creditMutations = {
     grant: (client: QueryClient, merchant: string, customer: string) =>
       mutationOptions({
-        mutationFn: (input: WalletGrantInput) => {
+        mutationFn: (input: CreditGrantInput) => {
           assertMerchant(merchant)
-          return createWalletGrant(customer, input)
+          return createCreditGrant(customer, input)
         },
         onSettled: () =>
           client.invalidateQueries({

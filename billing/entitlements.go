@@ -6,24 +6,24 @@ import (
 	"github.com/google/uuid"
 )
 
-// ProductAccessID names one product-access window (pa_).
-type ProductAccessID uuid.UUID
+// EntitlementGrantID names one entitlement grant window (eg_).
+type EntitlementGrantID uuid.UUID
 
-const productAccessIDPrefix = "pa_"
+const entitlementGrantIDPrefix = "eg_"
 
-func ParseProductAccessID(s string) (ProductAccessID, error) {
-	u, err := parsePrefixedID("product access", productAccessIDPrefix, s)
-	return ProductAccessID(u), err
+func ParseEntitlementGrantID(s string) (EntitlementGrantID, error) {
+	u, err := parsePrefixedID("entitlement grant", entitlementGrantIDPrefix, s)
+	return EntitlementGrantID(u), err
 }
 
-func (id ProductAccessID) UUID() uuid.UUID { return uuid.UUID(id) }
-func (id ProductAccessID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
-func (id ProductAccessID) String() string {
-	return formatPrefixedID(productAccessIDPrefix, uuid.UUID(id))
+func (id EntitlementGrantID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id EntitlementGrantID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id EntitlementGrantID) String() string {
+	return formatPrefixedID(entitlementGrantIDPrefix, uuid.UUID(id))
 }
-func (id ProductAccessID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
-func (id *ProductAccessID) UnmarshalText(text []byte) error {
-	parsed, err := ParseProductAccessID(string(text))
+func (id EntitlementGrantID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+func (id *EntitlementGrantID) UnmarshalText(text []byte) error {
+	parsed, err := ParseEntitlementGrantID(string(text))
 	*id = parsed
 	return err
 }
@@ -109,17 +109,17 @@ type CustomerEntitlement struct {
 	Quantity    *int       `json:"quantity"`
 }
 
-// ProductAccessSourceType is what a product-access window came from.
-type ProductAccessSourceType string
+// EntitlementGrantSourceType is what an entitlement grant window came from.
+type EntitlementGrantSourceType string
 
 const (
-	ProductAccessSourcePurchase     ProductAccessSourceType = "purchase"
-	ProductAccessSourceSubscription ProductAccessSourceType = "subscription"
-	// ProductAccessSourceGrace is the access a failed renewal keeps while it
+	EntitlementGrantSourcePurchase     EntitlementGrantSourceType = "purchase"
+	EntitlementGrantSourceSubscription EntitlementGrantSourceType = "subscription"
+	// EntitlementGrantSourceGrace is the access a failed renewal keeps while it
 	// is retried.
-	ProductAccessSourceGrace ProductAccessSourceType = "grace"
-	// ProductAccessSourceGrant is a free grant by staff or an import.
-	ProductAccessSourceGrant ProductAccessSourceType = "grant"
+	EntitlementGrantSourceGrace EntitlementGrantSourceType = "grace"
+	// EntitlementGrantSourceGrant is a free grant by staff or an import.
+	EntitlementGrantSourceGrant EntitlementGrantSourceType = "grant"
 )
 
 // GrantReason is why a product was granted free.
@@ -134,21 +134,21 @@ const (
 	GrantReasonMigration GrantReason = "migration"
 )
 
-// ProductAccessGrant is one window of a product a customer holds: they hold
+// EntitlementGrant is one window of a product a customer holds: they hold
 // the product's current keys while it is live. SourceID is the source's own
 // wire id (pay_ for a purchase, sub_ for a subscription period or grace, the
 // idempotency key of a free grant). GrantReason, GrantedBy and Note are set
 // for a free grant. A window no source dated starts when OpenRails recorded
 // it.
-type ProductAccessGrant struct {
-	ID          ProductAccessID         `json:"id"`
-	CustomerID  CustomerID              `json:"customer_id"`
-	ProductID   ProductID               `json:"product_id"`
-	ProductKey  string                  `json:"product_key"`
-	ProductName string                  `json:"product_name"`
-	SourceType  ProductAccessSourceType `json:"source_type"`
-	SourceID    string                  `json:"source_id"`
-	PaymentID   *PaymentID              `json:"payment_id"`
+type EntitlementGrant struct {
+	ID          EntitlementGrantID         `json:"id"`
+	CustomerID  CustomerID                 `json:"customer_id"`
+	ProductID   ProductID                  `json:"product_id"`
+	ProductKey  string                     `json:"product_key"`
+	ProductName string                     `json:"product_name"`
+	SourceType  EntitlementGrantSourceType `json:"source_type"`
+	SourceID    string                     `json:"source_id"`
+	PaymentID   *PaymentID                 `json:"payment_id"`
 	// Quantity is the seats the window gives: its per-seat subscription's;
 	// null otherwise.
 	Quantity     *int         `json:"quantity"`
@@ -164,17 +164,17 @@ type ProductAccessGrant struct {
 	UpdatedAt    time.Time    `json:"updated_at"`
 }
 
-// RevokeProductAccessParams says why staff take a product back.
-type RevokeProductAccessParams struct {
+// RevokeEntitlementGrantParams says why staff take a product back.
+type RevokeEntitlementGrantParams struct {
 	Reason string `json:"reason"`
 }
 
-// CreateProductAccessParams grants a customer a product free. At most one of
+// CreateEntitlementGrantParams grants a customer a product free. At most one of
 // Hours and EndsAt: Hours extends the customer's access to the product, from
 // the end of their latest live window of it (or now); EndsAt ends this grant
 // at a fixed instant from now; neither grants it indefinitely, with no extra
 // permission. Reason defaults to staff; Note is kept with the grant.
-type CreateProductAccessParams struct {
+type CreateEntitlementGrantParams struct {
 	CustomerID CustomerID  `json:"customer_id"`
 	ProductID  ProductID   `json:"product_id"`
 	Hours      *int        `json:"hours"`
@@ -183,26 +183,26 @@ type CreateProductAccessParams struct {
 	Note       *string     `json:"note"`
 }
 
-// CreateProductAccessBatchParams grants 1 to MaxBatchItems products, across
+// CreateEntitlementGrantBatchParams grants 1 to MaxBatchItems products, across
 // any customers, in one transaction. Reusing an Idempotency-Key for other
 // items is ErrIdempotencyKeyReused.
-type CreateProductAccessBatchParams struct {
-	Items []CreateProductAccessParams `json:"items"`
+type CreateEntitlementGrantBatchParams struct {
+	Items []CreateEntitlementGrantParams `json:"items"`
 }
 
-// CreateProductAccessBatchResult is every grant, in request order.
-type CreateProductAccessBatchResult struct {
-	Items []ProductAccessGrant `json:"items"`
+// CreateEntitlementGrantBatchResult is every grant, in request order.
+type CreateEntitlementGrantBatchResult struct {
+	Items []EntitlementGrant `json:"items"`
 }
 
-// ProductAccessListParams pages product-access windows, newest first, of
+// EntitlementGrantListParams pages entitlement grant windows, newest first, of
 // the named customers and products (each 1 to MaxBatchItems; none: any);
 // LiveOnly keeps those live now. IDs instead reads 1 to MaxBatchItems named
 // windows in one page; unknown ones are absent.
-type ProductAccessListParams struct {
+type EntitlementGrantListParams struct {
 	PageRequest
-	CustomerIDs []CustomerID      `form:"customer_id,comma"`
-	ProductIDs  []ProductID       `form:"product_id,comma"`
-	LiveOnly    bool              `form:"live"`
-	IDs         []ProductAccessID `form:"ids,comma"`
+	CustomerIDs []CustomerID         `form:"customer_id,comma"`
+	ProductIDs  []ProductID          `form:"product_id,comma"`
+	LiveOnly    bool                 `form:"live"`
+	IDs         []EntitlementGrantID `form:"ids,comma"`
 }
