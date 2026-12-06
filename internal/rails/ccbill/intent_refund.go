@@ -54,14 +54,17 @@ type ccbillRefundAdapter struct {
 	Rails railresolve.Source
 	// DataLinkBaseURL overrides the DataLink endpoint (test seam).
 	DataLinkBaseURL string
-	Log             *slog.Logger
+	// Pacing shares DataLink lockout/slot state across replicas.
+	Pacing ccbillint.Pacing
+	Log    *slog.Logger
 }
 
-func NewCCBillRefundAdapter(d *db.DB, rails railresolve.Source, clock clockwork.Clock, dataLinkBaseURL string) intents.RefundAdapter {
+func NewCCBillRefundAdapter(d *db.DB, rails railresolve.Source, clock clockwork.Clock, dataLinkBaseURL string, pacing ccbillint.Pacing) intents.RefundAdapter {
 	return &ccbillRefundAdapter{
 		RefundReservations: intents.RefundReservations{DB: d, Clock: clock},
 		Rails:              rails,
 		DataLinkBaseURL:    dataLinkBaseURL,
+		Pacing:             pacing,
 		Log:                d.Log,
 	}
 }
@@ -76,7 +79,7 @@ func (a *ccbillRefundAdapter) BeforeFence(ctx context.Context, intent gen.Billin
 		out := a.Verify(ctx, intent, p)
 		return nil, &out
 	}
-	client, err := dataLinkForMerchant(ctx, a.Log, controls.View{DB: a.DB}.Posture(ctx, intent.MerchantID).ReadOnly(), a.Rails, a.DataLinkBaseURL)
+	client, err := dataLinkForMerchant(ctx, a.Log, controls.View{DB: a.DB}.Posture(ctx, intent.MerchantID).ReadOnly(), a.Rails, a.DataLinkBaseURL, a.Pacing)
 	switch {
 	case errors.Is(err, errNoDataLink):
 		out := a.refuse(ctx, intent, p, "its CCBill PSP has no DataLink credentials", nil)
@@ -193,7 +196,7 @@ func (a *ccbillRefundAdapter) Verify(ctx context.Context, intent gen.BillingActi
 	if wasSent && now.Sub(sent) > intents.CCBillReadWindow {
 		return intents.Ambiguous("CCBill showed no refund of subscription " + p.ProviderTarget + " in the " + intents.CCBillReadWindow.String() + " after its send: it waits on CCBill's Refund notice or an operator (openrails intents resolve)")
 	}
-	client, err := dataLinkForMerchant(ctx, a.Log, true, a.Rails, a.DataLinkBaseURL)
+	client, err := dataLinkForMerchant(ctx, a.Log, true, a.Rails, a.DataLinkBaseURL, a.Pacing)
 	if err != nil {
 		return intents.Ambiguous("ccbill rail not armable; cannot verify: " + err.Error())
 	}
@@ -228,7 +231,7 @@ func (a *ccbillRefundAdapter) Resolve(ctx context.Context, intent gen.BillingAct
 	if a.booked(ctx, p) {
 		return intents.Succeeded(map[string]any{"rail_subscription_id": p.ProviderTarget, "booked": true}), nil
 	}
-	client, err := dataLinkForMerchant(ctx, a.Log, true, a.Rails, a.DataLinkBaseURL)
+	client, err := dataLinkForMerchant(ctx, a.Log, true, a.Rails, a.DataLinkBaseURL, a.Pacing)
 	if err != nil {
 		return intents.Outcome{}, intents.RejectResolution("ccbill rail not armable: %v", err)
 	}

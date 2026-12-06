@@ -400,12 +400,12 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	cancels := intents.NewProviderCancelHandler(
 		nmirail.NewNMICancelAdapter(r.DB, nmiClients, clock),
 		striperail.NewStripeCancelAdapter(r.DB, r.RailConfigs, r.StripeClients, clock),
-		ccbillrail.NewCCBillCancelAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL), // an unarmed rail parks
+		ccbillrail.NewCCBillCancelAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL, r.DataLinkPacing()), // an unarmed rail parks
 	)
 	refunds := intents.NewRefundHandler(r.DB, clock,
 		nmirail.NewRefundAdapter(r.DB, nmiClients, clock),
 		striperail.NewRefundAdapter(r.DB, r.RailConfigs, clock, r.StripeClients),
-		ccbillrail.NewCCBillRefundAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL),
+		ccbillrail.NewCCBillRefundAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL, r.DataLinkPacing()),
 	)
 	tierChanges := intents.NewTierChangeHandler(
 		checkout.NewNMITierChangeAdapter(r.Collector),

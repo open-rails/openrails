@@ -71,6 +71,11 @@ var ErrRefundUnsupported = rails.Sentinel("CCBill refunds a subscription's one c
 // maxSubscriptionManagementResponseBytes bounds one SMS response (tiny XML).
 const maxSubscriptionManagementResponseBytes = 1 << 20
 
+// SubscriptionManagementTimeout bounds one subscriptionManagement.cgi round-trip
+// so status reads, cancels, and refunds never inherit DataLinkClient.HTTPClient's
+// 15-minute bulk CSV export timeout.
+const SubscriptionManagementTimeout = 15 * time.Second
+
 // subscriptionStatusExpiryFields are consulted in order for the paid-through
 // date: an active sub carries nextBillingDate (next charge), a dead one
 // expirationDate (when access ended).
@@ -234,7 +239,7 @@ func (c *DataLinkClient) ViewSubscriptionStatus(ctx context.Context, subscriptio
 		return SubscriptionStatusResult{}, fmt.Errorf("ccbill viewSubscriptionStatus: %w", err)
 	}
 	if bare != "" {
-		if err := classifyResultsCode(bare); err != nil {
+		if err := c.classifyResultsCode(ctx, actionViewSubscriptionStatus, bare); err != nil {
 			return SubscriptionStatusResult{}, fmt.Errorf("ccbill viewSubscriptionStatus: %w", err)
 		}
 		return SubscriptionStatusResult{}, fmt.Errorf("%w: provider answered bare code %q", ErrStatusUnanswered, bare)
@@ -242,7 +247,7 @@ func (c *DataLinkClient) ViewSubscriptionStatus(ctx context.Context, subscriptio
 	raw, ok := fields["subscriptionStatus"]
 	if !ok || strings.TrimSpace(raw) == "" {
 		if code, hasCode := fields["results"]; hasCode {
-			if err := classifyResultsCode(code); err != nil {
+			if err := c.classifyResultsCode(ctx, actionViewSubscriptionStatus, code); err != nil {
 				return SubscriptionStatusResult{}, fmt.Errorf("ccbill viewSubscriptionStatus: %w", err)
 			}
 			return SubscriptionStatusResult{}, fmt.Errorf("%w: provider answered results=%q", ErrStatusUnanswered, code)
@@ -287,8 +292,9 @@ func (c *DataLinkClient) CancelSubscription(ctx context.Context, subscriptionID 
 	if results == "1" {
 		return CancelResult{Results: results}, nil
 	}
-	// Internal/provider errors retain uncertainty; they never authorize a resend.
-	if err := classifyResultsCode(results); err != nil {
+	// Internal/provider and auth errors retain their exact classification and
+	// trip the shared auth-lockout circuit breaker on login refusals.
+	if err := c.classifyResultsCode(ctx, actionCancelSubscription, results); err != nil {
 		return CancelResult{Results: results}, err
 	}
 	return CancelResult{Results: results}, fmt.Errorf("%w: results=%q", ErrCancelRejected, results)
@@ -338,13 +344,16 @@ func (c *DataLinkClient) RefundTransaction(ctx context.Context, subscriptionID s
 	if results == "" {
 		results = strings.TrimSpace(fields["results"])
 	}
-	switch {
-	case results == "1":
+	if results == "1" {
 		return RefundResult{Results: results, Amount: wire}, nil
-	case refusedCodes[results]:
+	}
+	if err := c.classifyResultsCode(ctx, actionRefundTransaction, results); err != nil {
+		return RefundResult{Results: results, Amount: wire}, err
+	}
+	if refusedCodes[results] {
 		return RefundResult{Results: results, Amount: wire}, fmt.Errorf("%w: results=%q", ErrRefundRejected, results)
 	}
-	// -7, no code, or one the guide does not document: it may have refunded.
+	// No code, or one the guide does not document: it may have refunded.
 	return RefundResult{Results: results, Amount: wire}, fmt.Errorf("%w: results=%q", ErrDataLinkIndeterminate, results)
 }
 
@@ -380,11 +389,44 @@ func WireAmount(amount moneyutil.Cents, currency string) (string, error) {
 
 // CCBill documents -7 for both input/authentication failures and internal
 // database errors. An observed denial cannot make every -7 safe to resend.
-func classifyResultsCode(code string) error {
-	if strings.TrimSpace(strings.Trim(code, `"`)) == "-7" {
+// Explicit login/access refusal codes (-1, -8, -9, -10, -12) are classified as
+// ErrDataLinkAuth and recorded against the login's shared auth-lockout breaker.
+// Action-permission refusals (-9) on mutation actions (cancel/refund) still
+// return ErrDataLinkAuth without tripping the login-wide 1-hour lockout, so a
+// read-only DataLink login failing a mutation does not block reads/exports.
+func (c *DataLinkClient) classifyResultsCode(ctx context.Context, action, code string) error {
+	clean := strings.TrimSpace(strings.Trim(code, `"`))
+	if clean == "-7" {
 		return fmt.Errorf("%w: results=%q", ErrDataLinkIndeterminate, "-7")
 	}
+	if reason := probeRefusals[clean]; reason != "" {
+		authErr := fmt.Errorf("%w: results=%s: %s", ErrDataLinkAuth, clean, reason)
+		if clean == "-9" && action != actionViewSubscriptionStatus {
+			return authErr
+		}
+		return c.recordAndWrapAuthFailure(ctx, authErr, clean == "-12")
+	}
 	return nil
+}
+
+func (c *DataLinkClient) smsRequestTimeout() time.Duration {
+	if c.smsTimeout > 0 {
+		return c.smsTimeout
+	}
+	return SubscriptionManagementTimeout
+}
+
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+func (c *DataLinkClient) noRedirectHTTPClient() *http.Client {
+	var client http.Client
+	if c.HTTPClient != nil {
+		client = *c.HTTPClient
+	}
+	client.CheckRedirect = noRedirect
+	return &client
 }
 
 // subscriptionManagementForm authenticates the configured subaccount explicitly.
@@ -411,14 +453,31 @@ func (c *DataLinkClient) postSubscriptionManagement(ctx context.Context, action,
 }
 
 func (c *DataLinkClient) postSubscriptionManagementForm(ctx context.Context, action string, form url.Values) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+subscriptionManagementPath, strings.NewReader(form.Encode()))
+	if until, wait, locked := c.authLockout(ctx); locked {
+		return "", &AuthLockoutError{Until: until, Wait: wait}
+	}
+	release, err := c.acquireSMS(ctx)
+	if err != nil {
+		return "", fmt.Errorf("ccbill %s: %w", action, err)
+	}
+	defer release()
+
+	// Re-check lockout in case another in-flight call tripped it while we waited.
+	if until, wait, locked := c.authLockout(ctx); locked {
+		return "", &AuthLockoutError{Until: until, Wait: wait}
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, c.smsRequestTimeout())
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.BaseURL+subscriptionManagementPath, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", fmt.Errorf("ccbill %s: build request: %w", action, err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("User-Agent", "OpenRails/1.0")
 
-	resp, err := c.HTTPClient.Do(req)
+	resp, err := c.noRedirectHTTPClient().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("ccbill %s: %w", action, err)
 	}
@@ -435,14 +494,16 @@ func (c *DataLinkClient) postSubscriptionManagementForm(ctx context.Context, act
 
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return "", fmt.Errorf("%w (http %d)", ErrDataLinkAuth, resp.StatusCode)
+		authErr := fmt.Errorf("%w (http %d)", ErrDataLinkAuth, resp.StatusCode)
+		return "", c.recordAndWrapAuthFailure(ctx, authErr, false)
 	case http.StatusOK:
 		// fall through to body classification
 	default:
 		return "", fmt.Errorf("ccbill %s: unexpected http status %d", action, resp.StatusCode)
 	}
 	if isDataLinkAuthErrorBody(body) {
-		return "", fmt.Errorf("%w: %s", ErrDataLinkAuth, truncateForError(body))
+		authErr := fmt.Errorf("%w: %s", ErrDataLinkAuth, truncateForError(body))
+		return "", c.recordAndWrapAuthFailure(ctx, authErr, false)
 	}
 	if body == "" {
 		return "", fmt.Errorf("ccbill %s: empty response body", action)

@@ -21,7 +21,7 @@ var errNoDataLink = errors.New("no datalink credentials")
 // writes nothing. Fail closed: an unarmed rail or missing datalink credentials
 // (errNoDataLink) error. endpointOverride is a test seam for fake DataLink
 // servers.
-func dataLinkForMerchant(ctx context.Context, logger *slog.Logger, readOnly bool, src railresolve.Source, endpointOverride string) (*ccbillint.DataLinkClient, error) {
+func dataLinkForMerchant(ctx context.Context, logger *slog.Logger, readOnly bool, src railresolve.Source, endpointOverride string, pacing ccbillint.Pacing) (*ccbillint.DataLinkClient, error) {
 	if src == nil {
 		return nil, errors.New("ccbill rail resolution is not configured")
 	}
@@ -35,6 +35,7 @@ func dataLinkForMerchant(ctx context.Context, logger *slog.Logger, readOnly bool
 	}
 	dl := ccbillint.NewDataLinkClient(logger, c)
 	dl.ReadOnly = readOnly
+	dl.Pacing = pacing
 	if endpointOverride != "" {
 		dl.BaseURL = endpointOverride
 		dl.LoopbackFixture = true
