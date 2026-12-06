@@ -131,8 +131,17 @@ type Staff struct {
 	Merchant billing.MerchantID
 }
 
+// Root is a root-tier route's admitted identity, with the route it was
+// admitted for. Cross-merchant; carries no merchant binding.
+type Root struct {
+	Identity
+	// Route is the key of the route the gate admitted it for.
+	Route string
+}
+
 type identityKey struct{}
 type staffKey struct{}
+type rootKey struct{}
 type verifiedKey struct{}
 
 // BindVerified records the request's Verified: the route gate's later steps
@@ -189,6 +198,12 @@ func BindStaff(ctx context.Context, s Staff) context.Context {
 	return context.WithValue(ctx, staffKey{}, s)
 }
 
+// BindRoot records a root-tier route's admitted identity. Only the route gate
+// calls it.
+func BindRoot(ctx context.Context, r Root) context.Context {
+	return context.WithValue(ctx, rootKey{}, r)
+}
+
 // IdentityFromContext is a customer route's admitted identity.
 func IdentityFromContext(ctx context.Context) (Identity, bool) {
 	if ctx == nil {
@@ -205,4 +220,13 @@ func StaffFromContext(ctx context.Context) (Staff, bool) {
 	}
 	s, ok := ctx.Value(staffKey{}).(Staff)
 	return s, ok && s.Subject != "" && !s.Merchant.IsZero()
+}
+
+// RootFromContext is a root-tier route's admitted identity.
+func RootFromContext(ctx context.Context) (Root, bool) {
+	if ctx == nil {
+		return Root{}, false
+	}
+	r, ok := ctx.Value(rootKey{}).(Root)
+	return r, ok && r.Subject != "" && r.Route != ""
 }

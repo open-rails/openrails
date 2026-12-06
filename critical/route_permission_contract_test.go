@@ -179,6 +179,9 @@ func (p *catalogProbe) probe(t *testing.T) (int, []string) {
 		switch route.Auth {
 		case httproutes.AuthMerchant, httproutes.AuthApplication:
 			require.Len(t, pair.Names(), 2, "%s names its merchant: and root: permission", route.Key())
+		case httproutes.AuthRoot:
+			require.Empty(t, pair.Merchant, "%s is root-only and names no merchant: permission", route.Key())
+			require.NotEmpty(t, pair.Root, "%s names its root: permission", route.Key())
 		default:
 			require.Empty(t, pair.Names(), "%s's tier checks no permission", route.Key())
 			continue
@@ -195,6 +198,15 @@ func (p *catalogProbe) probe(t *testing.T) (int, []string) {
 			if got != "" {
 				require.Equal(t, string(code), got, route.Key())
 			}
+		}
+		if route.Auth == httproutes.AuthRoot {
+			refused(p.alphaKey.Secret, billing.CodePermissionRequired, "a merchant key")
+			person := credential(p.twin, pair.Root, func() string { return p.rootPerson(t, p.twins[pair.Root]) })
+			others := credential(p.otherRoot, pair.Root, func() string { return p.rootPerson(t, p.others[pair.Root]) })
+			refused(others, billing.CodePermissionRequired, "a person with every root: name but "+string(pair.Root))
+			status, code := probeRoute(t, p.authorityWorld, route, person)
+			require.False(t, gateRefused(status, code), "%s refused its root permission %s: %d %s", route.Key(), pair.Root, status, code)
+			continue
 		}
 		refused(credential(p.lacking, pair.Merchant, func() string {
 			return roleKey(t, p.authorityWorld, roleName("lacks", pair.Merchant), merchantPermissions(pair.Merchant)...)

@@ -2332,6 +2332,46 @@ pkg openrails/billing, type DelinquencyHostEvent struct, OverdueInvoices int64 `
 pkg openrails/billing, type DelinquencyHostEvent struct, OverdueStartedAt *time.Time `json:"overdue_started_at,omitempty"`
 pkg openrails/billing, type DelinquencyHostEvent struct, ToState string `json:"to_state"`
 pkg openrails/billing, type DenyCode string
+pkg openrails/billing, type DeploymentDegradedMerchant struct
+pkg openrails/billing, type DeploymentDegradedMerchant struct, Attempts int64 `json:"attempts"`
+pkg openrails/billing, type DeploymentDegradedMerchant struct, ErrorRate float64 `json:"error_rate"`
+pkg openrails/billing, type DeploymentDegradedMerchant struct, Errors int64 `json:"errors"`
+pkg openrails/billing, type DeploymentDegradedMerchant struct, MerchantID MerchantID `json:"merchant_id"`
+pkg openrails/billing, type DeploymentDegradedMerchant struct, MerchantSlug string `json:"merchant_slug"`
+pkg openrails/billing, type DeploymentDegradedMerchant struct, PortalFailures int64 `json:"portal_failures"`
+pkg openrails/billing, type DeploymentPaymentHealth struct
+pkg openrails/billing, type DeploymentPaymentHealth struct, CheckoutFunnel []DeploymentSurfaceFunnel `json:"checkout_funnel"`
+pkg openrails/billing, type DeploymentPaymentHealth struct, DegradedMerchants []DeploymentDegradedMerchant `json:"degraded_merchants"`
+pkg openrails/billing, type DeploymentPaymentHealth struct, PortalFailures []DeploymentPortalFailureSummary `json:"portal_failures"`
+pkg openrails/billing, type DeploymentPaymentHealth struct, Rails []DeploymentRailHealth `json:"rails"`
+pkg openrails/billing, type DeploymentPaymentHealth struct, Window DeploymentPaymentHealthWindow `json:"window"`
+pkg openrails/billing, type DeploymentPaymentHealthParams struct
+pkg openrails/billing, type DeploymentPaymentHealthParams struct, Last string `form:"last"`
+pkg openrails/billing, type DeploymentPaymentHealthWindow struct
+pkg openrails/billing, type DeploymentPaymentHealthWindow struct, From time.Time `json:"from"`
+pkg openrails/billing, type DeploymentPaymentHealthWindow struct, Last string `json:"last"`
+pkg openrails/billing, type DeploymentPaymentHealthWindow struct, To time.Time `json:"to"`
+pkg openrails/billing, type DeploymentPortalFailureSummary struct
+pkg openrails/billing, type DeploymentPortalFailureSummary struct, AffectedMerchants int64 `json:"affected_merchants"`
+pkg openrails/billing, type DeploymentPortalFailureSummary struct, Driver PortalFailureDriver `json:"driver"`
+pkg openrails/billing, type DeploymentPortalFailureSummary struct, Failures int64 `json:"failures"`
+pkg openrails/billing, type DeploymentPortalFailureSummary struct, Reason PortalFailureReason `json:"reason"`
+pkg openrails/billing, type DeploymentRailHealth struct
+pkg openrails/billing, type DeploymentRailHealth struct, AffectedMerchants int64 `json:"affected_merchants"`
+pkg openrails/billing, type DeploymentRailHealth struct, Approved int64 `json:"approved"`
+pkg openrails/billing, type DeploymentRailHealth struct, Attempts int64 `json:"attempts"`
+pkg openrails/billing, type DeploymentRailHealth struct, Declined int64 `json:"declined"`
+pkg openrails/billing, type DeploymentRailHealth struct, ErrorRate float64 `json:"error_rate"`
+pkg openrails/billing, type DeploymentRailHealth struct, Errors int64 `json:"errors"`
+pkg openrails/billing, type DeploymentRailHealth struct, Rail Rail `json:"rail"`
+pkg openrails/billing, type DeploymentRailHealth struct, Refused int64 `json:"refused"`
+pkg openrails/billing, type DeploymentSurfaceFunnel struct
+pkg openrails/billing, type DeploymentSurfaceFunnel struct, Created int64 `json:"created"`
+pkg openrails/billing, type DeploymentSurfaceFunnel struct, Opened int64 `json:"opened"`
+pkg openrails/billing, type DeploymentSurfaceFunnel struct, Paid int64 `json:"paid"`
+pkg openrails/billing, type DeploymentSurfaceFunnel struct, SubmissionRate float64 `json:"submission_rate"`
+pkg openrails/billing, type DeploymentSurfaceFunnel struct, Submitted int64 `json:"submitted"`
+pkg openrails/billing, type DeploymentSurfaceFunnel struct, Surface PortalFailureSurface `json:"surface"`
 pkg openrails/billing, type DiscardPendingActionsParams struct
 pkg openrails/billing, type DiscardPendingActionsParams struct, IDs []string `json:"ids,omitempty"`
 pkg openrails/billing, type DiscardPendingActionsParams struct, Items []PendingActionRef `json:"items,omitempty"`

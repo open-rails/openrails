@@ -822,6 +822,62 @@ func (e *Env) staffGates(route Route) []router.Middleware {
 	return []router.Middleware{verify(route, a), e.callerCheck(route, a, pair)}
 }
 
+// rootGates gates a root-tier route: a person or an application holding the
+// route's root: permission in the Authenticator's root scope. No merchant
+// binding is required or pinned.
+func (e *Env) rootGates(route Route) []router.Middleware {
+	a := e.Auth
+	if IsNilAuth(a) {
+		panic(MountError{Route: route.Key(), Reason: "a root route needs Routes.Auth"})
+	}
+	pair := needs(route, a)
+	if pair.Root == "" || pair.Merchant != "" {
+		panic(MountError{Route: route.Key(), Reason: "a root route declares a root: permission alone"})
+	}
+	return []router.Middleware{verify(route, a), e.rootCheck(route, a, pair.Root)}
+}
+
+// rootCheck admits a verified caller holding perm in the Authenticator's root
+// scope. Merchant credentials without root authority are refused 403.
+func (e *Env) rootCheck(route Route, a billingauth.Authenticator, perm billing.Permission) router.Middleware {
+	return func(next router.Handler) router.Handler {
+		return func(r *httprequest.Request) {
+			v, c, ok := subject(r, route, a)
+			if !ok {
+				return
+			}
+			if !(c.Issuer == billingauth.HostIssuer && c.Subject == hostSubject) {
+				root, err := rootScope(r.Request.Context(), a)
+				if err != nil {
+					refuse(r, route, a, stepCan, err)
+					return
+				}
+				switch allowed, err := can(r.Request.Context(), v, root, string(perm)); {
+				case err != nil:
+					refuse(r, route, a, stepCan, err)
+					return
+				case !allowed:
+					refuse(r, route, a, stepAuthenticate, billingauth.Refusal(billing.CodePermissionRequired))
+					return
+				}
+			}
+			if route.Person && !inPerson(c) {
+				refuse(r, route, a, stepAuthenticate, billingauth.Refusal(billing.CodePersonRequired))
+				return
+			}
+			bindRoot(r, c, route)
+			next(r)
+		}
+	}
+}
+
+// bindRoot binds the admitted root operator or application: the only place a
+// root identity is bound.
+func bindRoot(r *httprequest.Request, c billingauth.Identity, route Route) {
+	ctx := billingauth.BindRoot(r.Request.Context(), billingauth.Root{Identity: c, Route: route.Key()})
+	r.Request = r.Request.WithContext(history.WithRequestID(ctx, httprequest.EnsureRequestID(r.Request)))
+}
+
 // bindStaff binds the admitted staff member or application at target: the
 // only place a staff identity is bound.
 func bindStaff(r *httprequest.Request, c billingauth.Identity, route Route, target billingauth.Target) {
@@ -1008,6 +1064,15 @@ func recheck(route Route, h router.Handler) router.Handler {
 			mid, pinned := merchant.FromContext(r.Request.Context())
 			if !ok || staff.Route != route.Key() || !pinned || mid != staff.Merchant {
 				refuseCode(r, route, nil, billing.CodeAuthenticationRequired, "a staff or programmatic handler ran without the route gate's caller")
+				return
+			}
+			h(r)
+		}
+	case AuthRoot:
+		return func(r *httprequest.Request) {
+			root, ok := billingauth.RootFromContext(r.Request.Context())
+			if !ok || root.Route != route.Key() {
+				refuseCode(r, route, nil, billing.CodeAuthenticationRequired, "a root handler ran without the route gate's caller")
 				return
 			}
 			h(r)

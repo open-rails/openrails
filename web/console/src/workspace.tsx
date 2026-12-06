@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useState, type ReactNode } from "react"
-import { Link, Route, Routes } from "react-router-dom"
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react"
+import { Link, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom"
 import { AuthUiProvider } from "@openrails/auth-ui/provider"
 import { useGroupAdminAccess } from "@openrails/auth-ui/admin"
 import {
@@ -294,12 +294,19 @@ function Workspace({
                   auth={auth}
                   config={config}
                   merchant={merchant}
+                  onSelectMerchant={selectMerchant}
                 />
               ) : (
                 <p className="console-empty">
                   Only this server's operators see operator telemetry.
                 </p>
               )
+            }
+          />
+          <Route
+            path="merchants/:merchantId/billing/*"
+            element={
+              <MerchantBillingRedirect selectMerchant={selectMerchant} />
             }
           />
           <Route
@@ -379,6 +386,25 @@ function Workspace({
       )}
     </ConsoleFrame>
   )
+}
+
+// MerchantBillingRedirect switches to the target merchant and opens its
+// billing page (for cross-merchant deep links such as
+// /admin/merchants/:id/billing/payments/health?last=24h).
+function MerchantBillingRedirect({
+  selectMerchant,
+}: {
+  selectMerchant(id: string): void
+}) {
+  const { merchantId, "*": rest } = useParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (merchantId) selectMerchant(merchantId)
+    const suffix = rest ? `/${rest}` : ""
+    void navigate(`/billing${suffix}${location.search}`, { replace: true })
+  }, [merchantId, rest, location.search, navigate, selectMerchant])
+  return <PageLoading />
 }
 
 // sections is the sidebar: Billing's pages, the merchant's Team and

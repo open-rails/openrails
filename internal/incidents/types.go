@@ -116,6 +116,12 @@ const (
 	// PortalDegraded: client-side payment portal failures rose
 	// (internal/signals' portal_client_failures rule).
 	PortalDegraded = "portal.degraded"
+	// DeploymentPaymentsFailing: deployment-wide payment processing errors rose
+	// across merchants on a rail (internal/signals' deployment evaluation).
+	DeploymentPaymentsFailing = "deployment.payments_failing"
+	// DeploymentPortalDegraded: deployment-wide client-side payment portal
+	// failures rose across merchants (internal/signals' deployment evaluation).
+	DeploymentPortalDegraded = "deployment.portal_degraded"
 	// UsageStoreBehind: the event store's usage total for a customer's period
 	// is below what OpenRails already posted (a restore, lost ingestion), so
 	// nothing more is posted or credited for it until the store catches up.
@@ -252,6 +258,10 @@ var registry = []Type{
 		Fix: operator + "check the PSP and the traffic behind the spike the incident names (card testing, an outage, a decline wave)."},
 	{Name: PortalDegraded, Label: "Payment portal failing in browsers", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix: operator + "check the checkout page, CSP headers, and payment provider scripts for the surface, driver, and reason the incident names; it resolves once client failures drop below threshold."},
+	{Name: DeploymentPaymentsFailing, Label: "Payments failing across deployment", Severity: Critical, Audience: AudienceOps, Resolver: ByCondition, Deployment: true,
+		Fix: deployment + "check the payment rail's status, shared gateway configuration, and network connectivity for the rail the incident names; it resolves once the deployment error rate drops below threshold."},
+	{Name: DeploymentPortalDegraded, Label: "Payment portal failing across deployment", Severity: Critical, Audience: AudienceOps, Resolver: ByCondition, Deployment: true,
+		Fix: deployment + "check the hosted payment page, billing-ui assets, CSP headers, and payment provider scripts for the driver and reason the incident names; it resolves once deployment client failures drop below threshold."},
 	{Name: UsageStoreBehind, Label: "Usage store behind posted usage", Severity: High, Audience: AudienceOps, Resolver: ByCondition,
 		Fix: deployment + "check the event store for a restore or lost ingestion; the customer's usage posts again once its total reaches what was posted."},
 	{Name: UsageOverbilled, Label: "Customer overbilled for usage", Severity: Medium, Audience: AudienceMerchant, Resolver: ByPerson,

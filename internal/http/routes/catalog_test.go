@@ -58,6 +58,11 @@ func TestCatalogRoutesNameTheirPermission(t *testing.T) {
 				t.Errorf("%s: checks %v, want its merchant: and root: names", r.Key(), names)
 			}
 		}
+		if r.Auth == AuthRoot {
+			if p := r.Needs(); p.Merchant != "" || p.Root == "" {
+				t.Errorf("%s: checks %v, want a root: permission alone", r.Key(), p.Names())
+			}
+		}
 	}
 }
 
