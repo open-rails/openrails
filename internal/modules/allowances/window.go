@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/metering"
 )
 
 // Epoch is the start of the one window of a rate allowance or one that
@@ -147,19 +148,7 @@ func RateLevelOf(buckets []eventstore.LimitRow, capacity int64, windowSeconds in
 // RateLevel is a rate allowance's level at now: the level it held at an
 // instant, drained at capacity per window since.
 func RateLevel(level, capacity int64, windowSeconds int, at, now time.Time) int64 {
-	if level <= 0 || capacity <= 0 || !now.After(at) {
-		return level
-	}
-	elapsed := now.Sub(at)
-	window := time.Duration(windowSeconds) * time.Second
-	if elapsed >= window {
-		return max(level-capacity, 0)
-	}
-	drained := mulDiv(unsigned(capacity), unsigned(int64(elapsed)), unsigned(int64(window)))
-	if drained >= unsigned(level) {
-		return 0
-	}
-	return level - signed(drained)
+	return metering.RateLevel(level, capacity, windowSeconds, at, now)
 }
 
 // RateRefilledAt is when a rate allowance at level drains to zero.

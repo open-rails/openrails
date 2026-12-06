@@ -16,11 +16,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/clientcache"
 	"github.com/open-rails/openrails/internal/http/inprocess"
 	"github.com/open-rails/openrails/internal/http/wireform"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/sdktransport"
+	"github.com/open-rails/openrails/internal/shared/urlcheck"
 )
 
 // RemoteCredential is how a remote handle proves itself: exactly one of
@@ -87,7 +89,7 @@ type Remote struct {
 	baseURL string
 	client  *http.Client
 	handles map[billing.MerchantID]*Client
-	reads   *reads
+	reads   *clientcache.Reads
 }
 
 // NewRemote builds the client of a standalone or hosted server, the one this
@@ -106,8 +108,10 @@ func NewRemote(baseURL string, opts RemoteOptions) (*Remote, error) {
 	if err != nil {
 		return nil, err
 	}
-	var refused []config.Degradation
-	if r.reads, refused, err = newReads(overHTTP, opts.ReadCache, opts.Timeout, func(id billing.MerchantID) *Client { return r.handles[id] }); err != nil {
+	var refused []clientcache.Refusal
+	if r.reads, refused, err = clientcache.New(clientcache.OverHTTP, opts.ReadCache, opts.Timeout, func(ctx context.Context, id billing.MerchantID, route string, q url.Values) ([]byte, error) {
+		return r.handles[id].fetchRead(ctx, route, q)
+	}); err != nil {
 		return nil, err
 	}
 	warnRefused(logx.New(opts.Logger), refused)
@@ -126,7 +130,7 @@ func NewRemote(baseURL string, opts RemoteOptions) (*Remote, error) {
 }
 
 // warnRefused logs each RemoteOptions setting the client ignored.
-func warnRefused(logger *slog.Logger, refused []config.Degradation) {
+func warnRefused(logger *slog.Logger, refused []clientcache.Refusal) {
 	for _, d := range refused {
 		logger.Warn("openrails: RemoteOptions setting ignored", "subject", d.Field, logx.Err(d.Err))
 	}
@@ -187,7 +191,7 @@ func (r *Remote) Ready(ctx context.Context) error {
 func (r *Remote) Close(context.Context) error {
 	if r != nil {
 		r.client.CloseIdleConnections()
-		r.reads.close()
+		r.reads.Close()
 	}
 	return nil
 }
@@ -252,7 +256,7 @@ func validateBaseURL(baseURL string) error {
 	if u.ForceQuery || strings.Contains(baseURL, "#") {
 		return fmt.Errorf("openrails: base URL must not contain credentials, query or fragment")
 	}
-	if err := config.ValidatePublicURL(baseURL, true, false); err != nil {
+	if err := urlcheck.ValidatePublicURL(baseURL, true, false); err != nil {
 		return fmt.Errorf("openrails: invalid base URL %q: %w", baseURL, err)
 	}
 	return nil
@@ -261,7 +265,7 @@ func validateBaseURL(baseURL string) error {
 // invalidErr builds the canonical client-side "bad request" error so errors.Is
 // matches ErrInvalid identically to the embedded transport.
 func invalidErr(msg string) error {
-	return &billing.StatusError{Status: http.StatusBadRequest, ErrorDetails: billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest, Code: billing.CodeInvalidParam, Message: msg}}
+	return sdktransport.InvalidErr(msg)
 }
 
 // bearer mints the credential for the next call. There is no fallback; a mint
@@ -419,7 +423,7 @@ func (c *Client) withHTTPResponse(ctx context.Context, method, path string, rdr 
 	}
 	if changesReads(method, path) {
 		// Even a failed write may have landed, or found the cache stale.
-		defer c.reads.forget(c.merchantID)
+		defer c.reads.Forget(c.merchantID)
 	}
 	// Enforce the per-call timeout via a context deadline so it holds even when
 	// the host injected its own http.Client (which may have no Timeout). Only
@@ -535,27 +539,16 @@ func (c *Client) remote(ctx context.Context, route string, args []string, key st
 	if err != nil || out == nil || response.status == http.StatusNoContent {
 		return err
 	}
-	return decodeJSON(response.body, out)
+	return clientcache.DecodeJSON(response.body, out)
+}
+
+func changesReads(method, path string) bool {
+	return clientcache.ChangesReads(method, path)
 }
 
 // fillPath sets each {wildcard} of route to the next of args, escaped as one
 // segment. A segment no path can carry, empty (a zero id) or a dot segment
 // that path cleaning would remove, is refused before any I/O.
 func fillPath(route string, args []string) (string, error) {
-	segments := strings.Split(route, "/")
-	next := 0
-	for i, segment := range segments {
-		name, ok := strings.CutPrefix(segment, "{")
-		if !ok {
-			continue
-		}
-		name = strings.TrimSuffix(name, "}")
-		value := args[next]
-		next++
-		if value == "" || value == "." || value == ".." {
-			return "", invalidErr(name + " is required")
-		}
-		segments[i] = url.PathEscape(value)
-	}
-	return strings.Join(segments, "/"), nil
+	return sdktransport.FillPath(route, args)
 }

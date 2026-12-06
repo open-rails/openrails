@@ -1,4 +1,4 @@
-package openrails
+package gate
 
 import (
 	"errors"
@@ -11,9 +11,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
-	"github.com/open-rails/openrails/internal/integrations/fx"
-	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/metering"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 type boundKey struct{ meter, cell string }
@@ -42,7 +42,7 @@ func gateUnitScale(unitScales map[string]int, unit string) (int, bool) {
 }
 
 type moneyCard struct {
-	meter allowances.Meter
+	meter metering.Meter
 	card  catalog.MeteredPrice
 }
 
@@ -53,8 +53,8 @@ type moneyCard struct {
 type pricing struct {
 	currency string
 	unpriced bool
-	units    map[string]allowances.Definition
-	meters   map[string]allowances.Meter
+	units    map[string]metering.Definition
+	meters   map[string]metering.Meter
 	money    []moneyCard
 	bounds   map[boundKey]parsedPriceBound
 	// lastRefresh is when the sync that answered this pricing was sent.
@@ -64,10 +64,10 @@ type pricing struct {
 }
 
 func newPricing(v billing.ViewPricing, unitScales map[string]int) *pricing {
-	p := &pricing{currency: normalizeCurrency(string(v.Currency)), unpriced: v.Unpriced, units: map[string]allowances.Definition{}, meters: map[string]allowances.Meter{},
+	p := &pricing{currency: normalizeCurrency(string(v.Currency)), unpriced: v.Unpriced, units: map[string]metering.Definition{}, meters: map[string]metering.Meter{},
 		bounds: map[boundKey]parsedPriceBound{}}
-	meter := func(key, eventType, valueProperty string, aggregation catalog.Aggregation, dimensions map[string]string) allowances.Meter {
-		m := allowances.Meter{Key: key, EventType: eventType, ValueProperty: valueProperty, Aggregation: aggregation, Dimensions: dimensions}
+	meter := func(key, eventType, valueProperty string, aggregation catalog.Aggregation, dimensions map[string]string) metering.Meter {
+		m := metering.Meter{Key: key, EventType: eventType, ValueProperty: valueProperty, Aggregation: aggregation, Dimensions: dimensions}
 		if m.EventType == "" {
 			m.EventType = key
 		}
@@ -79,7 +79,7 @@ func newPricing(v billing.ViewPricing, unitScales map[string]int) *pricing {
 	}
 	for _, c := range v.Counts {
 		meter(c.Meter, c.EventType, c.ValueProperty, c.Aggregation, nil)
-		p.units[c.Allowance] = allowances.Definition{Key: c.Allowance, Meter: c.Meter}
+		p.units[c.Allowance] = metering.Definition{Key: c.Allowance, Meter: c.Meter}
 	}
 	for _, rc := range v.MeteredPrices {
 		m := meter(rc.Meter, rc.EventType, rc.ValueProperty, rc.Aggregation, rc.Dimensions)
@@ -112,7 +112,7 @@ func newPricing(v billing.ViewPricing, unitScales map[string]int) *pricing {
 // request is what a decision prices: an estimate's usage, or a host-stated
 // amount with none.
 type request struct {
-	usage  *allowances.Usage
+	usage  *metering.Usage
 	stated *int64
 	amount int64
 }
@@ -136,7 +136,7 @@ func admitRequest(p billing.AdmitParams, scale int) (request, error) {
 		}
 		stated = &amt
 	}
-	return request{usage: &allowances.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}, stated: stated}, nil
+	return request{usage: &metering.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}, stated: stated}, nil
 }
 
 func usageRequest(u billing.UsageEvent, scale int) (request, error) {
@@ -148,7 +148,7 @@ func usageRequest(u billing.UsageEvent, scale int) (request, error) {
 		}
 		stated = &amt
 	}
-	return request{usage: &allowances.Usage{EventType: u.EventType, Properties: u.Properties}, stated: stated}, nil
+	return request{usage: &metering.Usage{EventType: u.EventType, Properties: u.Properties}, stated: stated}, nil
 }
 
 // free reports a request of an event type no metered price prices: it costs
@@ -198,9 +198,9 @@ func (p *pricing) costs(lines []*lineState, r request, currency string, spendRat
 			if !ok {
 				continue
 			}
-			units, err := allowances.Units(def, p.meters, *r.usage)
+			units, err := metering.Units(def, p.meters, *r.usage)
 			if err != nil {
-				return nil, statusOf(allowances.UnderUsage(err))
+				return nil, statusOf(metering.UnderUsage(err))
 			}
 			out[i] = units
 			continue
@@ -214,7 +214,7 @@ func (p *pricing) costs(lines []*lineState, r request, currency string, spendRat
 		}
 		out[i] = money
 		if l.meter == catalog.RatedSpendMeter && l.unit != currency && money != 0 {
-			converted, err := fx.ConvertAtRate(currency, l.unit, money, spendRates[l.unit])
+			converted, err := moneyutil.ConvertAtRate(currency, l.unit, money, spendRates[l.unit])
 			if err != nil {
 				return nil, unavailable(fmt.Errorf("rated spend %s to %s: %w", currency, l.unit, err))
 			}
@@ -238,9 +238,9 @@ func (p *pricing) moneyCost(r request, included free) (int64, error) {
 	}
 	var total int64
 	for _, mc := range p.money {
-		q, cell, counted, err := allowances.Measure(mc.meter, mc.card, *r.usage)
+		q, cell, counted, err := metering.Measure(mc.meter, mc.card, *r.usage)
 		if err != nil {
-			return 0, statusOf(allowances.UnderUsage(err))
+			return 0, statusOf(metering.UnderUsage(err))
 		}
 		if !counted {
 			continue

@@ -19,7 +19,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/entitlementrules"
+	"github.com/open-rails/openrails/internal/sdktransport"
 )
 
 // EntitlementCheckCacheOptions configures the remote Go client's entitlement
@@ -144,13 +145,13 @@ func (c *Client) checkEntitlements(ctx context.Context, params billing.CheckEnti
 	}
 	// The cache answers only a check the server would answer; it refuses the
 	// rest itself.
-	if c.entitlementChecks != nil && entitlements.ValidateCheck(params) == nil {
+	if c.entitlementChecks != nil && entitlementrules.ValidateCheck(params) == nil {
 		if keys := cacheableEntitlementKeys(params); keys != nil {
 			return c.checkEntitlementsCached(ctx, params, keys, !useCache)
 		}
 	}
 	var out billing.EntitlementCheck
-	if err := c.remote(ctx, routeCheck, nil, "", params, &out); err != nil {
+	if err := c.remote(ctx, sdktransport.RouteCheck, nil, "", params, &out); err != nil {
 		return nil, err
 	}
 	return normalizeEntitlementCheck(&out), nil
@@ -232,7 +233,7 @@ func (c *Client) checkEntitlementsCached(ctx context.Context, params billing.Che
 	started := time.Now()
 	params.IncludeValidity = true
 	var out billing.EntitlementCheck
-	if err := c.remote(ctx, routeCheck, nil, "", params, &out); err != nil {
+	if err := c.remote(ctx, sdktransport.RouteCheck, nil, "", params, &out); err != nil {
 		return nil, err
 	}
 	deadline := entitlementCheckDeadline(started, cache.maxAge, out)

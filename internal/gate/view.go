@@ -1,4 +1,4 @@
-package openrails
+package gate
 
 import (
 	"fmt"
@@ -7,7 +7,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/metering"
 )
 
 // View bounds. None is a setting: the bound holds for any value, and only
@@ -16,7 +16,7 @@ const (
 	// viewFresh is how long a line decides freely after the sync that
 	// answered it was sent; past it, its customer's requests are decided one
 	// at a time until a sync answers again.
-	viewFresh = 2 * allowances.SyncInterval
+	viewFresh = 2 * metering.SyncInterval
 	// viewKeep is how long a view no request uses is kept.
 	viewKeep = 10 * time.Minute
 	// maxGateViews bounds the views a gate keeps; past it the least recently
@@ -258,7 +258,7 @@ func (l *lineState) spanAt(now time.Time) (*span, bool) {
 func (l *lineState) room(s *span, now time.Time, creditLine int64) int64 {
 	r := s.remaining
 	if s == l.cur && l.line.UsagePeriod != nil && l.line.UsagePeriod.Rate() {
-		level := allowances.RateLevel(l.line.Used, l.line.Capacity, l.line.UsagePeriod.Seconds(), l.asOf, now)
+		level := metering.RateLevel(l.line.Used, l.line.Capacity, l.line.UsagePeriod.Seconds(), l.asOf, now)
 		r = l.line.Capacity - level - l.line.Held
 	}
 	if l.line.Allowance == catalog.BalanceAllowance {

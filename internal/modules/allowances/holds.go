@@ -11,18 +11,25 @@ import (
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/metering"
 )
 
 // Usage stream timing. None is a setting: the bound holds for any value, and only
 // speed depends on them.
 const (
 	// SyncInterval is how often an active gate syncs its stream.
-	SyncInterval = time.Second
+	SyncInterval = metering.SyncInterval
 	// StreamLifetime is how long a stream stays live without a sync, and
 	// its holds with it.
 	StreamLifetime = admissionstate.Lease
 	// SyncTimeout bounds one sync's transaction.
 	SyncTimeout = 5 * time.Second
+)
+
+// Compile-time check that metering.StreamLifetime stays equal to admissionstate.Lease.
+const (
+	_ uint = uint(metering.StreamLifetime - admissionstate.Lease)
+	_ uint = uint(admissionstate.Lease - metering.StreamLifetime)
 )
 
 // StreamLiveSince is the oldest last sync of a stream readers count live at
@@ -50,12 +57,12 @@ func (c Claim) Throttle() bool { return !c.Rated && IsThrottle(c.UsagePeriod) }
 
 // MaxCounterSeconds is the longest fixed window counted in the admission
 // store: a day.
-const MaxCounterSeconds = 24 * 60 * 60
+const MaxCounterSeconds = metering.MaxCounterSeconds
 
 // IsThrottle reports a usage period a named-meter allowance counts in the
 // admission store: rolling, rate, or a fixed window of a day or less.
 func IsThrottle(r catalog.UsagePeriod) bool {
-	return r.Rolling() || r.Rate() || r.Kind == catalog.PeriodFixed && r.Seconds() > 0 && r.Seconds() <= MaxCounterSeconds
+	return metering.IsThrottle(r)
 }
 
 // Counter is where customer's counter of meter with usage period r counts:
