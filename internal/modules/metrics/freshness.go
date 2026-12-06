@@ -269,6 +269,10 @@ func (k *known) markSeries(plan *Plan, rows [][]any) {
 // holds them back. Earlier buckets are whole; later ones markSeries left
 // unknown.
 func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows [][]any) error {
+	return s.heldBucketsWith(ctx, plan, k, rows, s.figures)
+}
+
+func (s *Service) heldBucketsWith(ctx context.Context, plan *Plan, k *known, rows [][]any, figures func(context.Context, *Plan) (*Result, error)) error {
 	pspCols, mrrCols := plan.splitPSPColumns(1)
 	if (len(pspCols) == 0 && len(mrrCols) == 0) || len(k.held) == 0 {
 		return nil
@@ -289,7 +293,7 @@ func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows []
 		c := plan.cutAt(at)
 		c.Compare = ""
 		c.Buckets, _ = calendarutil.Buckets(c.From, c.To, c.Grain, c.zone(), MaxBuckets)
-		res, err := s.figures(ctx, c)
+		res, err := figures(ctx, c)
 		if err != nil {
 			return nil, err
 		}
@@ -344,6 +348,10 @@ func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows []
 // known-through of the held PSPs it sums when before the range's end, null
 // when one of them is undated.
 func (s *Service) lastKnown(ctx context.Context, plan *Plan, k *known, res *Result) (*Result, error) {
+	return s.lastKnownWith(ctx, plan, k, res, s.figures)
+}
+
+func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *Result, figures func(context.Context, *Plan) (*Result, error)) (*Result, error) {
 	pspCols, mrrCols := plan.splitPSPColumns(0)
 	if (len(pspCols) == 0 && len(mrrCols) == 0) || len(k.held) == 0 {
 		return res, nil
@@ -373,7 +381,7 @@ func (s *Service) lastKnown(ctx context.Context, plan *Plan, k *known, res *Resu
 		if res, ok := cuts[at]; ok {
 			return res, nil
 		}
-		res, err := s.figures(ctx, plan.cutAt(at))
+		res, err := figures(ctx, plan.cutAt(at))
 		if err != nil {
 			return nil, err
 		}
@@ -554,6 +562,103 @@ func (p *Plan) cutAt(at time.Time) *Plan {
 		c.From = at.Add(-p.To.Sub(p.From))
 	}
 	return &c
+}
+
+// needsFreshnessCut reports whether plan may trigger heldBuckets or lastKnown
+// cut queries given k.
+func needsFreshnessCut(plan *Plan, k *known) bool {
+	if k == nil || len(k.held) == 0 {
+		return false
+	}
+	pspCols, mrrCols := plan.splitPSPColumns(0)
+	return len(pspCols) > 0 || len(mrrCols) > 0
+}
+
+// plannedCutPlans returns the cutAt plans that heldBuckets or lastKnown will
+// read for plan when its dimensions do not split by psp or rail. Used by Batch
+// to run cache-missed MRR cut reads together in one temp-table transaction per
+// distinct cut timestamp.
+func plannedCutPlans(plan *Plan, k *known) []*Plan {
+	if !needsFreshnessCut(plan, k) {
+		return nil
+	}
+	if slices.Contains(plan.Dims, "psp") || slices.Contains(plan.Dims, "rail") {
+		return nil
+	}
+	pspCols, mrrCols := plan.splitPSPColumns(0)
+	var ats []time.Time
+	addAt := func(at *time.Time) {
+		if at == nil {
+			return
+		}
+		for _, existing := range ats {
+			if existing.Equal(*at) {
+				return
+			}
+		}
+		ats = append(ats, *at)
+	}
+	if len(pspCols) > 0 {
+		if at, held := k.through(plan.admits); held {
+			addAt(at)
+		}
+	}
+	if len(mrrCols) > 0 {
+		if at, held := k.bookMRRThrough(plan.admits); held {
+			addAt(at)
+		}
+	}
+	if !plan.HasTime {
+		for _, f := range k.held {
+			if !plan.admits(f) {
+				continue
+			}
+			if len(pspCols) > 0 && f.KnownThrough != nil && f.KnownThrough.Before(plan.To) {
+				addAt(f.KnownThrough)
+			}
+			if len(mrrCols) > 0 {
+				mkt := f.KnownThrough
+				if mkt == nil {
+					if b, ok := k.bookThrough[f.PSPID]; ok {
+						v := b
+						mkt = &v
+					}
+				}
+				if mkt != nil && mkt.Before(plan.To) {
+					addAt(mkt)
+				}
+			}
+		}
+		var out []*Plan
+		for _, at := range ats {
+			if at.Before(plan.To) {
+				out = append(out, plan.cutAt(at))
+			}
+		}
+		return out
+	}
+	// Time series: heldBuckets only cuts when at falls strictly inside a bucket.
+	var out []*Plan
+	for _, at := range ats {
+		inside := false
+		for i, b := range plan.Buckets {
+			end := plan.To
+			if i+1 < len(plan.Buckets) {
+				end = plan.Buckets[i+1]
+			}
+			if b.Before(at) && at.Before(end) {
+				inside = true
+				break
+			}
+		}
+		if inside {
+			c := plan.cutAt(at)
+			c.Compare = ""
+			c.Buckets, _ = calendarutil.Buckets(c.From, c.To, c.Grain, c.zone(), MaxBuckets)
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // snapshot reports a measure read at an instant (state, not a flow).

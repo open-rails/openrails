@@ -1,0 +1,65 @@
+package mrrhistory
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
+)
+
+func TestReferencedTablesWordBoundaries(t *testing.T) {
+	require.Equal(t, []string{"mrr_now_items"}, ReferencedTables("SELECT * FROM mrr_now_items ni"))
+	require.Equal(t, []string{"mrr_now"}, ReferencedTables("SELECT * FROM mrr_now n"))
+	require.Equal(t, []string{"mrr_now", "mrr_now_items"}, ReferencedTables("SELECT * FROM mrr_now n JOIN mrr_now_items ni ON true"))
+	require.Equal(t, []string{"mrr_ep_items"}, ReferencedTables("SELECT * FROM mrr_ep_items sc"))
+	require.Equal(t, []string{"mrr_ep"}, ReferencedTables("SELECT * FROM mrr_ep sc"))
+	require.Equal(t, []string{"mrr_ln", "mrr_mv"}, ReferencedTables("SELECT * FROM mrr_mv m JOIN mrr_ln l ON l.movement_id = m.id"))
+	require.Empty(t, ReferencedTables("SELECT * FROM billing.payments p WHERE p.status = 'succeeded'"))
+	require.Empty(t, ReferencedTables("SELECT custom_mrr_mv_col, mrr_mv_extra FROM billing.payments"))
+}
+
+func TestWithTempFolding(t *testing.T) {
+	bare := WithTemp("SELECT * FROM mrr_mv", "mrr_mv")
+	require.Equal(t, "WITH mrr_mv AS NOT MATERIALIZED (SELECT * FROM pg_temp.mrr_mv)\nSELECT * FROM mrr_mv", bare)
+
+	withExisting := WithTemp("WITH g AS (SELECT 1) SELECT * FROM g, mrr_ln", "mrr_ln", "mrr_mv")
+	require.Equal(t,
+		"WITH mrr_ln AS NOT MATERIALIZED (SELECT * FROM pg_temp.mrr_ln),\nmrr_mv AS NOT MATERIALIZED (SELECT * FROM pg_temp.mrr_mv),\ng AS (SELECT 1) SELECT * FROM g, mrr_ln",
+		withExisting,
+	)
+
+	prefixed := WithTempPrefix("SELECT * FROM mrr_mv", "or_mrr_deadbeef_", "mrr_mv")
+	require.Equal(t, "WITH mrr_mv AS NOT MATERIALIZED (SELECT * FROM pg_temp.or_mrr_deadbeef_mrr_mv)\nSELECT * FROM mrr_mv", prefixed)
+
+	require.Equal(t, "SELECT 1", WithTemp("SELECT 1"))
+}
+
+func TestTempTablesUniquePrefixAndErrorClassification(t *testing.T) {
+	a := NewTempTables(nil, uuid.New(), time.Now())
+	b := NewTempTables(nil, uuid.New(), time.Now())
+	require.NotEqual(t, a.prefix, b.prefix)
+	require.LessOrEqual(t, len(a.tbl("mrr_now_items")), 63)
+
+	for _, code := range []string{"25006", "42501", "53100"} {
+		pgErr := &pgconn.PgError{Code: code, Message: "refused"}
+		err := classifyTempErr("mrr temp", pgErr)
+		require.ErrorIs(t, err, ErrTempTableUnavailable, "code %s", code)
+		var unwrapped *pgconn.PgError
+		require.ErrorAs(t, err, &unwrapped)
+		require.Equal(t, code, unwrapped.Code)
+	}
+	other := classifyTempErr("mrr temp", &pgconn.PgError{Code: "40001", Message: "serialization"})
+	require.NotErrorIs(t, other, ErrTempTableUnavailable)
+	require.NotErrorIs(t, classifyTempErr("mrr temp", errors.New("boom")), ErrTempTableUnavailable)
+}
+
+func TestDerivedUsesSinglePassCancelEpisodes(t *testing.T) {
+	sql := Derived("$2::timestamptz")
+	require.Contains(t, sql, "mrr_ep AS (")
+	require.Contains(t, sql, "mrr_ep_items AS (")
+	require.Contains(t, sql, "any_value(c.cancel_type)")
+	require.NotContains(t, sql, "array_agg(c.cancel_type")
+}

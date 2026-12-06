@@ -15,6 +15,10 @@ import (
 // months before the range, read first by currency. A currency without a
 // rate's history is unknown.
 func (s *Service) runForecast(ctx context.Context, plan *Plan, groups map[string]*group) error {
+	return s.runForecastInSession(ctx, nil, plan, groups)
+}
+
+func (s *Service) runForecastInSession(ctx context.Context, sess *mrrSession, plan *Plan, groups map[string]*group) error {
 	var leaves []*Measure
 	for _, m := range plan.Measures {
 		for _, l := range m.components() {
@@ -30,7 +34,7 @@ func (s *Service) runForecast(ctx context.Context, plan *Plan, groups map[string
 	if err != nil {
 		return err
 	}
-	currencies, cancel, paid, err := s.forecastRates(ctx, plan)
+	currencies, cancel, paid, err := s.forecastRatesInSession(ctx, sess, plan)
 	if err != nil {
 		return err
 	}
@@ -42,8 +46,18 @@ func (s *Service) runForecast(ctx context.Context, plan *Plan, groups map[string
 	st.args = append(st.args, currencies, cancel, paid)
 	st.sql = fmt.Sprintf("WITH forecast_rates AS (SELECT * FROM unnest($%d::text[], $%d::float8[], $%d::float8[]) AS r(currency, cancel, paid))\n", n+1, n+2, n+3) + st.sql
 	st.unknownNull = true
+	if sess.matches(mid.UUID(), plan.AsOf) {
+		st, err = sess.wrap(ctx, st)
+		if err != nil {
+			return fmt.Errorf("metrics %s: %w", st.family, err)
+		}
+		if err := scanStmt(ctx, sess.tx, plan, st, groups); err != nil {
+			return fmt.Errorf("metrics %s: %w", st.family, err)
+		}
+		return nil
+	}
 	st = onLog(st, mid.UUID(), plan.AsOf)
-	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := scanStmt(ctx, tx, plan, st, groups); err != nil {
 			return fmt.Errorf("metrics %s: %w", st.family, err)
 		}
@@ -51,11 +65,11 @@ func (s *Service) runForecast(ctx context.Context, plan *Plan, groups map[string
 	})
 }
 
-// forecastRates is each currency's monthly cancel rate and the share of its
-// renewals expected paid: expected_rebill_rate, else one less
+// forecastRatesInSession is each currency's monthly cancel rate and the share
+// of its renewals expected paid: expected_rebill_rate, else one less
 // expected_involuntary_rate; nil where the months before the range hold no
 // history for it.
-func (s *Service) forecastRates(ctx context.Context, plan *Plan) (currencies []string, cancel, paid []*float64, err error) {
+func (s *Service) forecastRatesInSession(ctx context.Context, sess *mrrSession, plan *Plan) (currencies []string, cancel, paid []*float64, err error) {
 	sub := Plan{
 		Measures: []*Measure{measureByName["expected_cancel_rate"], measureByName["expected_rebill_rate"], measureByName["expected_involuntary_rate"]},
 		Dims:     []string{"currency"}, From: plan.From, To: plan.To, Zone: plan.Zone, AsOf: plan.AsOf, Limit: MaxLimit,
@@ -66,7 +80,12 @@ func (s *Service) forecastRates(ctx context.Context, plan *Plan) (currencies []s
 			sub.Filters[d] = f
 		}
 	}
-	rows, err := s.run(ctx, &sub)
+	var rows [][]any
+	if sess != nil {
+		rows, _, err = s.runCutInSession(ctx, sess, &sub)
+	} else {
+		rows, err = s.run(ctx, &sub)
+	}
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("metrics: forecast rates: %w", err)
 	}

@@ -357,7 +357,7 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
   WHERE l.merchant_id = ` + m + ` AND l.delta < 0 AND l.occurred_at >= ` + from + ` AND l.occurred_at < ` + upto + ` AND l.occurred_at <= ` + asOf + sc.in("l") + `
 ), dc AS MATERIALIZED (
   SELECT sc.subscription_id, sc.decided_at, sc.reversed_at
-  FROM mrr_ep sc
+  FROM mrr_ep_items sc
   WHERE sc.merchant_id = ` + m + ` AND sc.decided_at < ` + upto + ` AND sc.decided_at <= ` + asOf + `
 ), dd AS (
   SELECT dl.movement_id, max(dc.decided_at) AS decided_at
@@ -484,7 +484,7 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
   WHERE l.merchant_id = ` + m + ` AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + lines + `
 ), c AS MATERIALIZED (
   SELECT sc.subscription_id, sc.decided_at - interval '1 microsecond' AS decided_at, sc.reversed_at - interval '1 microsecond' AS reversed_at
-  FROM mrr_ep sc
+  FROM mrr_ep_items sc
   WHERE sc.merchant_id = ` + m + ` AND sc.decided_at <= ` + last + ` AND sc.decided_at <= ` + asOf + `
 ), g AS (
   SELECT l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, sum(v.amount) AS amount
