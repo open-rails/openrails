@@ -106,6 +106,7 @@ var Tables = map[string]Table{
 	"charge_checkpoints":          {Class: State},
 	"payment_methods":             {Class: State},
 	"subscriptions":               {Class: State},
+	"subscription_items":          {Class: State},
 	"stored_card_checks":          {Class: State},
 	"product_access":              {Class: State},
 	"psp_refresh_watermarks":      {Class: State},

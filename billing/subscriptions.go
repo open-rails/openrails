@@ -110,6 +110,9 @@ type Subscription struct {
 	// Quantity is the seats of a per-seat price: each period bills the unit
 	// amount times Quantity. Null unless the price is sold per seat.
 	Quantity *int `json:"quantity"`
+	// Items are the live recurring items billed together on this subscription
+	// (the primary item at position 0 plus any add-on items).
+	Items []SubscriptionItem `json:"items,omitempty"`
 	// MRR is what the subscription adds to monthly recurring revenue, with
 	// its scheduled change; the merchant routes fill it, the customer's own
 	// routes leave it null.
@@ -164,6 +167,47 @@ type Subscription struct {
 	NextAction *NextAction `json:"next_action"`
 	CreatedAt  time.Time   `json:"created_at"`
 	UpdatedAt  time.Time   `json:"updated_at"`
+}
+
+// MaxSubscriptionItems is the maximum number of live recurring items a single
+// subscription may hold (its primary item plus add-ons).
+const MaxSubscriptionItems = 25
+
+// SubscriptionItem is one recurring item billed on a subscription (its primary
+// plan at position 0 or an add-on item).
+type SubscriptionItem struct {
+	ID        SubscriptionItemID `json:"id"`
+	Position  int                `json:"position"`
+	IsPrimary bool               `json:"is_primary"`
+	ProductID ProductID          `json:"product_id"`
+	// PriceID is what this item bills; null only on a primary item of a
+	// provider-run subscription whose source did not record the price.
+	PriceID *PriceID `json:"price_id"`
+	// Quantity is the seats of a per-seat price; null unless sold per seat.
+	Quantity *int `json:"quantity"`
+	// RailItemID is the provider subscription item identifier on provider-owned
+	// Stripe subscriptions; null otherwise.
+	RailItemID *string `json:"rail_item_id,omitempty"`
+	// ScheduledChange is the item-level change waiting for the next renewal, or
+	// null when none is scheduled.
+	ScheduledChange *ScheduledItemChange `json:"scheduled_change,omitempty"`
+	Price           *Price               `json:"price,omitempty"`
+	Product         *ProductSummary      `json:"product,omitempty"`
+	CreatedAt       time.Time            `json:"created_at"`
+	UpdatedAt       time.Time            `json:"updated_at"`
+}
+
+// ScheduledItemChange is a change waiting for the next renewal on one
+// subscription item: a price change, a seat-count change, or a scheduled
+// removal (Remove == true, non-primary items only).
+type ScheduledItemChange struct {
+	PriceID     *PriceID        `json:"price_id,omitempty"`
+	Quantity    *int            `json:"quantity,omitempty"`
+	Remove      bool            `json:"remove,omitempty"`
+	EffectiveAt time.Time       `json:"effective_at"`
+	CreatedAt   time.Time       `json:"created_at"`
+	Price       *Price          `json:"price,omitempty"`
+	Product     *ProductSummary `json:"product,omitempty"`
 }
 
 // SubscriptionTerms are what a subscription bills each cycle for all its

@@ -142,9 +142,13 @@ RETURNING *;
 -- name: ListPSPAwaiting :many
 SELECT s.psp_id, m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS mrr
 FROM billing.subscriptions s
-JOIN (SELECT DISTINCT ON (l.subscription_id) l.subscription_id, l.currency, l.mrr
-      FROM billing.mrr_log l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.kind = 'level'
-      ORDER BY l.subscription_id, l.occurred_at DESC, l.id DESC) m ON m.subscription_id = s.id
+JOIN (SELECT x.subscription_id,
+             (array_agg(x.currency ORDER BY (x.mrr > 0) DESC, x.subscription_item_id))[1] AS currency,
+             sum(x.mrr)::bigint AS mrr
+      FROM (SELECT DISTINCT ON (l.subscription_id, l.subscription_item_id) l.subscription_id, l.subscription_item_id, l.currency, l.mrr
+            FROM billing.mrr_log l WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.kind = 'level'
+            ORDER BY l.subscription_id, l.subscription_item_id, l.occurred_at DESC, l.id DESC) x
+      GROUP BY x.subscription_id) m ON m.subscription_id = s.id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND m.mrr > 0
   AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
        OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz

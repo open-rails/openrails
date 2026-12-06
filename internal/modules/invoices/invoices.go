@@ -274,6 +274,10 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 			id := billing.SubscriptionID(*l.SubscriptionID)
 			line.SubscriptionID = &id
 		}
+		if l.SubscriptionItemID != nil {
+			id := billing.SubscriptionItemID(*l.SubscriptionItemID)
+			line.SubscriptionItemID = &id
+		}
 		if l.ProductAccessID != nil {
 			id := billing.EntitlementGrantID(*l.ProductAccessID)
 			line.EntitlementGrantID = &id

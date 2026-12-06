@@ -92,7 +92,17 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 	}
 	firstLive := map[uuid.UUID]gen.FirstLiveMRRLevelsRow{}
 	for _, l := range live {
-		firstLive[l.SubscriptionID] = l
+		firstLive[l.SubscriptionItemID] = l
+	}
+	liveItems, err := q.ListLiveSubscriptionItemsBySubscriptions(ctx, gen.ListLiveSubscriptionItemsBySubscriptionsParams{MerchantID: merchant, SubscriptionIds: ids})
+	if err != nil {
+		return fmt.Errorf("read subscription items: %w", err)
+	}
+	primaryItemBySub := map[uuid.UUID]uuid.UUID{}
+	for _, it := range liveItems {
+		if it.IsPrimary {
+			primaryItemBySub[it.SubscriptionID] = it.ID
+		}
 	}
 	billRows, err := q.ListPaidSubscriptionBills(ctx, gen.ListPaidSubscriptionBillsParams{MerchantID: merchant, SubscriptionIds: ids})
 	if err != nil {
@@ -134,10 +144,23 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 	var rows []logRow
 	for i := range subs {
 		s := &subs[i]
+		primaryID, ok := primaryItemBySub[s.ID]
+		if !ok {
+			item, err := syncPrimaryItemForMRR(ctx, q, s)
+			if err != nil {
+				return err
+			}
+			primaryID = item.ID
+			primaryItemBySub[s.ID] = primaryID
+		}
 		if err := q.NameRestatedSubscription(ctx, s.ID.String()); err != nil {
 			return err
 		}
-		deleted, err := q.DeleteImportedMRRLevels(ctx, gen.DeleteImportedMRRLevelsParams{MerchantID: merchant, SubscriptionID: s.ID})
+		deleted, err := q.DeleteImportedMRRLevels(ctx, gen.DeleteImportedMRRLevelsParams{
+			MerchantID:         merchant,
+			SubscriptionID:     s.ID,
+			SubscriptionItemID: primaryID,
+		})
 		if err != nil {
 			return fmt.Errorf("delete %s's history: %w", s.ID, err)
 		}
@@ -146,7 +169,7 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		returned := map[entry]bool{}
 		for _, d := range deleted {
 			if d.Returned {
-				returned[entry{truncate(d.OccurredAt), d.Currency, d.ProductID}] = true
+				returned[entry{d.SubscriptionItemID, truncate(d.OccurredAt), d.Currency, d.ProductID}] = true
 			}
 		}
 		if s.PriceID == nil || prices[*s.PriceID] == nil {
@@ -157,7 +180,7 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 			return err
 		}
 		sp := &span{sub: s, cutoff: asOf, cut: now}
-		l, hasLive := firstLive[s.ID]
+		l, hasLive := firstLive[primaryID]
 		if hasLive {
 			sp.cutoff, sp.cut = l.OccurredAt, level{currency: l.Currency, product: l.ProductID, price: l.PriceID, mrr: l.MrrBefore}
 		} else if !adding {
@@ -184,9 +207,9 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 				if hasLive && !h.at.Before(sp.cutoff) {
 					h.at = sp.cutoff.Add(-time.Microsecond)
 				}
-				written := levelRows(s, level{currency: h.currency, product: h.product, price: h.price, mrr: h.before},
+				written := levelRows(s, primaryID, level{currency: h.currency, product: h.product, price: h.price, mrr: h.before},
 					level{currency: h.currency, product: h.product, price: h.price, mrr: h.after}, h.at, h.cause, true)
-				if h.before == 0 && returned[entry{h.at, h.currency, h.product}] {
+				if h.before == 0 && returned[entry{primaryID, h.at, h.currency, h.product}] {
 					for j := range written {
 						yes := true
 						written[j].Returned = &yes
@@ -203,8 +226,8 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 				return err
 			}
 			for j := range latest {
-				if latest[j].Kind == "level" {
-					rows = append(rows, notBefore(levelRows(s, prevLevel(&latest[j]), now, asOf, CauseRenewed, false), latest)...)
+				if latest[j].Kind == "level" && latest[j].SubscriptionItemID != nil && *latest[j].SubscriptionItemID == primaryID {
+					rows = append(rows, notBefore(levelRows(s, primaryID, prevLevel(&latest[j]), now, asOf, CauseRenewed, false), latest)...)
 				}
 			}
 		}
@@ -217,6 +240,7 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 
 // entry is a history's level entering a product in a currency at an instant.
 type entry struct {
+	item     uuid.UUID
 	at       time.Time
 	currency string
 	product  uuid.UUID

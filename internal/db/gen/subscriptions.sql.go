@@ -2956,12 +2956,23 @@ WITH s AS (
         pending_at = CASE WHEN $8::uuid IS NOT NULL THEN $1::timestamptz END
     WHERE merchant_id = $11::uuid AND id = $12::uuid
       AND (pending_price_id IS NULL) = ($8::uuid IS NOT NULL)
-    RETURNING merchant_id, id, price_id, pending_price_id, pending_quantity, pending_effective_at
+    RETURNING merchant_id, id, price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at
+), si AS (
+    UPDATE billing.subscription_items i
+    SET pending_price_id = s.pending_price_id,
+        pending_quantity = s.pending_quantity,
+        pending_remove = false,
+        pending_effective_at = s.pending_effective_at,
+        pending_at = s.pending_at,
+        updated_at = $1::timestamptz
+    FROM s
+    WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.is_primary AND i.removed_at IS NULL
+    RETURNING i.id
 )
-INSERT INTO billing.subscription_changes (merchant_id, subscription_id, kind, occurred_at, decision, origin, actor, executor, operation_id,
+INSERT INTO billing.subscription_changes (merchant_id, subscription_id, subscription_item_id, kind, occurred_at, decision, origin, actor, executor, operation_id,
     from_price_id, to_price_id, to_quantity, to_due_at, reason)
-SELECT merchant_id, id, 'pending_change', $1::timestamptz, $2::text, $3::text, $4::text,
-    $5::text, $6::uuid, price_id, pending_price_id, pending_quantity, pending_effective_at, $7::text
+SELECT s.merchant_id, s.id, (SELECT id FROM si LIMIT 1), 'pending_change', $1::timestamptz, $2::text, $3::text, $4::text,
+    $5::text, $6::uuid, s.price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, $7::text
 FROM s
 RETURNING id
 `
@@ -2982,8 +2993,8 @@ type SetPendingChangeParams struct {
 }
 
 // The subscription's pending change becomes this one (price_id NULL: none),
-// recorded as a pending_change. It sets one only while none is pending and
-// clears one only while one is.
+// mirrored onto its primary item and recorded as a pending_change. It sets
+// one only while none is pending and clears one only while one is.
 func (q *Queries) SetPendingChange(ctx context.Context, arg SetPendingChangeParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, setPendingChange,
 		arg.Now,

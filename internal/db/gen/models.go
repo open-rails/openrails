@@ -964,6 +964,8 @@ type BillingInvoiceLine struct {
 	DiscountAmount     int64
 	TaxAmount          int64
 	TaxInclusiveAmount int64
+	// The subscription item this invoice line billed or produced; NULL on non-subscription lines.
+	SubscriptionItemID *uuid.UUID
 }
 
 // Immutable tax breakdown lines recorded when an invoice is finalized or settled. Retention: permanent, never pruned.
@@ -1138,6 +1140,8 @@ type BillingMrrLog struct {
 	Origin *string
 	// Why its MRR is at risk from its status from now on: past_due, needs_payment_method or unverified (unconfirmed by a read); NULL when healthy. Canceled at its period end it keeps the reason until its MRR ends.
 	RiskReason *string
+	// The subscription item whose MRR level changed (NOT NULL when kind = level; NULL for subscription-scoped cancel and risk facts).
+	SubscriptionItemID *uuid.UUID
 }
 
 // A merchant's notice destination that failed its last call, until a call at its configuration succeeds, which deletes the row: one notice at a time calls it, and the notice whose call failed lets another take the next. A configuration change deletes the rows of the endpoints it changed.
@@ -1824,6 +1828,8 @@ type BillingSubscriptionChange struct {
 	ToDueAt                 *time.Time
 	ToQuantity              *int32
 	Reason                  *string
+	// The subscription item affected by an item or pending change; NULL on subscription-wide changes.
+	SubscriptionItemID *uuid.UUID
 }
 
 // Frozen recurring discount terms (repeating or forever) attached to engine-owned subscriptions, counting applied billing cycles.
@@ -1846,6 +1852,36 @@ type BillingSubscriptionDiscount struct {
 	ExhaustedAt    *time.Time
 	RemovedAt      *time.Time
 	UpdatedAt      time.Time
+}
+
+// Recurring line items billed together on one subscription: one primary item mirrored with billing.subscriptions plus optional add-on items on supported rails.
+type BillingSubscriptionItem struct {
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	SubscriptionID uuid.UUID
+	CustomerID     uuid.UUID
+	Position       int32
+	// True for the subscription's primary plan item (position 0), mirrored with billing.subscriptions.product_id, price_id, quantity, and pending_* fields.
+	IsPrimary                     bool
+	ProductID                     uuid.UUID
+	PriceID                       *uuid.UUID
+	TierGroup                     *string
+	Quantity                      *int32
+	AccessDurationHoursSnapshot   *int32
+	ProviderAccessDefaultSnapshot bool
+	// Provider subscription item identifier (Stripe si_...) on provider-owned Stripe subscriptions; NULL on engine-owned and other rails.
+	RailItemID         *string
+	PendingPriceID     *uuid.UUID
+	PendingQuantity    *int32
+	PendingRemove      bool
+	PendingEffectiveAt *time.Time
+	PendingAt          *time.Time
+	// Mirrored from the parent subscription via billing.subscription_is_live_engine so customer-scoped product and tier-group uniqueness covers add-ons as well as primary items.
+	SubscriptionLiveEngine bool
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
+	// When a non-primary item left the subscription; NULL while live. Retained for invoice line and MRR history references.
+	RemovedAt *time.Time
 }
 
 // Merchant-configured manual tax rates keyed by jurisdiction scope (country, optional state, optional postal code prefix, and tax type); financial terms are immutable once created and only display_name and active may change. Retention: permanent, never pruned.

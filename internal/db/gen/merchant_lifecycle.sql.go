@@ -348,6 +348,17 @@ func (q *Queries) CountMerchantRowsSubscriptionDiscounts(ctx context.Context, me
 	return count, err
 }
 
+const countMerchantRowsSubscriptionItems = `-- name: CountMerchantRowsSubscriptionItems :one
+SELECT count(*) FROM billing.subscription_items WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsSubscriptionItems(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsSubscriptionItems, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsSubscriptions = `-- name: CountMerchantRowsSubscriptions :one
 SELECT count(*) FROM billing.subscriptions WHERE merchant_id = $1
 `
@@ -722,6 +733,15 @@ DELETE FROM billing.subscription_discounts WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsSubscriptionDiscounts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsSubscriptionDiscounts, merchantID)
+	return err
+}
+
+const purgeMerchantRowsSubscriptionItems = `-- name: PurgeMerchantRowsSubscriptionItems :exec
+DELETE FROM billing.subscription_items WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsSubscriptionItems(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsSubscriptionItems, merchantID)
 	return err
 }
 

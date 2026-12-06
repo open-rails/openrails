@@ -115,12 +115,18 @@ func termsOf(amount int64, currency string, months, hours int32) Terms {
 // TermsMRR is a subscription's full MRR: its provider's terms t when it has
 // them, else its price's for its seats.
 func TermsMRR(s *gen.BillingSubscription, p *gen.BillingPrice, t *Terms) int64 {
+	return ItemTermsMRR(s.Quantity, p, t)
+}
+
+// ItemTermsMRR is one subscription item's MRR: provider terms t when
+// applicable, else its price's MRR for its seats.
+func ItemTermsMRR(quantity *int32, p *gen.BillingPrice, t *Terms) int64 {
 	if t == nil {
-		return PriceMRR(p, s.Quantity)
+		return PriceMRR(p, quantity)
 	}
 	seats := int32(1)
-	if s.Quantity != nil {
-		seats = *s.Quantity
+	if quantity != nil {
+		seats = *quantity
 	}
 	return LineMRR(t.Amount, seats, t.Months, t.Hours, p)
 }

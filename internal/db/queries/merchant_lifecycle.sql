@@ -98,6 +98,12 @@ SELECT count(*) FROM billing.subscription_discounts WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsSubscriptionDiscounts :exec
 DELETE FROM billing.subscription_discounts WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsSubscriptionItems :one
+SELECT count(*) FROM billing.subscription_items WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsSubscriptionItems :exec
+DELETE FROM billing.subscription_items WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsSubscriptions :one
 SELECT count(*) FROM billing.subscriptions WHERE merchant_id = $1;
 

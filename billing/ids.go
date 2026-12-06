@@ -21,11 +21,12 @@ import (
 // are the only boundary between the two.
 type (
 	// CustomerID is the host's stable subject UUID under the bound merchant.
-	CustomerID      uuid.UUID
-	ProductID       uuid.UUID
-	SubscriptionID  uuid.UUID
-	PaymentID       uuid.UUID
-	PaymentMethodID uuid.UUID
+	CustomerID         uuid.UUID
+	ProductID          uuid.UUID
+	SubscriptionID     uuid.UUID
+	SubscriptionItemID uuid.UUID
+	PaymentID          uuid.UUID
+	PaymentMethodID    uuid.UUID
 	// MandateID names one stored-credential agreement on a saved card.
 	MandateID uuid.UUID
 	// PaymentAttemptID names one authorization a PSP answered.
@@ -55,6 +56,7 @@ type (
 const (
 	productIDPrefix              = "prod_"
 	subscriptionIDPrefix         = "sub_"
+	subscriptionItemIDPrefix     = "si_"
 	paymentIDPrefix              = "pay_"
 	paymentMethodIDPrefix        = "pm_"
 	mandateIDPrefix              = "mdt_"
@@ -103,6 +105,10 @@ func ParseProductID(s string) (ProductID, error) {
 func ParseSubscriptionID(s string) (SubscriptionID, error) {
 	u, err := parsePrefixedID("subscription", subscriptionIDPrefix, s)
 	return SubscriptionID(u), err
+}
+func ParseSubscriptionItemID(s string) (SubscriptionItemID, error) {
+	u, err := parsePrefixedID("subscription item", subscriptionItemIDPrefix, s)
+	return SubscriptionItemID(u), err
 }
 func ParsePaymentID(s string) (PaymentID, error) {
 	u, err := parsePrefixedID("payment", paymentIDPrefix, s)
@@ -182,6 +188,7 @@ func ParseCustomerID(s string) (CustomerID, error) {
 func (id CustomerID) UUID() uuid.UUID             { return uuid.UUID(id) }
 func (id ProductID) UUID() uuid.UUID              { return uuid.UUID(id) }
 func (id SubscriptionID) UUID() uuid.UUID         { return uuid.UUID(id) }
+func (id SubscriptionItemID) UUID() uuid.UUID     { return uuid.UUID(id) }
 func (id PaymentID) UUID() uuid.UUID              { return uuid.UUID(id) }
 func (id PaymentMethodID) UUID() uuid.UUID        { return uuid.UUID(id) }
 func (id MandateID) UUID() uuid.UUID              { return uuid.UUID(id) }
@@ -203,6 +210,7 @@ func (id InvoiceTaxLineID) UUID() uuid.UUID       { return uuid.UUID(id) }
 func (id CustomerID) IsZero() bool             { return uuid.UUID(id) == uuid.Nil }
 func (id ProductID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
 func (id SubscriptionID) IsZero() bool         { return uuid.UUID(id) == uuid.Nil }
+func (id SubscriptionItemID) IsZero() bool     { return uuid.UUID(id) == uuid.Nil }
 func (id PaymentID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
 func (id PaymentMethodID) IsZero() bool        { return uuid.UUID(id) == uuid.Nil }
 func (id MandateID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
@@ -226,6 +234,9 @@ func (id CustomerID) String() string { return formatPrefixedID("", uuid.UUID(id)
 func (id ProductID) String() string  { return formatPrefixedID(productIDPrefix, uuid.UUID(id)) }
 func (id SubscriptionID) String() string {
 	return formatPrefixedID(subscriptionIDPrefix, uuid.UUID(id))
+}
+func (id SubscriptionItemID) String() string {
+	return formatPrefixedID(subscriptionItemIDPrefix, uuid.UUID(id))
 }
 func (id PaymentID) String() string { return formatPrefixedID(paymentIDPrefix, uuid.UUID(id)) }
 func (id PaymentMethodID) String() string {
@@ -272,6 +283,7 @@ func (id InvoiceTaxLineID) String() string {
 func (id CustomerID) MarshalText() ([]byte, error)             { return []byte(id.String()), nil }
 func (id ProductID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
 func (id SubscriptionID) MarshalText() ([]byte, error)         { return []byte(id.String()), nil }
+func (id SubscriptionItemID) MarshalText() ([]byte, error)     { return []byte(id.String()), nil }
 func (id PaymentID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
 func (id PaymentMethodID) MarshalText() ([]byte, error)        { return []byte(id.String()), nil }
 func (id MandateID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
@@ -303,6 +315,11 @@ func (id *ProductID) UnmarshalText(text []byte) error {
 
 func (id *SubscriptionID) UnmarshalText(text []byte) error {
 	parsed, err := ParseSubscriptionID(string(text))
+	*id = parsed
+	return err
+}
+func (id *SubscriptionItemID) UnmarshalText(text []byte) error {
+	parsed, err := ParseSubscriptionItemID(string(text))
 	*id = parsed
 	return err
 }
