@@ -698,6 +698,27 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.UpdateMerchantControls(ctx, p)
 	},
+	"GET /v1/pending-actions": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.PendingActionsParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ListPendingActions(ctx, p)
+	},
+	"POST /v1/pending-actions/approve": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.ApprovePendingActionsParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ApprovePendingActions(ctx, p)
+	},
+	"POST /v1/pending-actions/discard": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.DiscardPendingActionsParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.DiscardPendingActions(ctx, p)
+	},
 	"POST /v1/billing-import": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.DeclaredBilling](req.In)
 		if err != nil {

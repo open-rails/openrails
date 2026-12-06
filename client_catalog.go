@@ -150,6 +150,27 @@ func (g Merchant) UpdateControls(ctx context.Context, params ops.UpdateMerchantC
 	return call[*ops.MerchantControls](ctx, g.c, "PATCH /v1/controls", nil, "", params)
 }
 
+// GetPendingActions returns the merchant's concrete staged/held actions across
+// billing.actions, held outbound webhook deliveries (while readonly), and held
+// customer notice jobs (while readonly), along with controls and totals.
+func (g Merchant) GetPendingActions(ctx context.Context, params billing.PendingActionsParams) (*billing.PendingActions, error) {
+	return call[*billing.PendingActions](ctx, g.c, "GET /v1/pending-actions", nil, "", params)
+}
+
+// ApprovePendingActions records operator approval on named waiting system
+// actions. Per-action approval never bypasses readonly writes or a disarmed
+// book; under limited writes it wakes only the approved actions immediately.
+func (g Merchant) ApprovePendingActions(ctx context.Context, params billing.ApprovePendingActionsParams) (*billing.ApprovePendingActionsResult, error) {
+	return call[*billing.ApprovePendingActionsResult](ctx, g.c, "POST /v1/pending-actions/approve", nil, "", params)
+}
+
+// DiscardPendingActions permanently discards named unsubmitted staged actions,
+// pending webhook deliveries, or held customer notice jobs under any write
+// posture including readonly.
+func (g Merchant) DiscardPendingActions(ctx context.Context, params billing.DiscardPendingActionsParams) (*billing.DiscardPendingActionsResult, error) {
+	return call[*billing.DiscardPendingActionsResult](ctx, g.c, "POST /v1/pending-actions/discard", nil, "", params)
+}
+
 // Import lands a book declared from the host's legacy billing, keyed by its
 // source ids, so a retry changes nothing.
 func (g Merchant) Import(ctx context.Context, book billing.DeclaredBilling) (*billing.BillingImportResult, error) {

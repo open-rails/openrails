@@ -503,7 +503,9 @@ func TestIncidentConsole(t *testing.T) {
 		require.Equal(t, 1, counts["POST /v1/incidents/"+hold[0].ID.String()+"/actions/release_held"])
 		for id, item := range w.held(t, w.a.aliceToken) {
 			require.Empty(t, item.Blockers, "%s is released", id)
-			by, why, _ := pendingDecision(t, w.a, *item.Intent)
+			opID, err := billing.ParseProviderOperationID(item.ID)
+			require.NoError(t, err)
+			by, why, _ := pendingDecision(t, w.a, opID)
 			require.True(t, strings.HasPrefix(by, "staff:"), by)
 			require.Equal(t, "reviewed: they renew", why, "each records who released it and why")
 		}
@@ -519,8 +521,10 @@ func TestIncidentConsole(t *testing.T) {
 			nil, "console-hold-discards-the-count-it-holds")
 		require.Equal(t, 1, counts["POST /v1/incidents/"+hold[0].ID.String()+"/actions/discard_held"])
 		recovery := waiting[w.schedule.ID]
-		require.Equal(t, "superseded", merchantIntents(t, w.a)[recovery.Intent.UUID()].Status, "discarded, the recovery never runs")
-		_, _, reason := pendingDecision(t, w.a, *recovery.Intent)
+		recID, err := billing.ParseProviderOperationID(recovery.ID)
+		require.NoError(t, err)
+		require.Equal(t, "superseded", merchantIntents(t, w.a)[recID.UUID()].Status, "discarded, the recovery never runs")
+		_, _, reason := pendingDecision(t, w.a, recID)
 		require.True(t, strings.HasSuffix(reason, ": legacy schedule"), "the discard names why: %s", reason)
 		left := w.held(t, w.a.aliceToken)
 		require.Len(t, left, 2, "the renewals are owed and still wait")

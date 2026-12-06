@@ -94,7 +94,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listIncidents,
     getIncident,
     listIncidentItems,
-    getForecast,
+    getPendingActions,
     listPaymentAttempts,
     listPSPs,
     listCardVaults,
@@ -564,10 +564,10 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load the incident's items" },
       }),
-    forecast: () =>
+    pendingActions: () =>
       queryOptions({
-        queryKey: [...queryKeys.ops(), "forecast"],
-        queryFn: ({ signal }) => getForecast(signal),
+        queryKey: [...queryKeys.ops(), "pending-actions"],
+        queryFn: ({ signal }) => getPendingActions(signal),
         meta: { errorAction: "Load pending actions" },
       }),
     incidentGauges: () =>

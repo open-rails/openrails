@@ -121,7 +121,7 @@ export function useMerchantConfigUpdates(): boolean {
   return useAccess()?.merchant_config === "update"
 }
 
-// usePendingActions reports the forecast: what the merchant's controls hold.
+// usePendingActions reports the merchant's concrete staged/held action queue.
 export function usePendingActions(): boolean {
   const level = useAccess()?.pending_actions
   return level === "read" || level === "update"

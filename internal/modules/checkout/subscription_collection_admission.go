@@ -120,18 +120,31 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 				return err
 			}
 			if customer != uuid.Nil {
-				return intents.ErrRebillInProgress
-			}
-			if requestedMethod != nil {
-				p, _ := subscriptions.DecodeSubscriptionCollectionPayload(current)
-				if *requestedMethod != p.PaymentMethodID {
-					return intents.ErrRebillKeyConflict
+				// If a held unsubmitted system action is parked, let the
+				// verified customer self-service retry supersede it cleanly.
+				n, serr := q.SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
+					MerchantID: mid.UUID(),
+					ID:         current.ID,
+					Reason:     "superseded by customer self-service retry",
+				})
+				if serr != nil {
+					return serr
 				}
+				if n == 0 {
+					return intents.ErrRebillInProgress
+				}
+				// Superseded cleanly; proceed to admit customer retry below.
+			} else {
+				if requestedMethod != nil {
+					p, _ := subscriptions.DecodeSubscriptionCollectionPayload(current)
+					if *requestedMethod != p.PaymentMethodID {
+						return intents.ErrRebillKeyConflict
+					}
+				}
+				accepted, replayed = current, true
+				return nil
 			}
-			accepted, replayed = current, true
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		quote, err := s.quoteCollection(ctx, d, sub, admittedAt, customer, requestedMethod)
@@ -140,6 +153,9 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 		}
 		method, instrument, binding, terms, minor, attempt := quote.method, quote.instrument, quote.binding, quote.terms, quote.minor, quote.attempt
 		if terms.Amount == 0 {
+			if customer == uuid.Nil && (controls.View{DB: d}).Posture(ctx, mid.UUID()).ReadOnly() {
+				return ErrEngineCollectionNotDue
+			}
 			prevEnd := sub.CurrentPeriodEndsAt.UTC()
 			invoice, err := invoices.OpenRenewal(ctx, q, mid.UUID(), RenewalInvoiceOf(terms), admittedAt)
 			if err != nil {
@@ -177,21 +193,37 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 			origin = intents.OriginUser
 			actor = customer.String()
 		}
-		// The renewal is an invoice the customer owes; this collection is one
-		// of its attempts.
-		invoice, err := invoices.OpenRenewal(ctx, q, mid.UUID(), RenewalInvoiceOf(terms), admittedAt)
+		// Reuse an existing open renewal invoice if already opened (e.g. a
+		// dunning retry or customer self-service retry). Otherwise defer
+		// invoices.OpenRenewal + StartRenewalCollection until Execute fences
+		// submission so staging under ReadOnly/RebillsHeld creates zero live
+		// numbered invoices and discarding leaves zero orphaned invoices.
+		var invoiceID uuid.UUID
+		var invoiceIDPtr *uuid.UUID
+		if existing, invErr := q.GetRenewalInvoice(ctx, gen.GetRenewalInvoiceParams{
+			MerchantID:     mid.UUID(),
+			SubscriptionID: sub.ID,
+			PeriodStartsAt: terms.PeriodStart.UTC(),
+		}); invErr == nil && existing.Status == string(billing.InvoiceOpen) {
+			invoiceID = existing.ID
+			id := existing.ID
+			invoiceIDPtr = &id
+		} else if invErr != nil && !errors.Is(invErr, pgx.ErrNoRows) {
+			return invErr
+		}
+		payload := subscriptions.SubscriptionCollectionPayload{InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx), Initiator: initiator, RequestedPaymentMethodID: requestedMethod, Attempt: attempt, FailureCount: failures, Renewal: terms, PreviousPeriodEnd: sub.CurrentPeriodEndsAt.UTC(), AcceptedAt: admittedAt, PaymentMethodID: method.ID, Instrument: instrument, CustodianBinding: binding, AmountMinor: minor, OrderReference: subscriptions.ObligationOrderReference(sub.ID, sub.CurrentPeriodEndsAt.UTC()), InvoiceID: invoiceID}
+		amount := terms.Amount
+		accepted, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{
+			MerchantID: mid.UUID(), Provider: method.Rail, IntentType: subscriptions.TypeSubscriptionCollection,
+			SubscriptionID: &sub.ID, PriceID: &terms.PriceID,
+			PaymentMethodID: &method.ID, CustomerID: &sub.CustomerID, InvoiceID: invoiceIDPtr,
+			Amount: &amount, Currency: terms.Currency,
+			PspID: instrument.PSPID, CustodianID: engineCustodianID(method),
+			Payload: payload, IdempotencyKey: key, NextAttemptAt: admittedAt,
+			Origin: origin, Actor: actor, OriginReason: "accepted engine renewal", Inline: customer != uuid.Nil,
+		})
 		if err != nil {
 			return err
-		}
-		payload := subscriptions.SubscriptionCollectionPayload{InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx), Initiator: initiator, RequestedPaymentMethodID: requestedMethod, Attempt: attempt, FailureCount: failures, Renewal: terms, PreviousPeriodEnd: sub.CurrentPeriodEndsAt.UTC(), AcceptedAt: admittedAt, PaymentMethodID: method.ID, Instrument: instrument, CustodianBinding: binding, AmountMinor: minor, OrderReference: subscriptions.ObligationOrderReference(sub.ID, sub.CurrentPeriodEndsAt.UTC()), InvoiceID: invoice.ID}
-		accepted, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{MerchantID: mid.UUID(), Provider: method.Rail, IntentType: subscriptions.TypeSubscriptionCollection, SubscriptionID: &sub.ID, PriceID: &terms.PriceID, PspID: instrument.PSPID, CustodianID: engineCustodianID(method), Payload: payload, IdempotencyKey: key, NextAttemptAt: admittedAt, Origin: origin, Actor: actor, OriginReason: "accepted engine renewal", Inline: customer != uuid.Nil})
-		if err != nil {
-			return err
-		}
-		if invoice.CollectionID == nil || *invoice.CollectionID != accepted.ID {
-			if err := invoices.StartRenewalCollection(ctx, q, invoice, accepted.ID, instrument.PSPID, &method.ID, admittedAt); err != nil {
-				return err
-			}
 		}
 		if accepted.IntentType != subscriptions.TypeSubscriptionCollection {
 			return intents.ErrRebillKeyConflict
@@ -260,17 +292,6 @@ func RenewalInvoiceOf(terms subscriptions.RenewalTerms) invoices.Renewal {
 		CreditGrant: terms.CreditGrant}
 }
 
-// QuoteDueSubscriptionCollection is the collection the due pass would admit
-// for sub, locked in d's transaction, at at: what it would charge, on which
-// card, through which PSP. It writes nothing.
-func (s *Collector) QuoteDueSubscriptionCollection(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) (subscriptions.RenewalQuote, error) {
-	quote, err := s.quoteCollection(ctx, d, sub, at.UTC().Truncate(time.Microsecond), uuid.Nil, nil)
-	if err != nil {
-		return subscriptions.RenewalQuote{}, err
-	}
-	return subscriptions.RenewalQuote{Terms: quote.terms, PaymentMethodID: quote.method.ID, PSPID: quote.instrument.PSPID, Rail: quote.method.Rail, Attempt: quote.attempt}, nil
-}
-
 // collectionQuote is one collection of a due engine obligation, frozen: the
 // card it charges, through which PSP, for what.
 type collectionQuote struct {
@@ -286,10 +307,9 @@ type collectionQuote struct {
 }
 
 // quoteCollection freezes one collection of sub, locked in d's transaction,
-// admitted at admittedAt, and writes nothing: the upgrade that owns it, the
-// merchant's held rebills (a renewal its customer pays now never waits), its
-// due period, its attempt ordinal, the card and the terms. A due pass's
-// admission and a forecast both quote through it.
+// admitted at admittedAt, and writes nothing: the upgrade that owns it, its
+// due period, its attempt ordinal, the card and the terms. Stage-first: held
+// rebills do not block staging here; the action parks on hold.controls/rebills.
 func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.Subscription, admittedAt time.Time, customer uuid.UUID, requestedMethod *uuid.UUID) (collectionQuote, error) {
 	var quote collectionQuote
 	mid, err := merchant.Require(ctx)
@@ -304,17 +324,6 @@ func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.S
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return quote, err
 	}
-	// A renewal or retry OpenRails initiates waits while the merchant's
-	// rebills are held; one its customer pays now never does.
-	if customer == uuid.Nil {
-		c, err := controls.Load(ctx, q, mid.UUID())
-		if err != nil {
-			return quote, err
-		}
-		if c.RebillsHeld {
-			return quote, fmt.Errorf("%w: %w", intents.ErrRebillNotRetryable, controls.ErrRebillsHeld)
-		}
-	}
 	c, _, err := subscriptions.CaseFor(ctx, d, sub)
 	if err != nil {
 		return quote, err
@@ -326,7 +335,10 @@ func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.S
 	attempt := 0
 	previous, err := q.GetLatestSubscriptionCollectionForPeriod(ctx, gen.GetLatestSubscriptionCollectionForPeriodParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID, PreviousPeriodEnd: sub.CurrentPeriodEndsAt.UTC()})
 	if err == nil {
-		if previous.Status != intents.StatusFailedTerminal {
+		if previous.Status == intents.StatusDiscarded && customer == uuid.Nil && intents.Origin(previous.Origin) == intents.OriginSystem {
+			return quote, ErrEngineCollectionNotDue
+		}
+		if previous.Status != intents.StatusFailedTerminal && previous.Status != intents.StatusDiscarded && previous.Status != intents.StatusSuperseded {
 			return quote, errors.New("previous engine obligation has not been released")
 		}
 		if err := intents.ValidateSubscriptionCollectionTerminal(previous); err != nil {

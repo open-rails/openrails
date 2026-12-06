@@ -224,7 +224,7 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 			latest, err := d.Gen(ctx).GetLatestSubscriptionCollectionForPeriod(ctx, gen.GetLatestSubscriptionCollectionForPeriodParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, PreviousPeriodEnd: payload.PreviousPeriodEnd})
 			ordinal := 0
 			if err == nil {
-				if latest.Status != StatusFailedTerminal {
+				if latest.Status != StatusFailedTerminal && latest.Status != StatusDiscarded && latest.Status != StatusSuperseded {
 					return errors.New("previous engine obligation has not been released")
 				}
 				if err := ValidateSubscriptionCollectionTerminal(latest); err != nil {
@@ -471,7 +471,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(row.DestructiveActionID, p.DestructiveActionID) {
+		if !reflect.DeepEqual(row.DestructiveActionID, p.DestructiveActionID) && !(p.DestructiveActionID == nil && row.ApprovedAt != nil) {
 			return errors.New("provider operation belongs to another destructive command")
 		}
 		if row.Status == StatusDiscarded {
@@ -1054,10 +1054,10 @@ func (s *Store) MarkSuperseded(ctx context.Context, in gen.BillingAction, reason
 			return errors.New("superseded command has no original admission")
 		}
 		outcome := destructive.OutcomeUncertain
-		if action.Kind == destructive.CancelSubscription || cancelIntent(row.IntentType) {
-			outcome = destructive.OutcomeSucceeded
-		} else if action.State == destructive.StateReserved {
+		if action.State == destructive.StateReserved {
 			outcome = destructive.OutcomeNoEffect
+		} else if action.Kind == destructive.CancelSubscription || cancelIntent(row.IntentType) {
+			outcome = destructive.OutcomeSucceeded
 		}
 		return finishIntentActionTx(ctx, tx, row, outcome)
 	})

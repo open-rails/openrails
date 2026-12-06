@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -45,9 +44,12 @@ type DiscardedAction struct {
 
 // Discardable reports whether an action can be permanently discarded: pending
 // or failed_retryable, never admitted/submitted (sent_attempt IS NULL), not
-// past a submission fence, not a commercial-obligation collection bound to a
-// live collection, not a signed Solana pull, and not an in-wallet Solana tier
-// change.
+// past a submission fence, not an interactive checkout direct charge (nmi_sale,
+// initial_membership), not a signed Solana pull, and not an in-wallet Solana
+// tier change. Unsubmitted staged charges (subscription_collection,
+// invoice_collection, manual_rebill, solana_pull) CAN be discarded cleanly
+// while held; DiscardActions also enforces NOT EXISTS on live processing
+// payment_collections rows in SQL.
 func Discardable(in gen.BillingAction) bool {
 	if in.SentAttempt != nil {
 		return false
@@ -55,11 +57,7 @@ func Discardable(in gen.BillingAction) bool {
 	if in.Status != StatusPending && in.Status != StatusFailedRetryable {
 		return false
 	}
-	if in.IntentType == subscriptions.TypeSubscriptionCollection ||
-		in.IntentType == TypeInvoiceCollection ||
-		in.IntentType == "nmi_sale" ||
-		in.IntentType == "initial_membership" ||
-		in.InvoiceID != nil {
+	if in.IntentType == "nmi_sale" || in.IntentType == "initial_membership" {
 		return false
 	}
 	var evidence map[string]json.RawMessage
@@ -101,9 +99,9 @@ func (s *Store) Discard(ctx context.Context, req DiscardRequest) (DiscardResult,
 	if len(f.IDs) == 0 && f.Type == "" && f.OriginReason == "" {
 		return out, apperr.Invalidf("a discard names action ids, a type or an origin reason")
 	}
-	reason := strings.TrimSpace(req.Reason)
-	if reason == "" || len(reason) > 1024 {
-		return out, apperr.Invalidf("a discard needs its reason (at most 1024 bytes)")
+	reason, err := ValidateOperatorReason(req.Reason)
+	if err != nil {
+		return out, err
 	}
 	actor := history.ProvenanceAt(ctx, time.Time{}).Actor
 	if by := strings.TrimSpace(req.By); by != "" {

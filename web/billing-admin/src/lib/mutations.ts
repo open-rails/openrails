@@ -4,8 +4,10 @@ import type { createQueries } from "./queries"
 import { ApiError, collectCursorPages } from "#orba/lib/api/client"
 
 import type {
+  ApprovePendingActionsParams,
   CreatePSPParams,
   CreatePriceParams,
+  DiscardPendingActionsParams,
   DismissIncidentParams,
   IncidentActionParams,
   ResolveIncidentParams,
@@ -112,6 +114,8 @@ export function createMutations(
     createPriceMigration,
     resolveIncident,
     actOnIncident,
+    approvePendingActions,
+    discardPendingActions,
     acknowledgeIncident,
     snoozeIncident,
     dismissIncident,
@@ -225,7 +229,7 @@ export function createMutations(
       })
     },
     // An approved action may also have changed subscriptions, payments and
-    // what the forecast holds.
+    // pending actions.
     actOnIncident: (queryClient: QueryClient) => {
       const keys = merchantQueryKeys()
       return mutationOptions({
@@ -243,8 +247,41 @@ export function createMutations(
               keys.subscriptions(),
               keys.payments(),
               keys.customers(),
-              [...keys.ops(), "forecast"],
+              [...keys.ops(), "pending-actions"],
             ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+          ]),
+      })
+    },
+    approvePendingActions: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.ops(), "pending-actions", "approve"],
+        mutationFn: (body: ApprovePendingActionsParams) =>
+          approvePendingActions(body),
+        onSuccess: () =>
+          Promise.all([
+            incidentsChanged(queryClient, keys)(),
+            ...[
+              keys.subscriptions(),
+              keys.payments(),
+              keys.customers(),
+              [...keys.ops(), "pending-actions"],
+            ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+          ]),
+      })
+    },
+    discardPendingActions: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.ops(), "pending-actions", "discard"],
+        mutationFn: (body: DiscardPendingActionsParams) =>
+          discardPendingActions(body),
+        onSuccess: () =>
+          Promise.all([
+            incidentsChanged(queryClient, keys)(),
+            queryClient.invalidateQueries({
+              queryKey: [...keys.ops(), "pending-actions"],
+            }),
           ]),
       })
     },
@@ -635,10 +672,13 @@ export function createMutations(
             throw new Error("Merchant changed; reopen this form before saving")
           return updateMerchantControls(update)
         },
-        onSettled: invalidateExactOnSuccess(queryClient, [
-          ...keys.settings(),
-          "controls",
-        ]),
+        onSettled: () =>
+          Promise.all([
+            invalidateExact(queryClient, [...keys.settings(), "controls"]),
+            queryClient.invalidateQueries({
+              queryKey: [...keys.ops(), "pending-actions"],
+            }),
+          ]),
       })
     },
     createPSP: (queryClient: QueryClient) => {

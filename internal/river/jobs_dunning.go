@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
@@ -89,7 +88,11 @@ type DunningWorker struct {
 	// DeferDelete queues the provider stop of a subscription the pass ends:
 	// an NMI schedule is deleted when dunning fails.
 	DeferDelete subscriptions.ProviderCancelScheduler
-	Log         *slog.Logger
+	// Intents runs local staged subscription_end actions through their gates
+	// (parking synchronously on hold.controls if held/disarmed, or executing
+	// immediately if controls are open).
+	Intents *intents.Runner
+	Log     *slog.Logger
 }
 
 // storeArmsNMI reports whether the merchant-secrets store can arm an NMI
@@ -133,6 +136,7 @@ func (w *DunningWorker) due(ctx context.Context) error {
 	// and engine renewals unselected: they wait, untouched, until the release.
 	nmiRails, includeEngine := w.DueScope()
 	now := w.now()
+	_ = w.DB.GenDirectory().TouchHeldSubscriptionEndIncidents(ctx, now)
 	var merchantIDs []uuid.UUID
 	after := uuid.Nil
 	for {
@@ -231,14 +235,12 @@ func (r *dueRun) merchant(ctx context.Context, mid uuid.UUID) error {
 			return nil
 		}
 		posture := controls.View{DB: w.DB}.Posture(mctx, mid)
-		if posture.ReadOnly() {
-			r.total += len(dueSubscriptions)
-			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "readonly: "+posture.Reason, slog.LevelWarn, "Readonly: dunning observes due subscriptions only (no charges, no cancellations, no intents)", "count", len(dueSubscriptions), "reason", posture.Reason)
-			return nil
-		}
+		readOnly := posture.ReadOnly()
 		materialize := posture.Limited()
-		if materialize {
-			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "limited: "+posture.Reason, slog.LevelWarn, "Limited: dunning materializes decisions — stale subscriptions park as unknown, charge intents enqueue parked", "reason", posture.Reason)
+		if readOnly {
+			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "readonly: "+posture.Reason, slog.LevelWarn, "Readonly: dunning stages due actions parked on hold.controls (zero provider writes, zero local revocations)", "count", len(dueSubscriptions), "reason", posture.Reason)
+		} else if materialize {
+			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "limited: "+posture.Reason, slog.LevelWarn, "Limited: dunning materializes decisions — charge and end actions enqueue parked", "reason", posture.Reason)
 		} else {
 			dunningNoted.Clear(dunningKey{merchantID.UUID(), "posture"})
 		}
@@ -246,14 +248,14 @@ func (r *dueRun) merchant(ctx context.Context, mid uuid.UUID) error {
 		failed := failures.New("subscriptions")
 		// Resumed cases charge first, in budget order, while the day's
 		// budget lasts; the main pages below leave their charges alone.
-		failed.Add("resumed cases", w.resumedPass(mctx, lifecycle, materialize, now))
+		failed.Add("resumed cases", w.resumedPass(mctx, lifecycle, readOnly, materialize, now))
 		// Page by (due instant, id): a row this pass leaves due is behind
 		// the cursor, so it never hides later due work.
 		for len(dueSubscriptions) > 0 {
 			r.total += len(dueSubscriptions)
 			w.Log.DebugContext(mctx, "Dunning: processing due subscriptions", "count", len(dueSubscriptions), "merchant_id", merchantID.String())
 			for _, sub := range dueSubscriptions {
-				outcome, processErr := w.processSubscription(mctx, &sub, lifecycle, materialize, false)
+				outcome, processErr := w.processSubscription(mctx, &sub, lifecycle, readOnly, materialize, false)
 				// One subscription's refusal never fails the pass: it becomes a
 				// standing operator finding, and the row is due again at the
 				// next pass; one left a day is the pass's overdue report.
@@ -305,7 +307,10 @@ func (w *DunningWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
 	ids, err := w.DB.GenDirectory().ListDueDunningMerchants(ctx, gen.ListDueDunningMerchantsParams{
 		Rails: rails, Now: at, MerchantLimit: 1, IncludeEngine: includeEngine, AfterMerchantID: uuid.Nil,
 	})
-	return len(ids) > 0, err
+	if err != nil || len(ids) > 0 {
+		return len(ids) > 0, err
+	}
+	return w.DB.GenDirectory().HasOverdueHeldSubscriptionEnd(ctx, at)
 }
 
 // overdueRenewals moves each provider-billed subscription whose paid period
@@ -374,23 +379,6 @@ func (w *DunningWorker) overdueMerchantRenewals(ctx context.Context, mid uuid.UU
 		}
 		return nil
 	})
-}
-
-// PlanOverdueRenewals calls fn, reading through d and writing nothing, for
-// each of mid's provider-billed renewals the pass would ask the provider
-// about at now: its paid period ended before its rail's deadline, its PSP
-// readable.
-func (w *DunningWorker) PlanOverdueRenewals(ctx context.Context, d *db.DB, mid uuid.UUID, now time.Time, fn func(gen.ListOverdueRenewalsRow) error) error {
-	cutoffs := overdueCutoffs{nmi: now.Add(-reconcile.NMIRebillDeadline), other: now.Add(-reconcile.PeriodGrace)}
-	readable := map[uuid.UUID]bool{}
-	return w.overdue(ctx, d, mid, cutoffs, func(psp uuid.UUID) bool {
-		ok, seen := readable[psp]
-		if !seen {
-			ok = w.readerArming(ctx, mid, psp) == reconcile.PSPArmed
-			readable[psp] = ok
-		}
-		return ok
-	}, fn)
 }
 
 // overdue pages mid's overdue renewals at cutoffs, calling fn for each whose
@@ -537,22 +525,12 @@ type DueStep struct {
 }
 
 // PlanDue decides the pass's step for one due subscription at now, reading
-// through d and writing nothing. limited is the merchant's write posture below
-// full, under which no end applies.
+// through d and writing nothing. Stage-first: DueEnd always stages a local
+// subscription_end action whose runner enforces ReadOnly, Limited and
+// DestructiveArmed.
 func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subscription, limited bool, now time.Time) (DueStep, error) {
 	end := func(e subscriptions.DueEnd) DueStep {
-		step := DueStep{Kind: DueEnd, End: e}
-		if limited {
-			step.HeldBy, step.Held = incidents.ControlLimited, "a limited write posture holds local terminal cancellations"
-			return step
-		}
-		if gate := destructive.New(d).Check(ctx, sub.MerchantID); !gate.Allowed {
-			step.Held = gate.Reason
-			if c, err := controls.Load(ctx, d.Gen(ctx), sub.MerchantID); err == nil && !c.DestructiveArmed {
-				step.HeldBy = incidents.ControlDisarmed
-			}
-		}
-		return step
+		return DueStep{Kind: DueEnd, End: e}
 	}
 	c, hasCase, err := subscriptions.CaseFor(ctx, d, sub)
 	if err != nil {
@@ -660,7 +638,7 @@ func (w *DunningWorker) processSubscription(
 	ctx context.Context,
 	sub *models.Subscription,
 	lifecycle *subscriptions.SubscriptionLifecycleService,
-	materialize, budgeted bool,
+	readOnly, materialize, budgeted bool,
 ) (dunningOutcome, error) {
 	step, err := w.PlanDue(ctx, w.DB, sub, materialize, w.now())
 	if err != nil {
@@ -675,23 +653,21 @@ func (w *DunningWorker) processSubscription(
 	}
 	switch step.Kind {
 	case DueEnd:
-		// A limited write posture never ends it locally; the operator sees
-		// the held outcome.
-		if _, err := lifecycle.EndDue(ctx, w.DB, sub, step.End, step.HeldBy, step.Held); err != nil {
-			return dunningOutcomeFailed, err
-		}
-		if step.Held != "" {
+		return w.stageSubscriptionEnd(ctx, sub, step.End)
+	case DueAskPastGrace:
+		if readOnly {
 			return dunningOutcomeRefused, nil
 		}
-		return dunningOutcomeWindowExpired, nil
-	case DueAskPastGrace:
 		if _, err := lifecycle.AskProviderPastGrace(ctx, w.DB, sub, w.now()); err != nil {
 			return dunningOutcomeFailed, err
 		}
 		return dunningOutcomeWindowExpired, nil
 	case DueEngineCollection:
-		return w.admitEngineCollection(ctx, sub, lifecycle)
+		return w.admitEngineCollection(ctx, sub, lifecycle, readOnly)
 	case DueAwaitCard:
+		if readOnly {
+			return dunningOutcomeRefused, nil
+		}
 		return w.awaitCard(ctx, sub, lifecycle, "payment_method_unusable")
 	case DueSkip:
 		// A skip is a standing state of the merchant: logged once per reason.
@@ -708,8 +684,14 @@ func (w *DunningWorker) processSubscription(
 		}
 		return dunningOutcomeRefused, nil
 	case DueStale:
+		if readOnly {
+			return dunningOutcomeRefused, nil
+		}
 		return w.parkStaleSubscription(ctx, logEntry, sub, lifecycle, step.PeriodEnd, step.Window), nil
 	case DueUnusableMethod:
+		if readOnly {
+			return dunningOutcomeRefused, nil
+		}
 		if err := lifecycle.ApplyLocalUnknown(ctx, w.DB, sub); err != nil {
 			logEntry.ErrorContext(ctx, "Dunning: failed to park subscription with unusable payment method", logx.Err(err))
 			return dunningOutcomeFailed, nil
@@ -717,7 +699,54 @@ func (w *DunningWorker) processSubscription(
 		logEntry.ErrorContext(ctx, "Dunning: local payment-method data unusable for rebill (OUR row, not a provider decline); subscription PARKED as unknown — no attempt counted, no cancellation, no provider delete. Operator: reconcile the vault refs", "payment_method_present", sub.PaymentMethod != nil, "rail", sub.Rail)
 		return dunningOutcomeFailed, nil
 	}
-	return w.enqueueManualRebill(ctx, logEntry, sub, lifecycle, materialize)
+	return w.enqueueManualRebill(ctx, logEntry, sub, lifecycle, readOnly, materialize)
+}
+
+// stageSubscriptionEnd stages a local subscription_end action into
+// billing.actions. The action runner enforces ReadOnly, Limited and
+// DestructiveArmed, and re-verifies relevance under the subscription lock
+// right before execution.
+func (w *DunningWorker) stageSubscriptionEnd(ctx context.Context, sub *models.Subscription, e subscriptions.DueEnd) (dunningOutcome, error) {
+	endKind, reason := intents.DueEndMeta(e)
+	var periodEnd *time.Time
+	if sub.CurrentPeriodEndsAt != nil {
+		t := sub.CurrentPeriodEndsAt.UTC()
+		periodEnd = &t
+	}
+	custID := sub.CustomerID
+	row, err := intents.NewStore(w.DB).Enqueue(ctx, intents.EnqueueParams{
+		MerchantID:     sub.MerchantID,
+		Provider:       intents.RailLocal,
+		IntentType:     intents.TypeSubscriptionEnd,
+		SubscriptionID: &sub.ID,
+		CustomerID:     &custID,
+		Payload: intents.SubscriptionEndPayload{
+			SubscriptionID: sub.ID,
+			CustomerID:     sub.CustomerID,
+			PeriodEnd:      periodEnd,
+			EndKind:        endKind,
+			DueEnd:         e,
+		},
+		IdempotencyKey: intents.SubscriptionEndKey(sub.ID, periodEnd, endKind),
+		NextAttemptAt:  w.now(),
+		Origin:         intents.OriginSystem,
+		OriginReason:   reason,
+	})
+	if err != nil {
+		return dunningOutcomeFailed, err
+	}
+	if row.BlockedBy != nil {
+		_ = w.DB.Gen(ctx).TouchOpenIncidentLastSeen(ctx, gen.TouchOpenIncidentLastSeenParams{
+			MerchantID: sub.MerchantID,
+			ID:         *row.BlockedBy,
+			Now:        w.now(),
+		})
+	} else if w.Intents != nil && row.Status == intents.StatusPending {
+		// Local action: run gates synchronously so held/disarmed ends park on
+		// hold.controls immediately and armed ends complete within the pass.
+		_, _ = w.Intents.ExecuteFirstByID(ctx, row.ID)
+	}
+	return dunningOutcomeMaterialized, nil
 }
 
 // resumedPass takes one page of the merchant's resumed cases due an attempt
@@ -730,7 +759,7 @@ func (w *DunningWorker) processSubscription(
 // is read and spent by one run at a time: resumedPass runs only in the
 // merchant's due run (DueMerchant), which runs one at a time per merchant
 // across every replica (MerchantDueWorker).
-func (w *DunningWorker) resumedPass(ctx context.Context, lifecycle *subscriptions.SubscriptionLifecycleService, materialize bool, now time.Time) error {
+func (w *DunningWorker) resumedPass(ctx context.Context, lifecycle *subscriptions.SubscriptionLifecycleService, readOnly, materialize bool, now time.Time) error {
 	rows, err := subscriptions.NewSubscriptionRepo(w.DB).ListDueResumedSubscriptions(ctx, now)
 	if err != nil || len(rows) == 0 {
 		return err
@@ -749,13 +778,17 @@ func (w *DunningWorker) resumedPass(ctx context.Context, lifecycle *subscription
 	for i := range rows {
 		sub := &rows[i]
 		if int(used) >= budget {
-			if step, err := w.PlanDue(ctx, w.DB, sub, materialize, now); err == nil && step.Kind == DueManualRebill {
-				failed.Add(sub.ID.String(), lifecycle.DeferResumedAttempt(ctx, w.DB, sub, tomorrow))
-				deferred++
+			if !readOnly {
+				if step, err := w.PlanDue(ctx, w.DB, sub, materialize, now); err == nil && step.Kind == DueManualRebill {
+					failed.Add(sub.ID.String(), lifecycle.DeferResumedAttempt(ctx, w.DB, sub, tomorrow))
+					deferred++
+					continue
+				}
+			} else {
 				continue
 			}
 		}
-		outcome, processErr := w.processSubscription(ctx, sub, lifecycle, materialize, true)
+		outcome, processErr := w.processSubscription(ctx, sub, lifecycle, readOnly, materialize, true)
 		if err := w.recordSubscriptionOutcome(ctx, sub, processErr); err != nil {
 			failed.Add(sub.ID.String(), fmt.Errorf("record outcome: %w", err))
 		}
@@ -770,12 +803,15 @@ func (w *DunningWorker) resumedPass(ctx context.Context, lifecycle *subscription
 }
 
 // admitEngineCollection admits a due engine renewal or retry to collection.
-func (w *DunningWorker) admitEngineCollection(ctx context.Context, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService) (dunningOutcome, error) {
+func (w *DunningWorker) admitEngineCollection(ctx context.Context, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService, readOnly bool) (dunningOutcome, error) {
 	_, err := w.EngineCollections.AdmitDueSubscriptionCollection(ctx, sub.ID, w.now())
 	if errors.Is(err, subscriptions.ErrRenewalHeldByUpgrade) {
 		return dunningOutcomeRefused, nil
 	}
 	if errors.Is(err, checkout.ErrEngineMethodUnusable) {
+		if readOnly {
+			return dunningOutcomeRefused, nil
+		}
 		// Only the member can fix this: their renewal is an open invoice
 		// they pay with a usable card, on the dunning clock, under the
 		// merchant's dunning access policy.
@@ -788,8 +824,8 @@ func (w *DunningWorker) admitEngineCollection(ctx context.Context, sub *models.S
 	}
 	if errors.Is(err, checkout.ErrEngineCollectionNotDue) || errors.Is(err, checkout.ErrEngineCollectionSettledZero) || errors.Is(err, controls.ErrRebillsHeld) {
 		// Settled by another writer after this pass read it, settled inline at
-		// zero total under a recurring discount, or the merchant's rebills were
-		// held since: nothing to enqueue now.
+		// zero total under a recurring discount, or operator-discarded for this
+		// period: nothing to enqueue now.
 		return dunningOutcomeSettled, nil
 	}
 	return dunningOutcomeMaterialized, err
@@ -811,10 +847,13 @@ func (w *DunningWorker) awaitCard(ctx context.Context, sub *models.Subscription,
 }
 
 // enqueueManualRebill queues an NMI schedule's recovery charge for its own
-// job to run (parked under a limited write posture).
-func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.Logger, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService, materialize bool) (dunningOutcome, error) {
+// job to run (parked under a readonly/limited write posture or held rebills).
+func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.Logger, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService, readOnly, materialize bool) (dunningOutcome, error) {
 	intent, err := intents.EnqueueScheduledManualRebill(ctx, w.DB, w.Clock, sub.ID)
 	if errors.Is(err, payments.ErrAgreementRequired) {
+		if readOnly {
+			return dunningOutcomeRefused, nil
+		}
 		// Only the member can fix this: wait for a card they agree to.
 		reason, code := "payment_method_unusable", payments.AgreementRequiredCode
 		if err := lifecycle.FailMembership(ctx, &subscriptions.FailMembershipParams{Rail: sub.Rail, SubscriptionID: &sub.ID, FailureID: subscriptions.RenewalFailureID(sub, reason),

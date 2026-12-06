@@ -43,7 +43,7 @@ var rules = map[string]string{
 // verbs is the closed list a *Client or group method name starts with.
 var verbs = []string{
 	"Get", "List", "Create", "Update", "Delete", "Ensure",
-	"Apply", "Cancel", "Check", "Credit", "Expire", "Finalize", "Grant", "Import", "Migrate", "Preview", "Query", "Refund", "Replay", "Revoke", "Rotate", "Start", "Stop", "Test", "Void",
+	"Apply", "Approve", "Cancel", "Check", "Credit", "Discard", "Expire", "Finalize", "Grant", "Import", "Migrate", "Preview", "Query", "Refund", "Replay", "Revoke", "Rotate", "Start", "Stop", "Test", "Void",
 }
 
 // groups are the *Client's operation groups, each a type of its own.

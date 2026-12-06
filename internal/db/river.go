@@ -351,6 +351,42 @@ func DeleteRiverJobWith(ctx context.Context, q *gen.Queries, id int64) error {
 	return err
 }
 
+// GetRiverJobWith loads one River job by id in the transaction q runs in.
+func GetRiverJobWith(ctx context.Context, q *gen.Queries, id int64) (*rivertype.JobRow, error) {
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return nil, err
+	}
+	getter, ok := inserter.(interface {
+		JobGetTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
+	})
+	if !ok {
+		return nil, ErrNoRiverProducer
+	}
+	return getter.JobGetTx(ctx, tx, id)
+}
+
+// CancelRiverJobWith cancels a River job in the transaction q runs in.
+func CancelRiverJobWith(ctx context.Context, q *gen.Queries, id int64) (*rivertype.JobRow, error) {
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return nil, err
+	}
+	canceler, ok := inserter.(interface {
+		JobCancelTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
+	})
+	if ok {
+		return canceler.JobCancelTx(ctx, tx, id)
+	}
+	row, err := inserter.JobDeleteTx(ctx, tx, id)
+	if err != nil || row == nil {
+		return row, err
+	}
+	deleted := *row
+	deleted.State = rivertype.JobStateCancelled
+	return &deleted, nil
+}
+
 // InsertManyRiverJobsWith enqueues params in one batch in the transaction q
 // runs in; it is ErrNoRiverProducer as InsertRiverJobWith is.
 func InsertManyRiverJobsWith(ctx context.Context, q *gen.Queries, params []river.InsertManyParams) ([]*rivertype.JobInsertResult, error) {

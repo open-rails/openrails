@@ -7,12 +7,10 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
@@ -137,8 +135,10 @@ func (w UsageInvoiceWorker) bill(ctx context.Context, logger *slog.Logger, now t
 	return &ledger.UsageAccountKey{DueAt: last.UsageDueAt, MerchantID: last.MerchantID, CustomerID: last.CustomerID, Currency: last.Currency}, failed.Err()
 }
 
-// collect queues one page of due collections after after; it returns where
-// the next page starts when this one was full.
+// collect stages one page of due collections after after; it returns where
+// the next page starts when this one was full. Stage-first: invoice_collection
+// actions enqueue regardless of write posture or held rebills and park on
+// hold.controls until released.
 func (w UsageInvoiceWorker) collect(ctx context.Context, now time.Time, after *ledger.UsageInvoiceKey) (*ledger.UsageInvoiceKey, error) {
 	args := gen.ListDueUsageCollectionsParams{Now: now, RowLimit: usagePage}
 	if after != nil {
@@ -149,18 +149,8 @@ func (w UsageInvoiceWorker) collect(ctx context.Context, now time.Time, after *l
 		return nil, fmt.Errorf("list due usage collections: %w", err)
 	}
 	failed := failures.New("usage invoices")
-	held := map[uuid.UUID]bool{}
-	postures := controls.View{DB: w.DB}
 	for _, row := range due {
 		err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "usage collection", func(ctx context.Context) error {
-			limited, seen := held[row.MerchantID]
-			if !seen {
-				limited = postures.Posture(ctx, row.MerchantID).Limited()
-				held[row.MerchantID] = limited
-			}
-			if limited {
-				return nil
-			}
 			return w.Money.CollectDueUsageInvoice(ctx, billing.CustomerID(row.CustomerID), row.ID)
 		})
 		failed.Add(fmt.Sprintf("%s/%s", row.MerchantID, row.ID), err)

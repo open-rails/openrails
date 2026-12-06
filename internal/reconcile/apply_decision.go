@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -166,11 +167,32 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 			return false, err
 		}
 		if held {
-			if sub.Status != models.StatusActive && sub.Status != models.StatusPastDue {
+			// Under ReadOnly, leave local subscription status untouched while
+			// the reconcile_apply action waits in billing.actions.
+			if (controls.View{DB: database}).Posture(ctx, sub.MerchantID).ReadOnly() {
+				if stageErr := StageDecisionApply(ctx, database, sub, d, now); stageErr != nil {
+					return false, stageErr
+				}
 				return false, nil
 			}
-			// Parked, the row is read again once the gate allows its cancel.
-			return true, lc.ApplyLocalUnknown(ctx, database, sub)
+			// Outside ReadOnly (e.g. disarmed/capped), park the row unverified
+			// BEFORE staging reconcile_apply so the staged action captures the
+			// post-park status and row_version instead of self-invalidating.
+			parked := false
+			stageSub := sub
+			if sub.Status == models.StatusActive || sub.Status == models.StatusPastDue {
+				if err := lc.ApplyLocalUnknown(ctx, database, sub); err != nil {
+					return false, err
+				}
+				parked = true
+				if refreshed, gerr := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, sub.ID); gerr == nil {
+					stageSub = refreshed
+				}
+			}
+			if stageErr := StageDecisionApply(ctx, database, stageSub, d, now); stageErr != nil {
+				return parked, stageErr
+			}
+			return parked, nil
 		}
 		return transition(ctx, database, lc, sub, d, now)
 	}

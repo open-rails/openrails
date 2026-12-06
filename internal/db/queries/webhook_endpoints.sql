@@ -263,6 +263,28 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid
   AND status = 'pending';
 
+-- name: MarkWebhookDeliveryDiscarded :execrows
+UPDATE billing.webhook_deliveries
+SET status = 'failed',
+    last_error_detail = sqlc.arg(last_error_detail)::text,
+    next_retry_at = NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND status = 'pending';
+
+-- name: ListPendingWebhookDeliveries :many
+SELECT d.merchant_id, d.id, d.endpoint_id, d.event_id, d.event_type, d.is_test, d.status, d.attempts,
+       d.last_error_detail, d.next_retry_at, d.created_at, e.url AS endpoint_url
+FROM billing.webhook_deliveries d
+JOIN billing.webhook_endpoints e ON e.merchant_id = d.merchant_id AND e.id = d.endpoint_id
+WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND d.status = 'pending'
+  AND e.deleted_at IS NULL
+  AND e.status = 'enabled'
+  AND d.id > sqlc.arg(after_id)::uuid
+ORDER BY d.id
+LIMIT sqlc.arg(row_limit)::int;
+
 -- name: RecordWebhookEndpointDeliverySuccess :exec
 UPDATE billing.webhook_endpoints
 SET consecutive_failures = 0,

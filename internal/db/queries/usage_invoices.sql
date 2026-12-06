@@ -152,15 +152,22 @@ RETURNING *;
 
 -- name: ListDueUsageCollections :many
 -- CROSS-MERCHANT: open usage and merchant invoices collected automatically
--- whose next charge is due, in due order; none of a merchant whose rebills are
--- held. merchant_id names one merchant (a forecast's). An idle pass reads no
--- row.
+-- whose next charge is due, in due order, excluding invoices that already have
+-- a live or operator-discarded scheduled collection action. An idle pass reads
+-- no row.
 SELECT merchant_id, id, customer_id, origin, next_collection_attempt_at::timestamptz AS next_collection_attempt_at
 FROM billing.invoices
 WHERE origin IN ('usage', 'merchant') AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing' AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at <= sqlc.arg(now)::timestamptz
   AND (sqlc.narg(merchant_id)::uuid IS NULL OR merchant_id = sqlc.narg(merchant_id)::uuid)
-  AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = invoices.merchant_id AND NOT c.rebills_held)
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.actions a
+      WHERE a.merchant_id = invoices.merchant_id
+        AND a.invoice_id = invoices.id
+        AND a.intent_type = 'invoice_collection'
+        AND a.origin = 'system'
+        AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'discarded')
+  )
   AND (sqlc.narg(after_at)::timestamptz IS NULL
        OR (next_collection_attempt_at, merchant_id, id) > (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_merchant_id)::uuid, sqlc.narg(after_id)::uuid))
 ORDER BY next_collection_attempt_at, merchant_id, id

@@ -215,8 +215,7 @@ try {
     "AdminConsole must not render standalone nav chrome"
   )
 
-  // Verify Ops -> Pending actions nav entry and both /ops/pending-actions and
-  // backwards-compatible /ops/forecast routes + area access gating.
+  // Verify Ops -> Pending actions nav entry and /ops/pending-actions route + area access gating.
   const nav = admin.billingNav(
     {
       admin: "none",
@@ -282,10 +281,20 @@ try {
     "unknown /ops route must render not-found message"
   )
 
-  for (const route of [
-    "/admin/billing/ops/pending-actions",
-    "/admin/billing/ops/forecast",
-  ]) {
+  const legacyForecastHtml = renderConsole("/admin/billing/ops/forecast", {
+    admin: "none",
+    catalog: "none",
+    merchant_config: "read",
+    pending_actions: "read",
+    deployment_incidents: "none",
+    metrics: false,
+  })
+  assert.ok(
+    legacyForecastHtml.includes("This billing page does not exist."),
+    "legacy /ops/forecast route alias must be removed"
+  )
+
+  for (const route of ["/admin/billing/ops/pending-actions"]) {
     const allowedHtml = renderConsole(route, {
       admin: "none",
       catalog: "none",

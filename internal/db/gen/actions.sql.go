@@ -127,8 +127,7 @@ SET status = 'superseded',
 WHERE actions.merchant_id = $4::uuid AND id = ANY($5::uuid[])
   AND status IN ('pending', 'failed_retryable')
   AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| $6::text[])
-  AND intent_type <> 'subscription_collection'
-  AND invoice_id IS NULL
+  AND intent_type NOT IN ('subscription_collection', 'invoice_collection', 'nmi_sale', 'initial_membership')
   AND NOT EXISTS (
       SELECT 1 FROM billing.payment_collections pc
       WHERE pc.merchant_id = billing.actions.merchant_id AND pc.action_id = billing.actions.id AND pc.status = 'processing'
@@ -601,8 +600,7 @@ WHERE billing.actions.merchant_id = $4::uuid
   AND sent_attempt IS NULL
   AND status IN ('pending', 'failed_retryable')
   AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| $6::text[])
-  AND intent_type NOT IN ('subscription_collection', 'invoice_collection', 'nmi_sale', 'initial_membership')
-  AND invoice_id IS NULL
+  AND intent_type NOT IN ('nmi_sale', 'initial_membership')
   AND NOT EXISTS (
       SELECT 1 FROM billing.payment_collections pc
       WHERE pc.merchant_id = billing.actions.merchant_id AND pc.action_id = billing.actions.id AND pc.status = 'processing'
@@ -622,7 +620,9 @@ type DiscardActionsParams struct {
 }
 
 // Discards unsubmitted actions permanently: unlike superseded, a discarded
-// action is never revived by re-enqueuing the same idempotency_key.
+// action is never revived by re-enqueuing the same idempotency_key. Unsubmitted
+// staged charges (sent_attempt IS NULL and no active payment_collections lock)
+// can be discarded cleanly while held.
 func (q *Queries) DiscardActions(ctx context.Context, arg DiscardActionsParams) ([]BillingAction, error) {
 	rows, err := q.db.Query(ctx, discardActions,
 		arg.Reason,
@@ -741,7 +741,12 @@ ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
         ELSE billing.actions.origin_reason
     END,
     destructive_action_id = CASE
-        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.actions.status IN ('superseded', 'expired') OR (billing.actions.status = 'pending' AND billing.actions.attempts = 0)) THEN EXCLUDED.destructive_action_id
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status IN ('superseded', 'expired') THEN EXCLUDED.destructive_action_id
+        WHEN billing.actions.intent_type NOT IN ('tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND billing.actions.status = 'pending' AND billing.actions.attempts = 0 THEN
+            CASE WHEN (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.actions.origin, billing.actions.psp_id, billing.actions.payload)
+                 THEN EXCLUDED.destructive_action_id
+                 ELSE COALESCE(EXCLUDED.destructive_action_id, billing.actions.destructive_action_id)
+            END
         ELSE billing.actions.destructive_action_id
     END,
     actor = CASE
@@ -1143,6 +1148,75 @@ type GetLatestSubscriptionCollectionForPeriodParams struct {
 
 func (q *Queries) GetLatestSubscriptionCollectionForPeriod(ctx context.Context, arg GetLatestSubscriptionCollectionForPeriodParams) (BillingAction, error) {
 	row := q.db.QueryRow(ctx, getLatestSubscriptionCollectionForPeriod, arg.MerchantID, arg.SubscriptionID, arg.PreviousPeriodEnd)
+	var i BillingAction
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.Rail,
+		&i.IntentType,
+		&i.SubscriptionID,
+		&i.PaymentID,
+		&i.PriceID,
+		&i.PaymentMethodID,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.Amount,
+		&i.Currency,
+		&i.Payload,
+		&i.IdempotencyKey,
+		&i.Status,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LeaseExpiresAt,
+		&i.Origin,
+		&i.OriginReason,
+		&i.Actor,
+		&i.LastFailureReason,
+		&i.ExpiresAt,
+		&i.ResultEvidence,
+		&i.CreatedAt,
+		&i.ExecutedAt,
+		&i.UpdatedAt,
+		&i.PspID,
+		&i.CustodianID,
+		&i.Subject,
+		&i.Credential,
+		&i.DestructiveActionID,
+		&i.SentAttempt,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
+		&i.ApprovalReason,
+		&i.CanceledAt,
+		&i.CanceledBy,
+		&i.CancelReason,
+		&i.AdmittedAt,
+		&i.BlockedBy,
+		&i.ClaimToken,
+		&i.Irreversible,
+		&i.Category,
+	)
+	return i, err
+}
+
+const getLatestSystemInvoiceCollection = `-- name: GetLatestSystemInvoiceCollection :one
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
+WHERE merchant_id = $1::uuid
+  AND invoice_id = $2::uuid
+  AND intent_type = 'invoice_collection'
+  AND origin = 'system'
+  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'discarded')
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+type GetLatestSystemInvoiceCollectionParams struct {
+	MerchantID uuid.UUID
+	InvoiceID  uuid.UUID
+}
+
+// Latest live or operator-discarded scheduled invoice_collection for an invoice.
+func (q *Queries) GetLatestSystemInvoiceCollection(ctx context.Context, arg GetLatestSystemInvoiceCollectionParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, getLatestSystemInvoiceCollection, arg.MerchantID, arg.InvoiceID)
 	var i BillingAction
 	err := row.Scan(
 		&i.ID,
@@ -1643,6 +1717,29 @@ func (q *Queries) HasOpenStripeOperation(ctx context.Context, arg HasOpenStripeO
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const hasOverdueHeldSubscriptionEnd = `-- name: HasOverdueHeldSubscriptionEnd :one
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.actions a
+    JOIN billing.incidents h ON h.merchant_id = a.merchant_id AND h.id = a.blocked_by
+    WHERE a.intent_type = 'subscription_end'
+      AND a.status = 'pending'
+      AND a.next_attempt_at <= $1::timestamptz
+      AND h.state = 'open'
+      AND h.type = 'hold.controls'
+      AND h.subject = 'disarmed'
+)::boolean
+`
+
+// CROSS-MERCHANT: reports whether a pending subscription_end action has been
+// parked on hold.controls/disarmed since at or before cutoff (for dunning job progress).
+func (q *Queries) HasOverdueHeldSubscriptionEnd(ctx context.Context, cutoff time.Time) (bool, error) {
+	row := q.db.QueryRow(ctx, hasOverdueHeldSubscriptionEnd, cutoff)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const hasSubmittedSolanaPull = `-- name: HasSubmittedSolanaPull :one
@@ -3232,10 +3329,20 @@ SET status = 'superseded',
     blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
-WHERE actions.merchant_id = $2::uuid AND id = $3 AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
-  AND claim_token = $4::int
-  AND NOT (intent_type='initial_membership' AND coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted')
-  AND intent_type <> 'subscription_collection'
+WHERE billing.actions.merchant_id = $2::uuid
+  AND billing.actions.id = $3::uuid
+  AND billing.actions.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+  AND billing.actions.claim_token = $4::int
+  AND NOT (billing.actions.intent_type = 'initial_membership' AND coalesce(billing.actions.result_evidence, '{}'::jsonb) ? 'initial_submitted')
+  AND (billing.actions.intent_type <> 'subscription_collection'
+       OR (billing.actions.sent_attempt IS NULL AND NOT (coalesce(billing.actions.result_evidence, '{}'::jsonb) ? 'submitted_at')))
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.payment_collections pc
+      WHERE billing.actions.intent_type = 'subscription_collection'
+        AND pc.merchant_id = billing.actions.merchant_id
+        AND pc.action_id = billing.actions.id
+        AND pc.status = 'processing'
+  )
 `
 
 type MarkProviderIntentSupersededParams struct {
@@ -3862,6 +3969,27 @@ func (q *Queries) RetainProviderIntentRebillPreparation(ctx context.Context, arg
 	return result.RowsAffected(), nil
 }
 
+const setActionInvoiceID = `-- name: SetActionInvoiceID :exec
+UPDATE billing.actions
+SET invoice_id = $1::uuid,
+    updated_at = now()
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND invoice_id IS NULL
+`
+
+type SetActionInvoiceIDParams struct {
+	InvoiceID  uuid.UUID
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Binds a deferred renewal invoice_id onto an action when execution opens it.
+func (q *Queries) SetActionInvoiceID(ctx context.Context, arg SetActionInvoiceIDParams) error {
+	_, err := q.db.Exec(ctx, setActionInvoiceID, arg.InvoiceID, arg.MerchantID, arg.ID)
+	return err
+}
+
 const subscriptionNMIDeleteUnderway = `-- name: SubscriptionNMIDeleteUnderway :one
 SELECT EXISTS (
     SELECT 1 FROM billing.actions
@@ -4000,6 +4128,43 @@ func (q *Queries) SupersedeProviderIntentsBySubject(ctx context.Context, arg Sup
 	return result.RowsAffected(), nil
 }
 
+const supersedeUnsubmittedSystemAction = `-- name: SupersedeUnsubmittedSystemAction :execrows
+UPDATE billing.actions
+SET status = 'superseded',
+    last_failure_reason = $1::text,
+    blocked_by = NULL,
+    lease_expires_at = NULL,
+    updated_at = now()
+WHERE billing.actions.merchant_id = $2::uuid
+  AND billing.actions.id = $3::uuid
+  AND billing.actions.origin = 'system'
+  AND billing.actions.status = 'pending'
+  AND billing.actions.sent_attempt IS NULL
+  AND NOT (coalesce(billing.actions.result_evidence, '{}'::jsonb) ? 'submitted_at')
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.payment_collections pc
+      WHERE pc.merchant_id = billing.actions.merchant_id
+        AND pc.action_id = billing.actions.id
+        AND pc.status = 'processing'
+  )
+`
+
+type SupersedeUnsubmittedSystemActionParams struct {
+	Reason     string
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Supersedes an unsubmitted held system action under subscription lock when a
+// verified customer self-service retry takes over.
+func (q *Queries) SupersedeUnsubmittedSystemAction(ctx context.Context, arg SupersedeUnsubmittedSystemActionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, supersedeUnsubmittedSystemAction, arg.Reason, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const takeBackProviderIntentProgress = `-- name: TakeBackProviderIntentProgress :execrows
 UPDATE billing.actions
 SET result_evidence = result_evidence - $1::text, updated_at = now()
@@ -4027,4 +4192,49 @@ func (q *Queries) TakeBackProviderIntentProgress(ctx context.Context, arg TakeBa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const touchHeldSubscriptionEndIncidents = `-- name: TouchHeldSubscriptionEndIncidents :exec
+UPDATE billing.incidents h
+SET last_seen_at = GREATEST(h.last_seen_at, $1::timestamptz),
+    updated_at = GREATEST(h.updated_at, $1::timestamptz)
+WHERE h.state = 'open'
+  AND h.type = 'hold.controls'
+  AND h.subject = 'disarmed'
+  AND EXISTS (
+      SELECT 1 FROM billing.actions a
+      WHERE a.merchant_id = h.merchant_id
+        AND a.blocked_by = h.id
+        AND a.intent_type = 'subscription_end'
+        AND a.status = 'pending'
+  )
+`
+
+// CROSS-MERCHANT: bumps last_seen_at on open hold.controls/disarmed incidents
+// that hold pending subscription_end actions when the periodic dunning pass runs.
+func (q *Queries) TouchHeldSubscriptionEndIncidents(ctx context.Context, now time.Time) error {
+	_, err := q.db.Exec(ctx, touchHeldSubscriptionEndIncidents, now)
+	return err
+}
+
+const touchOpenIncidentLastSeen = `-- name: TouchOpenIncidentLastSeen :exec
+UPDATE billing.incidents
+SET last_seen_at = GREATEST(last_seen_at, $1::timestamptz),
+    updated_at = GREATEST(updated_at, $1::timestamptz)
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND state = 'open'
+`
+
+type TouchOpenIncidentLastSeenParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Bumps last_seen_at on an open holding incident when a periodic pass observes
+// the held work again.
+func (q *Queries) TouchOpenIncidentLastSeen(ctx context.Context, arg TouchOpenIncidentLastSeenParams) error {
+	_, err := q.db.Exec(ctx, touchOpenIncidentLastSeen, arg.Now, arg.MerchantID, arg.ID)
+	return err
 }

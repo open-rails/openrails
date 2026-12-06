@@ -1152,24 +1152,40 @@ export const billingAdminMessages = {
   released: "released",
   armed: "armed",
   disarmed: "disarmed",
-  "The forecast assumes writes full, rebills released and destructive actions armed.":
-    "The forecast assumes writes full, rebills released and destructive actions armed.",
-  "This list assumes writes full, rebills released and destructive actions armed.":
-    "This list assumes writes full, rebills released and destructive actions armed.",
-  "Nothing runs under readonly writes. An approved action runs once writes are above readonly. Deny works now.":
-    "Nothing runs under readonly writes. An approved action runs once writes are above readonly. Deny works now.",
-  Forecast: "Forecast",
   "Pending actions": "Pending actions",
+  "Concrete staged actions waiting on controls, held webhooks, and held customer notices. Approve or discard items individually with a reason.":
+    "Concrete staged actions waiting on controls, held webhooks, and held customer notices. Approve or discard items individually with a reason.",
+  "Book": "Book",
+  "This database is a disarmed copy of the billing book. Nothing runs until the book is armed.":
+    "This database is a disarmed copy of the billing book. Nothing runs until the book is armed.",
+  "Nothing runs under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now.":
+    "Nothing runs under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now.",
+  "Every staged action re-checks live state before executing and self-cancels if state moved.":
+    "Every staged action re-checks live state before executing and self-cancels if state moved.",
+  "Nothing pending.": "Nothing pending.",
   "Nothing here has run. As of ": "Nothing here has run. As of ",
   Category: "Category",
   "All categories": "All categories",
   Charges: "Charges",
   Ends: "Ends",
+  Reconcile: "Reconcile",
   Messages: "Messages",
-  Changes: "Changes",
-  "Nothing would happen.": "Nothing would happen.",
+  "Approve selected": "Approve selected",
+  "Discard selected": "Discard selected",
+  "Clear selection": "Clear selection",
+  "Approve pending actions": "Approve pending actions",
+  "Discard pending actions": "Discard pending actions",
+  "Confirm single-action destructive admission for selected destructive items":
+    "Confirm single-action destructive admission for selected destructive items",
+  "Destructive confirmation clears disarmed only for the approved actions you selected.":
+    "Destructive confirmation clears disarmed only for the approved actions you selected.",
+  "Discarding permanently cancels unsubmitted staged actions, held webhooks, or held customer notices and suppresses re-staging.":
+    "Discarding permanently cancels unsubmitted staged actions, held webhooks, or held customer notices and suppresses re-staging.",
+  "Explain why you are taking this action": "Explain why you are taking this action",
+  "Select all visible": "Select all visible",
+  "Select item": "Select item",
+  Preapproved: "Pre-approved",
   When: "When",
-  "Would not happen": "Would not happen",
   Blockers: "Blockers",
   "Writes readonly": "Writes readonly",
   "Writes limited": "Writes limited",

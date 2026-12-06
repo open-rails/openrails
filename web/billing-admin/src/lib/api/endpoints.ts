@@ -6,14 +6,17 @@ import type {
   AdminAccess,
   Application,
   Connection,
+  ApprovePendingActionsParams,
+  ApprovePendingActionsResult,
   CreatePSPParams,
   CardVault,
   SetCardVaultParams,
   CreatePriceParams,
   Customer,
   CustomerSettingsResult,
+  DiscardPendingActionsParams,
+  DiscardPendingActionsResult,
   DismissIncidentParams,
-  Forecast,
   Incident,
   IncidentActionParams,
   IncidentActionResult,
@@ -28,6 +31,7 @@ import type {
   Payment,
   PaymentAttempt,
   PaymentMethod,
+  PendingActions,
   Price,
   PriceKeyMovement,
   Product,
@@ -691,12 +695,22 @@ export function createEndpoints(client: AdminClient) {
       { method: "POST", body }
     )
 
-  // --- Forecast ---
+  // --- Pending actions ---
 
-  // getForecast is what the merchant's controls hold now, computed as if they
-  // were open; it writes nothing.
-  const getForecast = (signal?: AbortSignal) =>
-    api<Forecast>("/pending-actions", { signal })
+  const getPendingActions = (signal?: AbortSignal) =>
+    api<PendingActions>("/pending-actions", { signal })
+
+  const approvePendingActions = (body: ApprovePendingActionsParams) =>
+    api<ApprovePendingActionsResult>("/pending-actions/approve", {
+      method: "POST",
+      body,
+    })
+
+  const discardPendingActions = (body: DiscardPendingActionsParams) =>
+    api<DiscardPendingActionsResult>("/pending-actions/discard", {
+      method: "POST",
+      body,
+    })
 
   // --- Settings ---
 
@@ -845,7 +859,9 @@ export function createEndpoints(client: AdminClient) {
     dismissIncident,
     resolveIncident,
     actOnIncident,
-    getForecast,
+    getPendingActions,
+    approvePendingActions,
+    discardPendingActions,
     getMerchantConfiguration,
     updateMerchantConfiguration,
     getMerchantControls,

@@ -1211,9 +1211,16 @@ FROM (
        AND NOT EXISTS (
              SELECT 1 FROM billing.actions p
               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
-                AND p.intent_type IN ('subscription_collection', 'manual_rebill')
-                AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
-       AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = s.merchant_id AND NOT c.rebills_held)
+                AND (
+                    (p.intent_type IN ('subscription_collection', 'manual_rebill')
+                     AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+                          OR (p.status = 'discarded' AND p.origin = 'system'
+                              AND ((p.intent_type = 'subscription_collection' AND (p.payload->>'previous_period_end')::timestamptz = s.current_period_ends_at)
+                                   OR (p.intent_type = 'manual_rebill' AND (p.payload->'renewal'->>'period_start')::timestamptz = s.current_period_ends_at)))))
+                    OR (p.intent_type = 'subscription_end'
+                        AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'discarded')
+                        AND ((p.payload->>'period_end') IS NULL OR (p.payload->>'period_end')::timestamptz IS NOT DISTINCT FROM s.current_period_ends_at))
+                ))
        AND (s.collection_policy = 'engine'
             OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
     UNION ALL
@@ -1233,8 +1240,9 @@ FROM (
              SELECT 1 FROM billing.actions p
               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
                 AND p.intent_type = 'subscription_collection'
-                AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
-       AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = s.merchant_id AND NOT c.rebills_held)
+                AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+                     OR (p.status = 'discarded' AND p.origin = 'system'
+                         AND (p.payload->>'previous_period_end')::timestamptz = s.current_period_ends_at)))
     UNION ALL
     SELECT i.merchant_id
       FROM billing.invoices i
@@ -1244,8 +1252,12 @@ FROM (
        AND i.period_starts_at = s.current_period_ends_at
        AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status IN ('past_due', 'awaiting_method') AND s.rail = ANY($2::text[])
        AND (s.collection_policy = 'nmi_schedule' OR $3::boolean)
-       -- A held outcome waits for the merchant's destructive arming.
-       AND (i.dunning_wait <> 'held' OR EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = s.merchant_id AND c.destructive_armed))
+       AND NOT EXISTS (
+             SELECT 1 FROM billing.actions p
+              WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
+                AND p.intent_type = 'subscription_end'
+                AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'discarded')
+                AND ((p.payload->>'period_end') IS NULL OR (p.payload->>'period_end')::timestamptz IS NOT DISTINCT FROM s.current_period_ends_at))
        AND (i.dunning_wait <> 'provider'
             OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
 ) d
@@ -1328,8 +1340,16 @@ WHERE sub.merchant_id = $1::uuid AND sub.deleted_at IS NULL AND NOT sub.cancel_a
         -- A case's retry or a held renewal's re-send.
         (c.next_collection_attempt_at IS NOT NULL AND sub.status IN ('active', 'past_due')
          AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
-                           AND p.intent_type IN ('subscription_collection', 'manual_rebill') AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
-         AND EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND NOT m.rebills_held)
+                           AND (
+                               (p.intent_type IN ('subscription_collection', 'manual_rebill')
+                                AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+                                     OR (p.status = 'discarded' AND p.origin = 'system'
+                                         AND ((p.intent_type = 'subscription_collection' AND (p.payload->>'previous_period_end')::timestamptz = sub.current_period_ends_at)
+                                              OR (p.intent_type = 'manual_rebill' AND (p.payload->'renewal'->>'period_start')::timestamptz = sub.current_period_ends_at)))))
+                               OR (p.intent_type = 'subscription_end'
+                                   AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'discarded')
+                                   AND ((p.payload->>'period_end') IS NULL OR (p.payload->>'period_end')::timestamptz IS NOT DISTINCT FROM sub.current_period_ends_at))
+                           ))
          AND (sub.collection_policy = 'engine'
               OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)))
         -- An engine renewal due that nothing schedules: no open renewal
@@ -1337,11 +1357,16 @@ WHERE sub.merchant_id = $1::uuid AND sub.deleted_at IS NULL AND NOT sub.cancel_a
      OR (c.dunning_wait IS NULL AND c.next_collection_attempt_at IS NULL AND COALESCE(c.collection_method, 'charge_automatically') = 'charge_automatically'
          AND sub.collection_policy = 'engine' AND sub.status IN ('active', 'awaiting_method')
          AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
-                           AND p.intent_type = 'subscription_collection' AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
-         AND EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND NOT m.rebills_held))
+                           AND p.intent_type = 'subscription_collection'
+                           AND (p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+                                OR (p.status = 'discarded' AND p.origin = 'system'
+                                    AND (p.payload->>'previous_period_end')::timestamptz = sub.current_period_ends_at))))
         -- A dunning wait that has ended.
      OR (c.dunning_wait IS NOT NULL AND sub.status IN ('past_due', 'awaiting_method')
-         AND (c.dunning_wait <> 'held' OR EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND m.destructive_armed))
+         AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
+                           AND p.intent_type = 'subscription_end'
+                           AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'discarded')
+                           AND ((p.payload->>'period_end') IS NULL OR (p.payload->>'period_end')::timestamptz IS NOT DISTINCT FROM sub.current_period_ends_at))
          AND (c.dunning_wait <> 'provider'
               OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)))
   )
@@ -1454,10 +1479,17 @@ func (q *Queries) ListDueDunningSubscriptions(ctx context.Context, arg ListDueDu
 }
 
 const listDuePeriodEndCancels = `-- name: ListDuePeriodEndCancels :many
-SELECT s.merchant_id, s.id, s.current_period_ends_at::timestamptz AS period_ends_at
+SELECT s.merchant_id, s.id, s.customer_id, s.cancel_type, s.current_period_ends_at::timestamptz AS period_ends_at
 FROM billing.subscriptions s
 WHERE s.cancel_at_period_end AND s.status = 'active' AND s.deleted_at IS NULL
   AND s.current_period_ends_at <= $1::timestamptz
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.actions p
+      WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
+        AND p.intent_type = 'period_end_cancel'
+        AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'discarded')
+        AND (p.payload->>'period_end')::timestamptz = s.current_period_ends_at
+  )
   AND ($2::timestamptz IS NULL
        OR (s.current_period_ends_at, s.merchant_id, s.id) > ($2::timestamptz, $3::uuid, $4::uuid))
 ORDER BY s.current_period_ends_at, s.merchant_id, s.id
@@ -1475,6 +1507,8 @@ type ListDuePeriodEndCancelsParams struct {
 type ListDuePeriodEndCancelsRow struct {
 	MerchantID   uuid.UUID
 	ID           uuid.UUID
+	CustomerID   uuid.UUID
+	CancelType   *string
 	PeriodEndsAt time.Time
 }
 
@@ -1496,7 +1530,13 @@ func (q *Queries) ListDuePeriodEndCancels(ctx context.Context, arg ListDuePeriod
 	var items []ListDuePeriodEndCancelsRow
 	for rows.Next() {
 		var i ListDuePeriodEndCancelsRow
-		if err := rows.Scan(&i.MerchantID, &i.ID, &i.PeriodEndsAt); err != nil {
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.CancelType,
+			&i.PeriodEndsAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2772,6 +2812,13 @@ SELECT EXISTS (
     SELECT 1 FROM billing.subscriptions s
     WHERE s.cancel_at_period_end AND s.status = 'active' AND s.deleted_at IS NULL
       AND s.current_period_ends_at <= $1::timestamptz
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.actions p
+          WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
+            AND p.intent_type = 'period_end_cancel'
+            AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'discarded')
+            AND (p.payload->>'period_end')::timestamptz = s.current_period_ends_at
+      )
 )::boolean AS due
 `
 
