@@ -146,16 +146,25 @@ export function createDevProxyConfig(
         logPath,
         p === "/admin/config.json"
       )
-      return [
-        p,
-        {
-          target: BACKEND_TARGET,
-          changeOrigin: true,
-          configure(proxy) {
-            proxy.on("error", onError)
-          },
+      const options: ProxyOptions = {
+        target: BACKEND_TARGET,
+        changeOrigin: true,
+        configure(proxy) {
+          proxy.on("error", onError)
         },
-      ]
+      }
+      // `/admin/merchants` is an exact backend API route (GET/POST), whereas
+      // subpaths such as `/admin/merchants/new` are Vite SPA routes.
+      if (p === "/admin/merchants") {
+        options.bypass = (req) => {
+          const pathname = (req.url ?? "").split("?", 1)[0]
+          if (pathname !== "/admin/merchants") {
+            return req.url
+          }
+          return undefined
+        }
+      }
+      return [p, options]
     })
   )
 }
