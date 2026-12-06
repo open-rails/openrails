@@ -669,26 +669,41 @@ func (p periodAnchor) period(at time.Time) (time.Time, time.Time, error) {
 
 // openAccounts makes the accounts' customer rows and balance accounts, as a
 // customer's first usage does, and reads their period anchors, for all of
-// them at once; it sorts accounts, and customers are theirs, in order.
+// them at once; it sorts accounts, and customers are theirs, in order. Accounts
+// this replica already ensured skip redundant customer and wallet upserts.
 func (s *Service) openAccounts(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, accounts []account) ([]uuid.UUID, map[account]periodAnchor, error) {
 	slices.SortFunc(accounts, func(x, y account) int {
 		return cmp.Or(compareUUID(x.customer, y.customer), strings.Compare(x.currency, y.currency))
 	})
 	accounts = slices.Compact(accounts)
 	var customers []uuid.UUID
-	if len(accounts) > 0 {
-		balances := make([]CustomerCurrency, len(accounts))
-		for i, a := range accounts {
-			if i == 0 || a.customer != accounts[i-1].customer {
-				customers = append(customers, a.customer)
+	var missing []account
+	for i, a := range accounts {
+		if i == 0 || a.customer != accounts[i-1].customer {
+			customers = append(customers, a.customer)
+		}
+		if !s.opened.isOpened(openedAccount{merchantID, a.customer, a.currency}) {
+			missing = append(missing, a)
+		}
+	}
+	if len(missing) > 0 {
+		var missingCustomers []uuid.UUID
+		balances := make([]CustomerCurrency, len(missing))
+		for i, a := range missing {
+			if i == 0 || a.customer != missing[i-1].customer {
+				missingCustomers = append(missingCustomers, a.customer)
 			}
 			balances[i] = CustomerCurrency{Customer: a.customer, Currency: a.currency}
 		}
-		if err := db.EnsureCustomerRowsQ(ctx, q, merchantID, customers); err != nil {
+		if err := db.EnsureCustomerRowsQ(ctx, q, merchantID, missingCustomers); err != nil {
 			return nil, nil, err
 		}
 		if err := s.balances(q, merchantID).EnsureMany(ctx, balances); err != nil {
 			return nil, nil, err
+		}
+		mark := func(context.Context) { s.opened.markOpened(merchantID, missing) }
+		if !db.AfterCommit(q, mark) {
+			mark(ctx)
 		}
 	}
 	anchors, err := s.periodAnchors(ctx, q, merchantID, accounts)

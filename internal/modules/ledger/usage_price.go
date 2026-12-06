@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/ratecard"
@@ -53,9 +54,15 @@ type priceVersions map[uuid.UUID]versionCard
 // PricesInForce are the metered prices in force now for customers' usage of
 // eventTypes, as a gate's views price with them.
 type PricesInForce struct {
-	pricing *usagePricing
-	metered map[string]bool
-	at      time.Time
+	pricing   *usagePricing
+	metered   map[string]bool
+	at        time.Time
+	viewCache map[string]cachedViewCards
+}
+
+type cachedViewCards struct {
+	cards  []billing.ViewMeteredPrice
+	bounds []billing.PriceBound
 }
 
 // PricesInForce reads what prices customers' usage of eventTypes now: the
@@ -107,6 +114,45 @@ func (p *PricesInForce) Cards(customer uuid.UUID, eventType, currency string) (c
 	}
 	cards, err = json.Marshal(priced)
 	return cards, false, err
+}
+
+// ViewCards returns the wire rate cards and price bounds in force for the
+// customer's usage of eventType in currency, caching formatted wire cards per
+// price-version ID set to avoid repeated JSON marshaling/unmarshaling and
+// decimal formatting across views sharing the same plan prices.
+func (p *PricesInForce) ViewCards(reg currency.Registry, customer uuid.UUID, eventType, cur string) (cards []billing.ViewMeteredPrice, bounds []billing.PriceBound, unpriced bool, err error) {
+	eventType = strings.TrimSpace(eventType)
+	normCur := normalizeCurrency(cur)
+	priced, err := p.pricing.cardsFor(customer, eventType, normCur, p.at)
+	var coded *apperr.Error
+	switch {
+	case errors.As(err, &coded):
+		return []billing.ViewMeteredPrice{}, []billing.PriceBound{}, false, nil
+	case err != nil:
+		return nil, nil, false, err
+	case len(priced) == 0:
+		return []billing.ViewMeteredPrice{}, []billing.PriceBound{}, p.metered[eventType], nil
+	}
+	var keyBuf strings.Builder
+	keyBuf.Grow(len(normCur) + 1 + len(priced)*16)
+	keyBuf.WriteString(normCur)
+	keyBuf.WriteByte(0)
+	for _, c := range priced {
+		keyBuf.Write(c.Version[:])
+	}
+	key := keyBuf.String()
+	if cached, ok := p.viewCache[key]; ok {
+		return cached.cards, cached.bounds, false, nil
+	}
+	cards, bounds, err = viewCardsFromRating(reg, priced)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if p.viewCache == nil {
+		p.viewCache = map[string]cachedViewCards{}
+	}
+	p.viewCache[key] = cachedViewCards{cards: cards, bounds: bounds}
+	return cards, bounds, false, nil
 }
 
 // loadVersions reads the terms of price versions.

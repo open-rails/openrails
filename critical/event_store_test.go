@@ -243,7 +243,7 @@ func storeMigrationsAndIdentity(t *testing.T) {
 		require.NoError(t, rows.Err())
 		return names
 	}
-	installed := []string{"limit_usage", "schema_migrations", "store", "usage_events", "usage_history", "usage_periods"}
+	installed := []string{"limit_usage", "limit_usage_tail", "limit_usage_tail_mv", "schema_migrations", "store", "usage_events", "usage_history", "usage_periods", "usage_periods_tail", "usage_periods_tail_mv"}
 	require.Equal(t, installed, tables())
 
 	// A restart and an explicit migration change nothing.

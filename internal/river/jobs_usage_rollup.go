@@ -15,7 +15,7 @@ const KindUsageRollup = "openrails.usage_rollup"
 
 // UsageRollupInterval is how often the event store's rollups take the ingest
 // windows that became due: well inside eventstore.RollupWindow.
-const UsageRollupInterval = 20 * time.Second
+const UsageRollupInterval = 10 * time.Second
 
 type UsageRollupArgs struct{}
 

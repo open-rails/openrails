@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 )
@@ -112,31 +113,41 @@ func (s *Service) checkNow(ctx context.Context, args UsageBalancesArgs, job int6
 	_ = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return db.DeleteRiverJobWith(ctx, gen.New(tx), job) })
 }
 
-// ViewCapacities are many customers' capacities in one currency as views
-// start from: GetAdmissionCapacity's for each, read without its writes or
-// lock, pending usage as the replica knows it (viewPending). A customer
-// whose usage terms do not resolve is in failed alone.
-func (s *Service) ViewCapacities(ctx context.Context, q *gen.Queries, customers []uuid.UUID, currency string) (out map[uuid.UUID]AdmissionCapacity, failed map[uuid.UUID]error, err error) {
+// ViewStandings holds the PostgreSQL snapshot state for one currency's views
+// before resolving pending usage from the event store outside the snapshot
+// transaction.
+type ViewStandings struct {
+	merchant   uuid.UUID
+	currency   string
+	balances   map[uuid.UUID]AdmissionCapacity
+	failed     map[uuid.UUID]error
+	queued     []uuid.UUID
+	fresh      map[uuid.UUID]*customerUsage
+	positions  map[uuid.UUID][]gen.ListUsagePositionsRow
+	postedGens map[uuid.UUID]uint64
+	recorded   bool
+}
+
+// ReadViewStandings reads all PostgreSQL state for customers' views in one
+// currency inside q's snapshot without calling ClickHouse. For queued accounts,
+// fresh cached entries are cloned from viewPending inside the snapshot, and
+// ListUsagePositions is preloaded inside the snapshot for every remaining
+// account (including any currently fetching), so a posting committing between
+// Phase 1 and Phase 2 can never pair pre-posting balance with post-posting
+// usage_totals.
+func (s *Service) ReadViewStandings(ctx context.Context, q *gen.Queries, customers []uuid.UUID, currency string) (*ViewStandings, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	merchantID := mid.UUID()
 	cur := normalizeCurrency(currency)
-	balances, queued, err := s.standings(ctx, q, mid.UUID(), customers, cur)
+	balances, queued, err := s.standings(ctx, q, merchantID, customers, cur)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	pending, err := s.viewPendingUsage(ctx, q, mid.UUID(), cur, queued)
-	if err != nil {
-		return nil, nil, err
-	}
-	for c, p := range pending {
-		capacity := balances[c]
-		capacity.Pending = p
-		balances[c] = capacity
-	}
-	reads := s.newLineReads(mid.UUID(), customers)
-	out, failed = make(map[uuid.UUID]AdmissionCapacity, len(balances)), map[uuid.UUID]error{}
+	reads := s.newLineReads(merchantID, customers)
+	out, failed := make(map[uuid.UUID]AdmissionCapacity, len(balances)), map[uuid.UUID]error{}
 	for c, capacity := range balances {
 		if capacity, err = s.admissionCapacity(ctx, q, reads, billing.CustomerID(c), cur, capacity); err != nil {
 			failed[c] = err
@@ -144,7 +155,89 @@ func (s *Service) ViewCapacities(ctx context.Context, q *gen.Queries, customers 
 		}
 		out[c] = capacity
 	}
-	return out, failed, nil
+	st := &ViewStandings{
+		merchant: merchantID,
+		currency: cur,
+		balances: out,
+		failed:   failed,
+		queued:   queued,
+	}
+	if len(queued) > 0 {
+		store := s.eventStore(q)
+		if store == nil {
+			recorded, err := q.EventStoreRecorded(ctx)
+			if err != nil {
+				return nil, err
+			}
+			st.recorded = recorded
+		} else {
+			cold := queued
+			if s.views != nil {
+				st.fresh, cold, st.postedGens = s.views.snapshotFresh(merchantID, cur, queued)
+			}
+			if len(cold) > 0 {
+				since := usageOpenSince(s.now())
+				rows, err := q.ListUsagePositions(ctx, gen.ListUsagePositionsParams{
+					MerchantID:  merchantID,
+					CustomerIds: cold,
+					Currency:    cur,
+					StartedFrom: since,
+				})
+				if err != nil {
+					return nil, err
+				}
+				st.positions = make(map[uuid.UUID][]gen.ListUsagePositionsRow, len(cold))
+				for _, c := range cold {
+					st.positions[c] = nil
+				}
+				for _, r := range rows {
+					st.positions[r.CustomerID] = append(st.positions[r.CustomerID], r)
+				}
+			}
+		}
+	}
+	return st, nil
+}
+
+// ResolveViewPending resolves pending usage for st from viewPending and the
+// event store, holding no PostgreSQL snapshot transaction. q is used only as
+// a fallback for uncached immutable price versions (or if chargeSnap is nil).
+func (s *Service) ResolveViewPending(ctx context.Context, q *gen.Queries, st *ViewStandings, chargeSnap *ChargeSnapshot) (map[uuid.UUID]AdmissionCapacity, map[uuid.UUID]error, error) {
+	if st == nil {
+		return nil, nil, nil
+	}
+	if len(st.queued) == 0 {
+		return st.balances, st.failed, nil
+	}
+	if s.eventStore(q) == nil {
+		if st.recorded {
+			return nil, nil, eventstore.Required("usage not yet posted")
+		}
+		return st.balances, st.failed, nil
+	}
+	pending, err := s.viewPendingUsage(ctx, q, st.merchant, st.currency, st.queued, st.fresh, st.positions, st.postedGens, chargeSnap)
+	if err != nil {
+		return nil, nil, err
+	}
+	for c, p := range pending {
+		if capacity, ok := st.balances[c]; ok {
+			capacity.Pending = p
+			st.balances[c] = capacity
+		}
+	}
+	return st.balances, st.failed, nil
+}
+
+// ViewCapacities are many customers' capacities in one currency as views
+// start from: GetAdmissionCapacity's for each, read without its writes or
+// lock, pending usage as the replica knows it (viewPending). A customer
+// whose usage terms do not resolve is in failed alone.
+func (s *Service) ViewCapacities(ctx context.Context, q *gen.Queries, customers []uuid.UUID, currency string) (out map[uuid.UUID]AdmissionCapacity, failed map[uuid.UUID]error, err error) {
+	st, err := s.ReadViewStandings(ctx, q, customers, currency)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.ResolveViewPending(ctx, q, st, nil)
 }
 
 // capacities reads the customers' standings and their pending usage (the

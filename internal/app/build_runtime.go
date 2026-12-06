@@ -60,6 +60,7 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/usagestreams"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/railresolve"
 	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
@@ -286,6 +287,12 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	// state at charge time — no boot adapter map exists anymore.
 	moneyCharger := checkout.NewScopedCharger(database, nil)
 
+	maxConns := 0
+	if pool := database.Pool(); pool != nil && pool.Config() != nil {
+		maxConns = int(pool.Config().MaxConns)
+	}
+	usageSyncGate := usagestreams.NewFairGate(maxConns)
+
 	runtime := &Runtime{
 		NoticeChannels: noticeChannels,
 		Log:            logger,
@@ -318,6 +325,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		CardAbuseGuard:    cardAbuseGuard,
 		AbuseState:        abuseState,
 		Admission:         admission,
+		UsageSyncGate:     usageSyncGate,
 		CaptchaStore:      captchaStore,
 		CardFailureLedger: cardFailureLedger,
 		MoneyCharger:      moneyCharger,

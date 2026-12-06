@@ -151,6 +151,96 @@ func (s *Service) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid
 	return out, nil
 }
 
+// readViewUsage reads customers' running totals in a currency for admission
+// views using the pre-aggregated view tail (Store.UsagePeriodsForView). When
+// merchantWide is true, it issues one merchant-wide ClickHouse query pair
+// instead of chunking customer IDs. When preloaded is non-nil, customers
+// present in preloaded reuse the posted positions read inside the view's
+// PostgreSQL snapshot without re-querying PostgreSQL. When chargeSnap is
+// non-nil, overage-charge walks use the snapshot read inside ReadSnapshot
+// instead of re-reading PostgreSQL.
+func (s *Service) readViewUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, now time.Time,
+	merchantWide bool, preloaded map[uuid.UUID][]gen.ListUsagePositionsRow, chargeSnap *ChargeSnapshot) (map[uuid.UUID]*customerUsage, error) {
+	out := make(map[uuid.UUID]*customerUsage, len(customers))
+	for _, c := range customers {
+		out[c] = newCustomerUsage()
+	}
+	if len(customers) == 0 {
+		return out, nil
+	}
+	store := s.eventStore(q)
+	if store == nil {
+		recorded, err := q.EventStoreRecorded(ctx)
+		if err != nil || recorded {
+			return nil, cmp.Or(err, eventstore.Required("usage not yet posted"))
+		}
+		return out, nil
+	}
+	since := usageOpenSince(now)
+	var needPositions []uuid.UUID
+	for _, c := range customers {
+		if rows, ok := preloaded[c]; ok {
+			for _, r := range rows {
+				line := periodLine{r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.PriceID}}
+				out[c].posted.add(line.period, line.key, r.Quantity, r.Stated)
+				out[c].recorded[line] = r.UpdatedAt
+			}
+			continue
+		}
+		needPositions = append(needPositions, c)
+	}
+	if len(needPositions) > 0 {
+		posted, err := q.ListUsagePositions(ctx, gen.ListUsagePositionsParams{MerchantID: merchantID, CustomerIds: needPositions, Currency: currency, StartedFrom: since})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range posted {
+			u := out[r.CustomerID]
+			if u == nil {
+				continue
+			}
+			line := periodLine{r.PeriodStartsAt.UTC(), lineKey{r.MeterKey, r.Cell, r.PriceID}}
+			u.posted.add(line.period, line.key, r.Quantity, r.Stated)
+			u.recorded[line] = r.UpdatedAt
+		}
+	}
+	var ids []billing.CustomerID
+	if !merchantWide {
+		ids = make([]billing.CustomerID, len(customers))
+		for i, c := range customers {
+			ids[i] = billing.CustomerID(c)
+		}
+	}
+	rows, err := store.UsagePeriodsForView(merchant.WithID(ctx, billing.MerchantID(merchantID)), ids, currency, since)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if u := out[r.CustomerID.UUID()]; u != nil {
+			u.addStored(r)
+		}
+	}
+	var ex *excess
+	if chargeSnap != nil {
+		if ex, err = s.resolveChargeWalk(ctx, q, chargeSnap, customers, false); err != nil {
+			return nil, err
+		}
+	} else {
+		if ex, err = s.readExcess(ctx, q, merchantID, customers, now); err != nil {
+			return nil, err
+		}
+	}
+	for c, u := range out {
+		if ex != nil {
+			u.charged = ex.charged
+			u.settle(ex.of(c, currency))
+		} else {
+			u.settle(nil)
+		}
+	}
+	return out, nil
+}
+
 func newCustomerUsage() *customerUsage {
 	return &customerUsage{total: periodTotals{}, posted: periodTotals{}, recorded: map[periodLine]time.Time{}}
 }

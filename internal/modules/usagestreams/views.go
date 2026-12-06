@@ -118,18 +118,83 @@ func (r *syncRun) views(ctx context.Context) error {
 		code := ledger.NormalizeCurrency(string(vp.Currency))
 		r.viewable[code] = currencies.Supported(ctx, code)
 	}
-	return r.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		// The snapshot is taken here, before any event store read.
+	v := &viewing{run: r, builds: map[viewKey]*viewBuild{}}
+	v.usage = &storeUsage{v: v, admission: r.Ledger.Admission()}
+	var prices *ledger.PricesInForce
+	// Phase 1: read all PostgreSQL state in one short ReadSnapshot transaction,
+	// then immediately release the connection before calling ClickHouse or Redis.
+	err := r.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: db.MerchantGUC, Value: r.merchant.String(), IsLocal: true}); err != nil {
 			return err
 		}
 		d := r.DB.NewWithPgxTx(tx)
-		v := &viewing{run: r, ctx: ctx, db: d, q: q, ledger: r.Ledger.WithDatabase(d),
-			builds: map[viewKey]*viewBuild{}}
-		v.usage = &storeUsage{v: v, admission: r.Ledger.Admission()}
-		return v.answer()
+		v.ctx, v.db, v.q, v.ledger = ctx, d, q, r.Ledger.WithDatabase(d)
+		var err error
+		if v.defs, err = allowances.Definitions(ctx, v.q, r.merchant); err != nil {
+			return err
+		}
+		limits, err := v.ledger.MerchantLimits(ctx)
+		if err != nil {
+			return err
+		}
+		v.defs = slices.Concat(v.defs, limits)
+		if len(v.defs) > 0 {
+			if v.meters, err = allowances.Meters(ctx, v.q, r.merchant); err != nil {
+				return err
+			}
+		}
+		var keys []viewKey
+		seen, named := map[viewKey]bool{}, map[uuid.UUID]bool{}
+		for _, vp := range r.p.Views {
+			if r.checkView(vp) != nil {
+				continue
+			}
+			k := viewKey{vp.CustomerID.UUID(), ledger.NormalizeCurrency(string(vp.Currency))}
+			if !seen[k] {
+				seen[k] = true
+				keys = append(keys, k)
+			}
+			if !named[k.customer] {
+				named[k.customer] = true
+				v.customers = append(v.customers, k.customer)
+			}
+		}
+		if err := v.usage.prefetchStandings(ctx, keys); err != nil {
+			return err
+		}
+		if err := v.loadRates(); err != nil {
+			return err
+		}
+		if err := v.loadCustomers(keys, len(limits) > 0); err != nil {
+			return err
+		}
+		if prices, err = v.prices(); err != nil {
+			return err
+		}
+		if len(v.customers) > 0 && slices.ContainsFunc(v.defs, func(d allowances.Definition) bool { return !d.Credit() }) {
+			if v.usage.balances, err = allowances.LoadBalances(ctx, v.q, r.merchant, v.customers); err != nil {
+				return err
+			}
+		}
+		if v.usage.chargeSnap, err = v.ledger.ReadChargeSnapshot(ctx, v.q, r.merchant, v.defs, v.customers, r.now); err != nil {
+			return err
+		}
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	// Phase 2: ReadSnapshot is closed and no PostgreSQL connection is held.
+	// Resolve ClickHouse pending/allowance usage, Redis holds, and build views.
+	// Any rare fallback (uncached immutable price version or pricing period
+	// anchor lookup) uses short auto-commit reads via r.DB.Gen(ctx).
+	v.ctx, v.db, v.q, v.ledger = ctx, r.DB, r.DB.Gen(ctx), r.Ledger
+	if err := v.usage.resolvePending(ctx); err != nil {
+		return err
+	}
+	v.usage.readHolds(ctx)
+	return v.answer(prices)
 }
 
 // storeDown notes an admission store out of reach: views answer without
@@ -140,52 +205,8 @@ func (r *syncRun) storeDown(ctx context.Context, err error) {
 	}
 }
 
-func (v *viewing) answer() error {
-	r, ctx := v.run, v.ctx
-	var err error
-	if v.defs, err = allowances.Definitions(ctx, v.q, r.merchant); err != nil {
-		return err
-	}
-	limits, err := v.ledger.MerchantLimits(ctx)
-	if err != nil {
-		return err
-	}
-	v.defs = slices.Concat(v.defs, limits)
-	if len(v.defs) > 0 {
-		if v.meters, err = allowances.Meters(ctx, v.q, r.merchant); err != nil {
-			return err
-		}
-	}
-	var keys []viewKey
-	seen, named := map[viewKey]bool{}, map[uuid.UUID]bool{}
-	for _, vp := range r.p.Views {
-		if r.checkView(vp) != nil {
-			continue
-		}
-		k := viewKey{vp.CustomerID.UUID(), ledger.NormalizeCurrency(string(vp.Currency))}
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-		if !named[k.customer] {
-			named[k.customer] = true
-			v.customers = append(v.customers, k.customer)
-		}
-	}
-	if err := v.usage.prefetch(ctx, keys); err != nil {
-		return err
-	}
-	if err := v.loadRates(); err != nil {
-		return err
-	}
-	if err := v.loadCustomers(keys, len(limits) > 0); err != nil {
-		return err
-	}
-	v.usage.readHolds(ctx)
-	prices, err := v.prices()
-	if err != nil {
-		return err
-	}
+func (v *viewing) answer(prices *ledger.PricesInForce) error {
+	r := v.run
 	// The envelope is counted first and sent whole: views take what it
 	// leaves of the reply.
 	out := newReply(r.result)
@@ -340,13 +361,21 @@ func (p *reply) take(n int) bool {
 	return true
 }
 
-// jsonSize is v's length as JSON.
+type countWriter int
+
+func (w *countWriter) Write(p []byte) (int, error) {
+	*w += countWriter(len(p))
+	return len(p), nil
+}
+
+// jsonSize is v's length as JSON without allocating a marshaled byte slice.
 func jsonSize(v any) int {
-	raw, err := json.Marshal(v)
-	if err != nil {
+	var w countWriter
+	if err := json.NewEncoder(&w).Encode(v); err != nil {
 		return billing.MaxSyncResponseBytes + 1
 	}
-	return len(raw)
+	// json.Encoder.Encode appends one trailing newline.
+	return max(int(w)-1, 0)
 }
 
 // pricingKey is a customer's requests of one event type in one currency: a
@@ -601,11 +630,7 @@ func (v *viewing) granted(b *viewBuild, eventType string) (bool, *string) {
 // force for the customer with their price bounds.
 func (v *viewing) pricing(prices *ledger.PricesInForce, k pricingKey) (billing.ViewPricing, error) {
 	currency, eventType := k.currency, k.eventType
-	pinned, unpriced, err := prices.Cards(k.customer, eventType, currency)
-	if err != nil {
-		return billing.ViewPricing{}, err
-	}
-	cards, bounds, err := ledger.ViewCards(v.run.reg, pinned)
+	cards, bounds, unpriced, err := prices.ViewCards(v.run.reg, k.customer, eventType, currency)
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}

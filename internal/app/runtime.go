@@ -62,6 +62,7 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/usagestreams"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -277,6 +278,9 @@ type Runtime struct {
 	// Admission keeps usage holds and rate limits' counts: in Redis, else in
 	// memory.
 	Admission *admissionstate.Store
+	// UsageSyncGate provides work-conserving multi-tenant concurrency isolation
+	// for usage stream syncs, sized from the PostgreSQL pool.
+	UsageSyncGate *usagestreams.FairGate
 	// CaptchaStore is the process's one captcha challenge store, shared by the
 	// card-abuse guard and every HTTP surface so a solve clears it everywhere.
 	CaptchaStore *captcha.ChallengeStore

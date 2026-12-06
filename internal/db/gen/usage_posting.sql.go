@@ -395,6 +395,39 @@ func (q *Queries) QueueUsagePosting(ctx context.Context, arg QueueUsagePostingPa
 	return err
 }
 
+const queueUsagePostingIfEarlier = `-- name: QueueUsagePostingIfEarlier :exec
+INSERT INTO billing.usage_accounts AS u (merchant_id, customer_id, currency, post_due_at, created_at, updated_at)
+SELECT $1::uuid, m.customer_id, m.currency, m.due_at, $2::timestamptz, $2::timestamptz
+FROM unnest($3::uuid[], $4::text[], $5::timestamptz[]) AS m(customer_id, currency, due_at)
+ORDER BY m.customer_id, m.currency
+ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
+    post_due_at = LEAST(u.post_due_at, EXCLUDED.post_due_at), post_checked_at = NULL, updated_at = EXCLUDED.updated_at
+WHERE u.post_due_at IS NULL OR u.post_checked_at IS NOT NULL OR EXCLUDED.post_due_at < u.post_due_at
+`
+
+type QueueUsagePostingIfEarlierParams struct {
+	MerchantID  uuid.UUID
+	Now         time.Time
+	CustomerIds []uuid.UUID
+	Currencies  []string
+	DueAts      []time.Time
+}
+
+// Pre-sync account opening queues postings in (customer, currency) order,
+// updating an existing row only when it is not queued, was marked checked, or
+// the new due date is earlier: concurrent syncs for already-queued accounts
+// avoid redundant row locks and heap updates.
+func (q *Queries) QueueUsagePostingIfEarlier(ctx context.Context, arg QueueUsagePostingIfEarlierParams) error {
+	_, err := q.db.Exec(ctx, queueUsagePostingIfEarlier,
+		arg.MerchantID,
+		arg.Now,
+		arg.CustomerIds,
+		arg.Currencies,
+		arg.DueAts,
+	)
+	return err
+}
+
 const setUsagePositions = `-- name: SetUsagePositions :exec
 INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id,
     quantity, stated, updated_at)

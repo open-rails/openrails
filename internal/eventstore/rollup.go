@@ -51,12 +51,14 @@ func dedupedEvents(where string, from, to time.Time) string {
 	if !to.IsZero() {
 		in += " AND ingested_at < " + timeLiteral(to)
 	}
-	return `SELECT * FROM (SELECT * FROM {database}.usage_events WHERE ` + in + `
+	return `WITH tail AS (SELECT * FROM {database}.usage_events WHERE ` + in + `
 ORDER BY merchant_id, customer_id, event_id, ingested_at LIMIT 1 BY merchant_id, customer_id, event_id)
+SELECT * FROM tail
 WHERE outcome != 'refused' AND (merchant_id, customer_id, event_id) NOT IN (
     SELECT merchant_id, customer_id, event_id FROM {database}.usage_events
-    WHERE ingested_at < ` + timeLiteral(from) + ` AND (merchant_id, customer_id, event_id) IN (
-        SELECT merchant_id, customer_id, event_id FROM {database}.usage_events WHERE ` + in + `))`
+    WHERE ` + where + ` AND ingested_at < ` + timeLiteral(from) + `
+      AND event_id IN (SELECT event_id FROM tail)
+      AND (merchant_id, customer_id, event_id) IN (SELECT merchant_id, customer_id, event_id FROM tail))`
 }
 
 // derivePeriods are events' usage_periods rows: one counting each event, one per

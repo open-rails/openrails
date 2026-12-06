@@ -90,6 +90,7 @@ type Syncer struct {
 	DB     *db.DB
 	Ledger *ledger.Service
 	FX     *fx.Rates
+	Fair   *FairGate
 	// Allows is the credential's customer scope.
 	Allows func(billing.CustomerID) bool
 	Now    func() time.Time
@@ -165,6 +166,11 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 	if err != nil {
 		return nil, err
 	}
+	release, err := s.Fair.Acquire(ctx, mid.UUID())
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	b, err := s.prepare(ctx, mid.UUID(), p.StreamID.UUID(), p.Events)
 	if err != nil {
 		return nil, err

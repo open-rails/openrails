@@ -109,6 +109,18 @@ func ageUsage(t *testing.T, w *world, where string, by time.Duration) {
 	storeExec(t, w, fmt.Sprintf("INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at - toIntervalMicrosecond(%d) AS ingested_at) FROM (SELECT * FROM {db}.usage_events WHERE %s)",
 		by.Microseconds(), selected))
 	storeExec(t, w, "ALTER TABLE {db}.usage_events DELETE WHERE "+selected+" SETTINGS mutations_sync = 2")
+	storeExec(t, w, "ALTER TABLE {db}.usage_periods_tail DELETE WHERE merchant_id = {m} SETTINGS mutations_sync = 2")
+	storeExec(t, w, "ALTER TABLE {db}.limit_usage_tail DELETE WHERE merchant_id = {m} SETTINGS mutations_sync = 2")
+	storeExec(t, w, `INSERT INTO {db}.usage_periods_tail
+SELECT toUInt32(intDiv(toUnixTimestamp(ingested_at), 60)), merchant_id, customer_id, currency, period_starts_at,
+       `+"`charges.meter`, `charges.cell`, `charges.price_id`"+`, sum(toInt128(`+"`charges.quantity`"+`)), sum(toInt128(`+"`charges.stated`"+`)), toInt64(count())
+FROM {db}.usage_events ARRAY JOIN charges WHERE merchant_id = {m} AND outcome != 'refused' AND erased = 0
+GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`)
+	storeExec(t, w, `INSERT INTO {db}.limit_usage_tail
+SELECT toUInt32(intDiv(toUnixTimestamp(ingested_at), 60)), merchant_id, customer_id,
+       `+"`limits.key`, `limits.window_starts_at`, anyLast(`limits.window_ends_at`), sum(toInt128(`limits.units`))"+`
+FROM {db}.usage_events ARRAY JOIN limits WHERE merchant_id = {m} AND outcome != 'refused' AND erased = 0
+GROUP BY 1, 2, 3, 4, 5`)
 }
 
 // allTime is every quarter hour of usage history.

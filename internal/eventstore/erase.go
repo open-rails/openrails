@@ -10,8 +10,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// usageTables are the usage family's tables: raw events, then the rollups.
-var usageTables = []string{"usage_events", "usage_periods", "usage_history", "limit_usage"}
+// usageTables are the usage family's tables: raw events, rollups, and view tails.
+var usageTables = []string{"usage_events", "usage_periods", "usage_history", "limit_usage", "usage_periods_tail", "limit_usage_tail"}
 
 // exec runs a statement that names the context's merchant, waiting for a
 // mutation to finish.
@@ -35,7 +35,7 @@ func (s *Store) EraseCustomer(ctx context.Context, customer billing.CustomerID) 
 	}
 	who := fmt.Sprintf("merchant_id = %s AND customer_id = %s", mid, uuidLiteral(uuid.UUID(customer)))
 	personal := who + " AND (invoker != '' OR properties != '')"
-	stmt := "INSERT INTO {database}.usage_events SELECT * REPLACE ('' AS invoker, '' AS properties) " +
+	stmt := "INSERT INTO {database}.usage_events SELECT * REPLACE ('' AS invoker, '' AS properties, toUInt8(1) AS erased) " +
 		"FROM (SELECT * FROM {database}.usage_events FINAL WHERE " + personal + ")"
 	if err := s.conn.Exec(ctx, s.resolve(stmt)); err != nil {
 		return s.fail(ctx, "record usage erasure", err)
