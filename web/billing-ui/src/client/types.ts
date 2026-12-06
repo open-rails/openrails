@@ -484,7 +484,18 @@ export const invoiceSchema = z.object({
   uncollectible_at: time.nullish(),
   created_at: time,
 })
-export type Invoice = z.infer<typeof invoiceSchema>
+/** `draft | open | paid | void | uncollectible`; kept open for new values. */
+export type InvoiceStatus =
+  | "draft"
+  | "open"
+  | "paid"
+  | "void"
+  | "uncollectible"
+  | (string & {})
+
+export type Invoice = z.infer<typeof invoiceSchema> & {
+  status: InvoiceStatus
+}
 
 /** Why a line cannot be bought: `already_owned`, `entitlement_required`, `unavailable`, ... */
 export const lineRefusalSchema = z.object({
@@ -609,6 +620,12 @@ export const productSchema = z.object({
       currency: z.string(),
       amount: amount.nullish(),
       from_payment: z.boolean().optional(),
+      unit_price: z
+        .object({
+          amount,
+          currency: z.string(),
+        })
+        .nullish(),
       expires_after_days: z.number().int().positive().nullish(),
     })
     .nullish(),
@@ -713,6 +730,14 @@ export type Receivable = z.infer<typeof receivableSchema>
  */
 export const creditBalanceSchema = z.object({
   currency: z.string(),
+  unit: z
+    .object({
+      code: z.string(),
+      name: z.string(),
+      symbol: z.string().nullish(),
+      scale: z.number().int(),
+    })
+    .nullish(),
   balance: amount,
   overdraft_amount: amount,
   pending_amount: amount,
@@ -1128,3 +1153,69 @@ export const stripePortalSessionSchema: z.ZodType<wire.StripePortalSession> =
     url: z.string(),
   })
 export type StripePortalSession = wire.StripePortalSession
+
+/** One active buyer-facing fixed price in a merchant's public pricing table. */
+export const publicPricingPriceSchema = z.object({
+  id: z.string(),
+  key: z.string(),
+  billing_type: z.enum(["one_time", "recurring"]),
+  amount,
+  currency: z.string(),
+  customer_amount: z
+    .object({ min_amount: amount, max_amount: amount })
+    .nullish(),
+  quantity: z
+    .object({
+      min: z.number().int().positive(),
+      max: z.number().int().positive(),
+    })
+    .nullish(),
+  access_duration_hours: z.number().int().nullish(),
+  billing_interval_hours: z.number().int().nullish(),
+  billing_interval_months: z.number().int().positive().nullish(),
+})
+export type PublicPricingPrice = z.infer<typeof publicPricingPriceSchema>
+
+/** One active non-archived product in a merchant's public pricing table. */
+export const publicPricingProductSchema = z.object({
+  id: z.string(),
+  key: z.string(),
+  display_name: z.string(),
+  description: z.string().nullish(),
+  tier_group: z.string().nullish(),
+  tier_rank: z.number().int(),
+  entitlements: z
+    .array(z.string())
+    .nullish()
+    .transform((v) => v ?? []),
+  credit_grant: z
+    .object({
+      currency: z.string(),
+      amount: amount.nullish(),
+      from_payment: z.boolean().optional(),
+      unit_price: z
+        .object({
+          amount,
+          currency: z.string(),
+        })
+        .nullish(),
+      expires_after_days: z.number().int().positive().nullish(),
+    })
+    .nullish(),
+  prices: z
+    .array(publicPricingPriceSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type PublicPricingProduct = z.infer<typeof publicPricingProductSchema>
+
+/** Unauthenticated buyer-facing catalog for one active merchant (`GET /merchants/{slug}/pricing`). */
+export const publicPricingTableSchema = z.object({
+  merchant_slug: z.string(),
+  merchant_name: z.string(),
+  products: z
+    .array(publicPricingProductSchema)
+    .nullish()
+    .transform((v) => v ?? []),
+})
+export type PublicPricingTable = z.infer<typeof publicPricingTableSchema>

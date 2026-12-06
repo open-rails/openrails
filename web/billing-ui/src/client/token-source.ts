@@ -81,6 +81,70 @@ export const isTokenSource = (getToken: unknown): getToken is TokenSource =>
   typeof getToken === "function" &&
   typeof (getToken as Partial<TokenSource>).invalidate === "function"
 
+/** A short-lived customer session secret answer (`csess_...`). */
+export type ClientSecretResponse =
+  | string
+  | {
+      client_secret: string
+      /** RFC 3339 expiry instant; used to refresh proactively before expiry. */
+      expires_at?: string
+    }
+
+/** Fetches a fresh short-lived customer session secret (`csess_...`). */
+export type ClientSecretFetcher = () => Promise<ClientSecretResponse>
+
+/**
+ * Wraps `fetchClientSecret` into a memory-only `TokenSource` that caches the
+ * secret until `skew` seconds before `expires_at` (default 30s), deduplicates
+ * concurrent fetches, and refreshes on `invalidate()` after a 401
+ * `credential_expired`.
+ */
+export function clientSecretSource(
+  fetchClientSecret: ClientSecretFetcher,
+  skew = 30
+): TokenSource {
+  let cached: { token: string; staleAt: number } | undefined
+  let pending: Promise<string> | undefined
+
+  const source = (): Promise<string> => {
+    if (cached && Date.now() < cached.staleAt)
+      return Promise.resolve(cached.token)
+    pending ??= fetchClientSecret()
+      .then((answer) => {
+        const rawSecret =
+          typeof answer === "string" ? answer : answer?.client_secret
+        const secret = typeof rawSecret === "string" ? rawSecret.trim() : ""
+        if (!secret)
+          throw localError(
+            "invalid_response",
+            "fetchClientSecret answered no client_secret"
+          )
+        const expiresAt =
+          typeof answer === "string" ? undefined : answer?.expires_at
+        let staleAt = Number.POSITIVE_INFINITY
+        if (expiresAt !== undefined && expiresAt !== "") {
+          const parsedMs = Date.parse(expiresAt)
+          if (!Number.isFinite(parsedMs))
+            throw localError(
+              "invalid_response",
+              "fetchClientSecret answered an invalid expires_at"
+            )
+          staleAt = parsedMs - skew * 1000
+        }
+        cached = { token: secret, staleAt }
+        return secret
+      })
+      .finally(() => {
+        pending = undefined
+      })
+    return pending
+  }
+  source.invalidate = (token?: string) => {
+    if (token === undefined || cached?.token === token) cached = undefined
+  }
+  return source
+}
+
 export interface RedeemAssertionOptions {
   /** The authorization server's token endpoint, such as `https://billing.example/oauth2/token`. */
   tokenEndpoint: string

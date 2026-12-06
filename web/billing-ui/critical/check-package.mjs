@@ -900,8 +900,466 @@ try {
     "ProductList must render every live non-deposit fixed price without hardcoded CCBill dedup"
   )
 
+  // Verify CustomerSession auth (clientSecret / fetchClientSecret), invalid combo refusal,
+  // public pricing (no Authorization header), cancelSubscription reason, new invalidation
+  // events, and new portal/pricing-table exports + SSR safety.
+  assert.equal(typeof client.clientSecretSource, "function")
+  for (const name of [
+    "InvoicesPanel",
+    "CreditBalancePanel",
+    "MandatesPanel",
+    "PricingTable",
+    "useInvoices",
+    "useAccount",
+    "useCreditTransactions",
+    "useMandates",
+    "usePublicPricing",
+  ]) {
+    assert.equal(
+      typeof mainEntry[name],
+      "function",
+      `root entry must export ${name}`
+    )
+  }
+  for (const name of [
+    "useInvoices",
+    "useAccount",
+    "useCreditTransactions",
+    "useMandates",
+    "usePublicPricing",
+  ]) {
+    assert.equal(
+      typeof reactEntry[name],
+      "function",
+      `react entry must export ${name}`
+    )
+  }
+
+  // Invalid auth option combinations must throw immediately at construction time.
+  assert.throws(
+    () =>
+      client.createBillingClient({
+        getToken: () => "tok_1",
+        clientSecret: "csess_1",
+      }),
+    /cannot combine/
+  )
+  assert.throws(
+    () =>
+      client.createBillingClient({
+        getToken: () => "tok_1",
+        fetchClientSecret: async () => "csess_1",
+      }),
+    /cannot combine/
+  )
+  assert.throws(
+    () =>
+      client.createBillingClient({
+        clientSecret: "csess_1",
+        fetchClientSecret: async () => "csess_2",
+      }),
+    /cannot combine/
+  )
+  assert.throws(
+    () => client.createBillingClient({ clientSecret: "   " }),
+    /non-empty/
+  )
+  assert.throws(
+    () =>
+      renderToStaticMarkup(
+        React.createElement(mainEntry.BillingProvider, {
+          client: noopClient,
+          clientSecret: "csess_1",
+        })
+      ),
+    /not both/
+  )
+  assert.throws(
+    () =>
+      renderToStaticMarkup(
+        React.createElement(mainEntry.BillingProvider, {
+          client: noopClient,
+          fetchClientSecret: async () => "csess_1",
+        })
+      ),
+    /not both/
+  )
+
+  // Static clientSecret sends Bearer on /me/* and NO Authorization header on getPublicPricing.
+  const pricingAuthHeaders = []
+  const samplePricingTable = {
+    merchant_slug: "acme",
+    merchant_name: "Acme",
+    products: [
+      {
+        id: "prod_starter",
+        key: "starter",
+        display_name: "Starter",
+        description: "For small teams",
+        tier_group: "core",
+        tier_rank: 1,
+        entitlements: ["app:basic"],
+        credit_grant: {
+          currency: "CREDITS",
+          amount: "100",
+          unit_price: { amount: "0.10", currency: "USD" },
+        },
+        prices: [
+          {
+            id: "price_starter_mo",
+            key: "starter-monthly",
+            billing_type: "recurring",
+            amount: "10",
+            currency: "USD",
+            billing_interval_months: 1,
+          },
+          {
+            id: "price_starter_yr",
+            key: "starter-annual",
+            billing_type: "recurring",
+            amount: "100",
+            currency: "USD",
+            billing_interval_months: 12,
+          },
+        ],
+      },
+    ],
+  }
+  const staticSessionClient = client.createBillingClient({
+    baseUrl: "https://example.test/v1",
+    clientSecret: "csess_static_secret",
+    fetch: async (input, init) => {
+      const headers = new Headers(init.headers)
+      pricingAuthHeaders.push({
+        url: input,
+        auth: headers.get("Authorization"),
+        body: init.body ? JSON.parse(String(init.body)) : undefined,
+      })
+      const pathname = new URL(input).pathname
+      if (pathname === "/v1/merchants/acme/pricing") {
+        return new Response(JSON.stringify(samplePricingTable), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      }
+      if (pathname === "/v1/me") {
+        return new Response(
+          JSON.stringify({
+            id: "cus_1",
+            credit_balances: [
+              {
+                currency: "TOKENS",
+                unit: { code: "TOKENS", name: "Tokens", symbol: "TOK", scale: 3 },
+                balance: "10",
+                overdraft_amount: "0",
+                pending_amount: "0",
+                accrued_amount: "0",
+                available_amount: "10",
+                accrual_rate_per_hour: "0",
+                as_of: "2026-12-05T00:00:00Z",
+                depletes_at: null,
+                receivable: null,
+              },
+            ],
+            default_payment_method_id: null,
+            low_balance_lines: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      if (pathname === "/v1/me/subscriptions/sub_1/cancel") {
+        return new Response(
+          JSON.stringify({ id: "sub_1", status: "canceled" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      throw new Error(`unexpected static session request ${input}`)
+    },
+  })
+  const pricing = await staticSessionClient.getPublicPricing("acme")
+  assert.equal(pricing.merchant_slug, "acme")
+  assert.equal(pricing.products.length, 1)
+  assert.deepEqual(pricing.products[0].credit_grant?.unit_price, {
+    amount: "0.10",
+    currency: "USD",
+  })
+  // Invalid / traversal merchant slugs must be refused locally before issuing fetch.
+  for (const badSlug of ["", "   ", ".", "..", " .. "]) {
+    await assert.rejects(
+      () => staticSessionClient.getPublicPricing(badSlug),
+      (err) => err?.code === "invalid_param"
+    )
+  }
+  const acct = await staticSessionClient.getAccount()
+  assert.deepEqual(acct.credit_balances[0].unit, {
+    code: "TOKENS",
+    name: "Tokens",
+    symbol: "TOK",
+    scale: 3,
+  })
+  await staticSessionClient.cancelSubscription("sub_1", {
+    reason: "too_expensive: over budget",
+  })
+  await staticSessionClient.cancelSubscription("sub_1")
+  assert.deepEqual(pricingAuthHeaders, [
+    {
+      url: "https://example.test/v1/merchants/acme/pricing",
+      auth: null,
+      body: undefined,
+    },
+    {
+      url: "https://example.test/v1/me",
+      auth: "Bearer csess_static_secret",
+      body: undefined,
+    },
+    {
+      url: "https://example.test/v1/me/subscriptions/sub_1/cancel",
+      auth: "Bearer csess_static_secret",
+      body: { reason: "too_expensive: over budget" },
+    },
+    {
+      url: "https://example.test/v1/me/subscriptions/sub_1/cancel",
+      auth: "Bearer csess_static_secret",
+      body: {},
+    },
+  ])
+
+  // fetchClientSecret caches across calls & withLanguage() (including 60s min-TTL
+  // sessions under the 30s default skew), refreshes proactively before expiry,
+  // retries once on 401 credential_expired, and refuses to retry 401 credential_revoked.
+  let secretFetches = 0
+  const secretQueue = [
+    {
+      client_secret: "csess_cached",
+      expires_at: new Date(Date.now() + 60 * 1000).toISOString(),
+    },
+    {
+      client_secret: "csess_near_expiry",
+      expires_at: new Date(Date.now() + 15 * 1000).toISOString(),
+    },
+    "csess_refreshed_string",
+  ]
+  const dynamicAuthSeen = []
+  let expiredOnce = false
+  const dynamicClient = client.createBillingClient({
+    baseUrl: "https://example.test/v1",
+    fetchClientSecret: async () => {
+      secretFetches += 1
+      const next = secretQueue.shift()
+      if (!next) throw new Error("unexpected secret fetch")
+      return next
+    },
+    fetch: async (input, init) => {
+      const auth = new Headers(init.headers).get("Authorization")
+      dynamicAuthSeen.push(auth)
+      const pathname = new URL(input).pathname
+      if (pathname === "/v1/me/subscriptions/sub_1/cancel" && !expiredOnce) {
+        expiredOnce = true
+        return new Response(
+          JSON.stringify({
+            error: {
+              type: "authentication_error",
+              code: "credential_expired",
+              message: "Session expired.",
+            },
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      if (pathname === "/v1/me/subscriptions/sub_1/cancel") {
+        return new Response(
+          JSON.stringify({ id: "sub_1", status: "canceled" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      if (pathname === "/v1/me") {
+        return new Response(
+          JSON.stringify({
+            id: "cus_1",
+            credit_balances: [
+              {
+                currency: "TOKENS",
+                unit: { code: "TOKENS", name: "Tokens", symbol: "TOK", scale: 3 },
+                balance: "10",
+                overdraft_amount: "0",
+                pending_amount: "0",
+                accrued_amount: "0",
+                available_amount: "10",
+                accrual_rate_per_hour: "0",
+                as_of: "2026-12-05T00:00:00Z",
+                depletes_at: null,
+                receivable: null,
+              },
+            ],
+            default_payment_method_id: null,
+            low_balance_lines: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      }
+      throw new Error(`unexpected dynamic request ${input}`)
+    },
+  })
+  // Concurrent calls deduplicate to one fetchClientSecret and share cache across withLanguage.
+  const frDynamic = dynamicClient.withLanguage("fr")
+  await Promise.all([dynamicClient.getAccount(), frDynamic.getAccount()])
+  assert.equal(secretFetches, 1)
+  // Write receives 401 credential_expired -> invalidates & retries once with csess_near_expiry.
+  await dynamicClient.cancelSubscription("sub_1", { reason: "paused" })
+  assert.equal(secretFetches, 2)
+  // Next call sees csess_near_expiry is within 60s skew -> proactively refreshes to csess_refreshed_string.
+  await dynamicClient.getAccount()
+  assert.equal(secretFetches, 3)
+  assert.deepEqual(dynamicAuthSeen, [
+    "Bearer csess_cached",
+    "Bearer csess_cached",
+    "Bearer csess_cached",
+    "Bearer csess_near_expiry",
+    "Bearer csess_refreshed_string",
+  ])
+
+  // 401 credential_revoked must NOT trigger a secret refresh retry.
+  let revokedFetches = 0
+  const revokedClient = client.createBillingClient({
+    baseUrl: "https://example.test/v1",
+    fetchClientSecret: async () => {
+      revokedFetches += 1
+      return "csess_revoked"
+    },
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            type: "authentication_error",
+            code: "credential_revoked",
+            message: "Session revoked.",
+          },
+        }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
+      ),
+  })
+  await assert.rejects(
+    () => revokedClient.getAccount(),
+    (err) => err?.status === 401 && err?.code === "credential_revoked"
+  )
+  assert.equal(revokedFetches, 1)
+
+  // Verify new BillingChange invalidation mappings.
+  const afterMandateRevoke = reactEntry.bumpBillingVersions(
+    v0,
+    reactEntry.resourcesForChange({
+      type: "mandate.revoked",
+      mandateId: "mdt_1",
+    })
+  )
+  assert.equal(afterMandateRevoke.mandates, 1)
+  assert.equal(afterMandateRevoke.subscriptions, 1)
+  assert.equal(afterMandateRevoke.invoices, 1)
+  assert.equal(afterMandateRevoke.paymentMethods, 1)
+  assert.equal(afterMandateRevoke.usage, 0)
+  assert.equal(afterMandateRevoke.wallet, 0)
+
+  const afterLowBalance = reactEntry.bumpBillingVersions(
+    v0,
+    reactEntry.resourcesForChange({
+      type: "credit_balance.low_balance_line_updated",
+      currency: "USD",
+    })
+  )
+  assert.equal(afterLowBalance.wallet, 1)
+  assert.equal(afterLowBalance.invoices, 0)
+
+  const afterInvoicePaid = reactEntry.bumpBillingVersions(
+    v0,
+    reactEntry.resourcesForChange({
+      type: "invoice.paid",
+      invoiceId: "inv_1",
+    })
+  )
+  assert.equal(afterInvoicePaid.invoices, 1)
+  assert.equal(afterInvoicePaid.payments, 1)
+  assert.equal(afterInvoicePaid.wallet, 1)
+  assert.equal(afterInvoicePaid.subscriptions, 1)
+  assert.equal(afterInvoicePaid.entitlements, 1)
+  assert.equal(afterInvoicePaid.allowances, 1)
+
+  const afterCanceledFeedback = reactEntry.bumpBillingVersions(
+    v0,
+    reactEntry.resourcesForChange({
+      type: "subscription.canceled",
+      subscriptionId: "sub_1",
+      feedback: { reason: "too_expensive", comment: "budget" },
+    })
+  )
+  assert.equal(afterCanceledFeedback.subscriptions, 1)
+  assert.equal(afterCanceledFeedback.paymentMethods, 1)
+  assert.equal(afterCanceledFeedback.mandates, 1)
+
+  // Verify SSR rendering of BillingProvider clientSecret shorthand, new portal panels,
+  // AccountBilling stack/tabs/toggles, standalone PricingTable, and CancelSubscriptionDialog.
+  const shorthandHtml = renderToStaticMarkup(
+    React.createElement(
+      mainEntry.BillingProvider,
+      {
+        clientSecret: "csess_shorthand_ssr",
+        baseUrl: "https://example.test/v1",
+        config: { capabilities: { route_groups: {}, features: {} }, currencies: [] },
+        customerConfig: {
+          merchant: { display_name: "Acme", embed_origins: [] },
+          payment: { psps: [] },
+        },
+      },
+      React.createElement(mainEntry.AccountBilling)
+    )
+  )
+  for (const testId of [
+    "account-billing",
+    "subscriptions-panel",
+    "payment-methods-panel",
+    "invoices-panel",
+    "credit-balance-panel",
+    "mandates-panel",
+    "payment-history",
+  ]) {
+    assert.ok(
+      shorthandHtml.includes(`data-testid="${testId}"`),
+      `AccountBilling default stack must render ${testId}`
+    )
+  }
+
+  const tabbedHtml = renderInProvider(
+    React.createElement(mainEntry.AccountBilling, {
+      layout: "tabs",
+      showMandates: false,
+    })
+  )
+  assert.ok(
+    tabbedHtml.includes('role="tablist"'),
+    "AccountBilling layout='tabs' must render a tablist"
+  )
+  assert.ok(
+    tabbedHtml.includes("aria-controls=") && tabbedHtml.includes("aria-labelledby="),
+    "AccountBilling layout='tabs' must link tabs and tabpanel via aria-controls/aria-labelledby"
+  )
+  assert.equal(
+    tabbedHtml.includes("Authorizations"),
+    false,
+    "AccountBilling showMandates=false must omit mandates tab"
+  )
+
+  const standalonePricingHtml = renderToStaticMarkup(
+    React.createElement(mainEntry.PricingTable, {
+      merchantSlug: "acme",
+      baseUrl: "https://example.test/v1",
+    })
+  )
+  assert.ok(
+    standalonePricingHtml.includes('data-testid="pricing-table"'),
+    "PricingTable must render standalone outside BillingProvider"
+  )
+
   console.log(
-    "Packed SDK exports, declarations, assets, i18n, CSP nonce, per-resource invalidation, PCI defaults and client routes passed."
+    "Packed SDK exports, declarations, assets, i18n, CSP nonce, per-resource invalidation, PCI defaults, customer session auth, portal panels, pricing table and client routes passed."
   )
 } finally {
   fs.rmSync(temp, { recursive: true, force: true })

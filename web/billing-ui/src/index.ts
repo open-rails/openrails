@@ -10,21 +10,65 @@ export {
   type BillingClientOptions,
 } from "./client/client"
 export {
+  clientSecretSource,
   redeemAssertion,
   tokenSource,
+  type ClientSecretFetcher,
+  type ClientSecretResponse,
   type RedeemAssertionOptions,
   type TokenResponse,
   type TokenSource,
   type TokenSourceOptions,
 } from "./client/token-source"
+export type {
+  InvoiceStatus,
+  PublicPricingPrice,
+  PublicPricingProduct,
+  PublicPricingTable,
+} from "./client/types"
 export { BillingProvider, type BillingProviderProps } from "./react/provider"
+export type {
+  BillingChange,
+  CancellationFeedback,
+  CancellationReasonOption,
+} from "./react/context"
+export {
+  useAccount,
+  useCreditTransactions,
+  useInvoices,
+  useMandates,
+  usePublicPricing,
+  type AccountState,
+  type CreditTransactionsOptions,
+  type CreditTransactionsState,
+  type InvoicesOptions,
+  type InvoicesState,
+  type MandateAction,
+  type MandatesOptions,
+  type MandatesState,
+  type PublicPricingOptions,
+  type PublicPricingState,
+} from "./react/hooks"
 export { BillingUiRoot } from "./scope"
 export { installBillingStyles } from "./styles"
 export type { Navigate } from "./scope-context"
 export {
   AccountBilling,
+  type AccountBillingLayout,
   type AccountBillingProps,
 } from "./account/account-billing"
+export {
+  InvoicesPanel,
+  type InvoicesPanelProps,
+} from "./account/invoices-panel"
+export {
+  CreditBalancePanel,
+  type CreditBalancePanelProps,
+} from "./account/credit-balance-panel"
+export {
+  MandatesPanel,
+  type MandatesPanelProps,
+} from "./account/mandates-panel"
 export {
   SubscriptionsPanel,
   type SubscriptionsPanelProps,
@@ -94,6 +138,7 @@ export {
 
 export { BuyButton, type BuyButtonProps } from "./buy-button"
 export { ProductList, type ProductListProps } from "./product-list"
+export { PricingTable, type PricingTableProps } from "./pricing-table"
 export { CardBrandPlate } from "./components/card-brands"
 export { resolveCardBrand, type CardBrand } from "./lib/card-brands"
 export {

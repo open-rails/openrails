@@ -4,9 +4,25 @@ import type { BillingClient } from "../client/client"
 import type { CustomerConfig, SubscriptionChange } from "../client/types"
 import type { ConfigStore } from "./config"
 
+export interface CancellationReasonOption {
+  value: string
+  label: string
+  allowComment?: boolean
+}
+
+export interface CancellationFeedback {
+  reason: string
+  comment?: string
+}
+
 export type BillingChange =
   | {
-      type: "subscription.canceled" | "subscription.resumed"
+      type: "subscription.canceled"
+      subscriptionId: string
+      feedback?: CancellationFeedback
+    }
+  | {
+      type: "subscription.resumed"
       subscriptionId: string
     }
   | {
@@ -27,6 +43,18 @@ export type BillingChange =
         | "payment_method.removed"
         | "payment_method.default_changed"
       paymentMethodId: string
+    }
+  | {
+      type: "mandate.revoked"
+      mandateId: string
+    }
+  | {
+      type: "credit_balance.low_balance_line_updated"
+      currency: string
+    }
+  | {
+      type: "invoice.paid"
+      invoiceId: string
     }
 
 export const BILLING_RESOURCES = [
@@ -92,6 +120,19 @@ export function resourcesForChange(
       return ["paymentMethods", "mandates"]
     case "payment_method.default_changed":
       return ["paymentMethods", "subscriptions", "mandates"]
+    case "mandate.revoked":
+      return ["mandates", "subscriptions", "invoices", "paymentMethods"]
+    case "credit_balance.low_balance_line_updated":
+      return ["wallet"]
+    case "invoice.paid":
+      return [
+        "invoices",
+        "payments",
+        "wallet",
+        "subscriptions",
+        "entitlements",
+        "allowances",
+      ]
   }
 }
 
