@@ -3,10 +3,12 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/internal/db/models"
@@ -143,4 +145,56 @@ func TestDecideCatchUpBackoffNeverSleepsOnCredentialsOrLongLockout(t *testing.T)
 		require.True(t, until.Equal(err.until))
 		require.Equal(t, catchUpSleep, action)
 	})
+}
+
+func TestProviderUnreadBatchDetection(t *testing.T) {
+	wrapped := fmt.Errorf("%w: nmi schedule roster: %w", ErrProviderUnread, context.DeadlineExceeded)
+	plain := errors.New("single row bad currency")
+
+	require.ErrorIs(t, firstProviderUnread(nil, plain, wrapped), ErrProviderUnread)
+	require.Nil(t, firstProviderUnread(nil, plain))
+
+	subA := &models.Subscription{ID: uuid.New()}
+	subB := &models.Subscription{ID: uuid.New()}
+
+	require.True(t, allBatchUnread(
+		[]*models.Subscription{subA, subB},
+		map[uuid.UUID]*PSPRead{subA.ID: {Err: wrapped}, subB.ID: {Err: wrapped}},
+		nil, nil,
+	), "all subs failed with provider unread")
+
+	require.False(t, allBatchUnread(
+		[]*models.Subscription{subA, subB},
+		map[uuid.UUID]*PSPRead{subA.ID: {Err: nil}, subB.ID: {Err: wrapped}},
+		nil, nil,
+	), "partial batch with one success is not all-unread")
+
+	require.True(t, allBatchUnread(
+		nil, nil,
+		map[uuid.UUID]string{subA.ID: "txn-1"}, wrapped,
+	), "charge-only batch where ChargeSchedules failed is all-unread")
+
+	require.False(t, allBatchUnread(nil, nil, nil, nil), "empty batch is not all-unread")
+}
+
+func TestUnreadCooldownUsesCurrentClockNotPassStart(t *testing.T) {
+	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	clock := clockwork.NewFakeClockAt(start)
+
+	// Simulate a slow failing scan that takes 6m (> unreadRetryCooldown = 5m)
+	// while remaining rows still have due_at == start.
+	clock.Advance(6 * time.Minute)
+	dueAt := start
+	next := unreadNextDue(&dueAt, clock.Now())
+	require.NotNil(t, next)
+
+	wait := max(next.Sub(clock.Now()), 0)
+	require.Equal(t, unreadRetryCooldown, wait, "cooldown must be measured from post-failure clock so slow failing scans never collapse wait to 0s")
+
+	// When all rows were already deferred beyond the cooldown (e.g. +1h), preserve +1h.
+	later := clock.Now().Add(time.Hour)
+	kept := unreadNextDue(&later, clock.Now())
+	require.NotNil(t, kept)
+	require.True(t, kept.Equal(later))
+	require.Nil(t, unreadNextDue(nil, clock.Now()))
 }

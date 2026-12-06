@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/decline"
@@ -28,6 +29,18 @@ import (
 const (
 	DefaultV5BaseURL = "https://secure.nmi.com/api/v5"
 	SandboxV5BaseURL = "https://sandbox.nmi.com/api/v5"
+
+	// DefaultV5SubscriptionPageLimit is the default and maximum per_page for
+	// GET /v5/subscriptions. Live NMI accounts (~58k subscriptions) hang
+	// indefinitely (>65s, 0 bytes) at per_page=100 and hit a 32 KiB boundary
+	// at per_page=75, while per_page=50 returns 200 OK (~22 KB) reliably.
+	DefaultV5SubscriptionPageLimit = 50
+	// MinV5SubscriptionPageLimit is the floor for adaptive page-size halving
+	// when a GET /v5/subscriptions page hits its per-request timeout.
+	MinV5SubscriptionPageLimit = 10
+	// maxV5SubscriptionPages is a hard safety ceiling on GET /v5/subscriptions
+	// cursor pagination so synthetic unique cursors cannot grow seen unboundedly.
+	maxV5SubscriptionPages = 100_000
 )
 
 // ErrV5NotFound marks any v5 HTTP 404.
@@ -116,6 +129,21 @@ func centsJSONAmount(cents moneyutil.Cents) json.RawMessage {
 // A 429 is ErrRateLimited: a read is sent again once the account's backoff
 // ends; a mutation is also ErrNotDispatched.
 func (c *NMIClient) sendV5Request(ctx context.Context, method, path string, body any, out any) error {
+	bound := nmiReadTimeout
+	if method != http.MethodGet {
+		bound = nmiMutationTimeout
+	}
+	return c.sendV5RequestWithTimeout(ctx, method, path, body, out, bound)
+}
+
+func (c *NMIClient) v5ListTimeout(ctx context.Context) time.Duration {
+	if isBulk(ctx) {
+		return nmiBulkListTimeout
+	}
+	return nmiReadTimeout
+}
+
+func (c *NMIClient) sendV5RequestWithTimeout(ctx context.Context, method, path string, body any, out any, bound time.Duration) error {
 	if method != http.MethodGet && c.ReadOnly {
 		c.Log.WarnContext(ctx, "NMI v5 request blocked: provider is read-only (readonly write posture)", "provider", c.providerName, "method", method, "path", path)
 		return ErrProviderReadOnly
@@ -140,7 +168,7 @@ func (c *NMIClient) sendV5Request(ctx context.Context, method, path string, body
 	}
 	pace := c.pacer()
 	for attempt := 1; ; attempt++ {
-		header, err := c.v5Once(ctx, pace, method, path, encoded, out)
+		header, err := c.v5Once(ctx, pace, method, path, encoded, out, bound)
 		var refusal *V5Error
 		if !errors.As(err, &refusal) || refusal.Status != http.StatusTooManyRequests {
 			if err == nil {
@@ -159,7 +187,7 @@ func (c *NMIClient) sendV5Request(ctx context.Context, method, path string, body
 	}
 }
 
-func (c *NMIClient) v5Once(ctx context.Context, pace *pacer, method, path string, encoded []byte, out any) (_ http.Header, err error) {
+func (c *NMIClient) v5Once(ctx context.Context, pace *pacer, method, path string, encoded []byte, out any, bound time.Duration) (_ http.Header, err error) {
 	mutating := method != http.MethodGet
 	classify := func(err error) error {
 		if mutating {
@@ -178,10 +206,6 @@ func (c *NMIClient) v5Once(ctx context.Context, pace *pacer, method, path string
 	var reqBody io.Reader
 	if encoded != nil {
 		reqBody = bytes.NewReader(encoded)
-	}
-	bound := nmiReadTimeout
-	if mutating {
-		bound = nmiMutationTimeout
 	}
 	req, cancel, err := c.newRequest(ctx, method, c.v5BaseURL()+path, reqBody, bound)
 	if err != nil {
@@ -462,7 +486,7 @@ func (c *NMIClient) ListCustomersPage(ctx context.Context, cursor string, perPag
 		NextCursor V5Cursor      `json:"next_cursor"`
 		HasMore    *bool         `json:"has_more"`
 	}
-	if err := c.sendV5Request(ctx, http.MethodGet, path, nil, &wire); err != nil {
+	if err := c.sendV5RequestWithTimeout(ctx, http.MethodGet, path, nil, &wire, c.v5ListTimeout(ctx)); err != nil {
 		return page, err
 	}
 	if wire.Customers == nil || wire.HasMore == nil || (*wire.HasMore && wire.NextCursor == "") {
@@ -566,8 +590,33 @@ type SubscriptionPage struct {
 	HasMore       bool             `json:"has_more"`
 }
 
+func clampSubscriptionPageLimit(perPage int) int {
+	if perPage <= 0 || perPage > DefaultV5SubscriptionPageLimit {
+		return DefaultV5SubscriptionPageLimit
+	}
+	return perPage
+}
+
+// nextSubscriptionPageLimit steps a subscription page size down on a
+// per-request timeout: 50 -> 25 -> 10 (floor MinV5SubscriptionPageLimit).
+func nextSubscriptionPageLimit(cur int) (int, bool) {
+	if cur <= MinV5SubscriptionPageLimit {
+		return 0, false
+	}
+	next := (cur / 2 / 5) * 5
+	if next < MinV5SubscriptionPageLimit {
+		next = MinV5SubscriptionPageLimit
+	}
+	if next >= cur {
+		return 0, false
+	}
+	return next, true
+}
+
 // ListSubscriptionsPage pulls one page of the recurring roster
-// (GET /v5/subscriptions).
+// (GET /v5/subscriptions). perPage defaults to and is capped at
+// DefaultV5SubscriptionPageLimit (50) because larger pages hang on large live
+// NMI accounts.
 func (c *NMIClient) ListSubscriptionsPage(ctx context.Context, cursor string, perPage int) (SubscriptionPage, error) {
 	var page SubscriptionPage
 	if err := c.checkConfiguration(); err != nil {
@@ -577,13 +626,8 @@ func (c *NMIClient) ListSubscriptionsPage(ctx context.Context, cursor string, pe
 	if strings.TrimSpace(cursor) != "" {
 		q.Set("cursor", strings.TrimSpace(cursor))
 	}
-	if perPage > 0 {
-		q.Set("per_page", strconv.Itoa(perPage))
-	}
-	path := "/subscriptions"
-	if len(q) > 0 {
-		path += "?" + q.Encode()
-	}
+	q.Set("per_page", strconv.Itoa(clampSubscriptionPageLimit(perPage)))
+	path := "/subscriptions?" + q.Encode()
 	// A successful list response must actually identify its list and terminal
 	// pagination state. Unknown fields remain harmless additions.
 	var wire struct {
@@ -591,13 +635,103 @@ func (c *NMIClient) ListSubscriptionsPage(ctx context.Context, cursor string, pe
 		NextCursor    V5Cursor          `json:"next_cursor"`
 		HasMore       *bool             `json:"has_more"`
 	}
-	if err := c.sendV5Request(ctx, http.MethodGet, path, nil, &wire); err != nil {
+	if err := c.sendV5RequestWithTimeout(ctx, http.MethodGet, path, nil, &wire, c.v5ListTimeout(ctx)); err != nil {
 		return page, err
 	}
-	if wire.Subscriptions == nil || wire.HasMore == nil || (*wire.HasMore && wire.NextCursor == "") {
+	nextCursor := V5Cursor(strings.TrimSpace(string(wire.NextCursor)))
+	if wire.Subscriptions == nil || wire.HasMore == nil || (*wire.HasMore && nextCursor == "") {
 		return page, errors.New("nmi subscription list is incomplete")
 	}
-	return SubscriptionPage{Subscriptions: *wire.Subscriptions, NextCursor: wire.NextCursor, HasMore: *wire.HasMore}, nil
+	return SubscriptionPage{Subscriptions: *wire.Subscriptions, NextCursor: nextCursor, HasMore: *wire.HasMore}, nil
+}
+
+// ListSubscriptionsPageAdaptive fetches one page of GET /v5/subscriptions
+// starting at perPage (defaulted and capped at DefaultV5SubscriptionPageLimit).
+// On a per-request context.DeadlineExceeded while ctx itself is still active,
+// it halves perPage (50 -> 25 -> 10) and retries the same cursor. It returns
+// the effective perPage that succeeded so callers paging a roster keep the
+// lowered page size for subsequent pages.
+func (c *NMIClient) ListSubscriptionsPageAdaptive(ctx context.Context, cursor string, perPage int) (SubscriptionPage, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	limit := clampSubscriptionPageLimit(perPage)
+	for {
+		page, err := c.ListSubscriptionsPage(ctx, cursor, limit)
+		if err == nil {
+			return page, limit, nil
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return SubscriptionPage{}, limit, err
+		}
+		next, ok := nextSubscriptionPageLimit(limit)
+		if !ok {
+			return SubscriptionPage{}, limit, err
+		}
+		if c.Log != nil {
+			c.Log.WarnContext(ctx, "NMI v5 subscriptions page timed out; reducing page size",
+				"provider", c.providerName, "per_page", limit, "next_per_page", next, "has_cursor", strings.TrimSpace(cursor) != "")
+		}
+		limit = next
+	}
+}
+
+// PageSubscriptions streams every page of GET /v5/subscriptions via
+// ListSubscriptionsPageAdaptive. Live-verified pagination contract: next_cursor
+// is a string and empty pages mid-stream are legal; the read stops only on
+// has_more=false. A page claiming more rows without a cursor, repeating a
+// cursor, or encountering any error (including ctx cancellation) fails loudly
+// so an incomplete roster never passes for an exhaustive one.
+func (c *NMIClient) PageSubscriptions(ctx context.Context, fn func([]V5Subscription) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := c.checkConfiguration(); err != nil {
+		return err
+	}
+	cursor, seen := "", map[string]bool{}
+	perPage := DefaultV5SubscriptionPageLimit
+	for pages := 0; pages < maxV5SubscriptionPages; pages++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		page, nextPerPage, err := c.ListSubscriptionsPageAdaptive(ctx, cursor, perPage)
+		if err != nil {
+			return err
+		}
+		perPage = nextPerPage
+		if fn != nil {
+			if err := fn(page.Subscriptions); err != nil {
+				return err
+			}
+		}
+		if !page.HasMore {
+			return nil
+		}
+		next := strings.TrimSpace(string(page.NextCursor))
+		if next == "" {
+			return errors.New("nmi subscription pagination omitted the next cursor")
+		}
+		if seen[next] {
+			return fmt.Errorf("nmi subscription pagination repeated cursor %s; refusing incomplete snapshot", next)
+		}
+		seen[next], cursor = true, next
+	}
+	return fmt.Errorf("nmi subscription pagination exceeded %d pages; refusing incomplete snapshot", maxV5SubscriptionPages)
+}
+
+// ListAllSubscriptions pulls the complete live subscription roster from
+// GET /v5/subscriptions with adaptive page-size halving on per-request timeout.
+// On any error or cancellation it returns nil, err rather than a partial roster.
+func (c *NMIClient) ListAllSubscriptions(ctx context.Context) ([]V5Subscription, error) {
+	var out []V5Subscription
+	if err := c.PageSubscriptions(ctx, func(page []V5Subscription) error {
+		out = append(out, page...)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // GetSubscription fetches one subscription by id. found=false only when NMI

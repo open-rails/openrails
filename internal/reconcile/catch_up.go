@@ -136,7 +136,7 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 						continue
 					}
 				}
-				if errors.Is(err, errPSPUnread) {
+				if errors.Is(err, ErrProviderUnread) {
 					return nil
 				}
 				if err != nil {

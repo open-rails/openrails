@@ -66,12 +66,15 @@ type NMIClient struct {
 // Per-request deadlines, split by request kind. A mutation that times out is
 // an unknown outcome the caller must verify, so its bound is generous: a card
 // authorization can take double-digit seconds. A single-object v5 read that
-// times out is retried quickly to free the worker slot. A Query API XML report
-// can take tens of seconds on large live accounts, so query.php gets its own
-// longer bound. A shorter or canceled caller ctx always wins.
+// times out is retried quickly to free the worker slot. Paginated v5 bulk list
+// reads get a slightly roomier bound so page 1 on large accounts has headroom
+// under load while still bounding hung pages. A Query API XML report can take
+// tens of seconds on large live accounts, so query.php gets its own longer
+// bound. A shorter or canceled caller ctx always wins.
 const (
 	nmiMutationTimeout = 25 * time.Second
 	nmiReadTimeout     = 10 * time.Second
+	nmiBulkListTimeout = 15 * time.Second
 	nmiQueryTimeout    = 60 * time.Second
 )
 

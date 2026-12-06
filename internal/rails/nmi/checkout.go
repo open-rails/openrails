@@ -259,14 +259,13 @@ func (r *Rail) ScanRemoteSubscriptions(ctx context.Context, target rails.PSPTarg
 	if err != nil {
 		return nil, err
 	}
+	return scanRemoteSubscriptions(ctx, client, customerRef, planID)
+}
+
+func scanRemoteSubscriptions(ctx context.Context, client *nmiint.NMIClient, customerRef, planID string) ([]rails.RemoteSubscriptionMatch, error) {
 	var out []rails.RemoteSubscriptionMatch
-	cursor := ""
-	for page := 0; page < 200; page++ {
-		res, err := client.ListSubscriptionsPage(ctx, cursor, 100)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range res.Subscriptions {
+	if err := client.PageSubscriptions(ctx, func(page []nmiint.V5Subscription) error {
+		for _, s := range page {
 			if strings.TrimSpace(s.CustomerVaultID) != customerRef {
 				continue
 			}
@@ -283,10 +282,9 @@ func (r *Rail) ScanRemoteSubscriptions(ctx context.Context, target rails.PSPTarg
 				PlanID:          pid,
 			})
 		}
-		if !res.HasMore || res.NextCursor == "" {
-			break
-		}
-		cursor = string(res.NextCursor)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
