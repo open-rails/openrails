@@ -10,7 +10,11 @@ import {
 } from "./errors"
 import { OPENRAILS_CURRENCY_SCALES } from "./generated/currencies"
 import type * as wire from "./generated/wire"
-import { isTokenSource } from "./token-source"
+import {
+  clientSecretSource,
+  isTokenSource,
+  type ClientSecretFetcher,
+} from "./token-source"
 import {
   accessTenureSchema,
   accountSchema,
@@ -21,6 +25,7 @@ import {
   customerAllowanceSchema,
   lowBalanceLineSchema,
   publicConfigSchema,
+  publicPricingTableSchema,
   listPageSchema,
   invoiceSchema,
   checkoutPreviewSchema,
@@ -46,6 +51,7 @@ import {
   type CustomerAllowance,
   type LowBalanceLine,
   type PublicConfig,
+  type PublicPricingTable,
   type CurrencyScales,
   type ListPage,
   type NewCard,
@@ -79,12 +85,26 @@ export interface BillingClientOptions {
   fetch?: (input: string, init: RequestInit) => Promise<Response>
   /**
    * The customer's access token, sent as the bearer of every request but
-   * the public read (`getConfig`); omit when `fetch` authenticates. A
+   * public reads (`getConfig`, `getPublicPricing`); omit when `fetch`
+   * authenticates or when using `clientSecret` / `fetchClientSecret`. A
    * `tokenSource` keeps it fresh: a call answered 401
    * `credential_expired` is then retried once with a new token.
    */
   getToken?: () =>
     string | null | undefined | Promise<string | null | undefined>
+  /**
+   * Static short-lived customer session secret (`csess_...`), sent as the
+   * bearer of authenticated `/me/*` requests. Mutually exclusive with
+   * `getToken` and `fetchClientSecret`.
+   */
+  clientSecret?: string
+  /**
+   * Fetches a short-lived customer session secret (`csess_...`). Cached in
+   * memory, refreshed proactively before `expires_at`, and retried once on
+   * 401 `credential_expired`. Mutually exclusive with `getToken` and
+   * `clientSecret`.
+   */
+  fetchClientSecret?: ClientSecretFetcher
   /**
    * Sent as Accept-Language: the language the checkout is shown in, which
    * an invoice records. Default: the `locale` of the `BillingProvider` the
@@ -616,20 +636,28 @@ function buildBillingClient(
     },
 
     /**
-     * Cancels at period end without a wallet. `revokeOnChain` also requests
-     * an optional Solana wallet step in `next_action`; the local cancellation
-     * is already effective. Complete the step and repeat with `signature`.
+     * Cancels at period end without a wallet. `reason` optionally records a
+     * brief customer-provided cancellation reason (at most 500 characters).
+     * `revokeOnChain` also requests an optional Solana wallet step in
+     * `next_action`; the local cancellation is already effective. Complete the
+     * step and repeat with `signature`.
      */
     cancelSubscription(
       subscriptionId: string,
-      input: { revokeOnChain?: boolean; signature?: string } = {}
+      input: {
+        reason?: string
+        revokeOnChain?: boolean
+        signature?: string
+      } = {}
     ): Promise<Subscription> {
+      const reason = input.reason?.trim()
       return json(
         subscriptionSchema,
         `/me/subscriptions/${id(subscriptionId)}/cancel`,
         {
           method: "POST",
           body: {
+            ...(reason ? { reason } : {}),
             revoke_on_chain: input.revokeOnChain,
             signature: input.signature,
           } satisfies wire.CustomerCancelSubscriptionParams,
@@ -1139,6 +1167,30 @@ function buildBillingClient(
     },
 
     /**
+     * Public buyer-facing catalog for one active merchant (`GET
+     * /merchants/{slug}/pricing`). Sends no `Authorization` header.
+     */
+    getPublicPricing(
+      merchantSlug: string,
+      signal?: AbortSignal
+    ): Promise<PublicPricingTable> {
+      const slug = merchantSlug.trim()
+      if (!slug || slug === "." || slug === "..") {
+        return Promise.reject(
+          localError(
+            "invalid_param",
+            "merchantSlug must be a non-empty merchant slug"
+          )
+        )
+      }
+      return json(
+        publicPricingTableSchema,
+        `/merchants/${id(slug)}/pricing`,
+        { signal, public: true }
+      )
+    },
+
+    /**
      * The customer's merchant: its payment setup (PSPs, Solana network and
      * tokens) and how it presents itself. React components share one copy
      * through `useCustomerConfig()`.
@@ -1190,10 +1242,45 @@ function attachWithLanguage(
   return client
 }
 
+function normalizeAuthOptions(
+  options: BillingClientOptions
+): BillingClientOptions {
+  const authMethods = [
+    options.getToken !== undefined ? "getToken" : null,
+    options.clientSecret !== undefined ? "clientSecret" : null,
+    options.fetchClientSecret !== undefined ? "fetchClientSecret" : null,
+  ].filter((name): name is string => name !== null)
+  if (authMethods.length > 1) {
+    throw new Error(
+      `createBillingClient: cannot combine ${authMethods.join(" and ")}; pass at most one of getToken, clientSecret, or fetchClientSecret`
+    )
+  }
+  if (options.clientSecret !== undefined) {
+    const trimmed = options.clientSecret.trim()
+    if (!trimmed) {
+      throw new Error(
+        "createBillingClient: clientSecret must be a non-empty string"
+      )
+    }
+    const { clientSecret: _, fetchClientSecret: __, ...rest } = options
+    void _
+    void __
+    return { ...rest, getToken: () => trimmed }
+  }
+  if (options.fetchClientSecret !== undefined) {
+    const source = clientSecretSource(options.fetchClientSecret)
+    const { clientSecret: _, fetchClientSecret: __, ...rest } = options
+    void _
+    void __
+    return { ...rest, getToken: source }
+  }
+  return options
+}
+
 export function createBillingClient(
   options: BillingClientOptions = {}
 ): BillingClient {
-  return attachWithLanguage(options, undefined)
+  return attachWithLanguage(normalizeAuthOptions(options), undefined)
 }
 
 export const isWalletRejection = (error: unknown): boolean =>

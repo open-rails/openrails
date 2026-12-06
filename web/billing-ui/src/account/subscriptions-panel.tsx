@@ -12,7 +12,10 @@ import { useMessages } from "#orck/i18n/context"
 import { useSubscriptions, type SubscriptionsOptions } from "#orck/react/hooks"
 import { useCurrencyScales } from "#orck/react/config"
 import { useUiSettings } from "#orck/scope-context"
-import { CancelSubscriptionDialog } from "./cancel-dialog"
+import {
+  CancelSubscriptionDialog,
+  type CancellationReasonOption,
+} from "./cancel-dialog"
 import { ChangeCardDialog } from "./change-card-dialog"
 import { ChangePlan } from "./change-plan"
 import { ResumeSubscriptionDialog } from "./resume-dialog"
@@ -46,6 +49,8 @@ export interface SubscriptionsPanelProps extends SubscriptionsOptions {
    * takes: raw card numbers in this page (PCI SAQ D / SAQ A-EP). Default `false`.
    */
   serverCardEntry?: boolean
+  /** Optional cancellation reason choices rendered inside the cancel dialog. */
+  cancellationReasons?: readonly CancellationReasonOption[]
   appearance?: BillingAppearance
   className?: string
 }
@@ -60,6 +65,7 @@ export function SubscriptionsPanel({
   plansHref,
   renderSubscriptionFooter,
   serverCardEntry = false,
+  cancellationReasons,
   appearance,
   className,
   ...options
@@ -445,14 +451,16 @@ export function SubscriptionsPanel({
         onOpenChange={(open) => !open && setCanceling(null)}
         name={canceling ? subscriptionName(canceling, m) : ""}
         onChain={onChain && !!sendSolanaTransaction}
+        cancellationReasons={cancellationReasons}
         appearance={appearance}
         pending={canceling ? state.pending[canceling.id] : undefined}
-        onConfirm={async (revokeOnChain) => {
+        onConfirm={async (revokeOnChain, feedback) => {
           if (!canceling) return null
           const error = await state.cancel(
             canceling.id,
             sendSolanaTransaction,
-            revokeOnChain
+            revokeOnChain,
+            feedback
           )
           if (!error) announce(t("cancel.done"))
           return error
