@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -262,7 +263,7 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	switch {
 	case expectedErr != nil:
 		err = apperr.Invalidf("expected_total: %v", expectedErr).WithParam("expected_total")
-	case expectedTotal != invoice.Total:
+	case expectedTotal != invoice.AmountDue():
 		err = invoices.ErrTotalChanged
 	case invoice.Origin == string(billing.InvoiceOriginSubscription):
 		charged, replayed, err = s.payRenewal(work, actor, invoice, pay, key)
@@ -383,12 +384,12 @@ func (s *Service) ListInvoices(ctx context.Context, actor InvoiceActor, params b
 		return billing.ListPage[billing.Invoice]{}, invoices.ErrNotFound
 	}
 	params.CustomerID = actor.Customer
-	return s.listInvoices(ctx, params)
+	return s.listInvoices(ctx, params, true)
 }
 
 // ListMerchantInvoices pages the merchant's invoices for staff, newest first.
 func (s *Service) ListMerchantInvoices(ctx context.Context, params billing.InvoiceListParams) (billing.ListPage[billing.Invoice], error) {
-	return s.listInvoices(ctx, params)
+	return s.listInvoices(ctx, params, false)
 }
 
 // GetMerchantInvoice reads one invoice for staff. Staff never pay, so it carries
@@ -415,7 +416,7 @@ func (s *Service) GetMerchantInvoice(ctx context.Context, id billing.InvoiceID) 
 }
 
 // listInvoices pages invoices.
-func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListParams) (billing.ListPage[billing.Invoice], error) {
+func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListParams, excludeMerchantDrafts bool) (billing.ListPage[billing.Invoice], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return billing.ListPage[billing.Invoice]{}, err
@@ -430,7 +431,7 @@ func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListPa
 		for i, id := range params.IDs {
 			ids[i] = id.UUID()
 		}
-		rows, err := rt.Invoices.ListByIDs(ctx, ids)
+		rows, err := rt.Invoices.ListByIDs(ctx, ids, excludeMerchantDrafts)
 		if err != nil {
 			return billing.ListPage[billing.Invoice]{}, err
 		}
@@ -446,7 +447,7 @@ func (s *Service) listInvoices(ctx context.Context, params billing.InvoiceListPa
 		}
 		return out, s.markDelinquentPage(ctx, out.Items)
 	}
-	var filter invoices.ListFilter
+	filter := invoices.ListFilter{ExcludeMerchantDrafts: excludeMerchantDrafts}
 	if !params.CustomerID.IsZero() {
 		filter.CustomerID = new(params.CustomerID.UUID())
 	}
@@ -539,7 +540,7 @@ func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invo
 		if ferr != nil {
 			return nil, ferr
 		}
-		return s.invoiceOptions(ctx, invoice.CustomerID, actor, quote.prices, quote.products, failed, invoice.DiscountAmount > 0)
+		return s.invoiceOptions(ctx, invoice.CustomerID, actor, quote.prices, quote.products, failed, invoice.DiscountAmount > 0 || invoice.CreditedAmount > 0)
 	}
 	if err != nil || len(options) == 0 {
 		return options, err
@@ -786,50 +787,26 @@ func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.Crea
 		return view, true, nil
 	}
 	now := s.now()
+	draft := params.AutoFinalize != nil && !*params.AutoFinalize
+	if draft && params.PayURL != nil {
+		return nil, false, apperr.Invalidf("a draft invoice cannot have a pay_url before finalization; pass pay_url to finalize").WithParam("pay_url")
+	}
 	// A pay URL is checked before the invoice exists; it expires on its own,
 	// and the invoice stays open after it.
 	var attach func(context.Context, *gen.Queries, uuid.UUID) error
 	var payURL string
 	if params.PayURL != nil {
-		origin := s.rt.CheckoutOrigin()
-		if origin == "" {
-			return nil, false, apperr.New(http.StatusBadRequest, billing.CodePayURLUnavailable, "this deployment serves no checkout origin").WithParam("pay_url")
-		}
-		mid, err := merchant.Require(ctx)
+		var err error
+		attach, err = s.prepareMerchantPayURL(ctx, *params.PayURL, now, &payURL)
 		if err != nil {
 			return nil, false, err
-		}
-		allowed, err := s.rt.ReturnOrigins(ctx, mid)
-		if err != nil {
-			return nil, false, err
-		}
-		plan, err := paymentpage.Plan(*params.PayURL, billing.InvoiceID{}, now, allowed)
-		if err != nil {
-			return nil, false, err
-		}
-		if plan.Embedded {
-			if _, err := s.embedOrigins(ctx); err != nil {
-				if errors.Is(err, errEmbedOriginsRequired) {
-					err = errEmbedOriginsRequired.WithParam("pay_url.embedded")
-				}
-				return nil, false, err
-			}
-		}
-		attach = func(ctx context.Context, q *gen.Queries, id uuid.UUID) error {
-			mid, err := merchant.Require(ctx)
-			if err != nil {
-				return err
-			}
-			c, err := paymentpage.Plan(*params.PayURL, billing.InvoiceID(id), now, allowed)
-			if err != nil {
-				return err
-			}
-			payURL, err = paymentpage.Attach(ctx, q, origin, mid, c, now)
-			return err
 		}
 	}
-	invoice, err := rt.Invoices.Create(ctx, invoices.CreateInput{CustomerID: params.CustomerID.UUID(), Origin: billing.InvoiceOriginMerchant, Lines: params.Lines,
-		IdempotencyKey: scoped, RequestDigest: digest, CollectionMethod: params.CollectionMethod, Attach: attach})
+	invoice, err := rt.Invoices.Create(ctx, invoices.CreateInput{
+		CustomerID: params.CustomerID.UUID(), Origin: billing.InvoiceOriginMerchant, Lines: params.Lines,
+		Draft: draft, Memo: params.Memo, DueAt: params.DueAt, Metadata: params.Metadata,
+		IdempotencyKey: scoped, RequestDigest: digest, CollectionMethod: params.CollectionMethod, Attach: attach,
+	})
 	if err != nil {
 		if db.IsUniqueViolation(err) {
 			return nil, false, ErrIdempotencyKeyInUse
@@ -837,15 +814,7 @@ func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.Crea
 		return nil, false, err
 	}
 	if params.PayURL != nil {
-		// A Stripe PSP declared before the checkout origin was served is
-		// registered as its payment-method domain now.
-		if mid, err := merchant.Require(ctx); err == nil {
-			s.rt.Go("payment domain registration", func(ctx context.Context) {
-				if err := s.rt.RegisterPaymentDomain(ctx, mid); err != nil && ctx.Err() == nil {
-					s.Log.WarnContext(ctx, "payment domain: cannot queue its registration", logx.Err(err), "merchant_id", mid.String())
-				}
-			})
-		}
+		s.schedulePaymentDomainRegistration(ctx)
 	}
 	view, err := s.merchantInvoiceView(ctx, invoice)
 	if err == nil && payURL != "" && view.PayURLExpiresAt != nil {
@@ -853,6 +822,152 @@ func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.Crea
 		view.PayURL = &payURL
 	}
 	return view, false, err
+}
+
+func (s *Service) prepareMerchantPayURL(ctx context.Context, params billing.InvoicePayURLParams, now time.Time, payURL *string) (func(context.Context, *gen.Queries, uuid.UUID) error, error) {
+	origin := s.rt.CheckoutOrigin()
+	if origin == "" {
+		return nil, apperr.New(http.StatusBadRequest, billing.CodePayURLUnavailable, "this deployment serves no checkout origin").WithParam("pay_url")
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	allowed, err := s.rt.ReturnOrigins(ctx, mid)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := paymentpage.Plan(params, billing.InvoiceID{}, now, allowed)
+	if err != nil {
+		return nil, err
+	}
+	if plan.Embedded {
+		if _, err := s.embedOrigins(ctx); err != nil {
+			if errors.Is(err, errEmbedOriginsRequired) {
+				err = errEmbedOriginsRequired.WithParam("pay_url.embedded")
+			}
+			return nil, err
+		}
+	}
+	return func(ctx context.Context, q *gen.Queries, id uuid.UUID) error {
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return err
+		}
+		c, err := paymentpage.Plan(params, billing.InvoiceID(id), now, allowed)
+		if err != nil {
+			return err
+		}
+		url, err := paymentpage.Attach(ctx, q, origin, mid, c, now)
+		if err != nil {
+			return err
+		}
+		*payURL = url
+		return nil
+	}, nil
+}
+
+func (s *Service) schedulePaymentDomainRegistration(ctx context.Context) {
+	// A Stripe PSP declared before the checkout origin was served is
+	// registered as its payment-method domain now.
+	if mid, err := merchant.Require(ctx); err == nil {
+		s.rt.Go("payment domain registration", func(ctx context.Context) {
+			if err := s.rt.RegisterPaymentDomain(ctx, mid); err != nil && ctx.Err() == nil {
+				s.Log.WarnContext(ctx, "payment domain: cannot queue its registration", logx.Err(err), "merchant_id", mid.String())
+			}
+		})
+	}
+}
+
+// UpdateDraftInvoice updates lines, memo, due_at, or metadata on an editable
+// draft merchant invoice. Refuses finalized invoices with 409.
+func (s *Service) UpdateDraftInvoice(ctx context.Context, id billing.InvoiceID, params billing.UpdateInvoiceParams) (*billing.Invoice, error) {
+	if field := cardguard.PANField(params); field != "" {
+		return nil, apperr.Invalidf("a card number is accepted only in a card field").WithParam(field)
+	}
+	if id.IsZero() {
+		return nil, apperr.Invalidf("invoice id required").WithParam("id")
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rt, err := s.invoiceRuntime()
+	if err != nil {
+		return nil, err
+	}
+	invoice, err := rt.Invoices.UpdateDraft(ctx, id.UUID(), invoices.UpdateDraftInput{
+		Lines:    params.Lines,
+		Memo:     params.Memo,
+		DueAt:    params.DueAt,
+		Metadata: params.Metadata,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.merchantInvoiceView(ctx, invoice)
+}
+
+// DeleteDraftInvoice deletes an editable draft merchant invoice and its lines.
+// Refuses finalized invoices with 409.
+func (s *Service) DeleteDraftInvoice(ctx context.Context, id billing.InvoiceID) error {
+	if id.IsZero() {
+		return apperr.Invalidf("invoice id required").WithParam("id")
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	rt, err := s.invoiceRuntime()
+	if err != nil {
+		return err
+	}
+	return rt.Invoices.DeleteDraft(ctx, id.UUID())
+}
+
+// FinalizeInvoice finalizes a draft merchant invoice: allocates its sequential
+// invoice number, sets finalized_at, transitions to open (or paid if zero-total
+// or paid from a merchant unit balance), optionally attaches a pay URL, and
+// emits invoice.finalized.
+func (s *Service) FinalizeInvoice(ctx context.Context, id billing.InvoiceID, params billing.FinalizeInvoiceParams) (*billing.Invoice, error) {
+	if field := cardguard.PANField(params); field != "" {
+		return nil, apperr.Invalidf("a card number is accepted only in a card field").WithParam(field)
+	}
+	if id.IsZero() {
+		return nil, apperr.Invalidf("invoice id required").WithParam("id")
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	rt, err := s.invoiceRuntime()
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	var attach func(context.Context, *gen.Queries, uuid.UUID) error
+	var payURL string
+	if params.PayURL != nil {
+		attach, err = s.prepareMerchantPayURL(ctx, *params.PayURL, now, &payURL)
+		if err != nil {
+			return nil, err
+		}
+	}
+	invoice, err := rt.Invoices.FinalizeDraft(ctx, id.UUID(), invoices.FinalizeInput{Attach: attach})
+	if err != nil {
+		return nil, err
+	}
+	if params.PayURL != nil {
+		s.schedulePaymentDomainRegistration(ctx)
+	}
+	view, err := s.merchantInvoiceView(ctx, invoice)
+	if err == nil && payURL != "" && view.PayURLExpiresAt != nil {
+		view.PayURL = &payURL
+	}
+	return view, err
 }
 
 // embedOrigins are the origins the merchant registered to frame its

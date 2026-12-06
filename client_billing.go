@@ -73,9 +73,58 @@ func (g Invoices) Get(ctx context.Context, id billing.InvoiceID) (*billing.Invoi
 	return call[*billing.Invoice](ctx, g.c, "GET /v1/invoices/{id}", []string{id.String()}, "", nil)
 }
 
+// Update updates lines, memo, due_at, or metadata on an editable draft merchant
+// invoice. Returns 409 invoice_action_not_allowed once finalized.
+func (g Invoices) Update(ctx context.Context, id billing.InvoiceID, params billing.UpdateInvoiceParams) (*billing.Invoice, error) {
+	return call[*billing.Invoice](ctx, g.c, "PATCH /v1/invoices/{id}", []string{id.String()}, "", params)
+}
+
+// Delete deletes an editable draft merchant invoice and its lines. Returns 409
+// invoice_action_not_allowed once finalized.
+func (g Invoices) Delete(ctx context.Context, id billing.InvoiceID) error {
+	_, err := call[struct{}](ctx, g.c, "DELETE /v1/invoices/{id}", []string{id.String()}, "", nil)
+	return err
+}
+
+// Finalize atomically numbers and finalizes a draft merchant invoice, setting
+// finalized_at, transitioning to open (or paid if zero-total or unit-funded),
+// optionally attaching a pay URL, and emitting invoice.finalized.
+func (g Invoices) Finalize(ctx context.Context, id billing.InvoiceID, params billing.FinalizeInvoiceParams) (*billing.Invoice, error) {
+	return call[*billing.Invoice](ctx, g.c, "POST /v1/invoices/{id}/finalize", []string{id.String()}, "", params)
+}
+
 // Void voids an open merchant invoice.
 func (g Invoices) Void(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error) {
 	return call[*billing.Invoice](ctx, g.c, "POST /v1/invoices/{id}/void", []string{id.String()}, "", nil)
+}
+
+// CreditNotes manages immutable GAAP / EU-VAT credit notes adjusting finalized invoices.
+type CreditNotes struct{ c *Client }
+
+// CreditNotes is the handle's credit note operations.
+func (c *Client) CreditNotes() CreditNotes { return CreditNotes{c} }
+
+// Create issues an immutable credit note with a gapless CN-000001 number.
+// Pass WithIdempotencyKey (required) so retries replay the same credit note.
+func (g CreditNotes) Create(ctx context.Context, params billing.CreateCreditNoteParams, opts ...CallOption) (*billing.CreditNote, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	return call[*billing.CreditNote](ctx, g.c, "POST /v1/credit-notes", nil, key, params)
+}
+
+// Preview computes a credit note's totals, allocations, and remaining ceilings
+// without writing rows or consuming a sequence number.
+func (g CreditNotes) Preview(ctx context.Context, params billing.CreateCreditNoteParams) (*billing.CreditNotePreview, error) {
+	return call[*billing.CreditNotePreview](ctx, g.c, "POST /v1/credit-notes/preview", nil, "", params)
+}
+
+// Get reads one immutable credit note with its lines.
+func (g CreditNotes) Get(ctx context.Context, id billing.CreditNoteID) (*billing.CreditNote, error) {
+	return call[*billing.CreditNote](ctx, g.c, "GET /v1/credit-notes/{id}", []string{id.String()}, "", nil)
+}
+
+// List lists the merchant's credit notes, newest first.
+func (g CreditNotes) List(ctx context.Context, params billing.CreditNoteListParams) iter.Seq2[billing.CreditNote, error] {
+	return paged[billing.CreditNoteListParams, billing.CreditNote](ctx, g.c, "GET /v1/credit-notes", &params, &params.Cursor)
 }
 
 // Payments is money received and refunded.

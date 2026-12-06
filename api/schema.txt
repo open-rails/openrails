@@ -16,6 +16,7 @@ migration 0012_webhook_endpoints.up.sql sha256:328494668807179a99fc560e42777abc5
 migration 0013_customer_sessions.up.sql sha256:f83efd05e3b88e5c18e3a1ef76b874fadc85b0b615a21d81f84f41a1d4c8f655
 migration 0014_discounts_and_promo_codes.up.sql sha256:b660523890abe6c5ad67719f519d68ec80aaae60b411e3ce1c8e35877e0c2ce1
 migration 0015_split_collections_and_actions.up.sql sha256:c5f4bc587ad09f53dfc287d1fee473ee8ea93748eeb3f9057712aa8b085bc076
+migration 0016_credit_notes_and_draft_invoices.up.sql sha256:0ad3a8fdee8ce8bdda770b80c761739dbc6fc04867270958c2d529ed37b70a2c
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -446,6 +447,104 @@ table billing.checkout_sessions
   index CREATE UNIQUE INDEX checkout_sessions_open_lines_key ON billing.checkout_sessions USING btree (merchant_id, customer_id, lines_digest) WHERE ((status = 'open'::text) AND (lines_digest IS NOT NULL))
   index CREATE UNIQUE INDEX checkout_sessions_pay_url_key ON billing.checkout_sessions USING btree (pay_url_secret_hash) WHERE (pay_url_secret_hash IS NOT NULL)
   index CREATE UNIQUE INDEX checkout_sessions_pkey ON billing.checkout_sessions USING btree (merchant_id, id)
+
+table billing.credit_note_lines
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column credit_note_id uuid NOT NULL
+  column "position" integer NOT NULL
+  column type text NOT NULL
+  column invoice_line_id uuid
+  column description text NOT NULL
+  column quantity integer
+  column unit_amount bigint NOT NULL
+  column amount bigint NOT NULL
+  column tax_amount bigint NOT NULL DEFAULT 0
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint credit_note_lines_amount_check CHECK (((amount > 0) AND (((quantity IS NULL) AND (amount = unit_amount)) OR ((quantity IS NOT NULL) AND (amount = (unit_amount * quantity))))))
+  constraint credit_note_lines_credit_note_fkey FOREIGN KEY (merchant_id, credit_note_id) REFERENCES billing.credit_notes(merchant_id, id) ON DELETE RESTRICT
+  constraint credit_note_lines_credit_note_position_key UNIQUE (merchant_id, credit_note_id, "position")
+  constraint credit_note_lines_description_check CHECK (((btrim(description) <> ''::text) AND (octet_length(description) <= 500)))
+  constraint credit_note_lines_invoice_line_fkey FOREIGN KEY (merchant_id, invoice_line_id) REFERENCES billing.invoice_lines(merchant_id, id) ON DELETE RESTRICT
+  constraint credit_note_lines_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint credit_note_lines_pkey PRIMARY KEY (merchant_id, id)
+  constraint credit_note_lines_position_check CHECK (("position" >= 0))
+  constraint credit_note_lines_quantity_check CHECK (((quantity IS NULL) OR (quantity > 0)))
+  constraint credit_note_lines_tax_amount_check CHECK ((tax_amount >= 0))
+  constraint credit_note_lines_type_check CHECK ((((type = 'invoice_line_item'::text) AND (invoice_line_id IS NOT NULL)) OR ((type = 'custom_line_item'::text) AND (invoice_line_id IS NULL))))
+  constraint credit_note_lines_unit_amount_check CHECK ((unit_amount > 0))
+  index CREATE INDEX credit_note_lines_credit_note_idx ON billing.credit_note_lines USING btree (merchant_id, credit_note_id, "position")
+  index CREATE UNIQUE INDEX credit_note_lines_credit_note_position_key ON billing.credit_note_lines USING btree (merchant_id, credit_note_id, "position")
+  index CREATE INDEX credit_note_lines_invoice_line_idx ON billing.credit_note_lines USING btree (merchant_id, invoice_line_id) WHERE (invoice_line_id IS NOT NULL)
+  index CREATE UNIQUE INDEX credit_note_lines_pkey ON billing.credit_note_lines USING btree (merchant_id, id)
+  trigger CREATE TRIGGER immutable_credit_note_lines BEFORE DELETE OR UPDATE ON billing.credit_note_lines FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+  trigger CREATE TRIGGER immutable_credit_note_lines_truncate BEFORE TRUNCATE ON billing.credit_note_lines FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
+table billing.credit_notes
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column invoice_id uuid NOT NULL
+  column invoice_number bigint NOT NULL
+  column customer_id uuid NOT NULL
+  column sequence_number bigint NOT NULL
+  column number text NOT NULL
+  column currency text NOT NULL
+  column subtotal bigint NOT NULL
+  column tax_amount bigint NOT NULL DEFAULT 0
+  column total bigint NOT NULL
+  column refund_amount bigint NOT NULL DEFAULT 0
+  column credit_amount bigint NOT NULL DEFAULT 0
+  column applied_to_invoice_amount bigint NOT NULL DEFAULT 0
+  column out_of_band_amount bigint NOT NULL DEFAULT 0
+  column refund_payment_id uuid
+  column refund_action_id uuid
+  column wallet_grant_id uuid
+  column reason text NOT NULL
+  column memo text
+  column idempotency_key text NOT NULL
+  column request_digest bytea NOT NULL
+  column issued_at timestamp with time zone NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint credit_notes_allocation_check CHECK (((((refund_amount + credit_amount) + applied_to_invoice_amount) + out_of_band_amount) = total))
+  constraint credit_notes_applied_to_invoice_amount_check CHECK ((applied_to_invoice_amount >= 0))
+  constraint credit_notes_credit_amount_check CHECK ((credit_amount >= 0))
+  constraint credit_notes_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint credit_notes_customer_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE RESTRICT
+  constraint credit_notes_idempotency_key UNIQUE (merchant_id, idempotency_key)
+  constraint credit_notes_idempotency_key_check CHECK (((octet_length(idempotency_key) >= 1) AND (octet_length(idempotency_key) <= 512)))
+  constraint credit_notes_invoice_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices(merchant_id, customer_id, id) ON DELETE RESTRICT
+  constraint credit_notes_invoice_number_check CHECK ((invoice_number >= 1))
+  constraint credit_notes_memo_check CHECK (((memo IS NULL) OR ((btrim(memo) <> ''::text) AND (octet_length(memo) <= 2000))))
+  constraint credit_notes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint credit_notes_number_check CHECK ((number ~ '^CN-[0-9]{6,}$'::text))
+  constraint credit_notes_number_key UNIQUE (merchant_id, number)
+  constraint credit_notes_out_of_band_amount_check CHECK ((out_of_band_amount >= 0))
+  constraint credit_notes_pkey PRIMARY KEY (merchant_id, id)
+  constraint credit_notes_reason_check CHECK ((reason = ANY (ARRAY['duplicate'::text, 'fraudulent'::text, 'order_change'::text, 'product_unsatisfactory'::text, 'billing_error'::text, 'goodwill'::text, 'other'::text])))
+  constraint credit_notes_refund_action_fkey FOREIGN KEY (merchant_id, refund_action_id) REFERENCES billing.actions(merchant_id, id) ON DELETE RESTRICT
+  constraint credit_notes_refund_amount_check CHECK ((refund_amount >= 0))
+  constraint credit_notes_refund_link_check CHECK ((((refund_amount = 0) AND (refund_payment_id IS NULL) AND (refund_action_id IS NULL)) OR ((refund_amount > 0) AND ((refund_payment_id IS NOT NULL) OR (refund_action_id IS NOT NULL)))))
+  constraint credit_notes_refund_payment_fkey FOREIGN KEY (merchant_id, refund_payment_id) REFERENCES billing.payments(merchant_id, id) ON DELETE RESTRICT
+  constraint credit_notes_request_digest_check CHECK ((octet_length(request_digest) = 32))
+  constraint credit_notes_sequence_key UNIQUE (merchant_id, sequence_number)
+  constraint credit_notes_sequence_number_check CHECK ((sequence_number >= 1))
+  constraint credit_notes_subtotal_check CHECK ((subtotal > 0))
+  constraint credit_notes_tax_amount_check CHECK ((tax_amount >= 0))
+  constraint credit_notes_total_check CHECK (((total > 0) AND (total = (subtotal + tax_amount))))
+  constraint credit_notes_wallet_grant_check CHECK (((credit_amount > 0) = (wallet_grant_id IS NOT NULL)))
+  constraint credit_notes_wallet_grant_fkey FOREIGN KEY (merchant_id, customer_id, currency, wallet_grant_id) REFERENCES billing.wallet_grants(merchant_id, customer_id, currency, id) ON DELETE RESTRICT
+  index CREATE INDEX credit_notes_created_idx ON billing.credit_notes USING btree (merchant_id, created_at DESC, id DESC)
+  index CREATE INDEX credit_notes_customer_idx ON billing.credit_notes USING btree (merchant_id, customer_id, issued_at DESC, id DESC)
+  index CREATE UNIQUE INDEX credit_notes_idempotency_key ON billing.credit_notes USING btree (merchant_id, idempotency_key)
+  index CREATE INDEX credit_notes_invoice_idx ON billing.credit_notes USING btree (merchant_id, invoice_id, issued_at DESC, id DESC)
+  index CREATE UNIQUE INDEX credit_notes_number_key ON billing.credit_notes USING btree (merchant_id, number)
+  index CREATE UNIQUE INDEX credit_notes_pkey ON billing.credit_notes USING btree (merchant_id, id)
+  index CREATE INDEX credit_notes_refund_action_idx ON billing.credit_notes USING btree (merchant_id, refund_action_id) WHERE (refund_action_id IS NOT NULL)
+  index CREATE INDEX credit_notes_refund_payment_idx ON billing.credit_notes USING btree (merchant_id, refund_payment_id) WHERE (refund_payment_id IS NOT NULL)
+  index CREATE UNIQUE INDEX credit_notes_sequence_key ON billing.credit_notes USING btree (merchant_id, sequence_number)
+  index CREATE INDEX credit_notes_wallet_grant_idx ON billing.credit_notes USING btree (merchant_id, wallet_grant_id) WHERE (wallet_grant_id IS NOT NULL)
+  trigger CREATE TRIGGER immutable_credit_notes BEFORE DELETE OR UPDATE ON billing.credit_notes FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+  trigger CREATE TRIGGER immutable_credit_notes_truncate BEFORE TRUNCATE ON billing.credit_notes FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
 table billing.custodians
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1188,6 +1287,9 @@ table billing.invoices
   column discount_id uuid
   column discount_code_id uuid
   column discount_snapshot jsonb
+  column finalized_at timestamp with time zone
+  column metadata jsonb
+  column credited_amount bigint NOT NULL DEFAULT 0
   constraint invoices_billing_contacts_check CHECK ((jsonb_typeof(billing_contacts) = 'array'::text))
   constraint invoices_breakdown_check CHECK ((((subtotal >= 0) OR (origin = 'usage'::text)) AND (total = (subtotal - discount_amount))))
   constraint invoices_cancel_url_check CHECK ((cancel_url <> ''::text))
@@ -1196,6 +1298,7 @@ table billing.invoices
   constraint invoices_collection_id_fkey FOREIGN KEY (merchant_id, collection_id) REFERENCES billing.payment_collections(merchant_id, id) ON DELETE SET NULL (collection_id) DEFERRABLE INITIALLY DEFERRED
   constraint invoices_collection_method_check CHECK ((collection_method = ANY (ARRAY['charge_automatically'::text, 'send_invoice'::text])))
   constraint invoices_collection_owner_check CHECK ((collection_owner = ANY (ARRAY['engine'::text, 'nmi_schedule'::text, 'provider'::text])))
+  constraint invoices_credited_amount_check CHECK (((credited_amount >= 0) AND (credited_amount <= GREATEST(total, (0)::bigint)) AND ((amount_paid IS NULL) OR ((amount_paid + credited_amount) <= total))))
   constraint invoices_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint invoices_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint invoices_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
@@ -1208,10 +1311,11 @@ table billing.invoices
   constraint invoices_idempotency_key_check CHECK (((octet_length(idempotency_key) >= 1) AND (octet_length(idempotency_key) <= 512)))
   constraint invoices_memo_check CHECK ((memo <> ''::text))
   constraint invoices_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint invoices_metadata_check CHECK (((metadata IS NULL) OR (jsonb_typeof(metadata) = 'object'::text)))
   constraint invoices_number_check CHECK ((((number IS NULL) OR (number >= 1)) AND ((status <> 'draft'::text) OR (number IS NULL)) AND ((status <> ALL (ARRAY['open'::text, 'paid'::text, 'uncollectible'::text])) OR (number IS NOT NULL))))
   constraint invoices_origin_check CHECK ((origin = ANY (ARRAY['checkout'::text, 'merchant'::text, 'subscription'::text, 'usage'::text])))
   constraint invoices_paid_check CHECK (((status = 'paid'::text) = (completed_at IS NOT NULL)))
-  constraint invoices_paid_payment_check CHECK (((status <> 'paid'::text) OR (total = 0) OR (payment_id IS NOT NULL) OR (origin = 'usage'::text) OR (collection_owner <> 'engine'::text) OR (currency <> ALL (ARRAY['AED'::text, 'AUD'::text, 'BRL'::text, 'CAD'::text, 'CHF'::text, 'CNY'::text, 'CZK'::text, 'DKK'::text, 'EUR'::text, 'GBP'::text, 'HKD'::text, 'ILS'::text, 'INR'::text, 'JPY'::text, 'KRW'::text, 'MXN'::text, 'MYR'::text, 'NOK'::text, 'NZD'::text, 'PHP'::text, 'PLN'::text, 'PYUSD'::text, 'SAR'::text, 'SEK'::text, 'SGD'::text, 'SOL'::text, 'THB'::text, 'TRY'::text, 'USD'::text, 'USD1'::text, 'USDC'::text, 'USDG'::text, 'USDT'::text, 'ZAR'::text]))))
+  constraint invoices_paid_payment_check CHECK (((status <> 'paid'::text) OR (total = 0) OR (payment_id IS NOT NULL) OR (credited_amount = total) OR (origin = 'usage'::text) OR (collection_owner <> 'engine'::text) OR (currency <> ALL (ARRAY['AED'::text, 'AUD'::text, 'BRL'::text, 'CAD'::text, 'CHF'::text, 'CNY'::text, 'CZK'::text, 'DKK'::text, 'EUR'::text, 'GBP'::text, 'HKD'::text, 'ILS'::text, 'INR'::text, 'JPY'::text, 'KRW'::text, 'MXN'::text, 'MYR'::text, 'NOK'::text, 'NZD'::text, 'PHP'::text, 'PLN'::text, 'PYUSD'::text, 'SAR'::text, 'SEK'::text, 'SGD'::text, 'SOL'::text, 'THB'::text, 'TRY'::text, 'USD'::text, 'USD1'::text, 'USDC'::text, 'USDG'::text, 'USDT'::text, 'ZAR'::text]))))
   constraint invoices_pay_url_check CHECK ((((pay_url_secret_hash IS NULL) = (pay_url_expires_at IS NULL)) AND ((pay_url_secret_hash IS NULL) = (saved_payment_methods IS NULL)) AND ((pay_url_secret_hash IS NULL) = (embedded IS NULL)) AND ((success_url IS NULL) OR (pay_url_secret_hash IS NOT NULL)) AND ((cancel_url IS NULL) OR (pay_url_secret_hash IS NOT NULL)) AND ((pay_url_secret_hash IS NULL) OR ((octet_length(pay_url_secret_hash) = 32) AND (origin = 'merchant'::text) AND (success_url IS NOT NULL)))))
   constraint invoices_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments(merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED
   constraint invoices_payment_method_id_fkey FOREIGN KEY (merchant_id, payment_method_id) REFERENCES billing.payment_methods(merchant_id, id)
@@ -1231,7 +1335,7 @@ table billing.invoices
   constraint invoices_tax_check CHECK ((jsonb_typeof(tax) = 'object'::text))
   constraint invoices_total_check CHECK (((total >= 0) OR (origin = 'usage'::text)))
   constraint invoices_uncollectible_check CHECK ((((status = 'uncollectible'::text) = (uncollectible_at IS NOT NULL)) AND ((status <> 'uncollectible'::text) OR (origin = 'usage'::text))))
-  constraint invoices_usage_check CHECK ((((origin = 'usage'::text) = ((amount_paid IS NOT NULL) AND (tax IS NOT NULL) AND (billing_contacts IS NOT NULL))) AND ((amount_paid IS NULL) OR (amount_paid <= total)) AND ((status <> 'paid'::text) OR (amount_paid IS NULL) OR (amount_paid = total)) AND ((status <> 'draft'::text) OR ((origin = 'usage'::text) AND (number IS NULL) AND (next_collection_attempt_at IS NULL)))))
+  constraint invoices_usage_check CHECK ((((origin = 'usage'::text) = ((amount_paid IS NOT NULL) AND (tax IS NOT NULL) AND (billing_contacts IS NOT NULL))) AND ((amount_paid IS NULL) OR ((amount_paid + credited_amount) <= total)) AND ((status <> 'paid'::text) OR (amount_paid IS NULL) OR ((amount_paid + credited_amount) = total)) AND ((status <> 'draft'::text) OR ((origin = ANY (ARRAY['usage'::text, 'merchant'::text])) AND (number IS NULL) AND (finalized_at IS NULL) AND (next_collection_attempt_at IS NULL) AND (pay_url_secret_hash IS NULL) AND (credited_amount = 0))) AND ((status = 'draft'::text) OR (finalized_at IS NOT NULL))))
   constraint invoices_void_check CHECK (((status = 'void'::text) = (voided_at IS NOT NULL)))
   index CREATE UNIQUE INDEX invoices_checkout_session_purchase_key ON billing.invoices USING btree (merchant_id, checkout_session_id) WHERE ((origin = 'checkout'::text) AND (checkout_session_id IS NOT NULL))
   index CREATE INDEX invoices_collection_due_idx ON billing.invoices USING btree (next_collection_attempt_at, merchant_id, id) WHERE ((status = 'open'::text) AND (payment_status <> 'processing'::text) AND (next_collection_attempt_at IS NOT NULL))
@@ -1255,6 +1359,7 @@ table billing.invoices
   index CREATE INDEX invoices_usage_ends_idx ON billing.invoices USING btree (merchant_id, period_ends_at) WHERE ((origin = 'usage'::text) AND (status <> 'draft'::text) AND (reopens_payment_id IS NULL))
   index CREATE INDEX invoices_usage_open_idx ON billing.invoices USING btree (merchant_id, customer_id, currency, due_at) WHERE ((origin = 'usage'::text) AND (status = ANY (ARRAY['open'::text, 'uncollectible'::text])))
   index CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices USING btree (merchant_id, customer_id, currency, period_starts_at, period_ends_at) WHERE ((origin = 'usage'::text) AND (reopens_payment_id IS NULL))
+  trigger CREATE TRIGGER guard_finalized_invoice_facts BEFORE UPDATE ON billing.invoices FOR EACH ROW EXECUTE FUNCTION billing.guard_finalized_invoice_facts()
 
 table billing.maintenance_runs
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1360,6 +1465,16 @@ table billing.merchant_config_changes
   index CREATE UNIQUE INDEX merchant_config_changes_pkey ON billing.merchant_config_changes USING btree (merchant_id, id)
   trigger CREATE TRIGGER immutable_merchant_config_changes BEFORE DELETE OR UPDATE ON billing.merchant_config_changes FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
   trigger CREATE TRIGGER immutable_merchant_config_changes_truncate BEFORE TRUNCATE ON billing.merchant_config_changes FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
+table billing.merchant_document_sequences
+  column merchant_id uuid NOT NULL
+  column doc_kind text NOT NULL
+  column next_number bigint NOT NULL DEFAULT 1
+  constraint merchant_document_sequences_doc_kind_check CHECK ((doc_kind = 'credit_note'::text))
+  constraint merchant_document_sequences_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint merchant_document_sequences_next_number_check CHECK ((next_number >= 1))
+  constraint merchant_document_sequences_pkey PRIMARY KEY (merchant_id, doc_kind)
+  index CREATE UNIQUE INDEX merchant_document_sequences_pkey ON billing.merchant_document_sequences USING btree (merchant_id, doc_kind)
 
 table billing.merchants
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2857,6 +2972,39 @@ function billing.guard_discount_redemption()
          OR NEW.discount_amount IS DISTINCT FROM OLD.discount_amount
          OR NEW.reserved_at IS DISTINCT FROM OLD.reserved_at THEN
           RAISE EXCEPTION 'immutable fields of discount redemption cannot be rewritten' USING ERRCODE = '23514';
+      END IF;
+      RETURN NEW;
+  END;
+  $function$
+
+function billing.guard_finalized_invoice_facts()
+  CREATE OR REPLACE FUNCTION billing.guard_finalized_invoice_facts()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  BEGIN
+      IF OLD.status <> 'draft' THEN
+          IF NEW.status = 'draft' THEN
+              RAISE EXCEPTION 'finalized invoice cannot revert to draft' USING ERRCODE = '23514';
+          END IF;
+          IF NEW.number IS DISTINCT FROM OLD.number
+             OR NEW.finalized_at IS DISTINCT FROM OLD.finalized_at
+             OR NEW.currency IS DISTINCT FROM OLD.currency
+             OR NEW.discount_amount IS DISTINCT FROM OLD.discount_amount THEN
+              RAISE EXCEPTION 'immutable facts of finalized invoice cannot be modified' USING ERRCODE = '23514';
+          END IF;
+          IF NEW.subtotal IS DISTINCT FROM OLD.subtotal OR NEW.total IS DISTINCT FROM OLD.total THEN
+              -- Issued usage invoices allow equal write-downs (price drops and won chargeback recoveries) while open or uncollectible.
+              IF NOT (
+                  OLD.origin = 'usage'
+                  AND OLD.status IN ('open', 'uncollectible')
+                  AND NEW.subtotal < OLD.subtotal
+                  AND (OLD.subtotal - NEW.subtotal) = (OLD.total - NEW.total)
+              ) THEN
+                  RAISE EXCEPTION 'immutable amounts of finalized invoice cannot be modified' USING ERRCODE = '23514';
+              END IF;
+          END IF;
       END IF;
       RETURN NEW;
   END;

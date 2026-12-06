@@ -311,6 +311,57 @@ type BillingCheckoutSessionLine struct {
 	DiscountAmount        int64
 }
 
+// Immutable GAAP / EU-VAT credit notes adjusting finalized invoices with gapless per-merchant CN-000001 numbering and cash refund, wallet credit balance, open-invoice reduction, or out-of-band allocations. Retention: permanent, never pruned.
+type BillingCreditNote struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	InvoiceID  uuid.UUID
+	// Snapshot of the credited invoice's immutable sequential number at issuance.
+	InvoiceNumber int64
+	CustomerID    uuid.UUID
+	// Per-merchant gapless sequence number allocated inside the issuing transaction.
+	SequenceNumber int64
+	// Human-readable credit note document number formatted as CN-000001.
+	Number    string
+	Currency  string
+	Subtotal  int64
+	TaxAmount int64
+	Total     int64
+	// Portion of total returned to the customer via a durable payment refund.
+	RefundAmount int64
+	// Portion of total credited to the customer's wallet balance via wallet_grant_id.
+	CreditAmount int64
+	// Portion of total applied directly to reduce the remaining amount due on an open invoice.
+	AppliedToInvoiceAmount int64
+	// Portion of total settled outside OpenRails (bank wire, check, manual adjustment).
+	OutOfBandAmount int64
+	RefundPaymentID *uuid.UUID
+	RefundActionID  *uuid.UUID
+	WalletGrantID   *uuid.UUID
+	Reason          string
+	Memo            *string
+	IdempotencyKey  string
+	RequestDigest   []byte
+	IssuedAt        time.Time
+	CreatedAt       time.Time
+}
+
+// Immutable line items of a credit note, referencing either a specific invoice_lines row or a custom line item. Retention: permanent, never pruned.
+type BillingCreditNoteLine struct {
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+	CreditNoteID  uuid.UUID
+	Position      int32
+	Type          string
+	InvoiceLineID *uuid.UUID
+	Description   string
+	Quantity      *int32
+	UnitAmount    int64
+	Amount        int64
+	TaxAmount     int64
+	CreatedAt     time.Time
+}
+
 // Card vaults, one row per vault account; every saved card names one. A PSP's own vault (NMI's customer vault, a Stripe account's customers) is created with its PSP and bound to it: only that PSP charges its cards. A neutral vault (Basis Theory, Hyperswitch, the merchant's partition of the platform vault) is declared by key and its cards can be charged by any of the merchant's PSPs it reaches. A vault account belongs to one merchant only; settings and credentials stay in the merchant's configuration.
 type BillingCustodian struct {
 	ID         uuid.UUID
@@ -706,7 +757,7 @@ type BillingInvoice struct {
 	CustomerID uuid.UUID
 	// checkout (issued paid when its checkout session completed), merchant (a bill the merchant created for the customer), subscription (a renewal of a subscription) or usage (a period's usage and running charges, billed in arrears).
 	Origin string
-	// draft (a usage invoice still taking its period's usage, issued at the period's end), open (the bill awaits payment or its payment is in progress), paid (paid and fulfilled), void (withdrawn by the merchant, or a renewal its subscription's end left unowed), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).
+	// draft (an editable pre-finalization merchant invoice or a usage invoice still taking its period's usage), open (finalized and awaiting payment or payment in progress), paid (paid and fulfilled, or settled in full by credit notes), void (withdrawn by the merchant, or a renewal its subscription's end left unowed), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).
 	Status   string
 	Currency string
 	Total    int64
@@ -783,6 +834,12 @@ type BillingInvoice struct {
 	DiscountID       *uuid.UUID
 	DiscountCodeID   *uuid.UUID
 	DiscountSnapshot []byte
+	// When the invoice transitioned out of draft and received its immutable invoice number and financial totals; NULL while draft.
+	FinalizedAt *time.Time
+	// Optional merchant key-value metadata attached to the invoice; editable while draft.
+	Metadata []byte
+	// Cumulative credit note applied_to_invoice_amount reducing the amount due on an open invoice without mutating its immutable total.
+	CreditedAmount int64
 }
 
 // Each merchant's invoice numbering, created by its first invoice. Finalizing an invoice takes the next number under this row's lock, held until its transaction ends: a merchant's numbers follow one another in commit order, and a rolled-back finalization takes none.
@@ -946,6 +1003,15 @@ type BillingMerchantConfigChange struct {
 	Reason      *string
 	RequestID   *string
 	OperationID *uuid.UUID
+}
+
+// Per-merchant gapless document sequences (starting at 1), incremented inside the issuing transaction under row lock so rolled-back transactions leave zero gaps.
+type BillingMerchantDocumentSequence struct {
+	MerchantID uuid.UUID
+	// Document kind numbered by this sequence: credit_note.
+	DocKind string
+	// Next sequence number to allocate (starts at 1).
+	NextNumber int64
 }
 
 // Each subscription's monthly recurring revenue (MRR) facts as they change: its level, its cancel decisions and the reason its MRR is at risk. Movements, churn, cancellations and at-risk MRR are computed from it when read. Retention: permanent, never pruned.

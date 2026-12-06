@@ -369,6 +369,68 @@ func VoidMerchantInvoice(r *httprequest.Request) {
 	writeInvoice(r, invoice)
 }
 
+// UpdateDraftInvoice handles PATCH /v1/invoices/{id}: edits a pre-finalization
+// draft merchant invoice.
+func UpdateDraftInvoice(r *httprequest.Request) {
+	id, ok := invoiceID(r)
+	if !ok {
+		return
+	}
+	var body billing.UpdateInvoiceParams
+	if !r.BindJSON(&body) {
+		return
+	}
+	svc := invoiceService(r)
+	if svc == nil {
+		return
+	}
+	invoice, err := svc.UpdateDraftInvoice(r.Request.Context(), id, body)
+	if err != nil {
+		writeRefusal(r, err, "invoice request failed")
+		return
+	}
+	writeInvoice(r, invoice)
+}
+
+// DeleteDraftInvoice handles DELETE /v1/invoices/{id}: deletes a
+// pre-finalization draft merchant invoice.
+func DeleteDraftInvoice(r *httprequest.Request) {
+	id, ok := invoiceID(r)
+	svc := invoiceService(r)
+	if !ok || svc == nil {
+		return
+	}
+	if err := svc.DeleteDraftInvoice(r.Request.Context(), id); err != nil {
+		writeRefusal(r, err, "invoice request failed")
+		return
+	}
+	r.NoContent()
+}
+
+// FinalizeDraftInvoice handles POST /v1/invoices/{id}/finalize: assigns a
+// sequential number, sets finalized_at, transitions to open (or paid if
+// zero-total or unit-funded), and optionally attaches a pay URL.
+func FinalizeDraftInvoice(r *httprequest.Request) {
+	id, ok := invoiceID(r)
+	if !ok {
+		return
+	}
+	var body billing.FinalizeInvoiceParams
+	if !r.BindOptionalJSON(&body) {
+		return
+	}
+	svc := invoiceService(r)
+	if svc == nil {
+		return
+	}
+	invoice, err := svc.FinalizeInvoice(r.Request.Context(), id, body)
+	if err != nil {
+		writeRefusal(r, err, "invoice request failed")
+		return
+	}
+	writeInvoice(r, invoice)
+}
+
 // payURLPayment refuses on the checkout origin what its secret does
 // not open: a saved card the pay URL does not offer (the merchant's opt-in,
 // and cards the customer allowed to be shown again), or another attempt once

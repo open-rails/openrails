@@ -53,6 +53,7 @@ type payable struct {
 	currency, publicID, items string
 	total                     int64
 	discountAmount            int64
+	creditedAmount            int64
 	recurring                 bool
 	invoice                   *invoices.Invoice
 	session                   *Session
@@ -60,7 +61,7 @@ type payable struct {
 
 func invoicePayable(invoice *invoices.Invoice) payable {
 	return payable{
-		id: invoice.ID, customer: invoice.CustomerID, currency: invoice.Currency, total: invoice.Total, discountAmount: invoice.DiscountAmount,
+		id: invoice.ID, customer: invoice.CustomerID, currency: invoice.Currency, total: invoice.AmountDue(), discountAmount: invoice.DiscountAmount, creditedAmount: invoice.CreditedAmount,
 		publicID: billing.InvoiceID(invoice.ID).String(), items: invoice.Items(), invoice: invoice, recurring: invoice.HasRecurring(),
 	}
 }
@@ -134,7 +135,7 @@ func (s *Collector) payHosted(ctx context.Context, in InvoicePayInput, target pa
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	options = FilterDiscountedOptions(options, target.discountAmount > 0, in.Prices)
+	options = FilterDiscountedOptions(options, target.discountAmount > 0 || target.creditedAmount > 0, in.Prices)
 	option, err := HostedOption(options, in.Hosted.PSPID)
 	if err != nil {
 		return InvoiceCharge{}, err
@@ -296,17 +297,22 @@ func (s *Collector) lockPayable(ctx context.Context, d *db.DB, merchantID uuid.U
 	if err := s.releaseLapsedCCBill(ctx, d, &current, now); err != nil {
 		return p, err
 	}
+	due := max(current.Total-current.CreditedAmount, 0)
+	if current.AmountPaid != nil {
+		due = max(current.Total-*current.AmountPaid-current.CreditedAmount, 0)
+	}
 	switch {
 	case current.CollectionOwner != string(billing.InvoiceCollectionEngine):
 		return p, invoices.ErrNotPayable
 	case current.PaymentStatus == string(billing.PaymentIntentProcessing) || current.PaymentStatus == string(billing.PaymentIntentRequiresAction):
 		return p, invoices.ErrInProgress
-	case !invoices.Payable(current), current.CustomerID != target.customer, current.Total != target.total, current.Currency != target.currency:
+	case !invoices.Payable(current), current.CustomerID != target.customer, due != target.total, current.Currency != target.currency:
 		return p, invoices.ErrNotPayable
 	}
 	if err := s.deps.invoices.StillBuyable(ctx, q, target.invoice, now); err != nil {
 		return p, err
 	}
+	p.Amount = due
 	p.InvoiceID = &current.ID
 	return p, nil
 }

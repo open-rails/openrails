@@ -44,7 +44,10 @@ func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice
 	if err != nil {
 		return "", err
 	}
-	if available < invoice.Total {
+	if invoice.CreditedAmount > 0 {
+		return "", fmt.Errorf("cannot pay credited invoice %s from the balance", invoice.ID)
+	}
+	if available < invoice.AmountDue() {
 		return "", ErrBalanceShort
 	}
 	for _, line := range invoice.Lines {

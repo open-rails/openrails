@@ -13,14 +13,15 @@ import (
 
 // Money fields of a fact, stored as strings of native units of the fact's
 // currency and read as major-unit decimals (WireData).
-var moneyKeys = []string{"amount", "total", "overdue_amount", "amount_floor", "available_amount", "owed_amount",
+var moneyKeys = []string{"amount", "total", "subtotal", "tax_amount", "refund_amount", "credit_amount", "applied_to_invoice_amount", "out_of_band_amount",
+	"overdue_amount", "amount_floor", "available_amount", "owed_amount",
 	"accrual_rate_per_hour", "low_balance_amount", "old_amount", "new_amount", "amount_due", "amount_due_line", "alert_amount"}
 
 // Id fields holding a bare UUID are published with their object's prefix.
 var idPrefixes = map[string]string{
-	"payment_id": "pay_", "refunded_payment_id": "pay_", "payment_attempt_id": "att_",
+	"payment_id": "pay_", "refunded_payment_id": "pay_", "refund_payment_id": "pay_", "refund_action_id": "pin_", "payment_attempt_id": "att_",
 	"payment_method_id": "pm_", "product_id": "prod_", "subscription_id": "sub_", "invoice_id": "in_",
-	"mandate_id": "mdt_", "dispute_id": "dsp_", "credit_grant_id": "wgr_",
+	"mandate_id": "mdt_", "dispute_id": "dsp_", "credit_grant_id": "wgr_", "wallet_grant_id": "wgr_", "credit_note_id": "cn_",
 	"price_migration_id": "pmig_", "from_product_id": "prod_", "to_product_id": "prod_",
 }
 
@@ -30,7 +31,7 @@ var bareUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 var subjectPrefixes = map[string]string{
 	"payment": "pay_", "payment_attempt": "att_", "payment_method": "pm_",
 	"product": "prod_", "subscription": "sub_", "invoice": "in_", "checkout_session": "cs_",
-	"mandate": "mdt_", "dispute": "dsp_", "credit_grant": "wgr_", "psp": "psp_", "incident": "inc_",
+	"mandate": "mdt_", "dispute": "dsp_", "credit_grant": "wgr_", "credit_note": "cn_", "psp": "psp_", "incident": "inc_",
 }
 
 // SubjectID is the public id of an event's subject.

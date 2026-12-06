@@ -55,7 +55,8 @@ type CreateInvoiceParams struct {
 	CustomerID CustomerID   `json:"customer_id"`
 	Lines      []LineParams `json:"lines"`
 	// PayURL asks for the invoice's pay URL (Invoice.PayURL), where the
-	// customer pays. The deployment must serve a checkout origin.
+	// customer pays. The deployment must serve a checkout origin. Cannot be
+	// combined with AutoFinalize=false; pass PayURL to Finalize instead.
 	PayURL *InvoicePayURLParams `json:"pay_url,omitempty"`
 	// CollectionMethod is how the invoice is collected: send_invoice (the
 	// default) waits for the customer to pay it; charge_automatically charges
@@ -63,6 +64,41 @@ type CreateInvoiceParams struct {
 	// dunning policy. An invoice charged automatically is in a card currency,
 	// in whole minor units, and sells no recurring price.
 	CollectionMethod InvoiceCollectionMethod `json:"collection_method,omitempty"`
+	// AutoFinalize controls whether the merchant invoice is finalized
+	// immediately (default true). When false, the invoice is created in
+	// editable draft status with no invoice number, no finalized_at timestamp,
+	// and no collection started until Finalize is called.
+	AutoFinalize *bool `json:"auto_finalize,omitempty"`
+	// Memo is an optional merchant memo attached to the invoice.
+	Memo *string `json:"memo,omitempty"`
+	// DueAt optionally sets when the merchant invoice is due.
+	DueAt *time.Time `json:"due_at,omitempty"`
+	// Metadata holds optional merchant key-value pairs on the invoice.
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+// UpdateInvoiceParams updates an editable draft merchant invoice
+// (PATCH /v1/invoices/{id}). Only draft merchant invoices can be updated;
+// finalized invoices return 409 invoice_action_not_allowed.
+type UpdateInvoiceParams struct {
+	// Lines replaces all draft invoice lines when non-nil and recomputes
+	// subtotal, discount_amount, and total.
+	Lines []LineParams `json:"lines,omitempty"`
+	// Memo updates the draft invoice memo when non-nil (an empty string clears it).
+	Memo *string `json:"memo,omitempty"`
+	// DueAt updates the draft invoice due date when non-nil.
+	DueAt *time.Time `json:"due_at,omitempty"`
+	// Metadata replaces the draft invoice metadata when non-nil (an empty map clears it).
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+// FinalizeInvoiceParams finalizes a draft merchant invoice
+// (POST /v1/invoices/{id}/finalize), assigning its sequential invoice number,
+// setting finalized_at, transitioning to open (or paid if zero-total / unit),
+// and optionally attaching a pay URL.
+type FinalizeInvoiceParams struct {
+	// PayURL optionally attaches a hosted pay URL when finalizing the draft.
+	PayURL *InvoicePayURLParams `json:"pay_url,omitempty"`
 }
 
 // InvoiceCollectionOwner names the authority allowed to collect an invoice.
@@ -125,14 +161,25 @@ type Invoice struct {
 	// open or paid) and kept through every later transition; null on a draft.
 	// Each merchant numbers its own invoices from 1, consecutively in the order
 	// they were finalized.
-	Number         *int64            `json:"number"`
-	Currency       catalog.Currency  `json:"currency"`
-	Subtotal       catalog.Decimal   `json:"subtotal"`
-	DiscountAmount catalog.Decimal   `json:"discount_amount"`
-	Total          catalog.Decimal   `json:"total"`
-	Discount       *DiscountSnapshot `json:"discount"`
-	Lines          []InvoiceLine     `json:"lines"`
-	Payment        PaymentState      `json:"payment"`
+	Number         *int64           `json:"number"`
+	Currency       catalog.Currency `json:"currency"`
+	Subtotal       catalog.Decimal  `json:"subtotal"`
+	DiscountAmount catalog.Decimal  `json:"discount_amount"`
+	Total          catalog.Decimal  `json:"total"`
+	// CreditedAmount is the cumulative applied_to_invoice_amount from credit
+	// notes reducing what is due on this invoice without mutating Total.
+	CreditedAmount catalog.Decimal `json:"credited_amount"`
+	// AmountDue is what remains owed on this invoice (0 when paid or void).
+	AmountDue catalog.Decimal   `json:"amount_due"`
+	Discount  *DiscountSnapshot `json:"discount"`
+	// DueAt is when the invoice is due, if set.
+	DueAt *time.Time `json:"due_at"`
+	// Memo is an optional merchant memo attached to the invoice.
+	Memo *string `json:"memo"`
+	// Metadata holds optional merchant key-value pairs on the invoice.
+	Metadata map[string]string `json:"metadata,omitempty"`
+	Lines    []InvoiceLine     `json:"lines"`
+	Payment  PaymentState      `json:"payment"`
 	// PaymentOptions are the PSPs that can take this invoice while it is open.
 	PaymentOptions []PaymentOption `json:"payment_options"`
 	// PayURL is where the customer pays a merchant invoice on the checkout
@@ -154,9 +201,12 @@ type Invoice struct {
 	Renewal *InvoiceRenewal `json:"renewal"`
 	// Usage is a usage invoice's period, collection and document fields; null
 	// on any other.
-	Usage       *InvoiceUsage `json:"usage"`
-	CompletedAt *time.Time    `json:"completed_at"`
-	VoidedAt    *time.Time    `json:"voided_at"`
+	Usage *InvoiceUsage `json:"usage"`
+	// FinalizedAt is when the invoice left draft and received its immutable
+	// number and financial totals; null while draft.
+	FinalizedAt *time.Time `json:"finalized_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+	VoidedAt    *time.Time `json:"voided_at"`
 	// UncollectibleAt is when a usage invoice was written off.
 	UncollectibleAt *time.Time `json:"uncollectible_at"`
 	CreatedAt       time.Time  `json:"created_at"`

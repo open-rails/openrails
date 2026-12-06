@@ -278,7 +278,7 @@ func Catalog() []Route { return allRoutes }
 var allRoutes, index = func() ([]Route, map[string]Route) {
 	var all []Route
 	for _, resource := range [][]Route{
-		metaRoutes, configRoutes, invoicesRoutes, checkoutSessionRoutes, catalogRoutes, discountRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes, customerSessionsRoutes,
+		metaRoutes, configRoutes, invoicesRoutes, creditNotesRoutes, checkoutSessionRoutes, catalogRoutes, discountRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes, customerSessionsRoutes,
 		creditsRoutes, meteringRoutes, allowancesRoutes, paymentsRoutes, paymentMethodsRoutes, mandatesRoutes, pspsRoutes,
 		webhookEndpointsRoutes, merchantRoutes, opsRoutes, forecastRoutes,
 	} {
@@ -350,6 +350,7 @@ var queryRoutes = map[string]bool{
 	"POST /v1/metrics/batch":                     true,
 	"POST /v1/entitlements/check":                true,
 	"POST /v1/meters/{key}/query":                true,
+	"POST /v1/credit-notes/preview":              true,
 }
 
 // validate is every rule a catalog declaration keeps; the catalog refuses to

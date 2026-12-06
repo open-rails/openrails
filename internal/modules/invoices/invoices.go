@@ -38,14 +38,15 @@ const (
 )
 
 var (
-	ErrNotFound       = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Invoice not found.")
-	ErrNotPayable     = apperr.New(http.StatusConflict, billing.CodeInvoiceNotPayable, "The invoice takes no payment.")
-	ErrNotVoidable    = apperr.New(http.StatusConflict, billing.CodeInvoiceNotVoidable, "The invoice cannot be voided.")
-	ErrInProgress     = apperr.New(http.StatusConflict, billing.CodePaymentInProgress, "A payment is unresolved.")
-	ErrTotalChanged   = apperr.New(http.StatusConflict, billing.CodeTotalChanged, "The total is different from expected_total.")
-	ErrOptionMissing  = apperr.New(http.StatusUnprocessableEntity, billing.CodePaymentOptionUnavailable, "No PSP that can take these lines accepts this payment.")
-	ErrRecurringLine  = apperr.New(http.StatusConflict, billing.CodeInvoiceHasRecurringLine, "An invoice with a recurring line is paid by its customer; it cannot be recorded as paid.")
-	ErrAmountNotTotal = apperr.New(http.StatusConflict, billing.CodePaymentExceedsDue, "A recorded payment must equal the invoice's total.")
+	ErrNotFound         = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Invoice not found.")
+	ErrNotPayable       = apperr.New(http.StatusConflict, billing.CodeInvoiceNotPayable, "The invoice takes no payment.")
+	ErrNotVoidable      = apperr.New(http.StatusConflict, billing.CodeInvoiceNotVoidable, "The invoice cannot be voided.")
+	ErrActionNotAllowed = apperr.New(http.StatusConflict, billing.CodeInvoiceActionNotAllowed, "The invoice's origin or status does not allow this action.")
+	ErrInProgress       = apperr.New(http.StatusConflict, billing.CodePaymentInProgress, "A payment is unresolved.")
+	ErrTotalChanged     = apperr.New(http.StatusConflict, billing.CodeTotalChanged, "The total is different from expected_total.")
+	ErrOptionMissing    = apperr.New(http.StatusUnprocessableEntity, billing.CodePaymentOptionUnavailable, "No PSP that can take these lines accepts this payment.")
+	ErrRecurringLine    = apperr.New(http.StatusConflict, billing.CodeInvoiceHasRecurringLine, "An invoice with a recurring line is paid by its customer; it cannot be recorded as paid.")
+	ErrAmountNotTotal   = apperr.New(http.StatusConflict, billing.CodePaymentExceedsDue, "A recorded payment must equal the invoice's total.")
 )
 
 // LineError refuses a line of a create or pay: already owned (409), sold
@@ -162,6 +163,19 @@ func (o *Invoice) HasOneOff() bool {
 // Items names what the invoice bought, as its receipt does.
 func (o *Invoice) Items() string { return payments.InvoiceItems(o.Lines) }
 
+// AmountDue returns what remains owed on the invoice in native units: 0 when
+// paid or void, total - amount_paid on usage invoices, and max(total - credited_amount, 0)
+// on all other invoices.
+func (o *Invoice) AmountDue() int64 {
+	if o.Status == string(billing.InvoicePaid) || o.Status == string(billing.InvoiceVoid) {
+		return 0
+	}
+	if o.Origin == string(billing.InvoiceOriginUsage) {
+		return max(usage.Due(o.BillingInvoice), 0)
+	}
+	return max(o.Total-o.CreditedAmount, 0)
+}
+
 // View is the invoice as its customer reads it. nextAction and options are
 // the caller's: they come from the live attempt and the routing.
 func (o *Invoice) View(nextAction *billing.NextAction, options []billing.PaymentOption) (billing.Invoice, error) {
@@ -170,10 +184,18 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 		ID: billing.InvoiceID(o.ID), CustomerID: billing.CustomerID(o.CustomerID), Origin: billing.InvoiceOrigin(o.Origin),
 		Status: billing.InvoiceStatus(o.Status), Number: o.Number, Currency: catalog.Currency(o.Currency),
 		Subtotal: money.Amount(o.Subtotal, o.Currency), DiscountAmount: money.Amount(o.DiscountAmount, o.Currency), Total: money.Amount(o.Total, o.Currency),
+		CreditedAmount: money.Amount(o.CreditedAmount, o.Currency), AmountDue: money.Amount(o.AmountDue(), o.Currency),
+		DueAt: o.DueAt, Memo: o.Memo,
 		CollectionOwner: billing.InvoiceCollectionOwner(o.CollectionOwner), CollectionMethod: billing.InvoiceCollectionMethod(o.CollectionMethod),
 		Lines: make([]billing.InvoiceLine, 0, len(o.Lines)), PaymentOptions: []billing.PaymentOption{},
 		Payment:     billing.PaymentState{Status: billing.PaymentIntentStatus(o.PaymentStatus)},
-		CompletedAt: o.CompletedAt, VoidedAt: o.VoidedAt, UncollectibleAt: o.UncollectibleAt, CreatedAt: o.CreatedAt,
+		FinalizedAt: o.FinalizedAt, CompletedAt: o.CompletedAt, VoidedAt: o.VoidedAt, UncollectibleAt: o.UncollectibleAt, CreatedAt: o.CreatedAt,
+	}
+	if len(o.Metadata) > 0 && string(o.Metadata) != "null" {
+		var meta map[string]string
+		if json.Unmarshal(o.Metadata, &meta) == nil && len(meta) > 0 {
+			out.Metadata = meta
+		}
 	}
 	if len(o.DiscountSnapshot) > 0 && string(o.DiscountSnapshot) != "null" {
 		var snap models.DiscountSnapshot

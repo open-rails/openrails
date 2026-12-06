@@ -280,8 +280,34 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Invoices().Get(ctx, invoice)
 			return err
 		}},
+		{"PATCH /v1/invoices/{id}", "/v1/invoices/" + invoice.String(), "", billing.UpdateInvoiceParams{}, func(c *Client) error {
+			_, err := c.Invoices().Update(ctx, invoice, billing.UpdateInvoiceParams{})
+			return err
+		}},
+		{"DELETE /v1/invoices/{id}", "/v1/invoices/" + invoice.String(), "", nil, func(c *Client) error {
+			return c.Invoices().Delete(ctx, invoice)
+		}},
+		{"POST /v1/invoices/{id}/finalize", "/v1/invoices/" + invoice.String() + "/finalize", "", billing.FinalizeInvoiceParams{}, func(c *Client) error {
+			_, err := c.Invoices().Finalize(ctx, invoice, billing.FinalizeInvoiceParams{})
+			return err
+		}},
 		{"POST /v1/invoices/{id}/void", "/v1/invoices/" + invoice.String() + "/void", "", nil, func(c *Client) error {
 			_, err := c.Invoices().Void(ctx, invoice)
+			return err
+		}},
+		{"POST /v1/credit-notes", "/v1/credit-notes", "cn-1", billing.CreateCreditNoteParams{InvoiceID: invoice, Reason: billing.CreditNoteReasonGoodwill}, func(c *Client) error {
+			_, err := c.CreditNotes().Create(ctx, billing.CreateCreditNoteParams{InvoiceID: invoice, Reason: billing.CreditNoteReasonGoodwill}, WithIdempotencyKey("cn-1"))
+			return err
+		}},
+		{"POST /v1/credit-notes/preview", "/v1/credit-notes/preview", "", billing.CreateCreditNoteParams{InvoiceID: invoice, Reason: billing.CreditNoteReasonGoodwill}, func(c *Client) error {
+			_, err := c.CreditNotes().Preview(ctx, billing.CreateCreditNoteParams{InvoiceID: invoice, Reason: billing.CreditNoteReasonGoodwill})
+			return err
+		}},
+		{"GET /v1/credit-notes", "/v1/credit-notes", "", billing.CreditNoteListParams{InvoiceID: invoice}, func(c *Client) error {
+			return drain(c.CreditNotes().List(ctx, billing.CreditNoteListParams{InvoiceID: invoice}))
+		}},
+		{"GET /v1/credit-notes/{id}", "/v1/credit-notes/" + billing.CreditNoteID(invoice.UUID()).String(), "", nil, func(c *Client) error {
+			_, err := c.CreditNotes().Get(ctx, billing.CreditNoteID(invoice.UUID()))
 			return err
 		}},
 		{"GET /v1/payments", "/v1/payments", "", billing.PaymentListParams{CustomerID: customer}, func(c *Client) error {
@@ -550,7 +576,8 @@ func TestOperationTypesSurviveTheWire(t *testing.T) {
 		&billing.EntitlementGrant{}, &billing.RevokeEntitlementGrantParams{}, &billing.Customer{}, &billing.UpdateCustomerParams{},
 		&billing.CustomerSettingsResult{}, &billing.EnsureCustomersParams{}, &billing.CreateCreditGrantParams{}, &billing.CreditGrant{},
 		&billing.Subscription{}, &billing.CancelSubscriptionParams{}, &billing.PreviewParams{}, &billing.Preview{},
-		&billing.CreateCheckoutSessionParams{}, &billing.CheckoutSession{}, &billing.CreateInvoiceParams{}, &billing.Invoice{},
+		&billing.CreateCheckoutSessionParams{}, &billing.CheckoutSession{}, &billing.CreateInvoiceParams{}, &billing.UpdateInvoiceParams{}, &billing.FinalizeInvoiceParams{}, &billing.Invoice{},
+		&billing.CreateCreditNoteParams{}, &billing.CreditNote{}, &billing.CreditNotePreview{},
 		&billing.Payment{}, &billing.RefundPaymentParams{}, &billing.StartUsageSessionParams{}, &billing.StopUsageSessionParams{},
 		&billing.UsageSession{}, &billing.UpdateMerchantConfigurationParams{}, &billing.MerchantConfigurationState{},
 		&billing.BillingImportResult{}, &billing.CreatePriceMigrationParams{}, &billing.PriceMigration{}, &billing.PriceMigrationPreview{},

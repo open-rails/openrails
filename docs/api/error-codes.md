@@ -39,6 +39,8 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired, or a draft, which is paid once frozen. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
+| `credit_note_exceeds_invoice` | 409 | `invalid_request_error` | The credit note total or line amount exceeds the remaining creditable or refundable balance on the invoice. |
+| `credit_note_invalid` | 400 | `invalid_request_error` | The credit note request or allocation is invalid; param names the field. |
 | `csrf_origin_denied` | 403 | `authorization_error` | A cookie-authenticated request came from an origin that is not allowed. |
 | `currency_unsupported` | 400 | `invalid_request_error` | The currency is not in OpenRails' registry. |
 | `customer_action_required` | 403 | `authorization_error` | Only the customer may take this action, through their own step. |
@@ -81,6 +83,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `invalid_settlement_status_request` | 400 | `invalid_request_error` | A settlement status read needs a customer and a price. |
 | `invoice_action_not_allowed` | 409 | `invalid_request_error` | The invoice's origin or status does not allow this action. |
 | `invoice_has_recurring_line` | 409 | `invalid_request_error` | An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid. |
+| `invoice_not_finalized` | 409 | `invalid_request_error` | The invoice is not finalized (draft or void) and cannot receive a credit note. |
 | `invoice_not_payable` | 409 | `invalid_request_error` | The invoice takes no payment: it is paid or void. |
 | `invoice_not_voidable` | 409 | `invalid_request_error` | An open merchant invoice can be voided while its payment is idle or awaiting the customer. |
 | `invoker_scoped_principal` | 403 | `authorization_error` | An invoker-scoped credential spends a customer's balance but may not manage the account. |

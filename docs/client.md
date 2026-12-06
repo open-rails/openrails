@@ -13,7 +13,7 @@ Import `github.com/open-rails/openrails` and its types from `github.com/open-rai
 | `*Remote` | `openrails.NewRemote(url, opts)` | the HTTP transport for one or more merchants, each with its credential |
 | `*Gate`, `*Ticket` | `openrails.NewGate` | admission against allowances ([the Gate](#allowances-and-the-gate)) |
 
-The groups are `Catalog`, `Discounts`, `Entitlements`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `Payments`, `UsageSessions`, `Usage`, `Merchant`, and `WebhookEndpoints`, each from the `*Client` method of the same name; `Events` is the event log's reader. `openrails.Version()` and `openrails.BuildInfo()` report the running build's version and commit metadata. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Entitlements()`, a sell page `shop.Catalog()`.
+The groups are `Catalog`, `Discounts`, `Entitlements`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `CreditNotes`, `Payments`, `UsageSessions`, `Usage`, `Merchant`, and `WebhookEndpoints`, each from the `*Client` method of the same name; `Events` is the event log's reader. `openrails.Version()` and `openrails.BuildInfo()` report the running build's version and commit metadata. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Entitlements()`, a sell page `shop.Catalog()`.
 
 - `Engine.Merchant(id)` reads the merchant directory on each call: a merchant provisioned while running is served at once, a deleted one is `403 merchant_unresolved`. `Engine.DeclaredMerchant(slug)` returns the id of a merchant `Config.Merchants` declares.
 - `NewRemote(url, RemoteOptions{Credentials: …})` takes the service origin without `/v1` and one `RemoteCredential` per merchant id. Every request sends `OpenRails-Expected-Merchant`, so a credential bound to another merchant is refused (`412 merchant_mismatch`) before the operation, and every answer must name the merchant (`BoundMerchantError` otherwise). `Remote.Ready(ctx)` checks reachability; any operation proves the credential. `Remote.Close` stops its background work. A remote handle never follows a redirect and never retries.
@@ -336,12 +336,26 @@ return *session.PayURL, nil // redirect the buyer there
 | Method | Use it to |
 |---|---|
 | `Preview` | price an invoice before issuing it |
-| `Create` | issue a bill paid later on your site, or charged to the customer's default card and retried on the dunning policy (`CollectionMethod`); one in the merchant's own units is paid from the balance at once; accepts `openrails.WithIdempotencyKey` |
+| `Create` | issue a bill paid later on your site, or create an editable pre-finalization draft (`AutoFinalize: false`), or charge the customer's default card (`CollectionMethod`); one in the merchant's own units is paid from the balance at once; accepts `openrails.WithIdempotencyKey` |
 | `Get` | read a bill, or the paid invoice a checkout produced |
 | `List` | list invoices |
+| `Update` | edit lines, memo, due date, or metadata on an editable draft merchant invoice (`PATCH /v1/invoices/{id}`) |
+| `Delete` | delete an editable draft merchant invoice and its lines (`DELETE /v1/invoices/{id}`) |
+| `Finalize` | assign a sequential invoice number, set `finalized_at`, transition a draft merchant invoice to `open` (or `paid` if zero-total / unit-funded), optionally attach a pay URL, and emit `invoice.finalized` (`POST /v1/invoices/{id}/finalize`) |
 | `Void` | void an open invoice |
 
 Waiving and marking invoices uncollectible and reading renewals are support work in the console; a lost create is recovered by replaying its key.
+
+### CreditNotes
+
+Issue and inspect immutable GAAP / EU-VAT credit notes (`Client.CreditNotes()`, `/v1/credit-notes`) adjusting finalized invoices with per-merchant gapless `CN-000001` numbering and allocations across cash refunds, customer wallet credit balance, open-invoice reductions, and out-of-band settlements.
+
+| Method | Use it to |
+|---|---|
+| `Create` | issue an immutable credit note against a finalized invoice (`POST /v1/credit-notes`); accepts `openrails.WithIdempotencyKey` |
+| `Preview` | compute line totals, allocations, and remaining ceilings without writing rows or consuming a sequence number (`POST /v1/credit-notes/preview`) |
+| `Get` | read one immutable credit note with its lines (`GET /v1/credit-notes/{id}`) |
+| `List` | list credit notes, newest first, optionally filtered by `InvoiceID` or `CustomerID` (`GET /v1/credit-notes`) |
 
 ### Content-Security-Policy
 

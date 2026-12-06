@@ -520,12 +520,75 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.GetMerchantInvoice(ctx, id)
 	},
+	"PATCH /v1/invoices/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseInvoiceID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateInvoiceParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateDraftInvoice(ctx, id, p)
+	},
+	"DELETE /v1/invoices/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseInvoiceID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return struct{}{}, s.DeleteDraftInvoice(ctx, id)
+	},
+	"POST /v1/invoices/{id}/finalize": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseInvoiceID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		var p billing.FinalizeInvoiceParams
+		if req.In != nil {
+			p, err = sdktransport.DecodeParams[billing.FinalizeInvoiceParams](req.In)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return s.FinalizeInvoice(ctx, id, p)
+	},
 	"POST /v1/invoices/{id}/void": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseInvoiceID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
 		}
 		return s.VoidMerchantInvoice(ctx, id)
+	},
+
+	// Credit notes
+	"POST /v1/credit-notes": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CreateCreditNoteParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		out, _, err := s.CreateCreditNote(ctx, req.IdempotencyKey, p)
+		return out, err
+	},
+	"POST /v1/credit-notes/preview": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CreateCreditNoteParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.PreviewCreditNote(ctx, p)
+	},
+	"GET /v1/credit-notes": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CreditNoteListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ListCreditNotes(ctx, p)
+	},
+	"GET /v1/credit-notes/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseCreditNoteID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.GetCreditNote(ctx, id)
 	},
 
 	// Payments

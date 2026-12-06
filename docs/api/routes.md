@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (223), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (230), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -99,6 +99,10 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/invoices/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Invoice` |  |
 | POST | `/v1/invoices/{id}/waive-balance` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `Invoice` |  |
 | POST | `/v1/invoices/{id}/mark-uncollectible` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `Invoice` |  |
+| POST | `/v1/credit-notes` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCreditNoteParams` | 200 `CreditNote`<br>201 `CreditNote` | `Idempotency-Key` |
+| POST | `/v1/credit-notes/preview` | merchant | `merchant:customer:read`<br>`root:customer:read` | `CreateCreditNoteParams` | 200 `CreditNotePreview` |  |
+| GET | `/v1/credit-notes` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CreditNote>` |  |
+| GET | `/v1/credit-notes/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CreditNote` |  |
 | GET | `/v1/checkout-sessions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CheckoutSession>` |  |
 | GET | `/v1/checkout-sessions/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CheckoutSession` |  |
 | GET | `/v1/subscriptions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Subscription>` |  |
@@ -277,6 +281,9 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 | POST | `/v1/invoices/preview` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `PreviewParams` | 200 `Preview` |  |
 | GET | `/v1/invoices/{id}/payment-intent` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `PaymentIntent` |  |
 | POST | `/v1/invoices` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `CreateInvoiceParams` | 200 `Invoice`<br>201 `Invoice` | `Idempotency-Key` |
+| PATCH | `/v1/invoices/{id}` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `UpdateInvoiceParams` | 200 `Invoice` |  |
+| DELETE | `/v1/invoices/{id}` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 204 — |  |
+| POST | `/v1/invoices/{id}/finalize` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | `FinalizeInvoiceParams` | 200 `Invoice` |  |
 | POST | `/v1/invoices/{id}/void` | application | `merchant:invoices:manage`<br>`root:invoices:manage` | — | 200 `Invoice` |  |
 | POST | `/v1/checkout-sessions` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | `CreateCheckoutSessionParams` | 200 `CheckoutSession`<br>201 `CheckoutSession` | `Idempotency-Key` |
 | POST | `/v1/checkout-sessions/preview` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | `PreviewParams` | 200 `Preview` |  |
