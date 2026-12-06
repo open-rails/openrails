@@ -12,6 +12,65 @@ input {
 #root > [role="alert"] {
   padding: 2rem;
 }
+.console-boot-error {
+  max-width: 44rem;
+  margin: 8vh auto;
+}
+.console-boot-error-card {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1.5rem;
+  background: #ffffff;
+  border: 1px solid #d7d8db;
+  border-left: 4px solid #b42318;
+  border-radius: 0.625rem;
+}
+.console-boot-error-title {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: #b42318;
+}
+.console-boot-error-message {
+  margin: 0;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.console-boot-error-hint {
+  margin: 0;
+  color: #62646a;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+.console-boot-error-detail {
+  margin: 0.25rem 0 0;
+  padding: 0.875rem 1rem;
+  max-height: 20rem;
+  overflow: auto;
+  background: #f2f2f3;
+  border: 1px solid #d7d8db;
+  border-radius: 0.5rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.console-boot-error-actions {
+  margin-top: 0.25rem;
+}
+.console-boot-error-retry {
+  padding: 0.5rem 1rem;
+  background: #303134;
+  color: #ffffff;
+  border: 1px solid #303134;
+  border-radius: 0.5rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.console-boot-error-retry:hover {
+  background: #202124;
+}
 
 .console-shell {
   --background: #fafafa;
