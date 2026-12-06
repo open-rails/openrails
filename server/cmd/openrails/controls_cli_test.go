@@ -6,12 +6,14 @@ import (
 )
 
 func TestMerchantRebillsCommandRefusesLoudly(t *testing.T) {
+	t.Setenv("PUBLIC_URL", "")
 	for _, args := range [][]string{
-		{"rebills", "hold", "--merchant", "alpha", "--by", "ops", "--reason", "incident"},
-		{"rebills", "release", "--all-merchants", "--by", "ops", "--reason", "resolved"},
-		{"rebills"},
+		{"merchant", "rebills", "hold", "--merchant", "alpha", "--by", "ops", "--reason", "incident"},
+		{"merchant", "rebills", "release", "--all-merchants", "--by", "ops", "--reason", "resolved"},
+		{"merchant", "rebills"},
+		{"--config", "/nonexistent/config.yaml", "merchant", "rebills", "hold", "--all-merchants"},
 	} {
-		cmd := newMerchantCmd()
+		cmd := newRootCmd()
 		cmd.SetArgs(args)
 		cmd.SilenceUsage = true
 		cmd.SilenceErrors = true

@@ -239,7 +239,7 @@ func TestReadonlyDefault(t *testing.T) {
 		require.NoError(t, cmd.Start())
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 		eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest: %s", log)
-		require.Regexp(t, `manifest-shop\s+readonly\s+held\s+disarmed`, hostCLI(t, w, "merchant", "controls", "--merchant", "manifest-shop"),
+		require.Regexp(t, `manifest-shop\s+readonly\s+disarmed`, hostCLI(t, w, "merchant", "controls", "--merchant", "manifest-shop"),
 			"the merchant the boot created writes nothing until an operator turns writes on")
 	})
 	t.Run("OR-J06-S92/a-stripe-write-that-names-no-merchant-is-refused-before-the-wire", func(t *testing.T) {

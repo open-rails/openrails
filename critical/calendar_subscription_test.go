@@ -248,7 +248,7 @@ products:
 		// where the quarterly calendar began.
 		mid := a.alpha.MerchantID().UUID()
 		voided, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
-			" SET status = 'void', voided_at = $3, number = NULL WHERE merchant_id = $1 AND subscription_id = $2 AND period_starts_at = $4 AND status = 'paid'",
+			" SET status = 'void', voided_at = $3, completed_at = NULL WHERE merchant_id = $1 AND subscription_id = $2 AND period_starts_at = $4 AND status = 'paid'",
 			mid, subID.UUID(), a.clock.Now(), quarter(1))
 		require.NoError(t, err)
 		require.EqualValues(t, 1, voided.RowsAffected())

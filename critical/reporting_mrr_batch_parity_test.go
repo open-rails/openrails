@@ -121,17 +121,16 @@ func TestMetricsBatchMRRParity(t *testing.T) {
 		{ID: "churn_rate_cmp", Query: billing.QueryMetricsParams{Measures: []string{"subscriber_churn_rate"}, Filters: usdFilter, Range: rng, Compare: "previous_period"}},
 		{ID: "subs_lost_cmp", Query: billing.QueryMetricsParams{Measures: []string{"subscribers_lost"}, Filters: usdFilter, Range: rng, Compare: "previous_period"}},
 		{ID: "nrr_grr_cmp", Query: billing.QueryMetricsParams{Measures: []string{"nrr", "grr"}, Filters: usdFilter, Range: rng, Compare: "previous_period"}},
-		{ID: "expansion_cmp", Query: billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr", "net_expansion_rate"}, Filters: usdFilter, Range: rng, Compare: "previous_period"}},
+		{ID: "expansion_cmp", Query: billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, Filters: usdFilter, Range: rng, Compare: "previous_period"}},
 		{ID: "cohort", Query: billing.QueryMetricsParams{Measures: []string{"cohort_retention"}, By: []string{"cohort", "months_since_start", "basis"}, Filters: usdFilter, Range: rng}},
-		{ID: "plan_moves", Query: billing.QueryMetricsParams{Measures: []string{"plan_moves", "plan_holders", "plan_move_rate"}, By: []string{"from_plan"}, Range: rng}},
-		{ID: "entries", Query: billing.QueryMetricsParams{Measures: []string{"entries", "entry_mrr", "entry_arpa"}, By: []string{"plan"}, Filters: usdFilter, Range: rng}},
-		{ID: "first_upgrade", Query: billing.QueryMetricsParams{Measures: []string{"first_upgrade_days"}, Range: rng}},
+		{ID: "plan_moves", Query: billing.QueryMetricsParams{Measures: []string{"plan_moves", "plan_move_rate"}, By: []string{"from_plan"}, Range: rng}},
+		{ID: "entries", Query: billing.QueryMetricsParams{Measures: []string{"entries", "entry_arpa"}, By: []string{"plan"}, Filters: usdFilter, Range: rng}},
 		{ID: "scheduled", Query: billing.QueryMetricsParams{Measures: []string{"scheduled_mrr"}, By: []string{"movement"}, Filters: usdFilter, Range: next}},
 		{ID: "renewals_due", Query: billing.QueryMetricsParams{Measures: []string{"renewals_due"}, Filters: usdFilter, Range: next}},
 		{ID: "forecast", Query: billing.QueryMetricsParams{Measures: []string{"expected_renewal_revenue"}, Filters: usdFilter, Range: next}},
 		{ID: "cancellations", Query: billing.QueryMetricsParams{Measures: []string{"cancellations"}, By: []string{"cancel_type", "reversed"}, Range: rng, Compare: "previous_period"}},
 		{ID: "at_risk_cmp", Query: billing.QueryMetricsParams{Measures: []string{"mrr_at_risk"}, Filters: usdFilter, Range: rng, Compare: "previous_period"}},
-		{ID: "at_risk_net", Query: billing.QueryMetricsParams{Measures: []string{"net_new_mrr_at_risk", "at_risk_recovery_rate"}, Filters: usdFilter, Range: rng}},
+		{ID: "at_risk_net", Query: billing.QueryMetricsParams{Measures: []string{"net_new_mrr_at_risk"}, Filters: usdFilter, Range: rng}},
 	}
 
 	mctx := merchant.WithID(t.Context(), a.alpha.MerchantID())

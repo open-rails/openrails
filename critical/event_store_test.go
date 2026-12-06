@@ -244,7 +244,7 @@ func storeMigrationsAndIdentity(t *testing.T) {
 		require.NoError(t, rows.Err())
 		return names
 	}
-	installed := []string{"limit_usage", "limit_usage_tail", "limit_usage_tail_mv", "schema_migrations", "store", "usage_events", "usage_events_by_id", "usage_events_by_id_mv", "usage_history", "usage_periods", "usage_periods_tail", "usage_periods_tail_mv"}
+	installed := []string{"limit_usage", "limit_usage_tail", "limit_usage_tail_mv", "raw_usage_events", "schema_migrations", "store", "usage_events", "usage_events_by_id", "usage_events_by_id_mv", "usage_history", "usage_periods", "usage_periods_tail", "usage_periods_tail_mv"}
 	require.Equal(t, installed, tables())
 
 	// A restart and an explicit migration change nothing.
@@ -288,9 +288,11 @@ func rawEventsKept(t *testing.T) {
 		require.NoError(t, conn.QueryRow(ctx, "SELECT engine_full FROM system.tables WHERE database = ? AND name = ?", w.schema, table).Scan(&engine))
 		return engine
 	}
-	for _, table := range []string{"usage_events", "usage_events_by_id"} {
+	require.Contains(t, ttl("usage_events"), "PARTITION BY toDate(ingested_at)", "usage_events")
+	require.Contains(t, ttl("usage_events"), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", "usage_events")
+	for _, table := range []string{"usage_events_by_id", "raw_usage_events"} {
 		require.Contains(t, ttl(table), "PARTITION BY toDate(ingested_at)", table)
-		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", table)
+		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", table)
 	}
 
 	require.NoError(t, w.engine.Close(context.Background()))
@@ -300,7 +302,7 @@ func rawEventsKept(t *testing.T) {
 	engine, err := embedded.New(ctx, cfg, w.deps)
 	require.NoError(t, err)
 	w.engine = engine
-	for _, table := range []string{"usage_events", "usage_events_by_id"} {
+	for _, table := range []string{"usage_events", "usage_events_by_id", "raw_usage_events"} {
 		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", table)
 	}
 	client, err := declaredMerchant(engine, "alpha")
@@ -319,8 +321,9 @@ func rawEventsKept(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, billing.CodeUsageEventsExpired, code)
 	require.NoError(t, embedded.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse))
-	for _, table := range []string{"usage_events", "usage_events_by_id"} {
-		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", "a migration takes the deployment's setting it is given (%s)", table)
+	require.Contains(t, ttl("usage_events"), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", "a migration takes the deployment's setting it is given (usage_events)")
+	for _, table := range []string{"usage_events_by_id", "raw_usage_events"} {
+		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(30) ", "dedup index and raw events keep at least 30 days (%s)", table)
 	}
 }
 

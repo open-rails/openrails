@@ -51,10 +51,10 @@ func TestRenewalAgreements(t *testing.T) {
 		// its seats, whatever its operations.
 		tag, err := a.pool.Exec(t.Context(), "INSERT INTO "+intents+` (merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status,
 			attempts, next_attempt_at, origin, origin_reason, actor, result_evidence, executed_at, psp_id, custodian_id, subject, credential,
-			customer_id, invoice_id, checkout_session_id, amount, currency, bound_at)
+			customer_id, invoice_id, amount, currency)
 			SELECT merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, 'critical:second-agreement', status,
 			attempts, next_attempt_at, origin, origin_reason, actor, result_evidence, executed_at, psp_id, custodian_id, subject, credential,
-			customer_id, invoice_id, checkout_session_id, amount, currency, bound_at
+			customer_id, invoice_id, amount, currency
 			FROM `+intents+" WHERE merchant_id = $1 AND intent_type = 'nmi_sale' AND status = 'succeeded'", a.alpha.MerchantID().UUID())
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())

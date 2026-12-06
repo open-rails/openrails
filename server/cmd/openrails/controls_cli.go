@@ -115,6 +115,10 @@ func retiredRebillsCmd() *cobra.Command {
 		Hidden:             true,
 		DisableFlagParsing: true,
 		Args:               cobra.ArbitraryArgs,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			cmd.SilenceUsage = true
+			return nil
+		},
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return errors.New("`openrails merchant rebills` was retired: use `openrails merchant writes limited` to hold automated renewals and retries while allowing customer checkouts and cancellations, or `openrails merchant writes full` to run them")
 		},

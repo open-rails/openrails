@@ -88,16 +88,26 @@ func TestCustomerBindingContracts(t *testing.T) {
 		for _, route := range httproutes.Catalog() {
 			declared[route.Key()] = route
 		}
+		emittedPaths := map[string]bool{}
+		for _, route := range routes {
+			if route.Method != http.MethodOptions {
+				emittedPaths[route.Path] = true
+			}
+		}
 		mux := http.NewServeMux()
 		for _, route := range routes {
 			require.NotContains(t, route.Path, "network-link")
-			// Each is a customer route of the catalog, mapped under the prefix.
+			// Each is a customer route of the catalog (or its CORS preflight OPTIONS), mapped under the prefix.
 			rest, ok := strings.CutPrefix(route.Path, selection.Prefix)
 			require.True(t, ok, "%s %s is not under the prefix", route.Method, route.Path)
-			catalog, ok := declared[route.Method+" /v1/me"+rest]
-			require.True(t, ok, "%s %s maps no catalog route", route.Method, route.Path)
-			require.Equal(t, httproutes.Customer, catalog.Group, catalog.Key())
-			require.Equal(t, httproutes.AuthCustomer, catalog.Auth, catalog.Key())
+			if route.Method == http.MethodOptions {
+				require.True(t, emittedPaths[route.Path], "%s %s has no mapped customer route", route.Method, route.Path)
+			} else {
+				catalog, ok := declared[route.Method+" /v1/me"+rest]
+				require.True(t, ok, "%s %s maps no catalog route", route.Method, route.Path)
+				require.Equal(t, httproutes.Customer, catalog.Group, catalog.Key())
+				require.Equal(t, httproutes.AuthCustomer, catalog.Auth, catalog.Key())
+			}
 			mux.Handle(route.Method+" "+route.Path, route.Handler)
 		}
 		request := httptest.NewRequest(http.MethodGet, "/account/links/"+link+"/me/invoices/"+invoice.ID.String(), nil)

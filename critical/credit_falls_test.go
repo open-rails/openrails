@@ -185,17 +185,28 @@ func unitsOnAccountLineEarnsNothing(t *testing.T) {
 		" (merchant_id, invoice_id, customer_id, position, description, unit_amount, amount, source, created_at)"+
 		" SELECT $1, $2, $3, max(position) + 1, 'units:CREDITS', $4, $4, 'units:CREDITS', $5 FROM "+booksTable(w, "invoice_lines")+
 		" WHERE merchant_id = $1 AND invoice_id = $2 RETURNING id", merchantID, invoice.ID.UUID(), customer.UUID(), bought, w.clock.Now()).Scan(&line))
+	// Simulate a finalized usage invoice from an earlier release that included a
+	// units-bought-on-account line before finalized invoice totals became immutable.
+	tx, err := w.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	invoicesTable := booksTable(w, "invoices")
+	_, err = tx.Exec(ctx, "ALTER TABLE "+invoicesTable+" DISABLE TRIGGER guard_finalized_invoice_facts")
+	require.NoError(t, err)
 	for _, statement := range []struct {
 		sql  string
 		args []any
 	}{
 		{"INSERT INTO " + booksTable(w, "usage_line_postings") + " (merchant_id, line_id, amount, posted_at) VALUES ($1, $2, $3, $4)", []any{merchantID, line, bought, w.clock.Now()}},
-		{"UPDATE " + booksTable(w, "invoices") + " SET subtotal = subtotal + $3, total = total + $3 WHERE merchant_id = $1 AND id = $2", []any{merchantID, invoice.ID.UUID(), bought}},
+		{"UPDATE " + invoicesTable + " SET subtotal = subtotal + $3, total = total + $3 WHERE merchant_id = $1 AND id = $2", []any{merchantID, invoice.ID.UUID(), bought}},
 		{"UPDATE " + booksTable(w, "receivables") + " SET amount_due = amount_due + $3 WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", []any{merchantID, customer.UUID(), bought}},
 	} {
-		_, err := w.pool.Exec(ctx, statement.sql, statement.args...)
+		_, err := tx.Exec(ctx, statement.sql, statement.args...)
 		require.NoError(t, err)
 	}
+	_, err = tx.Exec(ctx, "ALTER TABLE "+invoicesTable+" ENABLE TRIGGER guard_finalized_invoice_facts")
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
 
 	owedIsReceivable(t, a, customer, amount("40 USD"))
 	require.EqualValues(t, amount("30 USD"), revenueIn(t, a.alpha, window(w), "USD")["usage_revenue"], "the units' line is the grant they are, not usage")

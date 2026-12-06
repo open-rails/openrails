@@ -33,7 +33,7 @@ func TestConsoleFirstRun(t *testing.T) {
 		require.Empty(t, merchant.RailsArmed, "nothing is armed until the operator declares a PSP")
 		listing, err := staffCLI(t, w, keys, nil, "merchant", "controls", "--merchant", "first-shop").Output()
 		require.NoError(t, err, string(listing))
-		require.Regexp(t, `first-shop\s+readonly\s+held\s+disarmed`, string(listing), "the console's merchant writes nothing until an operator turns writes on")
+		require.Regexp(t, `first-shop\s+readonly\s+disarmed`, string(listing), "the console's merchant writes nothing until an operator turns writes on")
 	})
 	t.Run("OR-J01-S42/a-reload-shows-the-console-frame-while-the-session-restores-then-fills-it", func(t *testing.T) {
 		consoleFirstRun(t, "reload-shows-the-frame-while-the-session-restores")

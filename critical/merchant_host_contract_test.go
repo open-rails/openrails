@@ -595,26 +595,26 @@ products:
 		require.NoError(t, err)
 		expiredAt := a.clock.Now().Add(-time.Hour)
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+checkouts+`
-			(merchant_id, id, customer_id, origin, status, currency, total, payment_method_id, payment_status, expires_at, expired_at, attribution_source)
-			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', $4, $5, 'requires_payment_method', $6, $6, 'discarded'),
-			       ($7, $8, $3, 'customer', 'expired', 'USD', $4, NULL, 'requires_payment_method', $6, $6, 'other merchant')`,
+			(merchant_id, id, customer_id, origin, status, currency, subtotal, discount_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_exempt, total, payment_method_id, payment_status, expires_at, expired_at, attribution_source)
+			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', $4, 0, 0, 0, 'none', 'none', $4, $5, 'requires_payment_method', $6, $6, 'discarded'),
+			       ($7, $8, $3, 'customer', 'expired', 'USD', $4, 0, 0, 0, 'none', 'none', $4, NULL, 'requires_payment_method', $6, $6, 'other merchant')`,
 			merchant, checkout, customer, paidPrice.UnitAmount, method, expiredAt, otherMerchant, otherCheckout)
 		require.NoError(t, err)
 		// A zero-total purchase preserves both receipt links without creating a
 		// payment that would exercise the separate retained-history refusal.
 		_, err = a.pool.Exec(t.Context(), "WITH completed AS (INSERT INTO "+checkouts+`
-			(merchant_id, id, customer_id, origin, status, currency, total, invoice_id, payment_method_id, payment_status, expires_at, completed_at,
+			(merchant_id, id, customer_id, origin, status, currency, subtotal, discount_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_exempt, total, invoice_id, payment_method_id, payment_status, expires_at, completed_at,
 			 last_payment_error, idempotency_key, request_digest, lines_digest, customer_type, purchase_number, opened_at, submitted_at,
 			 pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, billing_country, ip_country, language,
 			 attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate)
-			VALUES ($1, $2, $3, 'merchant', 'complete', 'USD', 0, $4, $5, 'succeeded', $6, $7,
+			VALUES ($1, $2, $3, 'merchant', 'complete', 'USD', 0, 0, 0, 0, 'none', 'none', 0, $4, $5, 'succeeded', $6, $7,
 			        '{"message":"prior attempt"}', 'checkout-purge', repeat('b', 32)::bytea, repeat('c', 32)::bytea, 'new', 1, $7, $7,
 			        repeat('a', 32)::bytea, 'https://example.com/paid', 'https://example.com/canceled', true, false, 'US', 'CA', 'en',
 			        'email', 'online', 'promotion', 'term', 'content', 'referrer', 'affiliate')
 			RETURNING merchant_id, id, customer_id, invoice_id, completed_at
 			) INSERT INTO `+invoices+`
-			(merchant_id, id, customer_id, origin, status, currency, total, number, payment_status, completed_at, checkout_session_id, collection_method)
-			SELECT merchant_id, invoice_id, customer_id, 'checkout', 'paid', 'USD', 0, 1001, 'succeeded', completed_at, id, 'charge_automatically' FROM completed`,
+			(merchant_id, id, customer_id, origin, status, currency, subtotal, total, number, payment_status, finalized_at, completed_at, checkout_session_id, collection_method)
+			SELECT merchant_id, invoice_id, customer_id, 'checkout', 'paid', 'USD', 0, 0, 1001, 'succeeded', completed_at, completed_at, id, 'charge_automatically' FROM completed`,
 			merchant, keptCheckout, customer, keptInvoice, method, a.clock.Now(), expiredAt)
 		require.NoError(t, err)
 		inserted, err := a.pool.Exec(t.Context(), "INSERT INTO "+lines+`
@@ -716,8 +716,8 @@ products:
 		// The checkout and payment both record that the refund is still owed.
 		occurred := a.clock.Now()
 		_, err = a.pool.Exec(t.Context(), "WITH expired AS (INSERT INTO "+table("checkout_sessions")+`
-			(merchant_id, id, customer_id, origin, status, currency, total, payment_id, payment_status, expires_at, expired_at, attribution_source)
-			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', $4, $5, 'succeeded', $6, $6, 'late-capture')
+			(merchant_id, id, customer_id, origin, status, currency, subtotal, discount_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_exempt, total, payment_id, payment_status, expires_at, expired_at, attribution_source)
+			VALUES ($1, $2, $3, 'customer', 'expired', 'USD', $4, 0, 0, 0, 'none', 'none', $4, $5, 'succeeded', $6, $6, 'late-capture')
 			RETURNING merchant_id, id, customer_id, currency, total, payment_id
 			) INSERT INTO `+table("payments")+`
 			(merchant_id, id, customer_id, channel, rail, psp_id, transaction_id, amount, currency, occurred_at, checkout_session_id)
