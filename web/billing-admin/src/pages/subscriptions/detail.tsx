@@ -71,7 +71,11 @@ import {
   useMerchantConfig,
 } from "#orba/lib/capabilities"
 import { SubscriptionHistory, SubscriptionRenewals } from "./history"
-import { SubscriptionStatus, endSeen, stateLabel } from "./status"
+import {
+  SubscriptionStatus,
+  endSeen,
+  statusLabel as subscriptionStatusLabel,
+} from "./status"
 import { CustomerName } from "#orba/components/customer-name"
 
 export function SubscriptionDetailPage() {
@@ -222,7 +226,7 @@ export function SubscriptionDetailPage() {
         </Fact>
         <Fact label={adminText("Status")}>
           <span className="flex flex-col">
-            <span>{stateLabel(sub, adminText)}</span>
+            <span>{subscriptionStatusLabel(sub, adminText)}</span>
             {endSeen(sub) && (
               <span className="text-xs text-muted-foreground">
                 {adminText(endSeen(sub)!)}
@@ -239,9 +243,11 @@ export function SubscriptionDetailPage() {
           {sub.started_at ? formatDay(sub.started_at) : adminText("Unknown")}
         </Fact>
         <Fact
-          label={adminText(sub.state === "ended" ? "Ended" : "Current period")}
+          label={adminText(
+            sub.status === "canceled" ? "Ended" : "Current period"
+          )}
         >
-          {sub.state === "ended" ? (
+          {sub.status === "canceled" ? (
             sub.ended_at ? (
               formatDay(sub.ended_at)
             ) : (

@@ -39,6 +39,6 @@ func (s *SubscriptionLifecycleService) AskProviderPastGrace(ctx context.Context,
 // recorded since is none. Reports whether it moved.
 func (s *SubscriptionLifecycleService) AskProviderOverdueRenewal(ctx context.Context, d *db.DB, id uuid.UUID, periodEnd time.Time) (bool, error) {
 	return s.Decide(ctx, d, id, lifecycle.RenewalOverdue{}, EffectOptions{}, func(_ context.Context, _ *db.DB, locked *models.Subscription) (bool, error) {
-		return locked.Status == models.StatusActive && locked.CollectionPolicy != models.CollectionPolicyEngine && samePeriodEnd(&periodEnd, locked.CurrentPeriodEndsAt), nil
+		return locked.Status == models.StatusActive && !locked.CancelAtPeriodEnd && locked.CollectionPolicy != models.CollectionPolicyEngine && samePeriodEnd(&periodEnd, locked.CurrentPeriodEndsAt), nil
 	})
 }

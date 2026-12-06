@@ -16,7 +16,7 @@ import (
 // Each write of a subscription's status or deletion calls it in its
 // transaction; a live subscription's invoices are left alone.
 func voidEndedRenewals(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) error {
-	if s.Status != "canceled" && s.DeletedAt == nil {
+	if s.Status != "canceled" && !s.CancelAtPeriodEnd && s.DeletedAt == nil {
 		return nil
 	}
 	voided, err := q.VoidEndedRenewalInvoices(ctx, gen.VoidEndedRenewalInvoicesParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})

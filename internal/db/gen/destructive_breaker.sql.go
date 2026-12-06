@@ -60,8 +60,9 @@ WITH spent AS (
    AND greatest(admitted_at,finished_at)>=$3::timestamptz
  UNION ALL
  SELECT 1, occurred_at, false FROM billing.subscription_changes
- WHERE kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
-   AND origin='user' AND occurred_at>=$3::timestamptz
+ WHERE kind='status' AND origin='user' AND occurred_at>=$3::timestamptz
+   AND ((to_status='canceled' AND from_status IS DISTINCT FROM 'canceled' AND decision IS DISTINCT FROM 'period_ended')
+        OR (to_status<>'canceled' AND cancel_type IS NOT NULL AND decision='cancel'))
  UNION ALL
  SELECT 1, admitted_at, false FROM billing.provider_intents
  WHERE admitted_at>=$3::timestamptz
@@ -113,8 +114,9 @@ WITH spent AS (
    AND greatest(admitted_at,finished_at)>=$4::timestamptz
  UNION ALL
  SELECT 1, occurred_at, false FROM billing.subscription_changes
- WHERE merchant_id=$2::uuid AND kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
-   AND origin='user' AND occurred_at>=$4::timestamptz
+ WHERE merchant_id=$2::uuid AND kind='status' AND origin='user' AND occurred_at>=$4::timestamptz
+   AND ((to_status='canceled' AND from_status IS DISTINCT FROM 'canceled' AND decision IS DISTINCT FROM 'period_ended')
+        OR (to_status<>'canceled' AND cancel_type IS NOT NULL AND decision='cancel'))
  UNION ALL
  SELECT 1, admitted_at, false FROM billing.provider_intents
  WHERE merchant_id=$2::uuid AND admitted_at>=$4::timestamptz

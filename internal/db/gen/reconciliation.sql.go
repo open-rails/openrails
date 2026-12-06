@@ -505,7 +505,7 @@ SELECT DISTINCT d.merchant_id
 FROM (
     SELECT s.merchant_id, s.psp_id
       FROM billing.subscriptions s
-     WHERE s.status = 'active'
+     WHERE s.status = 'active' AND NOT s.cancel_at_period_end
        AND ((s.rail = 'nmi' AND s.current_period_ends_at < $1::timestamptz)
             OR (s.rail <> 'nmi' AND s.current_period_ends_at < $2::timestamptz))
        AND s.collection_policy <> 'engine'
@@ -565,7 +565,7 @@ SELECT s.id, s.psp_id, s.rail, s.status, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid
   AND s.deleted_at IS NULL
-  AND ((s.status = 'active' AND s.collection_policy <> 'engine')
+  AND ((s.status = 'active' AND NOT s.cancel_at_period_end AND s.collection_policy <> 'engine')
        OR (s.status = 'past_due' AND s.collection_policy = 'provider'
            AND (s.provider_read_at IS NULL OR s.provider_read_at < $2::timestamptz)))
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
@@ -1500,7 +1500,7 @@ func (q *Queries) ReconcileListPricesWithPSPLinks(ctx context.Context, arg Recon
 
 const reconcileListSubscriptionsByRails = `-- name: ReconcileListSubscriptionsByRails :many
 SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subscriptions.product_id,
-       subscriptions.row_version, subscriptions.status, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
+       subscriptions.row_version, subscriptions.status, subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
        charged.id AS payment_method_id,
        subscriptions.current_period_starts_at, subscriptions.current_period_ends_at,
        subscriptions.started_at, subscriptions.ended_at, subscriptions.canceled_at, subscriptions.cancel_type,
@@ -1545,6 +1545,7 @@ type ReconcileListSubscriptionsByRailsRow struct {
 	ProductID                     uuid.UUID
 	RowVersion                    int64
 	Status                        string
+	CancelAtPeriodEnd             bool
 	Rail                          string
 	CollectionPolicy              string
 	RailSubscriptionID            *string
@@ -1589,6 +1590,7 @@ func (q *Queries) ReconcileListSubscriptionsByRails(ctx context.Context, arg Rec
 			&i.ProductID,
 			&i.RowVersion,
 			&i.Status,
+			&i.CancelAtPeriodEnd,
 			&i.Rail,
 			&i.CollectionPolicy,
 			&i.RailSubscriptionID,
@@ -1722,7 +1724,7 @@ WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $12
         -- so the dedupe is PSP-scoped.
         AND s.psp_id = $9::uuid
   )
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type ReconcileMaterializeSubscriptionParams struct {
@@ -1820,6 +1822,7 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}

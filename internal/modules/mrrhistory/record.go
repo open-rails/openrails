@@ -150,7 +150,7 @@ func CancelReason(ctx context.Context, q *gen.Queries, merchant, subscription uu
 
 // factsDiffer reports a change of anything the MRR facts read.
 func factsDiffer(o, n *gen.BillingSubscription) bool {
-	return o.Status != n.Status || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
+	return o.Status != n.Status || o.CancelAtPeriodEnd != n.CancelAtPeriodEnd || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
 		!sameTime(o.StartedAt, n.StartedAt) || !sameTime(o.EndedAt, n.EndedAt) || !sameTime(o.CurrentPeriodStartsAt, n.CurrentPeriodStartsAt) ||
 		!sameTime(o.CurrentPeriodEndsAt, n.CurrentPeriodEndsAt) || !sameTime(o.DeletedAt, n.DeletedAt) || !sameString(o.CancelType, n.CancelType) ||
 		!sameTime(o.CanceledAt, n.CanceledAt) || !sameString(o.UnverifiedReason, n.UnverifiedReason)
@@ -231,7 +231,7 @@ func causeOf(o, n *gen.BillingSubscription) string {
 		return CausePriceChange
 	case !sameInt32(o.Quantity, n.Quantity):
 		return CauseSeatChange
-	case o.Status == "canceled":
+	case o.Status == "canceled" || o.CancelAtPeriodEnd:
 		return CauseResumed
 	}
 	return CauseRenewed
@@ -276,7 +276,7 @@ func levelRows(s *gen.BillingSubscription, prev, cur level, at time.Time, cause 
 // reversal when a resume takes the open one back, an amendment when the
 // open one's type, decision date, end or reason changed. None is overwritten.
 func cancelRow(s *gen.BillingSubscription, prev *gen.LatestMRRLogRow, who Who) (logRow, bool) {
-	canceled := s.Status == "canceled" && s.DeletedAt == nil
+	canceled := (s.Status == "canceled" || s.CancelAtPeriodEnd) && s.DeletedAt == nil
 	open := prev != nil && prev.Action != nil && *prev.Action != "reversed"
 	switch {
 	case canceled && !open:
@@ -306,12 +306,16 @@ func decision(s *gen.BillingSubscription, action string, base time.Time, who Who
 	if s.CancelType != nil {
 		cancelType = *s.CancelType
 	}
+	endsAt := s.EndedAt
+	if endsAt == nil && s.CancelAtPeriodEnd {
+		endsAt = s.CurrentPeriodEndsAt
+	}
 	at := base
 	if s.CanceledAt != nil {
 		at = *s.CanceledAt
 	}
-	if s.EndedAt != nil && s.EndedAt.Before(at) {
-		at = *s.EndedAt
+	if endsAt != nil && endsAt.Before(at) {
+		at = *endsAt
 	}
 	at = truncate(at)
 	occurredAt := s.UpdatedAt
@@ -319,7 +323,7 @@ func decision(s *gen.BillingSubscription, action string, base time.Time, who Who
 		occurredAt = at
 	}
 	r := newRow(s, "cancel", occurredAt)
-	r.Action, r.CancelType, r.DecidedAt, r.EndsAt = &action, &cancelType, &at, truncatePtr(s.EndedAt)
+	r.Action, r.CancelType, r.DecidedAt, r.EndsAt = &action, &cancelType, &at, truncatePtr(endsAt)
 	r.Reason, r.Actor, r.Origin = text(who.Reason), text(who.Actor), text(who.Origin)
 	if r.Reason == nil {
 		r.Reason = reason
@@ -346,7 +350,7 @@ func riskReason(s *gen.BillingSubscription) *string {
 // at its period end it keeps its reason until its MRR ends, and a pruned
 // one adds none to keep.
 func riskRow(s *gen.BillingSubscription, prev *gen.LatestMRRLogRow) (logRow, bool) {
-	if s.DeletedAt != nil || s.Status == "canceled" {
+	if s.DeletedAt != nil || s.Status == "canceled" || s.CancelAtPeriodEnd {
 		return logRow{}, false
 	}
 	reason := riskReason(s)

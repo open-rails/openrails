@@ -521,6 +521,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 				kind = models.CancelTypeChargeback
 			}
 			subscription.Status = models.StatusCanceled
+			subscription.CancelAtPeriodEnd = false
 			subscription.CancelType = &kind
 			subscription.CanceledAt = &at
 			subscription.EndedAt = &at
@@ -739,7 +740,7 @@ func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx c
 			}
 		}
 		_, terminal := TerminalCancelReason(subscription)
-		terminal = terminal || (subscription.CollectionPolicy == models.CollectionPolicyEngine && subscription.Status == models.StatusCanceled)
+		terminal = terminal || (subscription.CollectionPolicy == models.CollectionPolicyEngine && (subscription.Status == models.StatusCanceled || subscription.CancelAtPeriodEnd))
 		if terminal {
 			if metadata == nil {
 				metadata = map[string]any{}
@@ -826,7 +827,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			terminal = terminal && !params.AllowTerminalReactivation
 			recordParams := params
 			advances := bill.Settled && bill.Kind == "renewal" && (subscription.CurrentPeriodEndsAt == nil || bill.PeriodEnd.After(*subscription.CurrentPeriodEndsAt))
-			if advances && !terminal && !params.KeepCanceled && subscription.Status == models.StatusCanceled {
+			if advances && !terminal && !params.KeepCanceled && (subscription.Status == models.StatusCanceled || subscription.CancelAtPeriodEnd) {
 				// The renewal restores the canceled row: its charge is no
 				// charge after cancellation.
 				restoring := *bill
@@ -1415,17 +1416,17 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	// Merchant cancellation admits a live engine obligation, unverified
 	// included, under the same row lock as the mutation (CheckCancel's rule).
 	// A later terminal state stays terminal.
-	if subscription.CollectionPolicy == models.CollectionPolicyEngine && params.CancelType == models.CancelTypeMerchant && !subscription.Status.Live() && !(params.RevokeAccess && subscription.Status == models.StatusCanceled) {
+	if subscription.CollectionPolicy == models.CollectionPolicyEngine && params.CancelType == models.CancelTypeMerchant && (!subscription.Status.Live() || subscription.CancelAtPeriodEnd) && !(params.RevokeAccess && (subscription.Status == models.StatusCanceled || subscription.CancelAtPeriodEnd)) {
 		return nil, ErrSubscriptionNotActive
 	}
 
 	// A replayed engine user cancel cannot soften a later merchant or system
 	// cancellation. The locked current row is the lifecycle authority.
-	if subscription.CollectionPolicy == models.CollectionPolicyEngine && subscription.Status == models.StatusCanceled && params.CancelType == models.CancelTypeUser {
+	if subscription.CollectionPolicy == models.CollectionPolicyEngine && (subscription.Status == models.StatusCanceled || subscription.CancelAtPeriodEnd) && params.CancelType == models.CancelTypeUser {
 		return result, nil
 	}
 
-	if params.RefuseOwnedRenewal && subscription.Rail == models.RailSolana && subscription.Status != models.StatusCanceled {
+	if params.RefuseOwnedRenewal && subscription.Rail == models.RailSolana && subscription.Status != models.StatusCanceled && !subscription.CancelAtPeriodEnd {
 		submitted, err := txDB.Gen(ctx).HasSubmittedSolanaPull(ctx, gen.HasSubmittedSolanaPullParams{MerchantID: subscription.MerchantID, SubscriptionID: subscription.ID})
 		if err != nil {
 			return nil, err
@@ -1514,11 +1515,21 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	// The row version the decision wrote identifies this cancellation,
 	// including retries after rollback and a later revoke of a period-end
 	// cancellation.
+	eventType := models.NotificationSubscriptionEnded
+	data := models.NotificationData{Reason: string(reason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)}
+	if subscription.CancelAtPeriodEnd {
+		eventType = models.NotificationSubscriptionCanceled
+		data.AccessEnded = false
+		if subscription.CurrentPeriodEndsAt != nil {
+			at := subscription.CurrentPeriodEndsAt.UTC()
+			data.EndedAt = &at
+		}
+	}
 	notification := &models.NotificationEvent{
 		ID:         uuidutil.ChildV7(subscription.ID, fmt.Sprintf("canceled:%d", subscription.RowVersion)),
 		CustomerID: subscription.CustomerID,
-		EventType:  models.NotificationSubscriptionEnded,
-		Data:       models.NotificationData{Reason: string(reason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
+		EventType:  eventType,
+		Data:       data,
 		CreatedAt:  now,
 	}
 	if err := CreateNotificationIfAbsent(ctx, txDB, notification); err != nil {
@@ -1574,7 +1585,7 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	if endedAt.Before(canceledAt) {
 		canceledAt = endedAt
 	}
-	wasCanceled := sub.Status == models.StatusCanceled
+	wasCanceled := sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd
 	if wasCanceled && sub.EndedAt != nil && sub.EndedAt.Before(endedAt) {
 		endedAt = *sub.EndedAt
 	}
@@ -1586,7 +1597,11 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 		return nil // the first decided cancellation stands
 	}
 	cancelType := c.CancelType
-	sub.EndedAt = &endedAt
+	if sub.CancelAtPeriodEnd {
+		sub.EndedAt = nil
+	} else {
+		sub.EndedAt = &endedAt
+	}
 	sub.CancelType = &cancelType
 	sub.SetCancelReason(normalize.FromPtr(c.Reason))
 	if !wasCanceled {
@@ -1605,6 +1620,96 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	}
 
 	return nil
+}
+
+// FinalizePeriodEndCancel transitions a subscription whose scheduled
+// period-end cancellation has reached current_period_ends_at into status
+// canceled with ended_at = current_period_ends_at and emits its deferred
+// NoticeEnded notification and subscription.ended host event. Idempotent: a
+// row already finalized, resumed, or still inside its paid period is a no-op.
+func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Context, subscriptionID uuid.UUID) error {
+	observed, err := NewSubscriptionRepo(s.DB, s.Clock()).GetByID(ctx, subscriptionID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("finalize period-end cancel: load subscription %s: %w", subscriptionID, err)
+	}
+	now := s.now()
+	if !observed.CancelAtPeriodEnd || observed.Status != models.StatusActive ||
+		observed.CurrentPeriodEndsAt == nil || observed.CurrentPeriodEndsAt.After(now) {
+		return nil
+	}
+	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := s.DB.NewWithPgxTx(tx)
+		if _, err := txdb.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: observed.MerchantID, ID: observed.CustomerID}); err != nil {
+			return err
+		}
+		sub, err := NewSubscriptionRepo(txdb, s.Clock()).GetByIDForUpdate(ctx, subscriptionID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return nil
+			}
+			return fmt.Errorf("finalize period-end cancel: lock subscription %s: %w", subscriptionID, err)
+		}
+		effects, err := Transition(sub, lifecycle.PeriodEnded{At: now}, now)
+		if err != nil {
+			return fmt.Errorf("finalize period-end cancel %s: %w", sub.ID, err)
+		}
+		if len(effects) == 0 {
+			return nil
+		}
+		if err := NewSubscriptionRepo(txdb, s.Clock()).UpdateAt(ctx, sub, now); err != nil {
+			return fmt.Errorf("finalize period-end cancel: update subscription %s: %w", sub.ID, err)
+		}
+		entSvc := s.newLifecycleEntitlementService(txdb)
+		if err := entSvc.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
+			return fmt.Errorf("finalize period-end cancel: revoke grace %s: %w", sub.ID, err)
+		}
+		reason := SubscriptionEndReasonUnknown
+		if sub.CancelType != nil {
+			switch *sub.CancelType {
+			case models.CancelTypeUser:
+				reason = SubscriptionEndReasonUserCancel
+			case models.CancelTypeMerchant:
+				reason = SubscriptionEndReasonAdmin
+			case models.CancelTypeExpired:
+				reason = SubscriptionEndReasonExpired
+			case models.CancelTypeChargeback:
+				reason = SubscriptionEndReasonChargeback
+			}
+		}
+		// Skip queueing NoticeEnded if another grant for the same product still
+		// retains customer access (otherwise qualifyMembershipAccessNotification
+		// would downgrade it into a duplicate subscription_canceled email), or
+		// if a subscription_ended notice was already emitted at/after ended_at.
+		access, err := txdb.Gen(ctx).SubscriptionNotificationAccess(ctx, gen.SubscriptionNotificationAccessParams{
+			MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, SubscriptionID: sub.ID.String(), AtTime: now,
+		})
+		if err != nil {
+			return fmt.Errorf("finalize period-end cancel: check access %s: %w", sub.ID, err)
+		}
+		if !access.Retained && !access.ClosedAt.IsZero() {
+			var already bool
+			if sub.EndedAt != nil {
+				already, err = txdb.Gen(ctx).SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{
+					MerchantID: sub.MerchantID,
+					CustomerID: sub.CustomerID,
+					ProductID:  billing.ProductID(sub.ProductID).String(),
+					Since:      sub.EndedAt.UTC(),
+				})
+				if err != nil {
+					return fmt.Errorf("finalize period-end cancel: check notice dedupe %s: %w", sub.ID, err)
+				}
+			}
+			if !already {
+				if _, err := s.queueNotice(ctx, txdb, sub, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason}, now); err != nil {
+					return fmt.Errorf("finalize period-end cancel: queue notice %s: %w", sub.ID, err)
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // withLockedSubscription refreshes a caller snapshot under the same row lock
@@ -1822,7 +1927,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		}
 
 		// A late event must preserve the existing cancellation and its terminal reason.
-		if subscription.Status == models.StatusCanceled {
+		if subscription.Status == models.StatusCanceled || subscription.CancelAtPeriodEnd {
 			return nil
 		}
 		if params.Expect != nil {

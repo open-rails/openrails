@@ -100,7 +100,7 @@ FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid
   AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND (s.status IN ('unverified', 'past_due', 'awaiting_method')
-       OR (s.status = 'active'
+       OR (s.status = 'active' AND NOT s.cancel_at_period_end
            AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)
                 OR (s.rail <> 'nmi' AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz))))
   AND (COALESCE(s.current_period_ends_at, '0001-01-01 00:00:00+00'::timestamptz), s.id) > (sqlc.arg(after_due_at)::timestamptz, sqlc.arg(after_id)::uuid)
@@ -122,7 +122,7 @@ SELECT
         AND a.attempted_at > sqlc.arg(from_at)::timestamptz AND a.attempted_at <= sqlc.arg(through)::timestamptz)::bigint AS failed,
     (SELECT count(*) FROM billing.subscriptions s
       WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.deleted_at IS NULL
-        AND s.status = 'canceled' AND s.canceled_at > sqlc.arg(from_at)::timestamptz AND s.canceled_at <= sqlc.arg(through)::timestamptz)::bigint AS canceled,
+        AND (s.status = 'canceled' OR s.cancel_at_period_end) AND s.canceled_at > sqlc.arg(from_at)::timestamptz AND s.canceled_at <= sqlc.arg(through)::timestamptz)::bigint AS canceled,
     (SELECT count(*) FROM billing.subscriptions s
       WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.deleted_at IS NULL
         AND s.status = 'unverified')::bigint AS unconfirmed;
@@ -147,7 +147,7 @@ JOIN (SELECT DISTINCT ON (l.subscription_id) l.subscription_id, l.currency, l.mr
       ORDER BY l.subscription_id, l.occurred_at DESC, l.id DESC) m ON m.subscription_id = s.id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND m.mrr > 0
   AND ((s.status = 'unverified' AND s.unverified_reason = 'awaiting_provider')
-       OR (s.status = 'active' AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
+       OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
            AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)))
 GROUP BY s.psp_id, m.currency
 ORDER BY s.psp_id, m.currency;

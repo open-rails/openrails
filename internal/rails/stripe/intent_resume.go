@@ -50,7 +50,7 @@ func (h *StripeResumeHandler) CheckRelevance(ctx context.Context, intent gen.Bil
 		}
 		return intents.Relevance{}, err
 	}
-	if sub.Status == models.StatusCanceled {
+	if sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd {
 		return intents.SupersededBy("subscription canceled again"), nil
 	}
 	return awaitEarlierStripeWrite(ctx, h.DB, intent, h.Clock)

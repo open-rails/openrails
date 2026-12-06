@@ -147,7 +147,7 @@ func AdminSubscriptionChangeOptions(r *httprequest.Request) {
 // adminTierChangeAdmissible applies the operator-route guards to a new tier
 // change; a replay never reaches them.
 func adminTierChangeAdmissible(r *httprequest.Request, subscription *models.Subscription) bool {
-	if subscription.Status != models.StatusActive && subscription.Status != models.StatusPastDue {
+	if (subscription.Status != models.StatusActive && subscription.Status != models.StatusPastDue) || subscription.CancelAtPeriodEnd {
 		r.ErrorCode(billing.CodeResourceConflict, "only active or past-due subscriptions can change")
 		return false
 	}

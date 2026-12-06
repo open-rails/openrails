@@ -216,7 +216,7 @@ func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingProvid
 		if err != nil {
 			return intents.Parked(err.Error())
 		}
-		if sub.Status != models.StatusActive || sub.PriceID != p.OldPriceID || sub.PspID != *in.PspID || sub.RailSubscriptionID != p.OldProviderSubscriptionID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PeriodEnd) {
+		if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd || sub.PriceID != p.OldPriceID || sub.PspID != *in.PspID || sub.RailSubscriptionID != p.OldProviderSubscriptionID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PeriodEnd) {
 			return h.terminal(ctx, in, intents.Terminal("subscription changed before the tier change was charged"))
 		}
 		// The schedule must be one this upgrade can move before its

@@ -118,7 +118,8 @@ func TestSubscriptions(t *testing.T) {
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
 		require.True(t, canceled.Resumable, "an ordinary customer cancellation remains reversible within the paid period")
-		require.Equal(t, "canceled", string(canceled.Status))
+		require.Equal(t, "active", string(canceled.Status))
+		require.True(t, canceled.CancelAtPeriodEnd)
 		sameInstant(t, end, *canceled.CurrentPeriodEndsAt)
 		require.Equal(t, renewing, mrr(), "a subscription canceled at period end adds its MRR until its end")
 		scheduled, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"scheduled_mrr"}, By: []string{"movement"},
@@ -137,6 +138,7 @@ func TestSubscriptions(t *testing.T) {
 		resumed, err := invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, "active", string(resumed.Status))
+		require.False(t, resumed.CancelAtPeriodEnd)
 		sameInstant(t, end, *resumed.CurrentPeriodEndsAt)
 		require.Equal(t, renewing, mrr())
 		require.Len(t, provider.effects(t), 1, "cancel/resume inside the paid period does not buy another period")
@@ -168,7 +170,8 @@ func TestSubscriptions(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled map[string]any
 		require.NoError(t, json.Unmarshal(raw, &canceled))
-		require.Equal(t, "canceled", canceled["status"])
+		require.Equal(t, "active", canceled["status"])
+		require.Equal(t, true, canceled["cancel_at_period_end"])
 		require.NotContains(t, canceled, "cancel_feedback")
 		// Its billing facts stay: a member's cancel, decided by her, no reason.
 		decisions := cancelDecisions(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID())

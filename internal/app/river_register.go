@@ -265,9 +265,13 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Pages: r.Collector, Clock: clock}
 	storedCards := &riverjobs.StoredCardRefreshDueWorker{DB: r.DB, Clock: clock, Merchants: func() *merchants.Service { return r.Merchants }, Posture: r.Posture(), Tokens: r.CollectionResolver, Log: r.Log}
 	posting := &riverjobs.UsagePostingWorker{DB: r.DB, Ledger: r.LedgerService, Log: r.Log}
+	periodEndCancels := &riverjobs.CancelAtPeriodEndWorker{DB: r.DB, Lifecycle: r.SubscriptionLifecycleService, Clock: clock, Log: r.Log}
 	scans := []riverjobs.Scan{
 		// A day's usage posts once its day ends, before anything bills it.
 		{Kind: riverjobs.KindUsagePosting, Run: posting.Pass, DueBy: posting.DueBy},
+		// Period-end cancellations whose paid period ended finalize before
+		// dunning or renewals run.
+		{Kind: riverjobs.KindCancelAtPeriodEnd, Run: periodEndCancels.Pass, DueBy: periodEndCancels.DueBy},
 		{Kind: riverjobs.KindDunning, Run: dunning.Pass, DueBy: dunning.DueBy},
 		{Kind: riverjobs.KindPSPReadRetry, Run: r.Verifier.RetryDue},
 		{Kind: riverjobs.KindCreditExpiry, Run: creditExpiry.Pass, DueBy: creditExpiry.DueBy},

@@ -60,8 +60,8 @@ func (h *NMICancelAdapter) CheckRelevance(ctx context.Context, intent gen.Billin
 		}
 		return intents.Relevance{}, err
 	}
-	if sub.Status != models.StatusCanceled || sub.DeletionScheduledAt == nil {
-		return intents.SupersededBy(fmt.Sprintf("subscription no longer awaiting deferred delete (status=%s, marker_set=%t) — resumed or already finalized", sub.Status, sub.DeletionScheduledAt != nil)), nil
+	if (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) || sub.DeletionScheduledAt == nil {
+		return intents.SupersededBy(fmt.Sprintf("subscription no longer awaiting deferred delete (status=%s, cancel_at_period_end=%t, marker_set=%t) — resumed or already finalized", sub.Status, sub.CancelAtPeriodEnd, sub.DeletionScheduledAt != nil)), nil
 	}
 	return intents.StillRelevant(), nil
 }
@@ -90,7 +90,7 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingProvid
 		// (no provider write attempted) retryable failure.
 		return intents.Retryable("load subscription: " + err.Error())
 	}
-	if sub.Status != models.StatusCanceled || sub.DeletionScheduledAt == nil {
+	if (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) || sub.DeletionScheduledAt == nil {
 		return intents.ParkedBeforeEffect("subscription is no longer awaiting this deletion")
 	}
 	psid := strings.TrimSpace(sub.RailSubscriptionID)
@@ -119,7 +119,7 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingProvid
 		if current.MerchantID != intent.MerchantID || current.PspID != *intent.PspID || current.RailSubscriptionID != psid {
 			return intents.ErrNMIDeleteTargetChanged
 		}
-		if current.Status != models.StatusCanceled || current.DeletionScheduledAt == nil {
+		if (current.Status != models.StatusCanceled && !current.CancelAtPeriodEnd) || current.DeletionScheduledAt == nil {
 			return errors.New("subscription is no longer awaiting this deletion")
 		}
 		return nil

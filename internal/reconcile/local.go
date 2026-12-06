@@ -35,6 +35,7 @@ type LocalSubscription struct {
 	CycleMonths                   int    // PriceID's calendar billing cycle in months, when set
 	ProductID                     uuid.UUID
 	Status                        string
+	CancelAtPeriodEnd             bool
 	Rail                          string
 	RailSubscriptionID            string
 	CustomerEmail                 string // the customer's, for identity matching
@@ -206,6 +207,7 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 			PriceCurrency:               models.DerefStr(row.PriceCurrency),
 			ProductID:                   row.ProductID,
 			Status:                      string(row.Status),
+			CancelAtPeriodEnd:           row.CancelAtPeriodEnd,
 			Rail:                        row.Rail,
 			CollectionPolicy:            models.CollectionPolicy(row.CollectionPolicy),
 			RailSubscriptionID:          models.DerefStr(row.RailSubscriptionID),

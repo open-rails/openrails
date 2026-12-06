@@ -49,12 +49,16 @@ func LockSeatMembership(ctx context.Context, d *db.DB, terms InitialMembershipTe
 		return nil, ErrUpgradeReplacedChanged
 	}
 	if !admission {
-		if sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && (sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser) {
+		userCanceled := (sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd) && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUser
+		if (!sub.CancelAtPeriodEnd && sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) && !userCanceled {
+			return nil, ErrUpgradeReplacedChanged
+		}
+		if sub.CancelAtPeriodEnd && !userCanceled {
 			return nil, ErrUpgradeReplacedChanged
 		}
 		return sub, nil
 	}
-	if sub.Status != models.StatusActive || !terms.PeriodEnd.After(terms.AcceptedAt) || sub.DeletionScheduledAt != nil {
+	if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd || !terms.PeriodEnd.After(terms.AcceptedAt) || sub.DeletionScheduledAt != nil {
 		return nil, ErrUpgradeRenewalDue
 	}
 	if charged, err := PaymentMethodOf(ctx, d.Gen(ctx), sub); err != nil {

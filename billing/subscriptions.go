@@ -6,8 +6,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// SubscriptionStatus is a subscription's lifecycle state: whether it will
-// rebill.
+// SubscriptionStatus is a subscription's lifecycle state.
 type SubscriptionStatus string
 
 const (
@@ -20,36 +19,10 @@ const (
 	SubscriptionUnverified SubscriptionStatus = "unverified"
 )
 
-// SubscriptionState is a subscription's status as a merchant reads it: its
-// stored status, a canceled one split by whether its paid access still runs.
-type SubscriptionState string
-
-const (
-	// SubscriptionStateActive renews (status active).
-	SubscriptionStateActive SubscriptionState = "active"
-	// SubscriptionStateOverdue: a renewal declined and its retries run
-	// (past_due).
-	SubscriptionStateOverdue SubscriptionState = "overdue"
-	// SubscriptionStateNeedsPaymentMethod: retries wait for a new card
-	// (awaiting_method).
-	SubscriptionStateNeedsPaymentMethod SubscriptionState = "needs_payment_method"
-	// SubscriptionStateEnding: canceled, its paid access running to the
-	// period's end (CancelScheduled).
-	SubscriptionStateEnding SubscriptionState = "ending"
-	// SubscriptionStateEnded: canceled, its access over or its end unknown;
-	// CancelType says why.
-	SubscriptionStateEnded SubscriptionState = "ended"
-	// SubscriptionStateUnconfirmed: its provider has not confirmed it yet
-	// (unverified); its access is kept.
-	SubscriptionStateUnconfirmed SubscriptionState = "unconfirmed"
-	// SubscriptionStatePending waits for its first payment (pending).
-	SubscriptionStatePending SubscriptionState = "pending"
-)
-
-// SubscriptionStates is every SubscriptionState.
-func SubscriptionStates() []SubscriptionState {
-	return []SubscriptionState{SubscriptionStateActive, SubscriptionStateOverdue, SubscriptionStateNeedsPaymentMethod,
-		SubscriptionStateEnding, SubscriptionStateEnded, SubscriptionStateUnconfirmed, SubscriptionStatePending}
+// SubscriptionStatuses is every SubscriptionStatus.
+func SubscriptionStatuses() []SubscriptionStatus {
+	return []SubscriptionStatus{SubscriptionActive, SubscriptionPastDue, SubscriptionAwaitingMethod,
+		SubscriptionUnverified, SubscriptionPending, SubscriptionCanceled}
 }
 
 // SubscriptionSort orders a subscription list. Each order has one direction;
@@ -82,9 +55,10 @@ type SubscriptionListParams struct {
 	IDs        []SubscriptionID   `form:"ids,comma"`
 	CustomerID CustomerID         `form:"customer_id"`
 	Status     SubscriptionStatus `form:"status"`
-	// State keeps the subscriptions in that state as of now.
-	State     SubscriptionState `form:"state"`
-	ProductID ProductID         `form:"product_id"`
+	// CancelAtPeriodEnd keeps subscriptions scheduled to cancel at the end of
+	// their current period (true) or not (false).
+	CancelAtPeriodEnd *bool     `form:"cancel_at_period_end"`
+	ProductID         ProductID `form:"product_id"`
 	// Dunning keeps the subscriptions in dunning: past_due or
 	// awaiting_method, each with its Dunning.
 	Dunning bool             `form:"dunning"`
@@ -147,8 +121,9 @@ type Subscription struct {
 	Rail               Rail               `json:"rail"`
 	RailSubscriptionID *string            `json:"rail_subscription_id"`
 	Status             SubscriptionStatus `json:"status"`
-	// State is its status as a merchant reads it, as of the read.
-	State SubscriptionState `json:"state"`
+	// CancelAtPeriodEnd is true when the subscription is scheduled to cancel at
+	// CurrentPeriodEndsAt while remaining active until then.
+	CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
 	// Terms are what it bills each cycle; null while neither its provider nor
 	// its price states them.
 	Terms *SubscriptionTerms `json:"terms"`

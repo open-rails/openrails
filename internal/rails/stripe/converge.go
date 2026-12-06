@@ -419,11 +419,11 @@ func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, rai
 			return err
 		}
 		switch {
-		case remoteAlive && rec.CancelAtPeriodEnd && sub.Status != models.StatusCanceled && !resuming:
+		case remoteAlive && rec.CancelAtPeriodEnd && sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd && !resuming:
 			if err := s.mirrorPortalCancel(ctx, txdb, sub, now); err != nil {
 				return err
 			}
-		case remoteAlive && !rec.CancelAtPeriodEnd && sub.Status == models.StatusCanceled && !canceling &&
+		case remoteAlive && !rec.CancelAtPeriodEnd && (sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd) && !canceling &&
 			sub.CancelType != nil && *sub.CancelType == models.CancelTypeUser:
 			if err := s.mirrorPortalResume(ctx, txdb, sub, now); err != nil {
 				return err
@@ -432,7 +432,7 @@ func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, rai
 
 		var price *models.Price
 		unmapped := false
-		if sub.Status != models.StatusCanceled && !ended && rec.PriceID != "" {
+		if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd && !ended && rec.PriceID != "" {
 			if price, unmapped, err = s.paidPriceMove(ctx, sub, rec); err != nil {
 				return err
 			}

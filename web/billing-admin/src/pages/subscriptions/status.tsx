@@ -5,17 +5,29 @@ import type { Subscription } from "@openrails/billing-ui/wire"
 
 import { dunningSummary } from "./dunning"
 
-export type SubscriptionState = Subscription["state"]
+export type SubscriptionStatusValue = Subscription["status"]
 
-// STATES are the states a merchant filters by, in the list's order.
-export const STATES: { value: SubscriptionState; label: string }[] = [
-  { value: "active", label: "Active" },
-  { value: "overdue", label: "Overdue" },
-  { value: "needs_payment_method", label: "Needs new card" },
-  { value: "ending", label: "Ending" },
-  { value: "ended", label: "Ended" },
-  { value: "unconfirmed", label: "Unconfirmed" },
-  { value: "pending", label: "Pending" },
+export interface StatusTab {
+  value: string
+  label: string
+  status?: SubscriptionStatusValue
+  cancel_at_period_end?: "true" | "false"
+}
+
+// STATUS_TABS are the status filters a merchant selects in the list's order.
+export const STATUS_TABS: StatusTab[] = [
+  { value: "active", label: "Active", status: "active" },
+  { value: "past_due", label: "Overdue", status: "past_due" },
+  { value: "awaiting_method", label: "Needs new card", status: "awaiting_method" },
+  {
+    value: "ending",
+    label: "Ending",
+    status: "active",
+    cancel_at_period_end: "true",
+  },
+  { value: "canceled", label: "Ended", status: "canceled" },
+  { value: "unverified", label: "Unconfirmed", status: "unverified" },
+  { value: "pending", label: "Pending", status: "pending" },
 ]
 
 // endReason says why a subscription ended, by its cancel type. An end its
@@ -45,37 +57,44 @@ export function endSeen(sub: Pick<Subscription, "cancel_type" | "rail">) {
     : null
 }
 
-// stateLabel is a subscription's state in words: "Ends on Dec 3, 2026",
+// statusLabel is a subscription's status in words: "Ends on Dec 3, 2026",
 // "Ended · payment failed".
-export function stateLabel(
+export function statusLabel(
   sub: Pick<
     Subscription,
-    "state" | "cancel_type" | "current_period_ends_at" | "ended_at"
+    | "status"
+    | "cancel_at_period_end"
+    | "cancel_type"
+    | "current_period_ends_at"
+    | "ended_at"
   >,
   text: (message: string) => string = (m) => m
 ): string {
-  switch (sub.state) {
-    case "ending":
-      return sub.current_period_ends_at
-        ? `${text("Ends on")} ${formatDay(sub.current_period_ends_at)}`
-        : text("Ending")
-    case "ended":
-      return `${text("Ended")} · ${text(endReason(sub.cancel_type))}`
+  if (sub.status === "active" && sub.cancel_at_period_end) {
+    return sub.current_period_ends_at
+      ? `${text("Ends on")} ${formatDay(sub.current_period_ends_at)}`
+      : text("Ending")
   }
-  return text(STATES.find((s) => s.value === sub.state)?.label ?? "Unknown")
+  if (sub.status === "canceled") {
+    return `${text("Ended")} · ${text(endReason(sub.cancel_type))}`
+  }
+  return text(
+    STATUS_TABS.find((t) => t.status === sub.status && !t.cancel_at_period_end)
+      ?.label ?? "Unknown"
+  )
 }
 
-const tones: Record<SubscriptionState, string> = {
+const tones: Record<string, string> = {
   active: "bg-settled-surface text-settled",
-  overdue: "bg-held-surface text-held",
-  needs_payment_method: "bg-failed-surface text-failed",
+  past_due: "bg-held-surface text-held",
+  awaiting_method: "bg-failed-surface text-failed",
   ending: "bg-held-surface text-held",
-  ended: "bg-inactive-surface text-inactive",
-  unconfirmed: "bg-held-surface text-held",
+  canceled: "bg-inactive-surface text-inactive",
+  unverified: "bg-held-surface text-held",
   pending: "bg-held-surface text-held",
 }
 
-// SubscriptionStatus is a subscription's state as a badge; dunning adds the
+// SubscriptionStatus is a subscription's status as a badge; dunning adds the
 // collection's line beneath it.
 export function SubscriptionStatus({
   sub,
@@ -83,23 +102,34 @@ export function SubscriptionStatus({
 }: {
   sub: Pick<
     Subscription,
-    "state" | "cancel_type" | "current_period_ends_at" | "ended_at" | "dunning"
+    | "status"
+    | "cancel_at_period_end"
+    | "cancel_type"
+    | "current_period_ends_at"
+    | "ended_at"
+    | "dunning"
   >
   dunning?: boolean
 }) {
   const { text } = useAdminUI()
+  const toneKey =
+    sub.status === "active" && sub.cancel_at_period_end ? "ending" : sub.status
   return (
-    <span className="flex flex-col items-start gap-0.5" data-state={sub.state}>
+    <span
+      className="flex flex-col items-start gap-0.5"
+      data-status={sub.status}
+      data-cancel-at-period-end={sub.cancel_at_period_end ? "true" : undefined}
+    >
       <Badge
         variant="secondary"
-        className={tones[sub.state] ?? tones.ended}
+        className={tones[toneKey] ?? tones.canceled}
         title={
-          sub.state === "unconfirmed"
+          sub.status === "unverified"
             ? text("Its provider has not confirmed it yet; access is kept")
             : undefined
         }
       >
-        {stateLabel(sub, text)}
+        {statusLabel(sub, text)}
       </Badge>
       {dunning && sub.dunning && (
         <span className="text-xs text-muted-foreground" data-dunning="">

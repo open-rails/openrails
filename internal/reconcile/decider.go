@@ -74,6 +74,7 @@ var DefaultDunningWindow = collection.DefaultPolicy.LongestWindow()
 type SubscriptionState struct {
 	CollectionPolicy   models.CollectionPolicy
 	Status             string // subscriptions.status
+	CancelAtPeriodEnd  bool   // subscriptions.cancel_at_period_end
 	Rail               string
 	RailSubscriptionID string
 	PeriodStart        *time.Time // current_period_starts_at
@@ -343,6 +344,21 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 	periodEnd := now
 	if sub.PeriodEnd != nil {
 		periodEnd = *sub.PeriodEnd
+	}
+
+	if sub.CancelAtPeriodEnd {
+		// Scheduled to cancel at period end: never renew, enter dunning, or
+		// park unverified on the clock. Only a provider-confirmed death ends
+		// it ahead of the period-end finalization sweeper.
+		if ev.Snapshot != nil && sub.RailSubscriptionID != "" {
+			cycle := billingCycle{sub.CycleHours, sub.CycleMonths}
+			d := decideFromSnapshot(sub.Rail, sub.RailSubscriptionID, sub.PeriodStart, sub.PeriodEnd, cycle, periodEnd, caseStart(sub, periodEnd), ev.Snapshot, now, dunningWindow)
+			if d.Kind == TransitionCancel {
+				return gateCancelCertainty(d, ev)
+			}
+			return Decision{Kind: TransitionNone, Backfill: d.Backfill, RemoteCustomerID: d.RemoteCustomerID, Reason: "cancel_at_period_end_scheduled"}
+		}
+		return Decision{Kind: TransitionNone, Reason: "cancel_at_period_end_scheduled"}
 	}
 
 	// Stage 1: provider truth.

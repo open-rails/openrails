@@ -301,7 +301,7 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 		if err != nil {
 			return err
 		}
-		if sub.CollectionPolicy != models.CollectionPolicyEngine || string(sub.Rail) != in.Rail || sub.RailSubscriptionID != "" || sub.CustomerID != p.Renewal.CustomerID || sub.PspID != p.Renewal.PSPID || charged == nil || *charged != p.PaymentMethodID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) || sub.PriceID != p.Renewal.FromPriceID || sub.ProductID != p.Renewal.FromProductID || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod) || sub.CanceledAt != nil || sub.DeletionScheduledAt != nil || failures != p.FailureCount {
+		if sub.CollectionPolicy != models.CollectionPolicyEngine || string(sub.Rail) != in.Rail || sub.RailSubscriptionID != "" || sub.CustomerID != p.Renewal.CustomerID || sub.PspID != p.Renewal.PSPID || charged == nil || *charged != p.PaymentMethodID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) || sub.PriceID != p.Renewal.FromPriceID || sub.ProductID != p.Renewal.FromProductID || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod) || sub.CancelAtPeriodEnd || sub.CanceledAt != nil || sub.DeletionScheduledAt != nil || failures != p.FailureCount {
 			return errEngineObligationChanged
 		}
 		if p.Instrument.Proxied() {
@@ -609,13 +609,14 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 			}
 			return nil
 		}
-		if current && sub.Status == models.StatusCanceled && sub.CanceledAt != nil && sub.EndedAt != nil && !sub.EndedAt.Before(p.PreviousPeriodEnd) && sub.CancelType != nil && (*sub.CancelType == models.CancelTypeUser || *sub.CancelType == models.CancelTypeMerchant) {
+		isCanceled := sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd
+		if current && isCanceled && sub.CanceledAt != nil && (sub.CancelAtPeriodEnd || (sub.EndedAt != nil && !sub.EndedAt.Before(p.PreviousPeriodEnd))) && sub.CancelType != nil && (*sub.CancelType == models.CancelTypeUser || *sub.CancelType == models.CancelTypeMerchant) {
 			params.KeepCanceled = intents.EvidenceString(in, "cancel_revoked_access_at") == ""
 			// A replacement holding the slot (live, paid through now, owned access,
 			// awaiting its first payment or another purchase being paid) means the
 			// late charge is refunded.
 			if params.KeepCanceled {
-				slot := intents.MembershipSlot{MerchantID: in.MerchantID, CustomerID: sub.CustomerID, ProductID: p.Renewal.ProductID, At: h.now()}
+				slot := intents.MembershipSlot{MerchantID: in.MerchantID, CustomerID: sub.CustomerID, ProductID: p.Renewal.ProductID, At: h.now(), Changes: &sub.ID}
 				var held *apperr.Error
 				if err := slot.Refuse(ctx, d.Gen(ctx)); errors.As(err, &held) {
 					params.KeepCanceled = false
@@ -624,9 +625,9 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 				}
 			}
 		}
-		if sub.Status == models.StatusCanceled && !params.KeepCanceled || (!current && !replay) {
+		if isCanceled && !params.KeepCanceled || (!current && !replay) {
 			params.PaymentMetadata = map[string]any{"refund_review": "accepted engine charge completed after lifecycle changed"}
-			if err := h.lifecycle(d).RecordConfirmedChargeWithoutRenewal(ctx, params); err != nil || sub.Status != models.StatusCanceled {
+			if err := h.lifecycle(d).RecordConfirmedChargeWithoutRenewal(ctx, params); err != nil || !isCanceled {
 				return err
 			}
 			payment, err := payments.NewPaymentService(d, h.Clock).GetByPSPTransactionID(ctx, models.Rail(in.Rail), retained.TransactionID())
@@ -708,7 +709,7 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 			return err
 		}
 		failures := c.Declines
-		if (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod) && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) && failures == p.FailureCount {
+		if !sub.CancelAtPeriodEnd && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod) && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) && failures == p.FailureCount {
 			action := verdict.Action
 			if in.Rail == "stripe" && code == "canceled" {
 				action = decline.FixPaymentMethod

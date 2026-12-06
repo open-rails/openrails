@@ -67,8 +67,8 @@ func RaiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 // schedule is stopped: for a rail whose charges are recorded by its own
 // bills (Stripe). Idempotent per charge.
 func RaiseRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time) error {
-	if sub.Status != models.StatusCanceled || sub.CanceledAt == nil || sub.CancelType == nil ||
-		!chargedAfterCancel(string(sub.Status), string(*sub.CancelType), sub.CanceledAt, sub.CanceledAt.Add(time.Microsecond)) {
+	if (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) || sub.CanceledAt == nil || sub.CancelType == nil ||
+		!chargedAfterCancel(string(sub.Status), sub.CancelAtPeriodEnd, string(*sub.CancelType), sub.CanceledAt, sub.CanceledAt.Add(time.Microsecond)) {
 		return nil
 	}
 	rows, err := database.Gen(ctx).ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{MerchantID: sub.MerchantID,
@@ -97,7 +97,7 @@ func RaiseRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models.S
 // it). When the customer's product slot is another live subscription's, the
 // stop is a person's instead (cancel_provider_schedule).
 func StopMemberCanceled(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time) error {
-	if sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.Status != models.StatusCanceled {
+	if sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) {
 		return nil
 	}
 	if _, ok := intents.ProviderCancelType(sub); !ok {

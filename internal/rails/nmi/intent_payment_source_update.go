@@ -100,8 +100,8 @@ func (h *NMIPaymentSourceUpdateHandler) CheckRelevance(ctx context.Context, inte
 		}
 		return intents.Relevance{}, err
 	}
-	if sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod {
-		return intents.SupersededBy(fmt.Sprintf("subscription no longer rebilling (status=%s); payment-source update moot", sub.Status)), nil
+	if sub.CancelAtPeriodEnd || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod) {
+		return intents.SupersededBy(fmt.Sprintf("subscription no longer rebilling (status=%s, cancel_at_period_end=%t); payment-source update moot", sub.Status, sub.CancelAtPeriodEnd)), nil
 	}
 	cur := sub.PaymentMethodID
 	if p.Follow {

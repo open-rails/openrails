@@ -28,7 +28,7 @@ JOIN billing.products accepted ON accepted.merchant_id=s.merchant_id AND accepte
 JOIN billing.products existing ON existing.merchant_id=s.merchant_id AND existing.id=s.product_id
 WHERE s.merchant_id=sqlc.arg(merchant_id)::uuid AND s.customer_id=sqlc.arg(customer_id)::uuid
  AND (s.product_id=accepted.id OR (accepted.tier_group IS NOT NULL AND existing.tier_group=accepted.tier_group))
- AND s.status='canceled' AND s.current_period_ends_at > sqlc.arg(now)::timestamptz AND s.deleted_at IS NULL
+ AND (s.status='canceled' OR s.cancel_at_period_end) AND s.current_period_ends_at > sqlc.arg(now)::timestamptz AND s.deleted_at IS NULL
  AND s.cancel_type NOT IN ('chargeback','upgrade')
 ORDER BY s.current_period_ends_at DESC, s.id LIMIT 1;
 

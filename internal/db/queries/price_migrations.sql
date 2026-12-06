@@ -99,7 +99,7 @@ JOIN billing.price_migrations m ON m.merchant_id = s.merchant_id AND m.canceled_
 LEFT JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(subscription_ids)::uuid[])
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL;
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL;
 
 -- name: CountMigrationCohort :many
 -- A rule's cohort still on its sources, grouped by what decides each one's
@@ -112,7 +112,7 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 LEFT JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid
@@ -141,7 +141,7 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail IN ('ccbill', 'solana')
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL AND s.rail IN ('ccbill', 'solana')
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid
 ON CONFLICT (merchant_id, price_migration_id, subscription_id) WHERE kind = 'price_migration_blocked' DO NOTHING;
 
@@ -165,7 +165,7 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.collection_policy <> 'engine'
   AND s.current_period_ends_at >= greatest(m.effective_at, m.notice_ends_at)
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid AND m.canceled_at IS NULL
-  AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > sqlc.arg(after_id)::uuid
   AND s.pending_price_id IS NULL
   AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
@@ -181,7 +181,7 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid AND m.canceled_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > sqlc.arg(after_id)::uuid
 ORDER BY s.id
@@ -200,7 +200,7 @@ CROSS JOIN LATERAL (
     ORDER BY o.created_at DESC, line.position DESC LIMIT 1
 ) l
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.price_id = ANY(sqlc.arg(price_ids)::uuid[])
-  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
   AND s.collection_policy = 'engine' AND s.rail NOT IN ('ccbill', 'solana');
 
 -- name: ListPushedStripeMigrationMoves :many

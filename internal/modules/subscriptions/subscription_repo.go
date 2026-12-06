@@ -57,9 +57,9 @@ type SubscriptionFilters struct {
 	ProductID *uuid.UUID
 	// StartedAfter and StartedBefore bound a recorded start.
 	StartedAfter, StartedBefore *time.Time
-	// EndsAfter keeps those whose period ends after it; EndedBy those whose
-	// period ended by it or has no end.
-	EndsAfter, EndedBy *time.Time
+	// CancelAtPeriodEnd keeps subscriptions scheduled to cancel at period end
+	// (true) or not (false).
+	CancelAtPeriodEnd *bool
 	// Sort picks ListPage's order; Count ignores it.
 	Sort billing.SubscriptionSort
 }
@@ -101,6 +101,7 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		PriceID:                     priceID,
 		AccessDurationHoursSnapshot: models.IntPtrTo32(s.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
 		Status:                string(s.Status),
+		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		PspID:                 s.PspID,
 		Quantity:              models.IntPtrTo32(s.Quantity),
 		StartedAt:             s.StartedAt,
@@ -255,6 +256,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		ProductID:                   s.ProductID,
 		AccessDurationHoursSnapshot: models.IntPtrTo32(s.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
 		Status:                string(s.Status),
+		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		StartedAt:             s.StartedAt,
 		EndedAt:               s.EndedAt,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
@@ -685,7 +687,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
 			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 		})
 	case billing.SubscriptionSortStartedAt:
@@ -693,7 +695,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
 			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 		})
 	case billing.SubscriptionSortCanceledAt:
@@ -701,7 +703,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
 			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 		})
 	default:
@@ -709,7 +711,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 			MerchantID: mid.UUID(), CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, EndsAfter: f.EndsAfter, EndedBy: f.EndedBy,
+			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
 			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 		})
 	}

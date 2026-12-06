@@ -225,6 +225,7 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		PriceID:               DerefUUID(s.PriceID),
 		Quantity:              DerefIntPtr(s.Quantity),
 		Status:                SubscriptionStatus(s.Status),
+		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		StartedAt:             s.StartedAt,
 		EndedAt:               s.EndedAt,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,

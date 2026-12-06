@@ -38,7 +38,8 @@ func memberStateRanks(f []string) []int {
 // decision (or its recorded end when decided earlier without a decision date),
 // and other statuses hold before their first record.
 const subscriptionHistory = `tr AS MATERIALIZED (
-  SELECT t.subscription_id, t.occurred_at AS a, t.to_status AS status,
+  SELECT t.subscription_id, t.occurred_at AS a,
+         CASE WHEN t.to_status = 'active' AND t.cancel_type IS NOT NULL THEN 'canceled' ELSE t.to_status END AS status,
          COALESCE(lead(t.occurred_at) OVER (PARTITION BY t.subscription_id ORDER BY t.occurred_at, t.id), 'infinity') AS b,
          row_number() OVER (PARTITION BY t.subscription_id ORDER BY t.occurred_at, t.id) AS n
   FROM billing.subscription_changes t

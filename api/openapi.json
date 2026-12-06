@@ -4074,6 +4074,13 @@
             }
           },
           {
+            "name": "cancel_at_period_end",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "canceled_after",
             "in": "query",
             "schema": {
@@ -4231,22 +4238,6 @@
             "schema": {
               "type": "string",
               "format": "date-time"
-            }
-          },
-          {
-            "name": "state",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "active",
-                "ended",
-                "ending",
-                "needs_payment_method",
-                "overdue",
-                "pending",
-                "unconfirmed"
-              ]
             }
           },
           {
@@ -29301,17 +29292,8 @@
               "unverified"
             ]
           },
-          "state": {
-            "type": "string",
-            "enum": [
-              "active",
-              "ended",
-              "ending",
-              "needs_payment_method",
-              "overdue",
-              "pending",
-              "unconfirmed"
-            ]
+          "cancel_at_period_end": {
+            "type": "boolean"
           },
           "terms": {
             "oneOf": [
@@ -29499,7 +29481,7 @@
           "rail",
           "rail_subscription_id",
           "status",
-          "state",
+          "cancel_at_period_end",
           "terms",
           "unverified_reason",
           "scheduled_change",

@@ -92,7 +92,7 @@ WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(psp_id)::uuid;
 
 -- name: ReconcileListSubscriptionsByRails :many
 SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subscriptions.product_id,
-       subscriptions.row_version, subscriptions.status, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
+       subscriptions.row_version, subscriptions.status, subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
        charged.id AS payment_method_id,
        subscriptions.current_period_starts_at, subscriptions.current_period_ends_at,
        subscriptions.started_at, subscriptions.ended_at, subscriptions.canceled_at, subscriptions.cancel_type,
@@ -265,7 +265,7 @@ SELECT DISTINCT d.merchant_id
 FROM (
     SELECT s.merchant_id, s.psp_id
       FROM billing.subscriptions s
-     WHERE s.status = 'active'
+     WHERE s.status = 'active' AND NOT s.cancel_at_period_end
        AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)
             OR (s.rail <> 'nmi' AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz))
        AND s.collection_policy <> 'engine'
@@ -301,7 +301,7 @@ SELECT s.id, s.psp_id, s.rail, s.status, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
-  AND ((s.status = 'active' AND s.collection_policy <> 'engine')
+  AND ((s.status = 'active' AND NOT s.cancel_at_period_end AND s.collection_policy <> 'engine')
        OR (s.status = 'past_due' AND s.collection_policy = 'provider'
            AND (s.provider_read_at IS NULL OR s.provider_read_at < sqlc.arg(overdue_before)::timestamptz)))
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f

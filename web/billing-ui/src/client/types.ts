@@ -242,6 +242,7 @@ export type SubscriptionDunning = z.infer<typeof subscriptionDunningSchema>
 export const subscriptionSchema = z.object({
   id: z.string(),
   status: subscriptionStatusSchema,
+  cancel_at_period_end: z.boolean().nullish(),
   rail: z.string().nullish(),
   product_id: z.string().nullish(),
   price_id: z.string().nullish(),

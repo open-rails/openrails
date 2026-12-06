@@ -196,8 +196,15 @@ func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *life
 	if data.Rail == "" {
 		data.Rail, data.RailSubscriptionID = billing.Rail(sub.Rail), sub.RailSubscriptionID
 	}
-	if kind == lifecycle.NoticeEnded && opts.EndedReason != "" {
+	if (kind == lifecycle.NoticeEnded || kind == lifecycle.NoticeCanceled) && opts.EndedReason != "" {
 		data.Reason = string(opts.EndedReason)
+	}
+	if kind == lifecycle.NoticeCanceled {
+		data.AccessEnded = false
+		if sub.CurrentPeriodEndsAt != nil {
+			at := sub.CurrentPeriodEndsAt.UTC()
+			data.EndedAt = &at
+		}
 	}
 	if kind == lifecycle.NoticePaymentFailed && data.RetryStatus == "" {
 		recovery := subscriptionFailureNotice(sub, collection.Case{}, &FailMembershipParams{}, false)

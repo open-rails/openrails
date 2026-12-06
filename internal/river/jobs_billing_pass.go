@@ -145,6 +145,7 @@ func BillingPassTimeout() time.Duration {
 // billingScanBudgets are the scans' budgets.
 var billingScanBudgets = map[string]time.Duration{
 	KindUsagePosting:         DefaultTimeout,
+	KindCancelAtPeriodEnd:    DefaultTimeout,
 	KindDunning:              DefaultTimeout,
 	KindPSPReadRetry:         DefaultTimeout,
 	KindCreditExpiry:         DefaultTimeout,

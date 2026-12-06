@@ -34,8 +34,15 @@ func (s MembershipSlot) Refuse(ctx context.Context, q *gen.Queries) error {
 	held, err := q.GetConflictingInitialEnrollmentSubscription(ctx, gen.GetConflictingInitialEnrollmentSubscriptionParams{MerchantID: s.MerchantID, CustomerID: s.CustomerID, ProductID: s.ProductID})
 	switch {
 	case err == nil && (s.Changes == nil || held.ID != *s.Changes):
-		if held.Status == string(models.StatusCanceled) {
+		if held.Status == string(models.StatusCanceled) || (held.CancelAtPeriodEnd && held.DeletionScheduledAt != nil) {
 			return apperr.Conflictf("the customer's canceled subscription for this product or tier group may still bill at its provider until its stop is confirmed; resume it, or retry once the stop completes")
+		}
+		if held.CancelAtPeriodEnd && held.CurrentPeriodEndsAt != nil && held.CurrentPeriodEndsAt.After(s.At) {
+			sub, err := models.SubscriptionFromGen(held)
+			if err != nil {
+				return err
+			}
+			return subscriptions.PaidRunwayRefusal(sub, s.At)
 		}
 		return apperr.Conflictf("customer already has a subscription for this product or tier group")
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):

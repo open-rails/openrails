@@ -1551,9 +1551,9 @@ test("console-subscriptions-name-product-amount-and-state", async ({
   // Its price bills $10 a week: $43.33 a month, as MRR counts it.
   await expect(row(fx.quit)).toContainText("$43.33 USD / month")
   await expect(row(fx.quit)).toContainText("Ended · canceled by member")
-  // The states filter the list, kept in the URL.
+  // The statuses filter the list, kept in the URL.
   await page.getByRole("tab", { name: "Ended", exact: true }).click()
-  await expect(page).toHaveURL(/state=ended/)
+  await expect(page).toHaveURL(/status=canceled/)
   await expect(page.locator("tbody tr")).toHaveCount(1)
   await expect(row(fx.quit)).toBeVisible()
   // A subscription's page: why it ended, who ended it, what it billed, and

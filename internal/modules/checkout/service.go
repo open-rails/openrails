@@ -240,7 +240,7 @@ func utcPtr(t *time.Time) *time.Time {
 }
 
 func validateTierChangeSubscriptionStatus(subscription *models.Subscription) error {
-	if subscription.Status == models.StatusActive || subscription.Status == models.StatusPastDue {
+	if (subscription.Status == models.StatusActive || subscription.Status == models.StatusPastDue) && !subscription.CancelAtPeriodEnd {
 		return nil
 	}
 	return &TierChangeError{Code: billing.CodeSubscriptionNotActive, Message: "only active or past-due subscriptions can change tier"}

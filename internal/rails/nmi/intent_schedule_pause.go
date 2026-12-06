@@ -83,8 +83,8 @@ func pauseRelevance(intent gen.BillingProviderIntent, p intents.NMISchedulePause
 		return intents.SupersededBy("the subscription is on another schedule")
 	case p.Paused && sub.Status != models.StatusAwaitingMethod:
 		return intents.SupersededBy(fmt.Sprintf("the subscription no longer waits for a card (status=%s)", sub.Status))
-	case !p.Paused && sub.Status != models.StatusActive && sub.Status != models.StatusPastDue:
-		return intents.SupersededBy(fmt.Sprintf("the subscription does not rebill (status=%s)", sub.Status))
+	case !p.Paused && (sub.CancelAtPeriodEnd || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue)):
+		return intents.SupersededBy(fmt.Sprintf("the subscription does not rebill (status=%s, cancel_at_period_end=%t)", sub.Status, sub.CancelAtPeriodEnd))
 	}
 	return intents.StillRelevant()
 }

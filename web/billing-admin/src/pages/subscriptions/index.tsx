@@ -34,7 +34,7 @@ import {
   railLabel,
 } from "#orba/lib/format"
 
-import { STATES, SubscriptionStatus, endReason, stateLabel } from "./status"
+import { STATUS_TABS, SubscriptionStatus, endReason, statusLabel } from "./status"
 import { isView, subscriptionViews, viewFilters } from "./views"
 
 const RAILS = ["nmi", "ccbill", "stripe", "solana"]
@@ -61,7 +61,7 @@ function dayThrough(day: string): string {
 
 // periodEnd is when a subscription's paid access ends or ended.
 function periodEnd(sub: AdminSubscription): string | null {
-  return sub.state === "ended" ? sub.ended_at : sub.current_period_ends_at
+  return sub.status === "canceled" ? sub.ended_at : sub.current_period_ends_at
 }
 
 export function SubscriptionsPage() {
@@ -71,7 +71,12 @@ export function SubscriptionsPage() {
 
   const [params, setParams] = useSearchParams()
   const view = params.get("view") ?? ""
-  const state = params.get("state") ?? ""
+  const statusParam = params.get("status") ?? ""
+  const cancelAtPeriodEndParam = params.get("cancel_at_period_end") ?? ""
+  const activeTab =
+    statusParam === "active" && cancelAtPeriodEndParam === "true"
+      ? "ending"
+      : statusParam
   const rail = params.get("rail") ?? ""
   const product = params.get("product_id") ?? ""
   const startedAfter = params.get("started_after") ?? ""
@@ -89,10 +94,16 @@ export function SubscriptionsPage() {
   const { data: psps } = useQuery({ ...adminQueries.psps(), enabled: config })
   const pspKey = new Map((psps?.data ?? []).map((p) => [p.id, p.key]))
 
-  // A view sets its own state and order; otherwise the latest start first.
+  // A view sets its own status and order; otherwise the latest start first.
   const viewed = isView(view) ? viewFilters(view) : null
   const filters: SubscriptionFilters = {
-    ...(viewed ?? { sort: "started_at", ...(state ? { state } : {}) }),
+    ...(viewed ?? {
+      sort: "started_at",
+      ...(statusParam ? { status: statusParam } : {}),
+      ...(cancelAtPeriodEndParam
+        ? { cancel_at_period_end: cancelAtPeriodEndParam }
+        : {}),
+    }),
     ...(rail ? { rail } : {}),
     ...(product ? { product_id: product } : {}),
     ...(startedAfter ? { started_after: dayFrom(startedAfter) } : {}),
@@ -195,7 +206,7 @@ export function SubscriptionsPage() {
     try {
       const rows = await exportSubscriptions.mutateAsync(filters)
       downloadCsv(
-        `subscriptions-${view || state || "all"}-${new Date().toISOString().slice(0, 10)}.csv`,
+        `subscriptions-${view || activeTab || "all"}-${new Date().toISOString().slice(0, 10)}.csv`,
         [
           "id",
           "customer_id",
@@ -222,8 +233,8 @@ export function SubscriptionsPage() {
           r.customer_contact?.username,
           r.customer_contact?.email,
           r.product?.display_name,
-          stateLabel(r),
-          r.state === "ended" ? endReason(r.cancel_type) : "",
+          statusLabel(r),
+          r.status === "canceled" ? endReason(r.cancel_type) : "",
           r.terms?.amount,
           r.terms?.currency,
           r.terms
@@ -284,14 +295,21 @@ export function SubscriptionsPage() {
       </div>
 
       <Tabs
-        value={isView(view) ? "" : state}
-        onValueChange={(v) => setFilters({ state: v ?? "", view: "" })}
+        value={isView(view) ? "" : activeTab}
+        onValueChange={(v) => {
+          const tab = STATUS_TABS.find((t) => t.value === v)
+          setFilters({
+            status: tab?.status ?? "",
+            cancel_at_period_end: tab?.cancel_at_period_end ?? "",
+            view: "",
+          })
+        }}
       >
         <TabsList
           variant="line"
           className="w-full justify-start gap-6 overflow-x-auto rounded-none p-0"
         >
-          {[{ value: "", label: "All" }, ...STATES].map((t) => (
+          {[{ value: "", label: "All" }, ...STATUS_TABS].map((t) => (
             <TabsTrigger
               key={t.value}
               value={t.value}
@@ -368,7 +386,11 @@ export function SubscriptionsPage() {
           items={viewItems}
           value={isView(view) ? view : "none"}
           onValueChange={(v) =>
-            setFilters({ view: !v || v === "none" ? "" : v, state: "" })
+            setFilters({
+              view: !v || v === "none" ? "" : v,
+              status: "",
+              cancel_at_period_end: "",
+            })
           }
         >
           <SelectTrigger className="w-44" aria-label={adminText("Saved view")}>
