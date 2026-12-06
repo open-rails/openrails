@@ -109,8 +109,13 @@ func ageUsage(t *testing.T, w *world, where string, by time.Duration) {
 	storeExec(t, w, fmt.Sprintf("INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at - toIntervalMicrosecond(%d) AS ingested_at) FROM (SELECT * FROM {db}.usage_events WHERE %s)",
 		by.Microseconds(), selected))
 	storeExec(t, w, "ALTER TABLE {db}.usage_events DELETE WHERE "+selected+" SETTINGS mutations_sync = 2")
+	storeExec(t, w, "ALTER TABLE {db}.usage_events_by_id DELETE WHERE merchant_id = {m} SETTINGS mutations_sync = 2")
 	storeExec(t, w, "ALTER TABLE {db}.usage_periods_tail DELETE WHERE merchant_id = {m} SETTINGS mutations_sync = 2")
 	storeExec(t, w, "ALTER TABLE {db}.limit_usage_tail DELETE WHERE merchant_id = {m} SETTINGS mutations_sync = 2")
+	storeExec(t, w, `INSERT INTO {db}.usage_events_by_id (merchant_id, event_id, customer_id, ingested_at)
+SELECT merchant_id, event_id, customer_id, min(ingested_at)
+FROM {db}.usage_events WHERE merchant_id = {m}
+GROUP BY merchant_id, event_id, customer_id`)
 	storeExec(t, w, `INSERT INTO {db}.usage_periods_tail
 SELECT toUInt32(intDiv(toUnixTimestamp(ingested_at), 60)), merchant_id, customer_id, currency, period_starts_at,
        `+"`charges.meter`, `charges.cell`, `charges.price_id`"+`, sum(toInt128(`+"`charges.quantity`"+`)), sum(toInt128(`+"`charges.stated`"+`)), toInt64(count())

@@ -5,6 +5,7 @@ migration 0001_usage.sql sha256:103ec655725ac11263e38dfe239146ca6955aac8e2257d10
 migration 0002_failed_usage.sql sha256:1efd7b22b8d151f21e46187d0caf9dd15bc2151e68d2d3beb90e2e33955376bb
 migration 0003_credit_ttl.sql sha256:ace4179434b32c6556bcad6a5e97a5465b49dbb6ceb96582d018522626d0466a
 migration 0004_usage_view_tail.sql sha256:193a82ed9610fc1a3418b4c1df02530432a7dc531ffc0bfaed1275e458e159bb
+migration 0005_usage_events_by_id.sql sha256:adb000566a5fc29c2b68e4a11842345c729ca0466b2bdf0f70ad025aa6ca77bc
 
 table limit_usage
   engine AggregatingMergeTree ORDER BY (ingest_window, merchant_id, customer_id, limit_key, window_starts_at) TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + toIntervalDay(40) WHERE (window_ends_at IS NOT NULL) AND (ingest_window = 0) AND startsWith(limit_key, 'allowance:'), toDateTime(ifNull(window_ends_at, window_starts_at)) + toIntervalDay(180) WHERE (window_ends_at IS NOT NULL) AND (ingest_window = 0) AND startsWith(limit_key, 'charge:'), toDateTime(ifNull(window_ends_at, window_starts_at)) + toIntervalDay(40) WHERE (window_ends_at IS NOT NULL) AND (ingest_window = 0) AND startsWith(limit_key, 'credit:'), toDateTime(toUInt64(ingest_window) * 60) + toIntervalDay(2) WHERE ingest_window != 0 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000
@@ -71,6 +72,16 @@ table usage_events
   column limits.units Array(Int64)
   column version UInt64 MATERIALIZED 18446744073709551615 - toUInt64(toUnixTimestamp64Micro(ingested_at))
   column erased UInt8 DEFAULT 0
+
+table usage_events_by_id
+  engine MergeTree PARTITION BY toDate(ingested_at) ORDER BY (merchant_id, event_id) TTL toDateTime(ingested_at) + toIntervalDay(7) SETTINGS ttl_only_drop_parts = 1, index_granularity = 256
+  column merchant_id UUID
+  column event_id UUID
+  column customer_id UUID
+  column ingested_at DateTime64(6, 'UTC')
+
+materialized view usage_events_by_id_mv TO {database}.usage_events_by_id
+  SELECT merchant_id, event_id, customer_id, ingested_at FROM {database}.usage_events WHERE erased = 0
 
 table usage_history
   engine AggregatingMergeTree ORDER BY (ingest_window, merchant_id, customer_id, toDate(bucket_at), currency, event_type, meter, cell, price_id, period_starts_at, bucket_at) TTL toDateTime(toUInt64(ingest_window) * 60) + toIntervalDay(2) WHERE ingest_window != 0 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000

@@ -49,7 +49,7 @@ func (r *sliceRows) Scan(dest ...any) error { return r.rows[r.pos-1](dest...) }
 func (*sliceRows) Err() error               { return nil }
 func (*sliceRows) Close() error             { return nil }
 
-func TestDedupedEventsUsesCTEAndBloomFilter(t *testing.T) {
+func TestDedupedEventsUsesCTEAndLookupIndex(t *testing.T) {
 	from := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 12, 1, 10, 1, 0, 0, time.UTC)
 	where := "merchant_id = toUUID('01938e4a-0000-7000-8000-000000000001')"
@@ -58,8 +58,9 @@ func TestDedupedEventsUsesCTEAndBloomFilter(t *testing.T) {
 	require.True(t, strings.HasPrefix(q, "WITH tail AS (SELECT * FROM {database}.usage_events WHERE "+where))
 	require.Contains(t, q, "LIMIT 1 BY merchant_id, customer_id, event_id)")
 	require.Contains(t, q, "SELECT * FROM tail\nWHERE outcome != 'refused'")
+	require.Contains(t, q, "FROM {database}.usage_events_by_id")
 	require.Contains(t, q, "WHERE "+where+" AND ingested_at < "+timeLiteral(from))
-	require.Contains(t, q, "AND event_id IN (SELECT event_id FROM tail)")
+	require.Contains(t, q, "AND (merchant_id, event_id) IN (SELECT merchant_id, event_id FROM tail)")
 	require.Contains(t, q, "AND (merchant_id, customer_id, event_id) IN (SELECT merchant_id, customer_id, event_id FROM tail)")
 	// The tail scan must appear only once (in the CTE), not duplicated in NOT IN.
 	require.Equal(t, 1, strings.Count(q, "ingested_at >= "+timeLiteral(from)))
@@ -67,6 +68,7 @@ func TestDedupedEventsUsesCTEAndBloomFilter(t *testing.T) {
 
 	open := dedupedEvents("1", from, time.Time{})
 	require.NotContains(t, open, "ingested_at < "+timeLiteral(to))
+	require.Contains(t, open, "FROM {database}.usage_events_by_id")
 	require.Contains(t, open, "WHERE 1 AND ingested_at < "+timeLiteral(from))
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -409,32 +410,86 @@ func (u *customerUsage) pending(versions priceVersions) (int64, error) {
 	return out, nil
 }
 
+// hasNonMonotonicUnposted reports whether any unposted period line uses a
+// pricing model where over-counting duplicates in the pre-aggregated view tail
+// could under-state pending cost: volume tiers (higher quantity can drop into
+// a cheaper unit-price band) or dynamic pricing on a charged allowance meter
+// (pro-rata averaging can decrease with a lower-priced duplicate).
+func (u *customerUsage) hasNonMonotonicUnposted(versions priceVersions) bool {
+	for period, lines := range u.total {
+		if !u.unposted(period) {
+			continue
+		}
+		for k := range lines {
+			vc, ok := versions[k.version]
+			if !ok {
+				return true
+			}
+			p := vc.card.Price
+			if p.Model == catalog.ModelTiered && p.Tiered != nil && p.Tiered.Mode == catalog.TierModeVolume {
+				return true
+			}
+			if p.Model == catalog.ModelDynamic && u.charged[k.meter] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // pendingUsage is what each customer's usage in a currency costs that no
 // posting took: the event store's totals less what posted. Only accounts
 // queued for posting can have any (the sync that stores usage queues its
 // account), so callers name those alone.
 func (s *Service) pendingUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID) (map[uuid.UUID]int64, error) {
-	out := make(map[uuid.UUID]int64, len(customers))
 	// One read of each source for all of them: the store's reads chunk the
 	// customers they name themselves.
 	usage, err := s.readUsage(ctx, q, merchantID, currency, customers, s.now())
 	if err != nil {
 		return nil, err
 	}
+	out, _, err := s.pricePendingUsage(ctx, q, merchantID, usage)
+	return out, err
+}
+
+// pendingUsageForView prices queued customers' pending usage from the
+// pre-aggregated view tail (Store.UsagePeriodsForView) instead of scanning raw
+// usage_events. Used for conservative screening; exact decisions re-read via
+// pendingUsage. forceVerify flags customers whose unposted lines use a
+// non-monotonic pricing model (volume tiers or charged dynamic meters), where
+// duplicate over-counting in the view tail is not guaranteed to bound pending
+// cost from above.
+func (s *Service) pendingUsageForView(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, merchantWide bool) (map[uuid.UUID]int64, map[uuid.UUID]bool, error) {
+	usage, err := s.readViewUsage(ctx, q, merchantID, currency, customers, s.now(), merchantWide, nil, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.pricePendingUsage(ctx, q, merchantID, usage)
+}
+
+func (s *Service) pricePendingUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, usage map[uuid.UUID]*customerUsage) (map[uuid.UUID]int64, map[uuid.UUID]bool, error) {
+	out := make(map[uuid.UUID]int64, len(usage))
+	var forceVerify map[uuid.UUID]bool
 	var ids []uuid.UUID
 	for _, u := range usage {
 		ids = append(ids, u.versionIDs()...)
 	}
 	versions, err := loadVersions(ctx, q, merchantID, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for c, u := range usage {
 		if out[c], err = u.pending(versions); err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if u.hasNonMonotonicUnposted(versions) {
+			if forceVerify == nil {
+				forceVerify = map[uuid.UUID]bool{}
+			}
+			forceVerify[c] = true
 		}
 	}
-	return out, nil
+	return out, forceVerify, nil
 }
 
 // PendingUsage is what a customer's usage in a currency costs that no posting

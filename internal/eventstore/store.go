@@ -448,6 +448,15 @@ func (s *Store) migrate(ctx context.Context, logger *slog.Logger, chain fs.FS) e
 			if err := s.exec(ctx, stmt); err != nil {
 				return fmt.Errorf("eventstore: migration %s: %w", m.Name, err)
 			}
+			// Raise usage_events_by_id's TTL to EventsKeptDays right after
+			// CREATE TABLE and before the MV/backfill so ClickHouse cannot drop
+			// freshly backfilled parts older than 7 days before keepEvents runs.
+			if s.eventsKept > DefaultEventsKeptDays &&
+				strings.HasPrefix(stmt, "CREATE TABLE IF NOT EXISTS "+databaseToken+".usage_events_by_id") {
+				if err := s.conn.Exec(ctx, s.resolve(fmt.Sprintf("ALTER TABLE {database}.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL %d DAY", s.eventsKept))); err != nil {
+					return fmt.Errorf("eventstore: migration %s: keep usage_events_by_id %d days: %w", m.Name, s.eventsKept, err)
+				}
+			}
 		}
 		if err := s.conn.Exec(ctx, s.resolve(`INSERT INTO {database}.schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`),
 			m.Version, m.Name, m.Checksum, time.Now().UTC()); err != nil {
@@ -491,22 +500,47 @@ func eventsTTL(days int) string {
 	return fmt.Sprintf("TTL toDateTime(ingested_at) + toIntervalDay(%d)", days)
 }
 
-// keepEvents sets usage_events' TTL to the deployment's EventsKeptDays.
-// Parts are dropped whole, by day of ingestion.
+// keepEvents sets usage_events' and usage_events_by_id's TTL to the
+// deployment's EventsKeptDays. Parts are dropped whole, by day of ingestion.
 func (s *Store) keepEvents(ctx context.Context, logger *slog.Logger) error {
-	var engine string
-	if err := s.conn.QueryRow(ctx, "SELECT engine_full FROM system.tables WHERE database = "+stringLiteral(s.database)+
-		" AND name = 'usage_events'").Scan(&engine); err != nil {
+	want := eventsTTL(s.eventsKept)
+	rows, err := s.conn.Query(ctx, "SELECT name, engine_full FROM system.tables WHERE database = "+stringLiteral(s.database)+
+		" AND name IN ('usage_events', 'usage_events_by_id') ORDER BY name")
+	if err != nil {
 		return fmt.Errorf("eventstore: read usage_events' TTL: %w", err)
 	}
-	want := eventsTTL(s.eventsKept)
-	if strings.Contains(engine, want+" ") || strings.HasSuffix(engine, want) {
-		return nil
+	defer rows.Close()
+	engines := map[string]string{}
+	for rows.Next() {
+		var name, engine string
+		if err := rows.Scan(&name, &engine); err != nil {
+			return fmt.Errorf("eventstore: read usage_events' TTL: %w", err)
+		}
+		engines[name] = engine
 	}
-	if err := s.conn.Exec(ctx, s.resolve(fmt.Sprintf("ALTER TABLE {database}.usage_events MODIFY TTL toDateTime(ingested_at) + INTERVAL %d DAY", s.eventsKept))); err != nil {
-		return fmt.Errorf("eventstore: keep raw usage events %d days: %w", s.eventsKept, err)
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("eventstore: read usage_events' TTL: %w", err)
 	}
-	logger.InfoContext(ctx, "event store: raw usage events are kept", "database", s.database, "days", s.eventsKept)
+	if _, ok := engines["usage_events"]; !ok {
+		return fmt.Errorf("eventstore: read usage_events' TTL: table usage_events not found")
+	}
+	changed := false
+	for _, table := range []string{"usage_events", "usage_events_by_id"} {
+		engine, ok := engines[table]
+		if !ok {
+			continue
+		}
+		if strings.Contains(engine, want+" ") || strings.HasSuffix(engine, want) {
+			continue
+		}
+		if err := s.conn.Exec(ctx, s.resolve(fmt.Sprintf("ALTER TABLE {database}.%s MODIFY TTL toDateTime(ingested_at) + INTERVAL %d DAY", table, s.eventsKept))); err != nil {
+			return fmt.Errorf("eventstore: keep %s %d days: %w", table, s.eventsKept, err)
+		}
+		changed = true
+	}
+	if changed {
+		logger.InfoContext(ctx, "event store: raw usage events are kept", "database", s.database, "days", s.eventsKept)
+	}
 	return nil
 }
 

@@ -25,6 +25,9 @@ func (UsageBalancesWorker) Kind() string { return ledger.KindUsageBalances }
 func (w UsageBalancesWorker) Work(ctx context.Context, job *river.Job[ledger.UsageBalancesArgs]) error {
 	a := job.Args
 	return w.DB.RunInMerchantScope(ctx, billing.MerchantID(a.MerchantID), "usage balances", func(ctx context.Context) error {
+		if a.Usage {
+			return w.Ledger.CheckUsageBalancesScreened(ctx, a)
+		}
 		return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			return w.Ledger.CheckUsageBalances(ctx, w.DB.NewWithPgxTx(tx), a)
 		})
