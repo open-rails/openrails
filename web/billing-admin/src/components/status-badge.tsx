@@ -9,6 +9,8 @@ const inactive = "bg-inactive-surface text-inactive"
 
 const tones: Record<string, string> = {
   active: settled,
+  enabled: settled,
+  paid: settled,
   succeeded: settled,
   completed: settled,
   complete: settled,
@@ -31,8 +33,13 @@ const tones: Record<string, string> = {
   refused: failed,
   error: failed,
   lost: failed,
+  uncollectible: failed,
   refunded,
   partially_refunded: refunded,
+  archived: inactive,
+  disabled: inactive,
+  inactive,
+  void: inactive,
   dismissed: inactive,
   superseded: inactive,
   already_resolved: inactive,

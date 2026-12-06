@@ -10,6 +10,9 @@ function page(path: string, load: () => Promise<ComponentType>) {
 }
 
 const routes = [
+  page("/catalog/discounts", () =>
+    import("./pages/catalog/discounts").then((m) => m.DiscountsPage)
+  ),
   page("/catalog/metering", () =>
     import("./pages/catalog/metering").then((m) => m.CatalogMeteringPage)
   ),
@@ -31,6 +34,12 @@ const routes = [
   page("/payments", () =>
     import("./pages/payments").then((m) => m.PaymentsPage)
   ),
+  page("/settings/tax", () =>
+    import("./pages/settings/tax").then((m) => m.TaxSettingsPage)
+  ),
+  page("/settings/webhooks", () =>
+    import("./pages/settings/webhooks").then((m) => m.WebhooksSettingsPage)
+  ),
   page("/settings", () =>
     import("./pages/settings").then((m) => m.SettingsPage)
   ),
@@ -39,6 +48,9 @@ const routes = [
   ),
   page("/catalog", () =>
     import("./pages/catalog").then((m) => m.CatalogPage)
+  ),
+  page("/invoices/credit-notes", () =>
+    import("./pages/invoices/credit-notes").then((m) => m.CreditNotesPage)
   ),
   page("/invoices", () =>
     import("./pages/invoices").then((m) => m.InvoicesPage)

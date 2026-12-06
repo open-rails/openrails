@@ -333,6 +333,174 @@ try {
     )
   }
 
+  // Verify Discounts, Credit Notes, Tax Rates, and Webhooks nav entries and route + RBAC gating.
+  const fullNav = admin.billingNav(
+    {
+      admin: "read",
+      catalog: "read",
+      merchant_config: "read",
+      pending_actions: "none",
+      deployment_incidents: "none",
+      metrics: false,
+    },
+    "/admin/billing"
+  )
+  const catalogNav = fullNav.items.find((item) => item.title === "Catalog")
+  assert.ok(
+    catalogNav?.items?.some(
+      (item) =>
+        item.title === "Discounts" &&
+        item.href === "/admin/billing/catalog/discounts"
+    ),
+    "Catalog nav must expose Discounts at /catalog/discounts"
+  )
+  const invoicesNav = fullNav.items.find((item) => item.title === "Invoices")
+  assert.ok(
+    invoicesNav?.items?.some(
+      (item) =>
+        item.title === "Credit notes" &&
+        item.href === "/admin/billing/invoices/credit-notes"
+    ),
+    "Invoices nav must expose Credit notes at /invoices/credit-notes"
+  )
+  assert.ok(
+    fullNav.settings.items?.some(
+      (item) =>
+        item.title === "Tax" && item.href === "/admin/billing/settings/tax"
+    ),
+    "Settings nav must expose Tax at /settings/tax when merchant_config is granted"
+  )
+  assert.ok(
+    fullNav.settings.items?.some(
+      (item) =>
+        item.title === "Webhooks" &&
+        item.href === "/admin/billing/settings/webhooks"
+    ),
+    "Settings nav must expose Webhooks at /settings/webhooks when merchant_config is granted"
+  )
+  const noConfigNav = admin.billingNav(
+    {
+      admin: "read",
+      catalog: "none",
+      merchant_config: "none",
+      pending_actions: "none",
+      deployment_incidents: "none",
+      metrics: false,
+    },
+    "/admin/billing"
+  )
+  assert.equal(
+    noConfigNav.settings.items,
+    undefined,
+    "Settings nav must omit Tax and Webhooks sub-items when merchant_config is none"
+  )
+
+  for (const checkCase of [
+    {
+      route: "/admin/billing/catalog/discounts",
+      allowAccess: {
+        admin: "none",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "the catalog",
+    },
+    {
+      route: "/admin/billing/invoices/credit-notes",
+      allowAccess: {
+        admin: "read",
+        catalog: "none",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "none",
+        catalog: "read",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "customer support",
+    },
+    {
+      route: "/admin/billing/settings/tax",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+    {
+      route: "/admin/billing/settings/webhooks",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+  ]) {
+    const allowedHtml = renderConsole(checkCase.route, checkCase.allowAccess)
+    assert.equal(
+      allowedHtml.includes("This billing page does not exist."),
+      false,
+      `${checkCase.route} must resolve as a valid billing page`
+    )
+    assert.equal(
+      allowedHtml.includes(checkCase.deniedArea),
+      false,
+      `${checkCase.route} must be allowed with its required access`
+    )
+
+    const deniedHtml = renderConsole(checkCase.route, checkCase.denyAccess)
+    assert.equal(
+      deniedHtml.includes("This billing page does not exist."),
+      false,
+      `${checkCase.route} must match a route before checking area access`
+    )
+    assert.ok(
+      deniedHtml.includes(checkCase.deniedArea),
+      `${checkCase.route} must gate access by ${checkCase.deniedArea}`
+    )
+  }
+
   // Verify standalone BillingAdmin renders built-in navigation bar + incident
   // bell by default (navigationChrome="bar"), respects navigationChrome="none",
   // hides the bar when the caller has no billing access, and keeps

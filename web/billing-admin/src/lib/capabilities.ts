@@ -103,6 +103,12 @@ export function useCatalogWrites(): boolean {
   return access?.catalog === "update" && access.catalog_source === "dashboard"
 }
 
+// useCatalogAdminUpdates reports whether the caller has catalog update access
+// for database-backed catalog resources such as discounts and promo codes.
+export function useCatalogAdminUpdates(): boolean {
+  return useAccess()?.catalog === "update"
+}
+
 // useCatalogFromFile reports a catalog that comes from a file: read-only here.
 export function useCatalogFromFile(): boolean {
   return useAccess()?.catalog_source === "file"

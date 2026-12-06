@@ -293,6 +293,13 @@ function areaOf(
         access.merchant_config === "read" ||
         access.merchant_config === "update",
     }
+  if (under("/settings/tax") || under("/settings/webhooks"))
+    return {
+      name: "merchant configuration",
+      allowed:
+        access.merchant_config === "read" ||
+        access.merchant_config === "update",
+    }
   if (under("/catalog"))
     return {
       name: "the catalog",
