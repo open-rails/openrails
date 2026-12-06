@@ -13,6 +13,35 @@ import {
 import { useBillingFields } from "../react/config"
 import type { TokenizedCardData } from "../tokenized-card-form"
 
+// Distinguish client-side card field validation errors from vault transport /
+// authentication failures so invalid user typos do not fire portal alerts.
+function isBasisTheoryValidationError(cause: unknown): boolean {
+  if (!cause || typeof cause !== "object") return false
+  const err = cause as {
+    name?: unknown
+    type?: unknown
+    code?: unknown
+    status?: unknown
+    data?: { errors?: unknown }
+    details?: unknown
+  }
+  const code = typeof err.code === "string" ? err.code.toLowerCase() : ""
+  if (
+    err.name === "BasisTheoryValidationError" ||
+    err.type === "validation_error" ||
+    err.type === "validation" ||
+    code === "validation_error" ||
+    code === "invalid_token_data"
+  )
+    return true
+  if (
+    err.status === 400 &&
+    (err.data?.errors !== undefined || Array.isArray(err.details))
+  )
+    return true
+  return false
+}
+
 // Only the vendor's iframe handles PAN/CVC. An unconfirmed payment retains
 // exactly the same token and billing details so Retry replays its request.
 export function PlatformCardForm({
@@ -20,6 +49,7 @@ export function PlatformCardForm({
   submitLabel,
   disabled,
   onTokenized,
+  onFailure,
   purpose = "payment",
   defaultCountry,
   billingFields,
@@ -31,6 +61,7 @@ export function PlatformCardForm({
   submitLabel: string
   disabled: boolean
   onTokenized: (card: TokenizedCardData) => Promise<boolean>
+  onFailure?: (reason: "elements_mount_failed" | "tokenization_failed") => void
 }) {
   const m = useMessages()
   const fields = useBillingFields(billingFields)
@@ -58,8 +89,10 @@ export function PlatformCardForm({
   const submitting = React.useRef(false)
   const authorization = React.useRef({ generation: 0, disabled })
   const mRef = React.useRef(m)
+  const failureRef = React.useRef(onFailure)
   React.useEffect(() => {
     mRef.current = m
+    failureRef.current = onFailure
   })
   React.useLayoutEffect(() => {
     authorization.current = {
@@ -95,7 +128,10 @@ export function PlatformCardForm({
         setReady(true)
       },
       () => {
-        if (active) setError(mRef.current.t("cardForm.platformLoadError"))
+        if (active) {
+          setError(mRef.current.t("cardForm.platformLoadError"))
+          failureRef.current?.("elements_mount_failed")
+        }
       }
     )
     return () => {
@@ -142,8 +178,11 @@ export function PlatformCardForm({
       if (accepted) setSubmitted(true)
       else pending.current = undefined
       setRetry(false)
-    } catch {
+    } catch (cause) {
       const sent = !!pending.current
+      if (!sent && !isBasisTheoryValidationError(cause)) {
+        failureRef.current?.("tokenization_failed")
+      }
       setRetry(sent)
       setError(sent ? unconfirmedMessage : m.t("cardForm.checkCardDetails"))
     } finally {

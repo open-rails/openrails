@@ -106,3 +106,60 @@ func TestPSPOfSubject(t *testing.T) {
 		}
 	}
 }
+
+func TestPortalClientFailuresRule(t *testing.T) {
+	sig, ok := Lookup(SignalPortalClientFailure)
+	if !ok {
+		t.Fatalf("signal %s not registered", SignalPortalClientFailure)
+	}
+	if !sig.Counted() || sig.Audience != Merchant || sig.Subject != SubjectPortalFailure {
+		t.Fatalf("unexpected signal metadata: %+v", sig)
+	}
+	var rule Rule
+	var found bool
+	for _, r := range Rules() {
+		if r.Name == "portal_client_failures" {
+			rule, found = r, true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("portal_client_failures rule not registered")
+	}
+	if rule.Type != incidents.PortalDegraded || rule.Window != time.Hour || rule.Raise != 5 || rule.Clear != 2 {
+		t.Fatalf("unexpected rule config: %+v", rule)
+	}
+	if rule.Holds(Reading{Recent: Value{N: 4}}, false) {
+		t.Error("4 failures should not raise portal.degraded")
+	}
+	if !rule.Holds(Reading{Recent: Value{N: 5}}, false) {
+		t.Error("5 failures should raise portal.degraded")
+	}
+	if !rule.Holds(Reading{Recent: Value{N: 2}}, true) {
+		t.Error("2 failures should hold raised portal.degraded")
+	}
+	if rule.Holds(Reading{Recent: Value{N: 1}}, true) {
+		t.Error("1 failure should clear raised portal.degraded")
+	}
+}
+
+func TestSystemErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name, rail, code, outcome, cause string
+		want                             bool
+	}{
+		{"nmi processor error 400", "nmi", "400", "error", "processing", true},
+		{"nmi merchant config 410", "nmi", "410", "refused", "merchant", true},
+		{"nmi issuer malfunction behind generic 200", "nmi", "200", "error", "processing", false},
+		{"empty response code timeout error", "nmi", "", "error", "processing", true},
+		{"empty response code vault refusal", "stripe", "", "refused", "merchant", true},
+		{"empty response code error outcome without cause", "nmi", "", "error", "", true},
+		{"unmapped response code with error outcome", "nmi", "new_gateway_err", "error", "processing", true},
+		{"approved attempt with empty code", "stripe", "", "approved", "", false},
+		{"issuer decline with empty code", "stripe", "", "declined", "issuer", false},
+	} {
+		if got := systemError(tc.rail, tc.code, tc.outcome, tc.cause); got != tc.want {
+			t.Errorf("%s: systemError(%q, %q, %q, %q) = %v, want %v", tc.name, tc.rail, tc.code, tc.outcome, tc.cause, got, tc.want)
+		}
+	}
+}

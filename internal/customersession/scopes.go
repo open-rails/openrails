@@ -95,6 +95,7 @@ func allowsPortal(path string) bool {
 		"/v1/me/allowances",
 		"/v1/me/entitlements",
 		"/v1/me/access-tenure",
+		"/v1/me/portal-failures",
 		"/v1/me/stripe/billing-portal-sessions":
 		return true
 	}
@@ -115,7 +116,7 @@ func allowsPortal(path string) bool {
 }
 
 func allowsCheckout(method, path string) bool {
-	if path == "/v1/me/config" {
+	if path == "/v1/me/config" || path == "/v1/me/portal-failures" {
 		return true
 	}
 	if path == "/v1/me/checkout-sessions" || strings.HasPrefix(path, "/v1/me/checkout-sessions/") {

@@ -77,6 +77,9 @@ func TestCheckAllStandardHostEventShapes(t *testing.T) {
 		{MerchantID: mid, EventType: string(billing.HostEventCreditGrantCreated), SubjectType: "credit_grant", SubjectID: sub, Amount: &pos, Currency: &credits, DedupeKey: "k22"},
 		{MerchantID: mid, EventType: string(billing.HostEventCreditGrantRevoked), SubjectType: "credit_grant", SubjectID: sub, Amount: &pos, Currency: &credits, DedupeKey: "k23"},
 		{MerchantID: mid, EventType: string(billing.HostEventCreditGrantExpired), SubjectType: "credit_grant", SubjectID: sub, Amount: &pos, Currency: &credits, DedupeKey: "k24"},
+		{MerchantID: mid, EventType: string(billing.HostEventCheckoutSessionCreated), SubjectType: "checkout_session", SubjectID: sub, Amount: &pos, Currency: &usd, DedupeKey: "k25"},
+		{MerchantID: mid, EventType: string(billing.HostEventCheckoutSessionCompleted), SubjectType: "checkout_session", SubjectID: sub, Amount: &pos, Currency: &usd, DedupeKey: "k26"},
+		{MerchantID: mid, EventType: string(billing.HostEventCheckoutSessionExpired), SubjectType: "checkout_session", SubjectID: sub, Amount: &zero, Currency: &usd, DedupeKey: "k27"},
 	}
 	for _, f := range valid {
 		require.NoError(t, check(f), "%s", f.EventType)

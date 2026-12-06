@@ -85,8 +85,10 @@ const (
 	HostEventCreditGrantExpired HostEventType = "credit_grant.expired"
 	// Credit note lifecycle transitions.
 	HostEventCreditNoteCreated HostEventType = "credit_note.created"
-	// Checkout session transitions: a completed session names its paid
-	// invoice; an expired one never had one.
+	// Checkout session transitions: a created session froze its terms for
+	// customer payment (drafts emit nothing); a completed session names its
+	// paid invoice; an expired one never had one.
+	HostEventCheckoutSessionCreated   HostEventType = "checkout.session.created"
 	HostEventCheckoutSessionCompleted HostEventType = "checkout.session.completed"
 	HostEventCheckoutSessionExpired   HostEventType = "checkout.session.expired"
 	// HostEventMandateRevoked: the customer revoked one of its charge
@@ -122,6 +124,7 @@ var hostEventTypes = []HostEventType{
 	HostEventBalanceDepleted,
 	HostEventBalanceLow,
 	HostEventCheckoutSessionCompleted,
+	HostEventCheckoutSessionCreated,
 	HostEventCheckoutSessionExpired,
 	HostEventCreditGrantCreated,
 	HostEventCreditGrantExpired,
@@ -239,15 +242,22 @@ type InvoiceHostEvent struct {
 	SettlementSource string              `json:"settlement_source,omitempty"`
 }
 
-// CheckoutSessionHostEvent is checkout.session.completed or
-// checkout.session.expired: the session's total as it closed. InvoiceID, the
-// invoice it paid, is set on checkout.session.completed.
+// CheckoutSessionHostEvent is checkout.session.created,
+// checkout.session.completed or checkout.session.expired: the session's frozen
+// terms and checkout facts. InvoiceID, the invoice it paid, is set on
+// checkout.session.completed.
 type CheckoutSessionHostEvent struct {
 	CheckoutSessionID CheckoutSessionID `json:"checkout_session_id"`
 	CustomerID        CustomerID        `json:"customer_id"`
 	InvoiceID         *InvoiceID        `json:"invoice_id,omitempty"`
 	Amount            catalog.Decimal   `json:"amount"`
 	Currency          catalog.Currency  `json:"currency"`
+	OpenedAt          *time.Time        `json:"opened_at,omitempty"`
+	SubmittedAt       *time.Time        `json:"submitted_at,omitempty"`
+	ProductIDs        []ProductID       `json:"product_ids,omitempty"`
+	Country           *string           `json:"country,omitempty"`
+	Attribution       *Attribution      `json:"attribution,omitempty"`
+	Livemode          bool              `json:"livemode"`
 }
 
 // ProductEntitlementsChangedEvent is one key edit of a product. Holders is how

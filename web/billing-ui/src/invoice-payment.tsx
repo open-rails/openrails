@@ -23,6 +23,7 @@ import type {
   PaymentIntent,
   PaymentInput,
   PaymentMethod,
+  PortalFailureSurface,
 } from "./client/types"
 import { PayButton, TrustLine } from "./components/pay-button"
 import { Button } from "./components/ui/button"
@@ -38,6 +39,7 @@ import { StripeWallets } from "./components/stripe-wallets"
 import { useMessages } from "./i18n/context"
 import { billingDetailsOf } from "./lib/billing"
 import { decimalToMinorUnits, formatAmount, isZeroDecimal } from "./lib/money"
+import { usePortalFailureReporter } from "./lib/portal-failures"
 import { loadStripeFor } from "./lib/stripe"
 import { visibleDelay } from "./lib/visible"
 import { cardSetupDriver, type PspConfig } from "./psp"
@@ -65,6 +67,11 @@ interface PaymentFormProps {
    * that Stripe account. Default false.
    */
   wallets?: boolean
+  /**
+   * Which portal surface rendered this form for client-side telemetry.
+   * Default `"direct"` (merchant's own page).
+   */
+  surface?: PortalFailureSurface
   appearance?: BillingAppearance
   className?: string
 }
@@ -196,6 +203,7 @@ function CollectionPayment<T extends Payable>({
   returnUrl,
   savedPaymentMethods = true,
   wallets = false,
+  surface = "direct",
   onSettled,
   appearance,
   className,
@@ -216,6 +224,10 @@ function CollectionPayment<T extends Payable>({
     refetch: refetchMerchant,
   } = useCustomerConfig()
   const scales = useCurrencyScales()
+  const reportFailure = usePortalFailureReporter(client, {
+    surface,
+    payableId,
+  })
   const [payable, setPayable] = React.useState(() =>
     initial?.id === payableId ? initial : undefined
   )
@@ -242,8 +254,23 @@ function CollectionPayment<T extends Payable>({
   })
 
   React.useEffect(() => {
-    if (supplied.current?.id === payableId) {
+    const preloaded = supplied.current
+    if (preloaded?.id === payableId) {
       supplied.current = undefined
+      // Inline direct checkouts receive the session returned by POST
+      // /v1/me/checkout-sessions so the modal renders immediately without a
+      // loading flash, but the server only records opened_at on the customer's
+      // first GET /v1/me/checkout-sessions/{id}. Refresh in the background so
+      // opened_at is recorded for inline checkouts too.
+      if (
+        surface === "direct" &&
+        "invoice_id" in preloaded &&
+        preloaded.status === "open"
+      ) {
+        const abort = new AbortController()
+        commands.read(client, payableId, abort.signal).then(setPayable, () => undefined)
+        return () => abort.abort()
+      }
       return
     }
     const abort = new AbortController()
@@ -251,7 +278,7 @@ function CollectionPayment<T extends Payable>({
       if (!abort.signal.aborted) setError(m.error(cause))
     })
     return () => abort.abort()
-  }, [client, commands, payableId, m])
+  }, [client, commands, payableId, surface, m])
 
   React.useEffect(() => {
     if (!savedPaymentMethods || !collectible) return
@@ -737,6 +764,11 @@ function CollectionPayment<T extends Payable>({
               amount={walletAmount}
               currency={payable.currency}
               onAvailable={setWalletShown}
+              onFailure={(reason) =>
+                reportFailure("stripe_wallets", reason, {
+                  pspId: walletPsp.psp_id,
+                })
+              }
               onPaymentMethod={(method) =>
                 pay(async () => ({ token: method, psp_id: walletPsp.psp_id }))
               }
@@ -815,6 +847,9 @@ function CollectionPayment<T extends Payable>({
                   publicKey={psp.config!.public_api_key!}
                   submitLabel={payLabel}
                   disabled={busy || !open}
+                  onFailure={(reason) =>
+                    reportFailure("platform", reason, { pspId: psp.psp_id })
+                  }
                   onTokenized={(card) => pay(async () => ({
                     token: card.payment_token,
                     psp_id: psp.psp_id,
@@ -833,6 +868,9 @@ function CollectionPayment<T extends Payable>({
                   saveOptInMerchant={recurring ? undefined : profile?.display_name}
                   terms={terms}
                   statementDescriptor={profile?.statement_descriptor ?? undefined}
+                  onFailure={(reason) =>
+                    reportFailure("collect_js", reason, { pspId: psp.psp_id })
+                  }
                   // A refused payment leaves the form open for another card.
                   onTokenized={(card: TokenizedCardData) =>
                     pay(
@@ -864,6 +902,11 @@ function CollectionPayment<T extends Payable>({
                     ref={stripeCard}
                     psp={psp}
                     client={client}
+                    onFailure={(reason) =>
+                      reportFailure("stripe_elements", reason, {
+                        pspId: psp.psp_id,
+                      })
+                    }
                     unavailableMessage={m.t("paymentMethods.unavailable")}
                     verificationPendingMessage={m.t(
                       "paymentMethods.verificationPending"

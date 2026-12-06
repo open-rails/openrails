@@ -629,6 +629,7 @@ pkg openrails/billing, const GrantReasonStaff GrantReason = "staff"
 pkg openrails/billing, const HostEventBalanceDepleted HostEventType = "balance.depleted"
 pkg openrails/billing, const HostEventBalanceLow HostEventType = "balance.low"
 pkg openrails/billing, const HostEventCheckoutSessionCompleted HostEventType = "checkout.session.completed"
+pkg openrails/billing, const HostEventCheckoutSessionCreated HostEventType = "checkout.session.created"
 pkg openrails/billing, const HostEventCheckoutSessionExpired HostEventType = "checkout.session.expired"
 pkg openrails/billing, const HostEventCreditGrantCreated HostEventType = "credit_grant.created"
 pkg openrails/billing, const HostEventCreditGrantExpired HostEventType = "credit_grant.expired"
@@ -899,6 +900,24 @@ pkg openrails/billing, const PendingActionSourceMessage PendingActionSource = "m
 pkg openrails/billing, const PendingActionSourceWebhook PendingActionSource = "webhook"
 pkg openrails/billing, const PendingActionWebhook PendingActionCategory = "webhook"
 pkg openrails/billing, const PlatformCardVault untyped string = "platform"
+pkg openrails/billing, const PortalFailureCSPBlocked PortalFailureReason = "csp_blocked"
+pkg openrails/billing, const PortalFailureCaptchaFailed PortalFailureReason = "captcha_failed"
+pkg openrails/billing, const PortalFailureDriverCaptcha PortalFailureDriver = "captcha"
+pkg openrails/billing, const PortalFailureDriverCollectJS PortalFailureDriver = "collect_js"
+pkg openrails/billing, const PortalFailureDriverIframe PortalFailureDriver = "iframe"
+pkg openrails/billing, const PortalFailureDriverPage PortalFailureDriver = "page"
+pkg openrails/billing, const PortalFailureDriverPlatform PortalFailureDriver = "platform"
+pkg openrails/billing, const PortalFailureDriverStripeElements PortalFailureDriver = "stripe_elements"
+pkg openrails/billing, const PortalFailureDriverStripeWallets PortalFailureDriver = "stripe_wallets"
+pkg openrails/billing, const PortalFailureElementsMountFailed PortalFailureReason = "elements_mount_failed"
+pkg openrails/billing, const PortalFailureElementsMountTimeout PortalFailureReason = "elements_mount_timeout"
+pkg openrails/billing, const PortalFailureElementsScriptFailed PortalFailureReason = "elements_script_failed"
+pkg openrails/billing, const PortalFailureIframeLoadTimeout PortalFailureReason = "iframe_load_timeout"
+pkg openrails/billing, const PortalFailurePageBootFailed PortalFailureReason = "page_boot_failed"
+pkg openrails/billing, const PortalFailureSurfaceDirect PortalFailureSurface = "direct"
+pkg openrails/billing, const PortalFailureSurfaceEmbedded PortalFailureSurface = "embedded"
+pkg openrails/billing, const PortalFailureSurfacePayURL PortalFailureSurface = "pay_url"
+pkg openrails/billing, const PortalFailureTokenizationFailed PortalFailureReason = "tokenization_failed"
 pkg openrails/billing, const ProgramAcquirer DisputeProgram = "acquirer"
 pkg openrails/billing, const ProgramMastercardECP DisputeProgram = "mastercard_ecp"
 pkg openrails/billing, const ProgramMastercardEFM DisputeProgram = "mastercard_efm"
@@ -1332,6 +1351,9 @@ pkg openrails/billing, method (PaymentMethodID) UUID() uuid.UUID
 pkg openrails/billing, method (Permission) Action() string
 pkg openrails/billing, method (Permission) Persona() string
 pkg openrails/billing, method (Permission) Resource() string
+pkg openrails/billing, method (PortalFailureDriver) Valid() bool
+pkg openrails/billing, method (PortalFailureReason) Valid() bool
+pkg openrails/billing, method (PortalFailureSurface) Valid() bool
 pkg openrails/billing, method (PriceID) IsZero() bool
 pkg openrails/billing, method (PriceID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (PriceID) String() string
@@ -1695,10 +1717,16 @@ pkg openrails/billing, type CheckoutSession struct, TaxLines []TaxLine `json:"ta
 pkg openrails/billing, type CheckoutSession struct, Total catalog.Decimal `json:"total"`
 pkg openrails/billing, type CheckoutSessionHostEvent struct
 pkg openrails/billing, type CheckoutSessionHostEvent struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type CheckoutSessionHostEvent struct, Attribution *Attribution `json:"attribution,omitempty"`
 pkg openrails/billing, type CheckoutSessionHostEvent struct, CheckoutSessionID CheckoutSessionID `json:"checkout_session_id"`
+pkg openrails/billing, type CheckoutSessionHostEvent struct, Country *string `json:"country,omitempty"`
 pkg openrails/billing, type CheckoutSessionHostEvent struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type CheckoutSessionHostEvent struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type CheckoutSessionHostEvent struct, InvoiceID *InvoiceID `json:"invoice_id,omitempty"`
+pkg openrails/billing, type CheckoutSessionHostEvent struct, Livemode bool `json:"livemode"`
+pkg openrails/billing, type CheckoutSessionHostEvent struct, OpenedAt *time.Time `json:"opened_at,omitempty"`
+pkg openrails/billing, type CheckoutSessionHostEvent struct, ProductIDs []ProductID `json:"product_ids,omitempty"`
+pkg openrails/billing, type CheckoutSessionHostEvent struct, SubmittedAt *time.Time `json:"submitted_at,omitempty"`
 pkg openrails/billing, type CheckoutSessionID [16]byte
 pkg openrails/billing, type CheckoutSessionLine struct
 pkg openrails/billing, type CheckoutSessionLine struct, AccessDurationHours *int `json:"access_duration_hours"`
@@ -3787,6 +3815,9 @@ pkg openrails/billing, type PendingActions struct, Totals []PendingActionTotal `
 pkg openrails/billing, type PendingActionsParams struct
 pkg openrails/billing, type PendingActionsParams struct, Category *PendingActionCategory `form:"category"`
 pkg openrails/billing, type Permission string
+pkg openrails/billing, type PortalFailureDriver string
+pkg openrails/billing, type PortalFailureReason string
+pkg openrails/billing, type PortalFailureSurface string
 pkg openrails/billing, type Preview struct
 pkg openrails/billing, type Preview struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Preview struct, Discount *DiscountSnapshot `json:"discount"`
@@ -4194,6 +4225,12 @@ pkg openrails/billing, type RenewalListParams struct, Owner []string `form:"owne
 pkg openrails/billing, type RenewalListParams struct, PSPID PSPID `form:"psp_id"`
 pkg openrails/billing, type RenewalListParams struct, SubscriptionID SubscriptionID `form:"subscription_id"`
 pkg openrails/billing, type RenewalListParams struct, embedded PageRequest
+pkg openrails/billing, type ReportPortalFailureParams struct
+pkg openrails/billing, type ReportPortalFailureParams struct, Driver PortalFailureDriver `json:"driver"`
+pkg openrails/billing, type ReportPortalFailureParams struct, PSPID *PSPID `json:"psp_id,omitempty"`
+pkg openrails/billing, type ReportPortalFailureParams struct, PayableID *string `json:"payable_id,omitempty"`
+pkg openrails/billing, type ReportPortalFailureParams struct, Reason PortalFailureReason `json:"reason"`
+pkg openrails/billing, type ReportPortalFailureParams struct, Surface PortalFailureSurface `json:"surface"`
 pkg openrails/billing, type Reservation struct
 pkg openrails/billing, type Reservation struct, Allowances []CustomerAllowance `json:"allowances"`
 pkg openrails/billing, type Reservation struct, CustomerID CustomerID `json:"customer_id"`

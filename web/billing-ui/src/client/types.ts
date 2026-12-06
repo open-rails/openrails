@@ -1219,3 +1219,24 @@ export const publicPricingTableSchema = z.object({
     .transform((v) => v ?? []),
 })
 export type PublicPricingTable = z.infer<typeof publicPricingTableSchema>
+
+/** Where the customer's payment UI rendered. */
+export type PortalFailureSurface = NonNullable<
+  wire.ReportPortalFailureParams["surface"]
+>
+/** Which client-side payment component failed. */
+export type PortalFailureDriver = NonNullable<
+  wire.ReportPortalFailureParams["driver"]
+>
+/** Closed-enum reason for a client-side portal failure. */
+export type PortalFailureReason = NonNullable<
+  wire.ReportPortalFailureParams["reason"]
+>
+/** Structured client-side portal failure report (`POST /me/portal-failures`). */
+export interface ReportPortalFailureParams {
+  payable_id?: string
+  psp_id?: string
+  surface: PortalFailureSurface
+  driver: PortalFailureDriver
+  reason: PortalFailureReason
+}

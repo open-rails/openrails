@@ -58,7 +58,7 @@ func rebillFailures(ctx context.Context, d *db.DB, from, to, now time.Time) (map
 
 // systemErrors: attempts our side or our processor refused, of all.
 func systemErrors(ctx context.Context, d *db.DB, from, to, now time.Time) (map[string]Value, error) {
-	rows, err := metricRows(ctx, d, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner", "rail", "response_code"}}, from, to, now)
+	rows, err := metricRows(ctx, d, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner", "rail", "response_code", "outcome", "decline_cause"}}, from, to, now)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func systemErrors(ctx context.Context, d *db.DB, from, to, now time.Time) (map[s
 		k, n := pspOwner(r), count(r["attempts"])
 		v := out[k]
 		v.Of += n
-		if systemError(str(r["rail"]), str(r["response_code"])) {
+		if systemError(str(r["rail"]), str(r["response_code"]), str(r["outcome"]), str(r["decline_cause"])) {
 			v.N += n
 		}
 		out[k] = v
@@ -172,13 +172,33 @@ func count(v any) int64 {
 
 // systemError: a refusal of ours or our processor's, not the card's: a
 // processing failure, our configuration, a malformed or duplicate request.
-// It is read from the rail's own code: an issuer's code behind a generic
-// decline (91, 96, ...) is the issuer's, not ours.
-func systemError(rail, code string) bool {
+// When a rail response code is present and mapped, it is read from the rail's
+// own code so an issuer's malfunction behind a generic rail decline (e.g. NMI
+// 200 with issuer code 96) is not blamed on our processor. When response_code
+// is empty or unmapped (e.g. network timeouts, vault capture errors), the
+// recorded outcome / decline_cause is used directly.
+func systemError(rail, code, outcome, declineCause string) bool {
+	if code == "" {
+		return isSystemErrorOutcome(outcome, declineCause)
+	}
 	reason := decline.Classify(rail, code).Reason
 	switch reason {
 	case billing.DeclineMerchantConfig, billing.DeclineInvalidRequest, billing.DeclineDuplicateTransaction:
 		return true
+	case billing.DeclineUnknown:
+		return isSystemErrorOutcome(outcome, declineCause)
 	}
 	return decline.CauseOf(reason) == billing.DeclineCauseProcessing
+}
+
+func isSystemErrorOutcome(outcome, declineCause string) bool {
+	switch billing.AttemptOutcome(outcome) {
+	case billing.AttemptError, billing.AttemptRefused:
+		return true
+	}
+	switch billing.DeclineCause(declineCause) {
+	case billing.DeclineCauseProcessing, billing.DeclineCauseMerchant:
+		return true
+	}
+	return false
 }

@@ -18,6 +18,7 @@ import {
   initialCountry,
 } from "./lib/billing"
 import { useCardEntry } from "./lib/card-entry"
+import { usePortalFailureReporter } from "./lib/portal-failures"
 import { cardSetupDriver, type PspConfig } from "./psp"
 import { useBillingFields } from "./react/config"
 import { useBillingContext } from "./react/context"
@@ -101,6 +102,10 @@ function TokenizedSetup({
 }: SavePaymentMethodProps) {
   const m = useMessages()
   const { client, notify } = useBillingContext()
+  const reportFailure = usePortalFailureReporter(client, {
+    surface: "direct",
+    pspId: psp.psp_id,
+  })
   const [formKey, setFormKey] = React.useState(0)
   const [error, setError] = React.useState<string>()
   const save = async (card: TokenizedCardData) => {
@@ -134,6 +139,7 @@ function TokenizedSetup({
         onTokenized={save}
         defaultCountry={defaultCountry}
         submitLabel={submitLabel ?? m.t("paymentMethods.save")}
+        onFailure={(reason) => reportFailure("collect_js", reason)}
         appearance={appearance}
       />
     </>
@@ -237,6 +243,10 @@ function ElementsSetup({
   const m = useMessages()
   const { t } = m
   const { client, notify } = useBillingContext()
+  const reportFailure = usePortalFailureReporter(client, {
+    surface: "direct",
+    pspId: psp.psp_id,
+  })
   const card = React.useRef<StripeCardHandle>(null)
   const [complete, setComplete] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
@@ -270,6 +280,7 @@ function ElementsSetup({
         client={client}
         defaultCountry={country || undefined}
         onCompleteChange={setComplete}
+        onFailure={(reason) => reportFailure("stripe_elements", reason)}
         unavailableMessage={t("paymentMethods.unavailable")}
         verificationPendingMessage={t("paymentMethods.verificationPending")}
       />
@@ -296,6 +307,10 @@ function PlatformSetup({
 }: SavePaymentMethodProps) {
   const m = useMessages()
   const { client, notify } = useBillingContext()
+  const reportFailure = usePortalFailureReporter(client, {
+    surface: "direct",
+    pspId: psp.psp_id,
+  })
   const [error, setError] = React.useState<string>()
   const save = async (card: TokenizedCardData) => {
     setError(undefined)
@@ -334,6 +349,7 @@ function PlatformSetup({
         defaultCountry={defaultCountry}
         submitLabel={submitLabel ?? m.t("paymentMethods.save")}
         disabled={false}
+        onFailure={(reason) => reportFailure("platform", reason)}
         onTokenized={save}
       />
     </>

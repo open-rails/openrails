@@ -2849,6 +2849,14 @@ export type Renewal = {
   attempts: PaymentAttempt[]
 }
 
+export type ReportPortalFailureParams = {
+  payable_id?: string
+  psp_id?: string
+  surface?: "direct" | "embedded" | "pay_url"
+  driver?: "captcha" | "collect_js" | "iframe" | "page" | "platform" | "stripe_elements" | "stripe_wallets"
+  reason?: "captcha_failed" | "csp_blocked" | "elements_mount_failed" | "elements_mount_timeout" | "elements_script_failed" | "iframe_load_timeout" | "page_boot_failed" | "tokenization_failed"
+}
+
 export type Reservation = {
   id: string
   customer_id: string

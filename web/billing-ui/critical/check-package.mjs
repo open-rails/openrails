@@ -199,6 +199,7 @@ try {
         url: input,
         method: init.method ?? "GET",
         idempotencyKey: headers.get("Idempotency-Key"),
+        keepalive: init.keepalive ?? false,
         body: init.body ? JSON.parse(String(init.body)) : undefined,
       })
       const parsedUrl = new URL(input)
@@ -318,6 +319,9 @@ try {
           { status: 402, headers: { "Content-Type": "application/json" } }
         )
       }
+      if (pathname === "/v1/me/portal-failures" && init.method === "POST") {
+        return new Response(null, { status: 204 })
+      }
       throw new Error(`unexpected mock request ${init.method ?? "GET"} ${input}`)
     },
   })
@@ -381,6 +385,36 @@ try {
   assert.equal(invPaymentIntent.id, "pi_1")
   const csPaymentIntent = await apiClient.getCheckoutSessionPaymentIntent("cs_1", "idem_cs_1")
   assert.equal(csPaymentIntent.id, "pi_2")
+
+  await apiClient.reportPortalFailure({
+    payable_id: "cs_1",
+    surface: "direct",
+    driver: "collect_js",
+    reason: "elements_mount_timeout",
+  })
+  const portalFailureCall = calls.at(-1)
+  assert.equal(portalFailureCall?.method, "POST")
+  assert.equal(portalFailureCall?.url, "https://example.test/v1/me/portal-failures")
+  assert.equal(portalFailureCall?.keepalive, true)
+  assert.deepEqual(portalFailureCall?.body, {
+    payable_id: "cs_1",
+    surface: "direct",
+    driver: "collect_js",
+    reason: "elements_mount_timeout",
+  })
+
+  // reportPortalFailure is fire-and-forget and never rejects on network failure.
+  const failingPortalClient = client.createBillingClient({
+    baseUrl: "https://example.test/v1",
+    fetch: async () => {
+      throw new TypeError("network down")
+    },
+  })
+  await failingPortalClient.reportPortalFailure({
+    surface: "pay_url",
+    driver: "page",
+    reason: "page_boot_failed",
+  })
 
   assert.deepEqual(
     calls.slice(0, 7).map((c) => [c.method, c.url, c.idempotencyKey, c.body]),

@@ -201,7 +201,7 @@ func (e *Env) gates(route Route) []router.Middleware {
 			mw = append(mw, payURLScope(route))
 		}
 		mw = append(mw, e.checkoutSubmission(route)...)
-		if e.payURL {
+		if e.payURL && route.Path != "/v1/me/portal-failures" {
 			mw = append(mw, e.payURLLimit(route))
 		}
 		mw = append(append(mw, e.cardAttack(route)...), conn...)

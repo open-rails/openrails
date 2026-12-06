@@ -10,6 +10,11 @@ import type {
 
 import { loadStripeFor } from "#orck/lib/stripe"
 import { stripeAppearance } from "#orck/lib/stripe-appearance"
+import type { StripeFailureReason } from "./stripe-card"
+
+function isStripeValidationError(error: { type?: string } | undefined): boolean {
+  return error?.type === "validation_error" || error?.type === "card_error"
+}
 
 export interface StripeWalletsProps {
   publishableKey: string
@@ -20,6 +25,7 @@ export interface StripeWalletsProps {
   onPaymentMethod: (paymentMethod: string) => Promise<boolean>
   /** Whether a wallet button shows. */
   onAvailable?: (available: boolean) => void
+  onFailure?: (reason: StripeFailureReason) => void
 }
 
 export function StripeWallets({
@@ -28,13 +34,16 @@ export function StripeWallets({
   currency,
   onPaymentMethod,
   onAvailable,
+  onFailure,
 }: StripeWalletsProps) {
   const host = React.useRef<HTMLDivElement>(null)
   const pay = React.useRef(onPaymentMethod)
   const available = React.useRef(onAvailable)
+  const failureRef = React.useRef(onFailure)
   React.useEffect(() => {
     pay.current = onPaymentMethod
     available.current = onAvailable
+    failureRef.current = onFailure
   })
   const [shown, setShown] = React.useState(false)
 
@@ -50,46 +59,78 @@ export function StripeWallets({
     void loadStripeFor(publishableKey).then(
       (stripe) => {
         if (canceled || !host.current) return
-        const elements = stripe.elements({
-          mode: "payment",
-          amount,
-          currency: currency.toLowerCase(),
-          paymentMethodCreation: "manual",
-          paymentMethodTypes: ["card"],
-          appearance: stripeAppearance(host.current),
-        })
-        const element = elements.create("expressCheckout", {
-          paymentMethods: {
-            applePay: "auto",
-            googlePay: "auto",
-            link: "never",
-            paypal: "never",
-            amazonPay: "never",
-            klarna: "never",
-          },
-        })
-        element.on("ready", (event: StripeExpressCheckoutElementReadyEvent) => {
-          const methods = event.availablePaymentMethods
-          show(!!methods && (methods.applePay || methods.googlePay))
-        })
-        element.on(
-          "confirm",
-          (event: StripeExpressCheckoutElementConfirmEvent) => {
-            void (async () => {
-              const submitted = await elements.submit()
-              const created = submitted.error
-                ? undefined
-                : await stripe.createPaymentMethod({ elements })
-              const method = created?.paymentMethod?.id
-              if (!method || !(await pay.current(method)))
-                event.paymentFailed({ reason: "fail" })
-            })()
+        try {
+          const elements = stripe.elements({
+            mode: "payment",
+            amount,
+            currency: currency.toLowerCase(),
+            paymentMethodCreation: "manual",
+            paymentMethodTypes: ["card"],
+            appearance: stripeAppearance(host.current),
+          })
+          const element = elements.create("expressCheckout", {
+            paymentMethods: {
+              applePay: "auto",
+              googlePay: "auto",
+              link: "never",
+              paypal: "never",
+              amazonPay: "never",
+              klarna: "never",
+            },
+          })
+          element.on("ready", (event: StripeExpressCheckoutElementReadyEvent) => {
+            const methods = event.availablePaymentMethods
+            show(!!methods && (methods.applePay || methods.googlePay))
+          })
+          element.on("loaderror", () => {
+            if (!canceled) {
+              show(false)
+              failureRef.current?.("elements_mount_failed")
+            }
+          })
+          element.on(
+            "confirm",
+            (event: StripeExpressCheckoutElementConfirmEvent) => {
+              void (async () => {
+                try {
+                  const submitted = await elements.submit()
+                  if (submitted.error) {
+                    if (!isStripeValidationError(submitted.error)) {
+                      failureRef.current?.("tokenization_failed")
+                    }
+                    event.paymentFailed({ reason: "fail" })
+                    return
+                  }
+                  const created = await stripe.createPaymentMethod({ elements })
+                  if (created.error || !created.paymentMethod?.id) {
+                    if (!isStripeValidationError(created.error)) {
+                      failureRef.current?.("tokenization_failed")
+                    }
+                    event.paymentFailed({ reason: "fail" })
+                    return
+                  }
+                  if (!(await pay.current(created.paymentMethod.id)))
+                    event.paymentFailed({ reason: "fail" })
+                } catch {
+                  failureRef.current?.("tokenization_failed")
+                  event.paymentFailed({ reason: "fail" })
+                }
+              })()
+            }
+          )
+          element.mount(host.current)
+          unmount = () => element.destroy()
+        } catch {
+          if (!canceled) {
+            show(false)
+            failureRef.current?.("elements_mount_failed")
           }
-        )
-        element.mount(host.current)
-        unmount = () => element.destroy()
+        }
       },
-      () => show(false)
+      () => {
+        show(false)
+        if (!canceled) failureRef.current?.("elements_script_failed")
+      }
     )
     return () => {
       canceled = true

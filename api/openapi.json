@@ -2718,6 +2718,44 @@
         ]
       }
     },
+    "/v1/me/portal-failures": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportPortalFailureParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
     "/v1/checkout-sessions/{id}/solana-pay": {
       "get": {
         "tags": [
@@ -34738,6 +34776,50 @@
           "closes_at",
           "attempts"
         ]
+      },
+      "ReportPortalFailureParams": {
+        "type": "object",
+        "properties": {
+          "payable_id": {
+            "type": "string"
+          },
+          "psp_id": {
+            "type": "string"
+          },
+          "surface": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "embedded",
+              "pay_url"
+            ]
+          },
+          "driver": {
+            "type": "string",
+            "enum": [
+              "captcha",
+              "collect_js",
+              "iframe",
+              "page",
+              "platform",
+              "stripe_elements",
+              "stripe_wallets"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "captcha_failed",
+              "csp_blocked",
+              "elements_mount_failed",
+              "elements_mount_timeout",
+              "elements_script_failed",
+              "iframe_load_timeout",
+              "page_boot_failed",
+              "tokenization_failed"
+            ]
+          }
+        }
       },
       "Reservation": {
         "type": "object",

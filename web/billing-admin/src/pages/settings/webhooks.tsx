@@ -53,6 +53,7 @@ const HOST_EVENT_TYPES = [
   "balance.depleted",
   "balance.low",
   "checkout.session.completed",
+  "checkout.session.created",
   "checkout.session.expired",
   "credit_grant.created",
   "credit_grant.expired",

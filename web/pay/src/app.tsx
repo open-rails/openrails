@@ -7,7 +7,16 @@ import {
   InvoicePayment,
   createBillingClient,
 } from "@openrails/billing-ui"
-import { isBillingError, type CheckoutSession, type CustomerConfig, type Invoice, type PublicConfig } from "@openrails/billing-ui/client"
+import {
+  isBillingError,
+  type CheckoutSession,
+  type CustomerConfig,
+  type Invoice,
+  type PortalFailureDriver,
+  type PortalFailureReason,
+  type PortalFailureSurface,
+  type PublicConfig,
+} from "@openrails/billing-ui/client"
 
 import { paymentPageFetch } from "./api"
 import { CaptchaPrompt, captchaFetch } from "./captcha"
@@ -47,6 +56,44 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
     [secret]
   )
   const [state, setState] = useState<State>(() => (secret ? { kind: "loading" } : { kind: "ended", reason: "not_found" }))
+  const embedded = state.kind === "ready" && framed && state.payable.embedded
+  const surface: PortalFailureSurface = state.kind === "ready" ? (embedded ? "embedded" : "pay_url") : framed ? "embedded" : "pay_url"
+  const surfaceRef = useRef(surface)
+  useEffect(() => {
+    surfaceRef.current = surface
+  }, [surface])
+  const reportedFailures = useRef(new Set<string>())
+  const reportFailure = useMemo(
+    () => (driver: PortalFailureDriver, reason: PortalFailureReason) => {
+      if (!client) return
+      const key = `${driver}:${reason}`
+      if (reportedFailures.current.has(key)) return
+      reportedFailures.current.add(key)
+      void client.reportPortalFailure({
+        payable_id: payableId,
+        surface: surfaceRef.current,
+        driver,
+        reason,
+      })
+    },
+    [client, payableId]
+  )
+
+  useEffect(() => {
+    if (!client) return
+    const onViolation = (event: SecurityPolicyViolationEvent) => {
+      const directive = (event.effectiveDirective || event.violatedDirective || "").toLowerCase()
+      if (
+        directive.startsWith("script-src") ||
+        directive.startsWith("frame-src") ||
+        directive.startsWith("connect-src")
+      ) {
+        reportFailure("page", "csp_blocked")
+      }
+    }
+    window.addEventListener("securitypolicyviolation", onViolation)
+    return () => window.removeEventListener("securitypolicyviolation", onViolation)
+  }, [client, reportFailure])
 
   useEffect(() => {
     if (!client) return
@@ -64,13 +111,17 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
       (err: unknown) => {
         if (abort.signal.aborted) return
         const code = isBillingError(err) ? err.code : ""
+        if (code !== "pay_url_expired" && code !== "pay_url_not_found") {
+          if (!isBillingError(err) || err.type === "local" || err.status >= 500) {
+            reportFailure("page", "page_boot_failed")
+          }
+        }
         setState({ kind: "ended", reason: code === "pay_url_expired" ? "expired" : code === "pay_url_not_found" ? "not_found" : "unavailable" })
       }
     )
     return () => abort.abort()
-  }, [client, payableId])
+  }, [client, payableId, reportFailure])
 
-  const embedded = state.kind === "ready" && framed && state.payable.embedded
   // The frame sizes itself to the page, so the page never scrolls inside it.
   useEffect(() => {
     document.documentElement.classList.toggle("framed", embedded)
@@ -114,6 +165,7 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
     client: client!,
     savedPaymentMethods: payable.saved_payment_methods,
     wallets: true,
+    surface,
     onSettled: done,
   }
   return (
@@ -139,7 +191,7 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
           ) : (
             <InvoicePayment invoiceId={payable.id} invoice={payable} {...form} />
           )}
-          <CaptchaPrompt />
+          <CaptchaPrompt onFailure={() => reportFailure("captcha", "captcha_failed")} />
         </BillingProvider>
       )}
     </Shell>

@@ -27,6 +27,7 @@ declare global {
 
 const SCRIPT_ID = "openrails-collectjs"
 const TIMEOUT_MS = 30_000
+const MOUNT_TIMEOUT_MS = 15_000
 const collectScriptStates = new WeakMap<
   HTMLScriptElement,
   "loading" | "loaded" | "failed"
@@ -136,12 +137,19 @@ export interface CollectFieldSelectors {
   cvv: string
 }
 
+export type CollectFailureReason =
+  | "elements_script_failed"
+  | "elements_mount_timeout"
+  | "elements_mount_failed"
+  | "tokenization_failed"
+
 export function useCollectJS(config: {
   enabled: boolean
   active: boolean
   tokenizationKey: string
   scriptURL: string
   selectors: CollectFieldSelectors
+  onFailure?: (reason: CollectFailureReason) => void
 }): {
   ready: boolean
   preview: boolean
@@ -173,6 +181,10 @@ export function useCollectJS(config: {
     | undefined
   >(undefined)
   const configuredFor = React.useRef<string | undefined>(undefined)
+  const onFailureRef = React.useRef(config.onFailure)
+  React.useEffect(() => {
+    onFailureRef.current = config.onFailure
+  })
   const { number, expiry, cvv } = config.selectors
 
   React.useEffect(() => {
@@ -190,6 +202,7 @@ export function useCollectJS(config: {
       void Promise.resolve().then(() => {
         setReady(false)
         setLoadError("Card fields failed to load")
+        onFailureRef.current?.("elements_script_failed")
       })
       return
     }
@@ -205,6 +218,13 @@ export function useCollectJS(config: {
     configuredFor.current = configuration
 
     let canceled = false
+    let mountTimer: number | undefined
+    const clearMountTimer = () => {
+      if (mountTimer !== undefined) {
+        window.clearTimeout(mountTimer)
+        mountTimer = undefined
+      }
+    }
     const settle = (fn: () => void) => {
       if (!canceled) fn()
     }
@@ -212,9 +232,13 @@ export function useCollectJS(config: {
       if (canceled) return
       const collect = window.CollectJS
       if (!collect) {
-        settle(() => setLoadError("Card fields failed to load"))
+        settle(() => {
+          setLoadError("Card fields failed to load")
+          onFailureRef.current?.("elements_script_failed")
+        })
         return
       }
+      clearMountTimer()
       settle(() => {
         // Replacing stale hosted iframes invalidates readiness until NMI
         // confirms that every new field is available.
@@ -284,7 +308,10 @@ export function useCollectJS(config: {
               placeholder: "CVC",
             },
           },
-          fieldsAvailableCallback: () => settle(() => setReady(true)),
+          fieldsAvailableCallback: () => {
+            clearMountTimer()
+            settle(() => setReady(true))
+          },
           lookUpCallback: (response: { type?: string }) =>
             settle(() => setBrand(response?.type || undefined)),
           validationCallback: (
@@ -314,6 +341,7 @@ export function useCollectJS(config: {
             pending.current = undefined
             if (request) {
               window.clearTimeout(request.timer)
+              onFailureRef.current?.("tokenization_failed")
               request.reject(new Error("Card entry timed out"))
             }
           },
@@ -326,8 +354,19 @@ export function useCollectJS(config: {
             }
           },
         })
+        mountTimer = window.setTimeout(() => {
+          mountTimer = undefined
+          settle(() => {
+            setLoadError("Card fields failed to load")
+            onFailureRef.current?.("elements_mount_timeout")
+          })
+        }, MOUNT_TIMEOUT_MS)
       } catch {
-        settle(() => setLoadError("Card fields failed to load"))
+        clearMountTimer()
+        settle(() => {
+          setLoadError("Card fields failed to load")
+          onFailureRef.current?.("elements_mount_failed")
+        })
       }
     }
     let existing = document.getElementById(SCRIPT_ID)
@@ -350,20 +389,29 @@ export function useCollectJS(config: {
         configure()
         return () => {
           canceled = true
+          clearMountTimer()
         }
       }
       if (collectScriptStates.get(existing) === "loaded") {
-        settle(() => setLoadError("Card fields failed to load"))
+        settle(() => {
+          setLoadError("Card fields failed to load")
+          onFailureRef.current?.("elements_script_failed")
+        })
         return () => {
           canceled = true
+          clearMountTimer()
         }
       }
       const failed = () =>
-        settle(() => setLoadError("Card fields failed to load"))
+        settle(() => {
+          setLoadError("Card fields failed to load")
+          onFailureRef.current?.("elements_script_failed")
+        })
       existing.addEventListener("load", configure)
       existing.addEventListener("error", failed)
       return () => {
         canceled = true
+        clearMountTimer()
         existing.removeEventListener("load", configure)
         existing.removeEventListener("error", failed)
       }
@@ -380,11 +428,15 @@ export function useCollectJS(config: {
     }
     script.onerror = () => {
       collectScriptStates.set(script, "failed")
-      settle(() => setLoadError("Card fields failed to load"))
+      settle(() => {
+        setLoadError("Card fields failed to load")
+        onFailureRef.current?.("elements_script_failed")
+      })
     }
     document.head.appendChild(script)
     return () => {
       canceled = true
+      clearMountTimer()
     }
   }, [
     config.enabled,
@@ -420,6 +472,7 @@ export function useCollectJS(config: {
         }
         const timer = window.setTimeout(() => {
           pending.current = undefined
+          onFailureRef.current?.("tokenization_failed")
           reject(new Error("Card entry timed out"))
         }, TIMEOUT_MS + 5_000)
         pending.current = { resolve, reject, timer }

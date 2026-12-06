@@ -113,6 +113,10 @@ var rules = []Rule{
 		Action: func(s string, r Reading) string {
 			return fmt.Sprintf("NMI refused %d engine renewals on %s in the last %d hours for our request or a processor feature (%s): they are held and retried without dunning until it is fixed. Check the account's processor setup with the PSP.", r.Recent.N, s, int(renewalRefusalWindow.Hours()), codes(r.Recent))
 		}},
+	{Name: "portal_client_failures", Signal: SignalPortalClientFailure, Type: incidents.PortalDegraded, Window: time.Hour, Condition: Threshold, Raise: 5, Clear: 2,
+		Action: func(s string, r Reading) string {
+			return fmt.Sprintf("%d client-side payment portal failures for %s in the last hour: check the checkout page, CSP headers, and payment provider scripts. It resolves once fewer than 2 occur in an hour.", r.Recent.N, s)
+		}},
 }
 
 // Rules lists every rule.

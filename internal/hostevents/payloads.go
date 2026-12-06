@@ -53,6 +53,12 @@ type CheckoutSession struct {
 	InvoiceID         *billing.InvoiceID        `json:"invoice_id,omitempty"`
 	Amount            int64                     `json:"amount,string"`
 	Currency          catalog.Currency          `json:"currency"`
+	OpenedAt          *time.Time                `json:"opened_at,omitempty"`
+	SubmittedAt       *time.Time                `json:"submitted_at,omitempty"`
+	ProductIDs        []billing.ProductID       `json:"product_ids,omitempty"`
+	Country           *string                   `json:"country,omitempty"`
+	Attribution       *billing.Attribution      `json:"attribution,omitempty"`
+	Livemode          bool                      `json:"livemode"`
 }
 
 // PaymentSettled is billing.PaymentSettledEvent as stored.
