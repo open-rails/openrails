@@ -606,6 +606,7 @@ A **running charge** bills a rate per hour from start to stop: a rented machine,
 | Method | Use it to |
 |---|---|
 | `Create` | send a batch of usage events no gate admits; a retry of the batch counts each event once |
+| `QueryMeter` | aggregate a meter's deduplicated raw usage events (`POST /v1/meters/{key}/query`) over `[From, To)` by declared dimensions (plus optional `customer_id`), filters, and calendar time buckets (`hour`, `day`, `week`, `month`) with keyset pagination |
 
 ```go guide:usage-events
 events := make([]billing.UsageEvent, 0, len(calls))

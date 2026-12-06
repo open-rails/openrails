@@ -26,6 +26,14 @@ var meteringRoutes = []Route{
 			"billing.MaxUsageBuckets buckets is refused (billing.CodeTooManyBuckets). The path names the customer " +
 			"by its id or by the merchant's key for it, as GetUsage's does.",
 		Query: billing.GetUsageSeriesParams{}, Responses: []Reply{{200, billing.UsageSeries{}}}, Errors: withCustomer("currency_unsupported", "resource_not_found", "too_many_buckets"), Handler: h(handlers.GetUsageSeries)},
+	{Method: POST, Path: "/v1/meters/{key}/query", EventStore: true, Group: CatalogAdmin, Auth: AuthMerchant, Name: "QueryMeter", Level: LevelRead, Permission: needUsageRead,
+		Doc: "QueryMeter aggregates a meter's deduplicated raw usage events over [From, To), grouped by any subset " +
+			"of the meter's declared dimensions (plus optional customer_id), filtered by declared dimensions or " +
+			"customer, and optionally bucketed by Interval on Timezone's calendar. Reads reach back as far as the " +
+			"deployment keeps raw usage events (billing.CodeUsageEventsExpired); more than billing.MaxUsageBuckets " +
+			"buckets is refused (billing.CodeTooManyBuckets).",
+		Request: billing.QueryMeterParams{}, Responses: []Reply{{200, billing.MeterQueryResult{}}},
+		Errors: codes("invalid_cursor", "invalid_param", "resource_not_found", "too_many_buckets", "usage_events_expired"), Handler: h(handlers.QueryMeter)},
 	{Method: POST, Path: "/v1/usage/events", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "CreateUsageEvents",
 		Doc: "CreateUsageEvents takes a batch of 1 to billing.MaxUsageEvents usage events, at most " +
 			"billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id), one event of one " +

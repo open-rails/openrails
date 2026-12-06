@@ -37,6 +37,29 @@ func GetMeter(r *httprequest.Request) {
 	r.JSON(http.StatusOK, meter)
 }
 
+// QueryMeter aggregates a meter's deduplicated raw usage events by declared
+// dimensions, customer, and calendar time buckets.
+func QueryMeter(r *httprequest.Request) {
+	key, ok := meterKeyParam(r, "key")
+	if !ok {
+		return
+	}
+	var params billing.QueryMeterParams
+	if !r.BindJSON(&params) {
+		return
+	}
+	svc, ok := newAdminBillingService(r)
+	if !ok {
+		return
+	}
+	out, err := svc.QueryMeter(r.Request.Context(), key, params)
+	if err != nil {
+		writeRefusal(r, err, "meter query failed")
+		return
+	}
+	r.SuccessJSON(out)
+}
+
 // SetMeter declares the meter under the path's key.
 func SetMeter(r *httprequest.Request) {
 	var params billing.SetMeterParams

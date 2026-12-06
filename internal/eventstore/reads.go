@@ -795,7 +795,7 @@ SELECT 1 FROM {database}.usage_events WHERE merchant_id = %[1]s AND event_type I
 
 // stringLiteral quotes text for a query.
 func stringLiteral(s string) string {
-	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\x00", `\0`, "\n", `\n`, "\r", `\r`).Replace(s) + "'"
 }
 
 // LastUsage is the start of the bucket of each event type's latest usage.

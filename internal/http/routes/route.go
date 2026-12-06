@@ -346,6 +346,7 @@ var queryRoutes = map[string]bool{
 	"POST /v1/metrics/query":                     true,
 	"POST /v1/metrics/batch":                     true,
 	"POST /v1/entitlements/check":                true,
+	"POST /v1/meters/{key}/query":                true,
 }
 
 // validate is every rule a catalog declaration keeps; the catalog refuses to

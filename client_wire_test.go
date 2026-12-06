@@ -300,6 +300,16 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		{"GET /v1/running-charges", "/v1/running-charges", "", billing.RunningChargeListParams{Depleted: true}, func(c *Client) error {
 			return drain(c.Charges().List(ctx, billing.RunningChargeListParams{Depleted: true}))
 		}},
+		{"POST /v1/meters/{key}/query", "/v1/meters/tokens/query", "", billing.QueryMeterParams{
+			From: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
+			To:   time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC),
+		}, func(c *Client) error {
+			_, err := c.Usage().QueryMeter(ctx, "tokens", billing.QueryMeterParams{
+				From: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
+				To:   time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC),
+			})
+			return err
+		}},
 		{routeConfiguration, "/v1/configuration", "", nil, func(c *Client) error {
 			_, err := c.Merchant().Get(ctx)
 			return err

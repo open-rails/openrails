@@ -118,6 +118,7 @@ pkg openrails, method (Subscriptions) Cancel(context.Context, billing.Subscripti
 pkg openrails, method (Subscriptions) Get(context.Context, billing.SubscriptionID) (*billing.Subscription, error)
 pkg openrails, method (Subscriptions) List(context.Context, billing.SubscriptionListParams) iter.Seq2[billing.Subscription, error]
 pkg openrails, method (Usage) Create(context.Context, billing.CreateUsageEventsParams) (*billing.CreateUsageEventsResult, error)
+pkg openrails, method (Usage) QueryMeter(context.Context, string, billing.QueryMeterParams) (*billing.MeterQueryResult, error)
 pkg openrails, type Access struct
 pkg openrails, type AssertionKey struct
 pkg openrails, type AssertionKey struct, Issuer string
@@ -577,6 +578,7 @@ pkg openrails/billing, const DeclineTryAgainLater DeclineReason = "try_again_lat
 pkg openrails/billing, const DeclineUnknown DeclineReason = "unknown"
 pkg openrails/billing, const DeclineUpdateCardholderData DeclineReason = "update_cardholder_data"
 pkg openrails/billing, const DefaultHeldEntitlements untyped int = 1000
+pkg openrails/billing, const DefaultMeterQueryLimit untyped int = 100
 pkg openrails/billing, const DefaultPageLimit untyped int = 50
 pkg openrails/billing, const DefaultUsagePageLimit untyped int = 100
 pkg openrails/billing, const DenyAllowanceExhausted DenyCode = "allowance_exhausted"
@@ -785,6 +787,10 @@ pkg openrails/billing, const MaxEntitlementPrefixes untyped int = 10
 pkg openrails/billing, const MaxHeldEntitlements untyped int = 10000
 pkg openrails/billing, const MaxLines untyped int = 100
 pkg openrails/billing, const MaxMerchantConfigurationBytes untyped int = 1048576
+pkg openrails/billing, const MaxMeterQueryFilterKeys untyped int = 16
+pkg openrails/billing, const MaxMeterQueryFilterValues untyped int = 256
+pkg openrails/billing, const MaxMeterQueryGroupBy untyped int = 8
+pkg openrails/billing, const MaxMeterQueryLimit untyped int = 1000
 pkg openrails/billing, const MaxPageLimit untyped int = 500
 pkg openrails/billing, const MaxRunningChargeRatePerHour untyped int = 1000000000000
 pkg openrails/billing, const MaxSharedCardCustomers untyped int = 25
@@ -2646,6 +2652,26 @@ pkg openrails/billing, type Meter struct, Revision int64 `json:"revision"`
 pkg openrails/billing, type Meter struct, Unit string `json:"unit"`
 pkg openrails/billing, type Meter struct, UpdatedAt time.Time `json:"updated_at"`
 pkg openrails/billing, type Meter struct, ValueProperty string `json:"value_property"`
+pkg openrails/billing, type MeterQueryResult struct
+pkg openrails/billing, type MeterQueryResult struct, Aggregation catalog.Aggregation `json:"aggregation"`
+pkg openrails/billing, type MeterQueryResult struct, Data []MeterQueryRow `json:"data"`
+pkg openrails/billing, type MeterQueryResult struct, EventType string `json:"event_type"`
+pkg openrails/billing, type MeterQueryResult struct, From time.Time `json:"from"`
+pkg openrails/billing, type MeterQueryResult struct, GroupBy []string `json:"group_by"`
+pkg openrails/billing, type MeterQueryResult struct, HasMore bool `json:"has_more"`
+pkg openrails/billing, type MeterQueryResult struct, Interval UsageInterval `json:"interval,omitempty"`
+pkg openrails/billing, type MeterQueryResult struct, MeterKey string `json:"meter_key"`
+pkg openrails/billing, type MeterQueryResult struct, NextCursor *string `json:"next_cursor"`
+pkg openrails/billing, type MeterQueryResult struct, Timezone string `json:"timezone"`
+pkg openrails/billing, type MeterQueryResult struct, To time.Time `json:"to"`
+pkg openrails/billing, type MeterQueryResult struct, Unit string `json:"unit"`
+pkg openrails/billing, type MeterQueryRow struct
+pkg openrails/billing, type MeterQueryRow struct, CustomerID *CustomerID `json:"customer_id,omitempty"`
+pkg openrails/billing, type MeterQueryRow struct, Dimensions map[string]string `json:"dimensions"`
+pkg openrails/billing, type MeterQueryRow struct, EventCount int64 `json:"event_count"`
+pkg openrails/billing, type MeterQueryRow struct, Value catalog.Decimal `json:"value"`
+pkg openrails/billing, type MeterQueryRow struct, WindowEnd *time.Time `json:"window_end,omitempty"`
+pkg openrails/billing, type MeterQueryRow struct, WindowStart *time.Time `json:"window_start,omitempty"`
 pkg openrails/billing, type MetricsBatchAnswer struct
 pkg openrails/billing, type MetricsBatchAnswer struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type MetricsBatchAnswer struct, Error *ErrorDetails `json:"error"`
@@ -3512,6 +3538,17 @@ pkg openrails/billing, type PurgeMerchantParams struct, Actor string
 pkg openrails/billing, type PurgeMerchantParams struct, ConfirmPhrase string
 pkg openrails/billing, type PurgeMerchantParams struct, ExpectRows int
 pkg openrails/billing, type PurgeMerchantParams struct, InventoryID RunID
+pkg openrails/billing, type QueryMeterParams struct
+pkg openrails/billing, type QueryMeterParams struct, Cursor string `json:"cursor,omitempty"`
+pkg openrails/billing, type QueryMeterParams struct, CustomerID *CustomerID `json:"customer_id,omitempty"`
+pkg openrails/billing, type QueryMeterParams struct, CustomerKey string `json:"customer_key,omitempty"`
+pkg openrails/billing, type QueryMeterParams struct, Filter map[string][]string `json:"filter,omitempty"`
+pkg openrails/billing, type QueryMeterParams struct, From time.Time `json:"from"`
+pkg openrails/billing, type QueryMeterParams struct, GroupBy []string `json:"group_by,omitempty"`
+pkg openrails/billing, type QueryMeterParams struct, Interval UsageInterval `json:"interval,omitempty"`
+pkg openrails/billing, type QueryMeterParams struct, Limit int `json:"limit,omitempty"`
+pkg openrails/billing, type QueryMeterParams struct, Timezone string `json:"timezone,omitempty"`
+pkg openrails/billing, type QueryMeterParams struct, To time.Time `json:"to"`
 pkg openrails/billing, type QueryMetricsBatchParams struct
 pkg openrails/billing, type QueryMetricsBatchParams struct, Page *MetricsPage `json:"page"`
 pkg openrails/billing, type QueryMetricsBatchParams struct, Queries []MetricsBatchQuery `json:"queries"`

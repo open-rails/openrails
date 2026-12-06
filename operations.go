@@ -567,6 +567,16 @@ func (g Usage) Create(ctx context.Context, params billing.CreateUsageEventsParam
 	})
 }
 
+// QueryMeter aggregates a meter's deduplicated raw usage events over
+// [params.From, params.To), grouped by declared dimensions (and optionally
+// "customer_id"), filtered on declared dimensions or customer, and optionally
+// bucketed by params.Interval in params.Timezone.
+func (g Usage) QueryMeter(ctx context.Context, key string, params billing.QueryMeterParams) (*billing.MeterQueryResult, error) {
+	return call(ctx, g.c, "POST /v1/meters/{key}/query", []string{key}, "", params, func(ctx context.Context, s *service.Service) (*billing.MeterQueryResult, error) {
+		return s.QueryMeter(ctx, key, params)
+	})
+}
+
 // Merchant is the merchant's own configuration and operator controls.
 type Merchant struct{ c *Client }
 

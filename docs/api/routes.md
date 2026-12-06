@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (200), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (201), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -173,6 +173,7 @@ The catalog, with `RouteGroups.Catalog`: its reads and edits and price migration
 | GET | `/v1/price-migrations` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<PriceMigration>` |  |
 | GET | `/v1/price-migrations/{id}` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `PriceMigration` |  |
 | POST | `/v1/price-migrations/{id}/cancel` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | — | 200 `PriceMigrationCancel` | catalog update |
+| POST | `/v1/meters/{key}/query` | merchant | `merchant:usage:read`<br>`root:usage:read` | `QueryMeterParams` | 200 `MeterQueryResult` | event store |
 | GET | `/v1/allowances` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `ListPage<Allowance>` |  |
 | GET | `/v1/allowances/{key}` | merchant | `merchant:catalog:read`<br>`root:catalog:read` | — | 200 `Allowance` |  |
 | PUT | `/v1/allowances/{key}` | merchant | `merchant:catalog:manage`<br>`root:catalog:manage` | `SetAllowanceParams` | 200 `Allowance` | catalog update |
