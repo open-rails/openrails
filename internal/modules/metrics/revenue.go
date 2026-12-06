@@ -182,9 +182,9 @@ WHERE p.merchant_id = $1 AND p.posted_at >= $2 AND l.source IS DISTINCT FROM 'ch
 	// revenueUsageVoidsSQL: what the usage invoices voided in [$2, $3) still
 	// had due: written off, but a reopened debt a won dispute voided as it
 	// resolved (the dispute's receivable_change carries it).
-	revenueUsageVoidsSQL = `SELECT i.currency, i.total - i.amount_paid, i.voided_at
+	revenueUsageVoidsSQL = `SELECT i.currency, i.total - i.amount_paid - i.credited_amount, i.voided_at
 FROM billing.invoices i
-WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid
+WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid + i.credited_amount
   AND i.voided_at >= $2 AND i.voided_at < $3
   AND NOT EXISTS (SELECT 1 FROM billing.payments d WHERE d.merchant_id = i.merchant_id AND d.reversal_kind = 'dispute_reversal'
     AND d.receivable_change < 0 AND d.receivable_change_at = i.voided_at AND d.metadata ->> 'reverses_payment_id' = i.reopens_payment_id::text)`
@@ -252,10 +252,14 @@ LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount
     SELECT r.currency, r.receivable_change, ` + reversalAt + ` FROM billing.payments r
     WHERE r.merchant_id = $1 AND ` + reversalAt + ` >= $3 AND r.receivable_change IS NOT NULL AND r.receivable_change <> 0
     UNION ALL
-    SELECT i.currency, -(i.total - i.amount_paid), i.voided_at FROM billing.invoices i
-    WHERE i.merchant_id = $1 AND i.voided_at >= $3 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid
+    SELECT i.currency, -(i.total - i.amount_paid - i.credited_amount), i.voided_at FROM billing.invoices i
+    WHERE i.merchant_id = $1 AND i.voided_at >= $3 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid + i.credited_amount
     AND NOT EXISTS (SELECT 1 FROM billing.payments d WHERE d.merchant_id = i.merchant_id AND d.reversal_kind = 'dispute_reversal'
         AND d.receivable_change < 0 AND d.receivable_change_at = i.voided_at AND d.metadata ->> 'reverses_payment_id' = i.reopens_payment_id::text)
+    UNION ALL
+    SELECT cn.currency, -cn.applied_to_invoice_amount, cn.issued_at FROM billing.credit_notes cn
+    JOIN billing.invoices i ON i.merchant_id = cn.merchant_id AND i.id = cn.invoice_id AND i.origin = 'usage'
+    WHERE cn.merchant_id = $1 AND cn.issued_at >= $3 AND cn.applied_to_invoice_amount > 0
 )
 SELECT e.edge, b.currency, (b.due - COALESCE(sum(m.amount), 0))::bigint
 FROM unnest($2::timestamptz[]) AS e(edge)

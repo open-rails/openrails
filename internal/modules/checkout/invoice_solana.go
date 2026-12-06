@@ -69,13 +69,13 @@ func (s *Collector) paySolana(ctx context.Context, in InvoicePayInput, target pa
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	options = FilterDiscountedOptions(options, target.discountAmount > 0, in.Prices)
+	options = FilterDiscountedOptions(options, target.discountAmount > 0 || target.creditedAmount > 0, in.Prices)
 	option, err := SolanaOption(options, in.Solana.PSPID)
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
 	if target.recurring {
-		if len(in.Prices) != 1 || target.discountAmount > 0 {
+		if len(in.Prices) != 1 || target.discountAmount > 0 || target.creditedAmount > 0 {
 			return InvoiceCharge{}, invoices.ErrOptionMissing
 		}
 		return InvoiceCharge{}, s.startSolanaSubscribe(ctx, target, attemptID, option.PSPID, token, in.Prices[0], uuid.Nil)
@@ -130,11 +130,17 @@ func (s *Collector) openSolana(ctx context.Context, target payable, attemptID, p
 				return err
 			}
 		}
+		due := max(current.Total-current.CreditedAmount, 0)
+		if current.AmountPaid != nil {
+			due = max(current.Total-*current.AmountPaid-current.CreditedAmount, 0)
+		}
 		awaiting := current.PaymentStatus == string(billing.PaymentIntentRequiresAction)
 		switch {
 		case current.CollectionOwner != string(billing.InvoiceCollectionEngine):
 			return invoices.ErrNotPayable
 		case current.Status != string(billing.InvoiceOpen):
+			return invoices.ErrNotPayable
+		case due != target.total || current.Currency != target.currency:
 			return invoices.ErrNotPayable
 		case replaces == uuid.Nil && (current.PaymentStatus == string(billing.PaymentIntentProcessing) || awaiting):
 			return invoices.ErrInProgress
@@ -151,7 +157,7 @@ func (s *Collector) openSolana(ctx context.Context, target payable, attemptID, p
 			}
 		}
 		if err := q.CreateCollection(ctx, gen.CreateCollectionParams{ID: attemptID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: &invoice.ID,
-			Rail: string(models.RailSolana), CollectionType: models.CollectionSolanaPay, Reference: &reference, Amount: current.Total, Currency: current.Currency,
+			Rail: string(models.RailSolana), CollectionType: models.CollectionSolanaPay, Reference: &reference, Amount: target.total, Currency: current.Currency,
 			ExpiresAt: solanaSettleDeadline(validUntil), RailState: raw, PspID: psp, Now: now}); err != nil {
 			return err
 		}

@@ -77,6 +77,10 @@ const (
 	CodeDiscountExhausted         ErrorCode = "discount_exhausted"
 	CodeDiscountNotApplicable     ErrorCode = "discount_not_applicable"
 	CodeDiscountCodeAlreadyExists ErrorCode = "discount_code_already_exists"
+	// Credit notes and draft invoices.
+	CodeCreditNoteExceedsInvoice ErrorCode = "credit_note_exceeds_invoice"
+	CodeCreditNoteInvalid        ErrorCode = "credit_note_invalid"
+	CodeInvoiceNotFinalized      ErrorCode = "invoice_not_finalized"
 )
 
 // Refusals of buying a product again while a canceled subscription to it is
@@ -524,6 +528,11 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeDiscountExhausted, 409, invalid, "The discount or promo code has reached its redemption limit."},
 	{CodeDiscountNotApplicable, 400, invalid, "The discount or promo code does not apply to this customer, currency, subtotal or purchase."},
 	{CodeDiscountCodeAlreadyExists, 409, invalid, "A promo code with that case-insensitive code already exists for this merchant."},
+
+	// Credit notes and draft invoices.
+	{CodeCreditNoteExceedsInvoice, 409, invalid, "The credit note total or line amount exceeds the remaining creditable or refundable balance on the invoice."},
+	{CodeCreditNoteInvalid, 400, invalid, "The credit note request or allocation is invalid; param names the field."},
+	{CodeInvoiceNotFinalized, 409, invalid, "The invoice is not finalized (draft or void) and cannot receive a credit note."},
 
 	// Customer links (openrails.app).
 }

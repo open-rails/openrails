@@ -88,6 +88,18 @@ func (s *Collector) destructiveUsageInvoice(ctx context.Context, id uuid.UUID, k
 	if kind == destructive.MarkUncollectible && usage.Due(observed) <= 0 {
 		return ErrUsageActionNotAllowed
 	}
+	if kind == destructive.WaiveInvoice {
+		if observed.CreditedAmount > 0 {
+			return ErrUsageActionNotAllowed
+		}
+		hasCN, err := s.deps.db.Gen(ctx).HasInvoiceCreditNotes(ctx, gen.HasInvoiceCreditNotesParams{MerchantID: mid.UUID(), InvoiceID: id})
+		if err != nil {
+			return err
+		}
+		if hasCN {
+			return ErrUsageActionNotAllowed
+		}
+	}
 	command, err := usageInvoiceDestructiveCommand(ctx, kind, observed)
 	if err != nil {
 		return err

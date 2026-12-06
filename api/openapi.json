@@ -808,7 +808,7 @@
           "app"
         ],
         "operationId": "CreateInvoice",
-        "description": "CreateInvoice creates a merchant invoice: an unpaid invoice for one customer, which they pay on your site (POST /v1/me/invoices/{id}/pay, or billing-ui's InvoicePayURL). With collection_method charge_automatically the customer's default card is charged at once, and a decline retried on your dunning policy; it waits for a card while they have none, and stays open, charged no more, once the policy is spent. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (insufficient_credits when the balance does not cover it). idempotencyKey is required: a retry with it answers the same invoice.",
+        "description": "CreateInvoice creates a merchant invoice: an unpaid invoice for one customer, which they pay on your site (POST /v1/me/invoices/{id}/pay, or billing-ui's InvoicePayURL). Set auto_finalize=false to create an editable pre-finalization draft invoice. With collection_method charge_automatically the customer's default card is charged at once, and a decline retried on your dunning policy; it waits for a card while they have none, and stays open, charged no more, once the policy is spent. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (insufficient_credits when the balance does not cover it). idempotencyKey is required: a retry with it answers the same invoice.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -1048,6 +1048,268 @@
         ]
       }
     },
+    "/v1/invoices/{id}": {
+      "patch": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "UpdateInvoice",
+        "description": "UpdateInvoice updates lines, memo, due_at, or metadata on an editable draft merchant invoice; returns 409 once finalized.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateInvoiceParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invoice"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:invoices:manage",
+          "root": "root:invoices:manage"
+        },
+        "x-openrails-errors": [
+          "already_owned",
+          "entitlement_required",
+          "invalid_param",
+          "invoice_action_not_allowed",
+          "line_unavailable",
+          "quantity_not_allowed",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "DeleteInvoice",
+        "description": "DeleteInvoice deletes an editable draft merchant invoice and its lines; returns 409 once finalized.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:invoices:manage",
+          "root": "root:invoices:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "invoice_action_not_allowed",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application"
+        ]
+      },
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "GetInvoice",
+        "description": "GetInvoice reads one invoice. Staff never pay, so it carries no next_action.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invoice"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/invoices/{id}/finalize": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "FinalizeInvoice",
+        "description": "FinalizeInvoice atomically assigns a sequential invoice number, sets finalized_at, transitions a draft merchant invoice to open (or paid if zero-total or unit-funded), optionally attaches a pay URL, and emits invoice.finalized.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinalizeInvoiceParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invoice"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:invoices:manage",
+          "root": "root:invoices:manage"
+        },
+        "x-openrails-errors": [
+          "embed_origins_required",
+          "insufficient_credits",
+          "invalid_param",
+          "invoice_action_not_allowed",
+          "pay_url_unavailable",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request"
+        ]
+      }
+    },
     "/v1/invoices/{id}/void": {
       "post": {
         "tags": [
@@ -1106,66 +1368,6 @@
         ],
         "x-openrails-error-sets": [
           "tier:application"
-        ]
-      }
-    },
-    "/v1/invoices/{id}": {
-      "get": {
-        "tags": [
-          "admin"
-        ],
-        "operationId": "GetInvoice",
-        "description": "GetInvoice reads one invoice. Staff never pay, so it carries no next_action.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Invoice"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:customer:read",
-          "root": "root:customer:read"
-        },
-        "x-openrails-errors": [
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant"
         ]
       }
     },
@@ -1283,6 +1485,331 @@
         },
         "x-openrails-errors": [
           "invoice_action_not_allowed",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/credit-notes": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "CreateCreditNote",
+        "description": "CreateCreditNote issues an immutable credit note with a per-merchant gapless CN-000001 number against a finalized invoice, allocating its total across cash refund, wallet credit balance, open-invoice reduction, or out-of-band settlement. Idempotency-Key is required: a retry with the same key and request replays the created credit note.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCreditNoteParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditNote"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditNote"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "credit_note_exceeds_invoice",
+          "credit_note_invalid",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "invoice_not_finalized",
+          "payment_in_progress",
+          "payment_not_refundable",
+          "refund_failed",
+          "refund_rail_unavailable",
+          "refund_unsupported",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListCreditNotes",
+        "description": "ListCreditNotes lists the merchant's credit notes, newest first, optionally filtered by invoice_id or customer_id.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customer_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "invoice_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CreditNote"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/credit-notes/preview": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "PreviewCreditNote",
+        "description": "PreviewCreditNote computes a credit note's line totals, allocations, and remaining creditable/refundable ceilings without writing or consuming a sequence number.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCreditNoteParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditNotePreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "credit_note_exceeds_invoice",
+          "credit_note_invalid",
+          "invalid_param",
+          "invoice_not_finalized",
+          "payment_in_progress",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/credit-notes/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "GetCreditNote",
+        "description": "GetCreditNote reads one immutable credit note with its lines.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditNote"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
           "resource_not_found",
           "service_unavailable"
         ],
@@ -19735,6 +20262,55 @@
           }
         }
       },
+      "CreateCreditNoteParams": {
+        "type": "object",
+        "properties": {
+          "invoice_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "billing_error",
+              "duplicate",
+              "fraudulent",
+              "goodwill",
+              "order_change",
+              "other",
+              "product_unsatisfactory"
+            ]
+          },
+          "memo": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreditNoteLineParams"
+            }
+          },
+          "refund_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "credit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "applied_to_invoice_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "out_of_band_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "credit_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "CreateCustomerParams": {
         "type": "object",
         "properties": {
@@ -19954,6 +20530,22 @@
               "charge_automatically",
               "send_invoice"
             ]
+          },
+          "auto_finalize": {
+            "type": "boolean"
+          },
+          "memo": {
+            "type": "string"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         }
       },
@@ -20651,6 +21243,345 @@
         "required": [
           "currency",
           "amount"
+        ]
+      },
+      "CreditNote": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "invoice_id": {
+            "type": "string"
+          },
+          "invoice_number": {
+            "type": "integer"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "sequence_number": {
+            "type": "integer"
+          },
+          "number": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "subtotal": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "total": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "refund_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "credit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "applied_to_invoice_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "out_of_band_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "refund_payment_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refund_action_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refund_status": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "failed",
+                  "partially_refunded",
+                  "pending",
+                  "refunded",
+                  "succeeded"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "wallet_grant_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "billing_error",
+              "duplicate",
+              "fraudulent",
+              "goodwill",
+              "order_change",
+              "other",
+              "product_unsatisfactory"
+            ]
+          },
+          "memo": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreditNoteLine"
+            }
+          },
+          "issued_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "invoice_id",
+          "invoice_number",
+          "customer_id",
+          "sequence_number",
+          "number",
+          "currency",
+          "subtotal",
+          "tax_amount",
+          "total",
+          "refund_amount",
+          "credit_amount",
+          "applied_to_invoice_amount",
+          "out_of_band_amount",
+          "refund_payment_id",
+          "refund_action_id",
+          "refund_status",
+          "wallet_grant_id",
+          "reason",
+          "memo",
+          "lines",
+          "issued_at",
+          "created_at"
+        ]
+      },
+      "CreditNoteLine": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "custom_line_item",
+              "invoice_line_item"
+            ]
+          },
+          "invoice_line_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "quantity": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          }
+        },
+        "required": [
+          "id",
+          "position",
+          "type",
+          "invoice_line_id",
+          "description",
+          "quantity",
+          "unit_amount",
+          "amount",
+          "tax_amount"
+        ]
+      },
+      "CreditNoteLineParams": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "custom_line_item",
+              "invoice_line_item"
+            ]
+          },
+          "invoice_line_id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "unit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          }
+        }
+      },
+      "CreditNotePreview": {
+        "type": "object",
+        "properties": {
+          "invoice_id": {
+            "type": "string"
+          },
+          "invoice_number": {
+            "type": "integer"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "subtotal": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "total": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "refund_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "credit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "applied_to_invoice_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "out_of_band_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "remaining_creditable": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "invoice_amount_due": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "refundable_remaining": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreditNoteLine"
+            }
+          }
+        },
+        "required": [
+          "invoice_id",
+          "invoice_number",
+          "customer_id",
+          "currency",
+          "subtotal",
+          "tax_amount",
+          "total",
+          "refund_amount",
+          "credit_amount",
+          "applied_to_invoice_amount",
+          "out_of_band_amount",
+          "remaining_creditable",
+          "invoice_amount_due",
+          "refundable_remaining",
+          "lines"
         ]
       },
       "CreditTransaction": {
@@ -23082,6 +24013,8 @@
               "checkout_session_not_payable",
               "credential_expired",
               "credential_revoked",
+              "credit_note_exceeds_invoice",
+              "credit_note_invalid",
               "csrf_origin_denied",
               "currency_unsupported",
               "customer_action_required",
@@ -23124,6 +24057,7 @@
               "invalid_settlement_status_request",
               "invoice_action_not_allowed",
               "invoice_has_recurring_line",
+              "invoice_not_finalized",
               "invoice_not_payable",
               "invoice_not_voidable",
               "invoker_scoped_principal",
@@ -23355,6 +24289,14 @@
           "type",
           "id"
         ]
+      },
+      "FinalizeInvoiceParams": {
+        "type": "object",
+        "properties": {
+          "pay_url": {
+            "$ref": "#/components/schemas/InvoicePayURLParams"
+          }
+        }
       },
       "FixedPriceTerms": {
         "type": "object",
@@ -24332,6 +25274,14 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "credited_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "amount_due": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "discount": {
             "oneOf": [
               {
@@ -24341,6 +25291,33 @@
                 "type": "null"
               }
             ]
+          },
+          "due_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "memo": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
           },
           "lines": {
             "type": "array",
@@ -24424,6 +25401,17 @@
               }
             ]
           },
+          "finalized_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "completed_at": {
             "oneOf": [
               {
@@ -24477,7 +25465,11 @@
           "subtotal",
           "discount_amount",
           "total",
+          "credited_amount",
+          "amount_due",
           "discount",
+          "due_at",
+          "memo",
           "lines",
           "payment",
           "payment_options",
@@ -24489,6 +25481,7 @@
           "saved_payment_methods",
           "renewal",
           "usage",
+          "finalized_at",
           "completed_at",
           "voided_at",
           "uncollectible_at",
@@ -33151,6 +34144,30 @@
           }
         }
       },
+      "UpdateInvoiceParams": {
+        "type": "object",
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LineParams"
+            }
+          },
+          "memo": {
+            "type": "string"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "UpdateMerchantConfigurationParams": {
         "type": "object",
         "properties": {
@@ -34850,6 +35867,8 @@
               "checkout_session_not_payable",
               "credential_expired",
               "credential_revoked",
+              "credit_note_exceeds_invoice",
+              "credit_note_invalid",
               "csrf_origin_denied",
               "currency_unsupported",
               "customer_action_required",
@@ -34892,6 +35911,7 @@
               "invalid_settlement_status_request",
               "invoice_action_not_allowed",
               "invoice_has_recurring_line",
+              "invoice_not_finalized",
               "invoice_not_payable",
               "invoice_not_voidable",
               "invoker_scoped_principal",
@@ -35323,6 +36343,16 @@
       "type": "authentication_error",
       "meaning": "The credential or its session was revoked."
     },
+    "credit_note_exceeds_invoice": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The credit note total or line amount exceeds the remaining creditable or refundable balance on the invoice."
+    },
+    "credit_note_invalid": {
+      "status": 400,
+      "type": "invalid_request_error",
+      "meaning": "The credit note request or allocation is invalid; param names the field."
+    },
     "csrf_origin_denied": {
       "status": 403,
       "type": "authorization_error",
@@ -35532,6 +36562,11 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid."
+    },
+    "invoice_not_finalized": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The invoice is not finalized (draft or void) and cannot receive a credit note."
     },
     "invoice_not_payable": {
       "status": 409,

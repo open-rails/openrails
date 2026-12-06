@@ -5,15 +5,98 @@
 -- charge due at once.
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, discount_amount, total, number,
+    finalized_at, memo, due_at, metadata,
     idempotency_key, request_digest, created_at, updated_at, collection_method,
     dunning_declines, dunning_transient_declines, next_collection_attempt_at
 ) SELECT
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(origin)::text,
     'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint, 0, sqlc.arg(total)::bigint, sqlc.arg(number)::bigint,
+    sqlc.arg(now)::timestamptz, sqlc.narg(memo)::text, sqlc.narg(due_at)::timestamptz, sqlc.narg(metadata)::jsonb,
     sqlc.narg(idempotency_key)::text, sqlc.narg(request_digest)::bytea, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz,
     sqlc.arg(collection_method)::text,
     CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN sqlc.arg(now)::timestamptz END
 FROM (SELECT sqlc.arg(origin)::text = 'merchant' AND sqlc.arg(collection_method)::text = 'charge_automatically' AS dunned) c;
+
+-- name: CreateDraftInvoice :exec
+-- An editable pre-finalization merchant invoice: unnumbered, unfinalized, no
+-- pay URL and no collection scheduled until finalized.
+INSERT INTO billing.invoices (
+    merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, discount_amount, total,
+    memo, due_at, metadata,
+    idempotency_key, request_digest, created_at, updated_at, collection_method,
+    dunning_declines, dunning_transient_declines
+) SELECT
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'merchant',
+    'draft', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(subtotal)::bigint, sqlc.arg(discount_amount)::bigint, sqlc.arg(total)::bigint,
+    sqlc.narg(memo)::text, sqlc.narg(due_at)::timestamptz, sqlc.narg(metadata)::jsonb,
+    sqlc.narg(idempotency_key)::text, sqlc.narg(request_digest)::bytea, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz,
+    sqlc.arg(collection_method)::text,
+    CASE WHEN c.dunned THEN 0 END, CASE WHEN c.dunned THEN 0 END
+FROM (SELECT sqlc.arg(collection_method)::text = 'charge_automatically' AS dunned) c;
+
+-- name: UpdateDraftInvoice :execrows
+-- Updates mutable draft fields of a pre-finalization merchant invoice.
+UPDATE billing.invoices
+SET currency = sqlc.arg(currency)::text,
+    subtotal = sqlc.arg(subtotal)::bigint,
+    discount_amount = sqlc.arg(discount_amount)::bigint,
+    total = sqlc.arg(total)::bigint,
+    memo = sqlc.narg(memo)::text,
+    due_at = sqlc.narg(due_at)::timestamptz,
+    metadata = sqlc.narg(metadata)::jsonb,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND origin = 'merchant'
+  AND status = 'draft';
+
+-- name: DeleteDraftInvoiceLines :exec
+DELETE FROM billing.invoice_lines
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid;
+
+-- name: DeleteDraftInvoice :execrows
+DELETE FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND origin = 'merchant'
+  AND status = 'draft';
+
+-- name: FinalizeDraftInvoice :one
+-- Transitions a draft merchant invoice to open with its sequential number and
+-- immutable finalized_at timestamp; schedules automatic collection when due.
+UPDATE billing.invoices
+SET status = 'open',
+    number = sqlc.arg(number)::bigint,
+    finalized_at = sqlc.arg(now)::timestamptz,
+    next_collection_attempt_at = CASE
+        WHEN collection_method = 'charge_automatically' AND total > 0 AND NOT sqlc.arg(is_unit)::boolean
+        THEN sqlc.arg(now)::timestamptz
+        ELSE NULL
+    END,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND origin = 'merchant'
+  AND status = 'draft'
+RETURNING *;
+
+-- name: ApplyCreditNoteToInvoice :one
+-- Applies a credit note's applied_to_invoice_amount to an open engine-collected
+-- non-subscription invoice without mutating its immutable total.
+UPDATE billing.invoices
+SET credited_amount = credited_amount + sqlc.arg(amount)::bigint,
+    next_collection_attempt_at = CASE WHEN COALESCE(amount_paid, 0) + credited_amount + sqlc.arg(amount)::bigint = total THEN NULL ELSE next_collection_attempt_at END,
+    dunning_wait = CASE WHEN COALESCE(amount_paid, 0) + credited_amount + sqlc.arg(amount)::bigint = total THEN NULL ELSE dunning_wait END,
+    last_payment_error = CASE WHEN COALESCE(amount_paid, 0) + credited_amount + sqlc.arg(amount)::bigint = total THEN NULL ELSE last_payment_error END,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND origin <> 'subscription'
+  AND collection_owner = 'engine'
+  AND status = 'open'
+  AND payment_status = 'requires_payment_method'
+  AND COALESCE(amount_paid, 0) + credited_amount + sqlc.arg(amount)::bigint <= total
+RETURNING *;
 
 -- name: GetCheckoutCustomer :one
 -- Who a new checkout's customer is: their paid purchases (paid invoices in
@@ -68,14 +151,14 @@ RETURNING s.*;
 -- exists. It names the checkout that bought its subscription.
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency,
-    subtotal, discount_amount, total, discount_id, discount_code_id, discount_snapshot, number,
+    subtotal, discount_amount, total, discount_id, discount_code_id, discount_snapshot, number, finalized_at,
     subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind, checkout_session_id,
     dunning_declines, dunning_transient_declines, collection_method
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'subscription',
     'open', 'requires_payment_method', sqlc.arg(currency)::text,
     sqlc.arg(subtotal)::bigint, sqlc.arg(discount_amount)::bigint, sqlc.arg(total)::bigint,
-    sqlc.narg(discount_id)::uuid, sqlc.narg(discount_code_id)::uuid, sqlc.narg(discount_snapshot)::jsonb, sqlc.arg(number)::bigint,
+    sqlc.narg(discount_id)::uuid, sqlc.narg(discount_code_id)::uuid, sqlc.narg(discount_snapshot)::jsonb, sqlc.arg(number)::bigint, sqlc.arg(now)::timestamptz,
     sqlc.arg(subscription_id)::uuid, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
     sqlc.arg(due_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, 'renewal',
     (SELECT s.checkout_session_id FROM billing.subscriptions s
@@ -158,6 +241,7 @@ WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_id)::uuid IS NULL OR o.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR o.status = sqlc.narg(status)::text)
   AND (sqlc.narg(origin)::text IS NULL OR o.origin = sqlc.narg(origin)::text)
+  AND (NOT sqlc.arg(exclude_merchant_drafts)::boolean OR NOT (o.origin = 'merchant' AND o.status = 'draft'))
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR o.subscription_id = sqlc.narg(subscription_id)::uuid)
   AND (sqlc.narg(overdue_at)::timestamptz IS NULL OR (o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at < sqlc.narg(overdue_at)::timestamptz))
   AND (sqlc.narg(price_id)::uuid IS NULL OR EXISTS (
@@ -172,6 +256,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- The merchant's named invoices, newest first.
 SELECT * FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
+  AND (NOT sqlc.arg(exclude_merchant_drafts)::boolean OR NOT (origin = 'merchant' AND status = 'draft'))
 ORDER BY created_at DESC, id DESC;
 
 -- name: GetInvoiceLine :one
@@ -263,13 +348,20 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND collection_owner = 'engine' AND status = 'open' AND payment_id IS NULL;
 
 -- name: VoidInvoice :execrows
--- Void, its dunning schedule ends; the counts stay as evidence.
+-- Void, its dunning schedule ends; the counts stay as evidence. An invoice with
+-- issued credit notes cannot be voided (credit notes require an open, paid, or
+-- uncollectible invoice).
 UPDATE billing.invoices
 SET status = 'void', payment_status = 'requires_payment_method', voided_at = sqlc.arg(now)::timestamptz,
     next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing';
+  AND collection_owner = 'engine' AND status = 'open' AND payment_status <> 'processing'
+  AND credited_amount = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.credit_notes cn
+      WHERE cn.merchant_id = billing.invoices.merchant_id AND cn.invoice_id = billing.invoices.id
+  );
 
 -- name: ListCheckoutExpiryMerchants :many
 -- The expiry's work queue: merchants with an open checkout session, or an

@@ -132,8 +132,8 @@ func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charg
 	if err != nil {
 		return "", err
 	}
-	if charge.Amount != invoice.Total || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
-		return "", fmt.Errorf("invoice %s charge contradicts its total", invoiceID)
+	if charge.Amount != invoice.AmountDue() || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
+		return "", fmt.Errorf("invoice %s charge contradicts its amount due", invoiceID)
 	}
 	return s.settle(ctx, d, invoice, &charge)
 }
@@ -159,7 +159,7 @@ func (s *Service) PaidAgain(ctx context.Context, d *db.DB, invoiceID uuid.UUID, 
 	if !held || invoice.PaymentID == nil || *invoice.PaymentID == charge.PaymentID {
 		return false, fmt.Errorf("invoice %s is not paid by another payment", invoiceID)
 	}
-	if charge.Amount != invoice.Total || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
+	if charge.Amount != invoice.Total && charge.Amount != max(invoice.Total-invoice.CreditedAmount, 0) || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
 		return false, fmt.Errorf("invoice %s charge contradicts its total", invoiceID)
 	}
 	return s.holdBeside(ctx, d, invoice, &charge)
@@ -701,7 +701,7 @@ func (s *Service) RecordRemittance(ctx context.Context, in Remittance) (payment 
 			return ErrInProgress
 		case !Payable(invoice.BillingInvoice):
 			return ErrNotPayable
-		case in.Amount != invoice.Total:
+		case in.Amount != invoice.AmountDue():
 			return ErrAmountNotTotal
 		}
 		paidAt := now
@@ -752,4 +752,19 @@ func (s *Service) SettleCheckoutInvoice(ctx context.Context, d *db.DB, id uuid.U
 		return s.payFromBalance(ctx, d, invoice)
 	}
 	return s.settle(ctx, d, invoice, nil)
+}
+
+// SettleCreditedInTx transitions an open non-usage invoice whose credited_amount
+// reached total to paid and runs fulfilment inside the caller's transaction.
+func (s *Service) SettleCreditedInTx(ctx context.Context, d *db.DB, id uuid.UUID) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	invoice, err := s.load(ctx, d.Gen(ctx), mid.UUID(), id, true)
+	if err != nil {
+		return err
+	}
+	_, err = s.settle(ctx, d, invoice, nil)
+	return err
 }

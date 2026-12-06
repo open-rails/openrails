@@ -254,6 +254,22 @@ var referenceChecks = []rowCheck{
 	 OR (action_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.actions a WHERE a.merchant_id=$1 AND a.id=payment_collections.action_id))
 	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=payment_collections.invoice_id))
 	 OR (checkout_session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id=$1 AND c.id=payment_collections.checkout_session_id))`},
+	// Credit notes reference a finalized invoice in the same currency, and any
+	// linked refund payment or credit note line references belong to that invoice.
+	{"credit_notes", `NOT EXISTS (
+  SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=credit_notes.invoice_id
+    AND o.customer_id=credit_notes.customer_id AND o.currency=credit_notes.currency
+    AND o.status IN ('open', 'paid', 'uncollectible') AND o.number=credit_notes.invoice_number)
+ OR (refund_payment_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=credit_notes.refund_payment_id
+    AND p.customer_id=credit_notes.customer_id AND p.invoice_id=credit_notes.invoice_id
+    AND p.currency=credit_notes.currency AND p.reversal_kind='refund'))
+ OR (refund_action_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.actions a WHERE a.merchant_id=$1 AND a.id=credit_notes.refund_action_id AND a.intent_type='refund'))`},
+	{"credit_note_lines", `invoice_line_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.credit_notes cn
+  JOIN billing.invoice_lines il ON il.merchant_id=cn.merchant_id AND il.invoice_id=cn.invoice_id
+  WHERE cn.merchant_id=$1 AND cn.id=credit_note_lines.credit_note_id AND il.id=credit_note_lines.invoice_line_id)`},
 }
 
 func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, now time.Time) error {

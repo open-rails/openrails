@@ -118,3 +118,25 @@ type CreditGrant struct {
 	EffectiveAt   *time.Time                  `json:"effective_at,omitempty"`
 	ExpiresAt     *time.Time                  `json:"expires_at,omitempty"`
 }
+
+// CreditNote is billing.CreditNoteHostEvent as stored.
+type CreditNote struct {
+	CreditNoteID           billing.CreditNoteID         `json:"credit_note_id"`
+	Number                 string                       `json:"number"`
+	InvoiceID              billing.InvoiceID            `json:"invoice_id"`
+	InvoiceNumber          int64                        `json:"invoice_number"`
+	CustomerID             billing.CustomerID           `json:"customer_id"`
+	Currency               catalog.Currency             `json:"currency"`
+	Subtotal               int64                        `json:"subtotal,string"`
+	TaxAmount              int64                        `json:"tax_amount,string"`
+	Total                  int64                        `json:"total,string"`
+	RefundAmount           int64                        `json:"refund_amount,string"`
+	CreditAmount           int64                        `json:"credit_amount,string"`
+	AppliedToInvoiceAmount int64                        `json:"applied_to_invoice_amount,string"`
+	OutOfBandAmount        int64                        `json:"out_of_band_amount,string"`
+	RefundPaymentID        *billing.PaymentID           `json:"refund_payment_id,omitempty"`
+	RefundActionID         *billing.ProviderOperationID `json:"refund_action_id,omitempty"`
+	WalletGrantID          *billing.CreditGrantID       `json:"wallet_grant_id,omitempty"`
+	Reason                 billing.CreditNoteReason     `json:"reason"`
+	IssuedAt               time.Time                    `json:"issued_at"`
+}

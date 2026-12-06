@@ -249,7 +249,25 @@ func (s *Service) ExecuteRefund(ctx context.Context, paymentID uuid.UUID, req bi
 	var prepared *adminRefundPrepared
 	callbackCompleted := false
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := gen.New(tx).LockAdminRefund(ctx, adminRefundLockKey(paymentID.String())); err != nil {
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return err
+		}
+		q := gen.New(tx)
+		// Acquire locks in canonical order (LockCustomerForSpend -> LockInvoice ->
+		// LockAdminRefund) when the payment belongs to an invoice so standalone
+		// refunds serialize cleanly with concurrent credit note issuance.
+		if pmt, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid.UUID(), ID: paymentID}); err == nil && pmt.InvoiceID != nil {
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: pmt.CustomerID}); err != nil {
+				return fmt.Errorf("lock customer for refund: %w", err)
+			}
+			if _, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: mid.UUID(), ID: *pmt.InvoiceID}); err != nil && !db.IsNotFound(err) {
+				return fmt.Errorf("lock invoice for refund: %w", err)
+			}
+		} else if err != nil && !db.IsNotFound(err) {
+			return fmt.Errorf("load payment for refund lock: %w", err)
+		}
+		if err := q.LockAdminRefund(ctx, adminRefundLockKey(paymentID.String())); err != nil {
 			return fmt.Errorf("lock refund: %w", err)
 		}
 		txDB := db.NewWithPgxTx(s.Log, tx)
@@ -322,6 +340,33 @@ type adminRefundPrepared struct {
 	intentID      uuid.UUID
 }
 
+// invoiceCreditNoteRefundCeiling returns the remaining refundable ceiling for a
+// payment belonging to an invoice that already has one or more credit notes:
+// max(invoice.Total - SUM(prior credit notes) - standalone non-CN refunds, 0).
+// Returns (0, false, nil) when the payment has no invoice or the invoice has no
+// credit notes.
+func invoiceCreditNoteRefundCeiling(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, invoiceID *uuid.UUID) (int64, bool, error) {
+	if invoiceID == nil {
+		return 0, false, nil
+	}
+	priorCN, err := q.SumCreditNotesByInvoice(ctx, gen.SumCreditNotesByInvoiceParams{MerchantID: merchantID, InvoiceID: *invoiceID})
+	if err != nil {
+		return 0, false, err
+	}
+	if priorCN <= 0 {
+		return 0, false, nil
+	}
+	inv, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: merchantID, ID: *invoiceID})
+	if err != nil {
+		return 0, false, err
+	}
+	standalone, err := q.SumStandaloneRefundsByInvoice(ctx, gen.SumStandaloneRefundsByInvoiceParams{MerchantID: merchantID, InvoiceID: *invoiceID})
+	if err != nil {
+		return 0, false, err
+	}
+	return max(inv.Total-priorCN-standalone, 0), true, nil
+}
+
 // refundAmountCents converts a refund amount at the payment's currency scale to
 // the provider minor amount, exactly: a sub-minor remainder or an unregistered
 // currency is an error, never rounded or guessed.
@@ -363,13 +408,26 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 	if err != nil {
 		return nil, fmt.Errorf("load refunded total: %w", err)
 	}
+	invCeiling, hasInvCeiling, err := invoiceCreditNoteRefundCeiling(ctx, txDB.Gen(ctx), mid.UUID(), payment.InvoiceID)
+	if err != nil {
+		return nil, fmt.Errorf("load invoice credit note ceiling: %w", err)
+	}
+	maxRefundable := max(payment.Amount-refunded, 0)
+	if hasInvCeiling && invCeiling < maxRefundable {
+		maxRefundable = invCeiling
+	}
 	var amount int64
 	if req.Full {
-		if amount = payment.Amount - refunded; amount <= 0 {
+		if amount = maxRefundable; amount <= 0 {
+			if hasInvCeiling && invCeiling <= 0 {
+				return nil, api.Coded(billing.CodePaymentNotRefundable, "payment has no remaining refundable amount after credit notes")
+			}
 			return nil, api.Coded(billing.CodePaymentNotRefundable, "payment has no remaining refundable amount")
 		}
 	} else if amount, err = moneyutil.ParseMoney(payment.Currency, req.Amount); err != nil {
 		return nil, api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("amount")
+	} else if hasInvCeiling && amount > invCeiling {
+		return nil, api.Coded(billing.CodePaymentNotRefundable, "refund amount exceeds remaining creditable invoice balance after prior credit notes")
 	}
 	// The refund that returns all the payment took ends what it funded,
 	// as a provider refund does by default; a partial one keeps it.
@@ -665,15 +723,34 @@ func (s *Service) RefundCommand(ctx context.Context, paymentID uuid.UUID, req bi
 		if err != nil {
 			return destructive.Command{}, err
 		}
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return destructive.Command{}, err
+		}
+		invCeiling, hasInvCeiling, err := invoiceCreditNoteRefundCeiling(ctx, s.rt.DB.Gen(ctx), mid.UUID(), payment.InvoiceID)
+		if err != nil {
+			return destructive.Command{}, err
+		}
 		var amount int64
 		if req.Full {
 			refunded, err := svc.GetRefundTotalByPaymentID(ctx, paymentID)
 			if err != nil {
 				return destructive.Command{}, err
 			}
-			amount = payment.Amount - refunded
+			amount = max(payment.Amount-refunded, 0)
+			if hasInvCeiling && invCeiling < amount {
+				amount = invCeiling
+			}
+			if amount <= 0 {
+				if hasInvCeiling && invCeiling <= 0 {
+					return destructive.Command{}, api.Coded(billing.CodePaymentNotRefundable, "payment has no remaining refundable amount after credit notes")
+				}
+				return destructive.Command{}, api.Coded(billing.CodePaymentNotRefundable, "payment has no remaining refundable amount")
+			}
 		} else if amount, err = moneyutil.ParseMoney(payment.Currency, req.Amount); err != nil {
 			return destructive.Command{}, api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("amount")
+		} else if hasInvCeiling && amount > invCeiling {
+			return destructive.Command{}, api.Coded(billing.CodePaymentNotRefundable, "refund amount exceeds remaining creditable invoice balance after prior credit notes")
 		}
 		if err := svc.ValidateRefund(ctx, payment, amount); err != nil {
 			return destructive.Command{}, api.Coded(billing.CodePaymentNotRefundable, err.Error())

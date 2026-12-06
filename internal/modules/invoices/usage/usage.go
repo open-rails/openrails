@@ -196,12 +196,33 @@ func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount 
 	return complete(ctx, d, before, invoice, payment, now)
 }
 
-// complete completes an issued usage invoice its payment or write-down left
-// nothing due: preserving the number assigned at issue, with payment (nil for
-// none) and invoice.paid. Any other it leaves, reporting the change. A draft
-// completes when it is issued.
+// ApplyCreditNote applies a credit note's applied_to_invoice_amount to an open
+// usage invoice via credited_amount (not amount_paid), reduces the receivable,
+// and completes the invoice with notification and delinquency cleanup when
+// nothing remains due.
+func ApplyCreditNote(ctx context.Context, d *db.DB, before gen.BillingInvoice, amount int64, now time.Time) (gen.BillingInvoice, error) {
+	q := d.Gen(ctx)
+	after, err := q.ApplyCreditNoteToInvoice(ctx, gen.ApplyCreditNoteToInvoiceParams{
+		MerchantID: before.MerchantID,
+		ID:         before.ID,
+		Amount:     amount,
+		Now:        now,
+	})
+	if err != nil {
+		return before, err
+	}
+	if err := moveDue(ctx, q, after, -amount, now); err != nil {
+		return after, err
+	}
+	return complete(ctx, d, before, after, nil, now)
+}
+
+// complete completes an issued usage invoice its payment, credit note, or
+// write-down left nothing due: preserving the number assigned at issue, with
+// payment (nil for none) and invoice.paid. Any other it leaves, reporting the
+// change. A draft completes when it is issued.
 func complete(ctx context.Context, d *db.DB, before, invoice gen.BillingInvoice, payment *uuid.UUID, now time.Time) (gen.BillingInvoice, error) {
-	if invoice.Status == string(billing.InvoiceDraft) || invoice.AmountPaid == nil || *invoice.AmountPaid != invoice.Total {
+	if invoice.Status == string(billing.InvoiceDraft) || invoice.AmountPaid == nil || *invoice.AmountPaid+invoice.CreditedAmount != invoice.Total {
 		return invoice, changed(ctx, d, before, invoice, now)
 	}
 	if invoice.Number == nil {
@@ -347,7 +368,7 @@ func WriteDownReopened(ctx context.Context, d *db.DB, invoice gen.BillingInvoice
 	if invoice.ReopensPaymentID == nil || amount <= 0 || amount > due {
 		return invoice, fmt.Errorf("usage invoice %s: no write-down of %d of %d due", invoice.ID, amount, due)
 	}
-	if amount == due && Paid(invoice) == 0 {
+	if amount == due && Paid(invoice) == 0 && invoice.CreditedAmount == 0 {
 		_, err := VoidInvoice(ctx, d, invoice, now)
 		return invoice, err
 	}
@@ -409,7 +430,7 @@ func Due(o gen.BillingInvoice) int64 {
 	if o.AmountPaid == nil {
 		return 0
 	}
-	return o.Total - *o.AmountPaid
+	return max(o.Total-*o.AmountPaid-o.CreditedAmount, 0)
 }
 
 // Paid is what of a usage invoice's total is paid.

@@ -173,12 +173,12 @@ func scheduledUsageCollectionKey(invoiceID uuid.UUID, ordinal int64) string {
 }
 
 // collectible is what a scheduled collection of a usage or merchant invoice
-// charges: a usage invoice's unpaid part, a merchant invoice's total.
+// charges: a usage invoice's unpaid part, a merchant invoice's remaining due.
 func collectible(invoice gen.BillingInvoice) int64 {
 	if invoice.Origin == string(billing.InvoiceOriginUsage) {
 		return usage.Due(invoice)
 	}
-	return invoice.Total
+	return max(invoice.Total-invoice.CreditedAmount, 0)
 }
 
 func scheduledUsageCollectionEligible(invoice gen.BillingInvoice, now time.Time) bool {

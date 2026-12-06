@@ -315,6 +315,9 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := refuseNumbersPastCounter(ctx, tx, id); err != nil {
 			return err
 		}
+		if err := refuseCreditNoteNumbersPastSequence(ctx, tx, id); err != nil {
+			return err
+		}
 		if err := validateRetainedOperations(ctx, tx, id, "invalid_artifact"); err != nil {
 			return err
 		}

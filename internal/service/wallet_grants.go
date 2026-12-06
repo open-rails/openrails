@@ -77,8 +77,14 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		if strings.EqualFold(strings.TrimSpace(item.Source), ledger.UsageReversal) {
 			return nil, apperr.Invalidf("source %q is reserved for the usage given back to a customer", ledger.UsageReversal).WithParam(param("source"))
 		}
+		if strings.EqualFold(strings.TrimSpace(item.Source), "credit_note") {
+			return nil, apperr.Invalidf("source %q is reserved for credit notes", "credit_note").WithParam(param("source"))
+		}
 		if strings.HasPrefix(strings.TrimSpace(item.SourceID), allowances.CreditSource+":") {
 			return nil, apperr.Invalidf("source_id prefix %q is reserved for the grants credit allowances issue", allowances.CreditSource+":").WithParam(param("source_id"))
+		}
+		if strings.HasPrefix(strings.TrimSpace(item.SourceID), "cn:") {
+			return nil, apperr.Invalidf("source_id prefix %q is reserved for credit notes", "cn:").WithParam(param("source_id"))
 		}
 		// Left out, a new grant is a grant and a replay matches what the grant
 		// recorded (a deposit migrated as a purchase among them).

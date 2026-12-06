@@ -83,12 +83,12 @@ const createCheckoutInvoice = `-- name: CreateCheckoutInvoice :execrows
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency,
     subtotal, discount_amount, total, discount_id, discount_code_id, discount_snapshot,
-    number, checkout_session_id, created_at, updated_at, collection_method
+    number, finalized_at, checkout_session_id, created_at, updated_at, collection_method
 )
 SELECT merchant_id, $1::uuid, customer_id, 'checkout',
     'open', 'requires_payment_method', currency,
     subtotal, discount_amount, total, discount_id, discount_code_id, $2::jsonb,
-    $3::bigint, id,
+    $3::bigint, $4::timestamptz, id,
     $4::timestamptz, $4::timestamptz, 'charge_automatically'
 FROM billing.checkout_sessions
 WHERE merchant_id = $5::uuid AND id = $6::uuid

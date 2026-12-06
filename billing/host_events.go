@@ -83,6 +83,8 @@ const (
 	HostEventCreditGrantCreated HostEventType = "credit_grant.created"
 	HostEventCreditGrantRevoked HostEventType = "credit_grant.revoked"
 	HostEventCreditGrantExpired HostEventType = "credit_grant.expired"
+	// Credit note lifecycle transitions.
+	HostEventCreditNoteCreated HostEventType = "credit_note.created"
 	// Checkout session transitions: a completed session names its paid
 	// invoice; an expired one never had one.
 	HostEventCheckoutSessionCompleted HostEventType = "checkout.session.completed"
@@ -124,6 +126,7 @@ var hostEventTypes = []HostEventType{
 	HostEventCreditGrantCreated,
 	HostEventCreditGrantExpired,
 	HostEventCreditGrantRevoked,
+	HostEventCreditNoteCreated,
 	HostEventCustomerCreated,
 	HostEventCustomerErased,
 	HostEventCustomerUpdated,
@@ -373,4 +376,27 @@ type CreditGrantHostEvent struct {
 	PaymentID     *PaymentID          `json:"payment_id,omitempty"`
 	EffectiveAt   *time.Time          `json:"effective_at,omitempty"`
 	ExpiresAt     *time.Time          `json:"expires_at,omitempty"`
+}
+
+// CreditNoteHostEvent is credit_note.created: one immutable credit note issued
+// against a finalized invoice.
+type CreditNoteHostEvent struct {
+	CreditNoteID           CreditNoteID         `json:"credit_note_id"`
+	Number                 string               `json:"number"`
+	InvoiceID              InvoiceID            `json:"invoice_id"`
+	InvoiceNumber          int64                `json:"invoice_number"`
+	CustomerID             CustomerID           `json:"customer_id"`
+	Currency               catalog.Currency     `json:"currency"`
+	Subtotal               catalog.Decimal      `json:"subtotal"`
+	TaxAmount              catalog.Decimal      `json:"tax_amount"`
+	Total                  catalog.Decimal      `json:"total"`
+	RefundAmount           catalog.Decimal      `json:"refund_amount"`
+	CreditAmount           catalog.Decimal      `json:"credit_amount"`
+	AppliedToInvoiceAmount catalog.Decimal      `json:"applied_to_invoice_amount"`
+	OutOfBandAmount        catalog.Decimal      `json:"out_of_band_amount"`
+	RefundPaymentID        *PaymentID           `json:"refund_payment_id,omitempty"`
+	RefundActionID         *ProviderOperationID `json:"refund_action_id,omitempty"`
+	WalletGrantID          *CreditGrantID       `json:"wallet_grant_id,omitempty"`
+	Reason                 CreditNoteReason     `json:"reason"`
+	IssuedAt               time.Time            `json:"issued_at"`
 }

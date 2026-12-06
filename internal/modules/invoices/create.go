@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -49,12 +50,32 @@ type CreateInput struct {
 	ExpectedTotal  *int64
 	IdempotencyKey string
 	RequestDigest  []byte
+	// Draft creates a pre-finalization editable merchant invoice with no
+	// number, finalized_at, pay_url, or scheduled collection until FinalizeDraft.
+	Draft bool
+	Memo  *string
+	DueAt *time.Time
+	// Metadata holds optional merchant key-value pairs on the invoice.
+	Metadata map[string]string
 	// CollectionMethod is a merchant invoice's: send_invoice (the default)
 	// or charge_automatically, its customer's default card charged at once
 	// and its declines retried on the dunning policy.
 	CollectionMethod billing.InvoiceCollectionMethod
 	// Attach runs in the invoice's transaction once the invoice exists, before a
 	// zero total completes it: the payment page is written with it.
+	Attach func(ctx context.Context, q *gen.Queries, invoice uuid.UUID) error
+}
+
+// UpdateDraftInput updates mutable fields on a pre-finalization draft merchant invoice.
+type UpdateDraftInput struct {
+	Lines    []billing.LineParams
+	Memo     *string
+	DueAt    *time.Time
+	Metadata map[string]string
+}
+
+// FinalizeInput finalizes a draft merchant invoice.
+type FinalizeInput struct {
 	Attach func(ctx context.Context, q *gen.Queries, invoice uuid.UUID) error
 }
 
@@ -95,6 +116,25 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 	if in.CustomerID == uuid.Nil || (in.IdempotencyKey == "") != (len(in.RequestDigest) == 0) {
 		return nil, errors.New("invoice needs a customer and a matching keyed digest")
 	}
+	if in.Draft && in.Origin != billing.InvoiceOriginMerchant {
+		return nil, apperr.Invalidf("only merchant invoices can be created as drafts").WithParam("auto_finalize")
+	}
+	if in.Draft && in.Attach != nil {
+		return nil, apperr.Invalidf("a draft invoice cannot have a pay_url before finalization; pass pay_url to finalize").WithParam("pay_url")
+	}
+	memo, err := sanitizeInvoiceMemo(in.Memo)
+	if err != nil {
+		return nil, err
+	}
+	metaJSON, err := sanitizeInvoiceMetadata(in.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	var dueAt *time.Time
+	if in.DueAt != nil {
+		t := in.DueAt.UTC()
+		dueAt = &t
+	}
 	id := uuidutil.NewV7()
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.DB.NewWithPgxTx(tx)
@@ -128,50 +168,41 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 		if err != nil {
 			return err
 		}
+		if in.Draft {
+			if err := q.CreateDraftInvoice(ctx, gen.CreateDraftInvoiceParams{
+				MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID,
+				Currency: quote.Currency, Subtotal: quote.Subtotal, DiscountAmount: quote.DiscountAmount, Total: quote.Total,
+				Memo: memo, DueAt: dueAt, Metadata: metaJSON,
+				IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method),
+			}); err != nil {
+				return err
+			}
+			if err := insertQuotedLines(ctx, q, mid.UUID(), id, in.CustomerID, quote.Lines, now); err != nil {
+				return err
+			}
+			created := gen.BillingInvoice{
+				MerchantID:    mid.UUID(),
+				ID:            id,
+				CustomerID:    in.CustomerID,
+				Status:        string(billing.InvoiceDraft),
+				PaymentStatus: string(billing.PaymentIntentRequiresPaymentMethod),
+				Total:         quote.Total,
+				Currency:      quote.Currency,
+			}
+			return s.event(ctx, q, &created, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{})
+		}
 		number, err := q.NextInvoiceNumber(ctx, mid.UUID())
 		if err != nil {
 			return err
 		}
 		params := gen.CreateInvoiceParams{MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID, Origin: string(in.Origin),
-			Currency: quote.Currency, Total: quote.Total, Number: number, IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method)}
+			Currency: quote.Currency, Total: quote.Total, Number: number, Memo: memo, DueAt: dueAt, Metadata: metaJSON,
+			IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method)}
 		if err := q.CreateInvoice(ctx, params); err != nil {
 			return err
 		}
-		for i, l := range quote.Lines {
-			credit, err := json.Marshal(l.Credit)
-			if err != nil {
-				return err
-			}
-			if l.Credit == nil {
-				credit = nil
-			}
-			var claim *string
-			if l.ClaimKey != "" {
-				claim = &l.ClaimKey
-			}
-			quantity, err := LineInt32(l.Quantity)
-			if err != nil {
-				return err
-			}
-			interval, err := LineInt32(l.Price.RecurringCycleHours())
-			if err != nil {
-				return err
-			}
-			months, err := LineInt32(l.Price.BillingIntervalMonths)
-			if err != nil {
-				return err
-			}
-			access, err := LineInt32(l.Price.AccessDurationHours)
-			if err != nil {
-				return err
-			}
-			if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{MerchantID: mid.UUID(), ID: uuidutil.NewV7(), InvoiceID: id, CustomerID: in.CustomerID,
-				Position: int32(i), PriceID: l.Price.ID, ProductID: l.Product.ID, Description: l.Product.DisplayName, Quantity: quantity,
-				UnitAmount: l.UnitAmount, Amount: l.Amount, DiscountAmount: l.DiscountAmount, Ownership: string(l.Ownership), ClaimKey: claim,
-				BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, ProviderAccessDefault: l.Price.ProviderAccessDefault,
-				CreditGrant: credit, Now: now}); err != nil {
-				return err
-			}
+		if err := insertQuotedLines(ctx, q, mid.UUID(), id, in.CustomerID, quote.Lines, now); err != nil {
+			return err
 		}
 		if in.Attach != nil {
 			if unit {
@@ -217,6 +248,338 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 	return s.Get(ctx, id)
 }
 
+func insertQuotedLines(ctx context.Context, q *gen.Queries, merchantID, invoiceID, customerID uuid.UUID, lines []QuotedLine, now time.Time) error {
+	for i, l := range lines {
+		credit, err := json.Marshal(l.Credit)
+		if err != nil {
+			return err
+		}
+		if l.Credit == nil {
+			credit = nil
+		}
+		var claim *string
+		if l.ClaimKey != "" {
+			claim = &l.ClaimKey
+		}
+		quantity, err := LineInt32(l.Quantity)
+		if err != nil {
+			return err
+		}
+		interval, err := LineInt32(l.Price.RecurringCycleHours())
+		if err != nil {
+			return err
+		}
+		months, err := LineInt32(l.Price.BillingIntervalMonths)
+		if err != nil {
+			return err
+		}
+		access, err := LineInt32(l.Price.AccessDurationHours)
+		if err != nil {
+			return err
+		}
+		if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{MerchantID: merchantID, ID: uuidutil.NewV7(), InvoiceID: invoiceID, CustomerID: customerID,
+			Position: int32(i), PriceID: l.Price.ID, ProductID: l.Product.ID, Description: l.Product.DisplayName, Quantity: quantity,
+			UnitAmount: l.UnitAmount, Amount: l.Amount, DiscountAmount: l.DiscountAmount, Ownership: string(l.Ownership), ClaimKey: claim,
+			BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, ProviderAccessDefault: l.Price.ProviderAccessDefault,
+			CreditGrant: credit, Now: now}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UpdateDraft edits a pre-finalization draft merchant invoice (lines, memo,
+// due_at, metadata). Returns ErrActionNotAllowed (409) once finalized.
+func (s *Service) UpdateDraft(ctx context.Context, id uuid.UUID, in UpdateDraftInput) (*Invoice, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if in.Lines != nil {
+		if err := CheckLines(in.Lines); err != nil {
+			return nil, err
+		}
+	}
+	var nextMemo *string
+	if in.Memo != nil {
+		nextMemo, err = sanitizeInvoiceMemo(in.Memo)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var nextMeta []byte
+	if in.Metadata != nil {
+		nextMeta, err = sanitizeInvoiceMetadata(in.Metadata)
+		if err != nil {
+			return nil, err
+		}
+	}
+	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.DB.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
+		head, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: id})
+		if db.IsNotFound(err) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: head.CustomerID}); err != nil {
+			return err
+		}
+		invoice, err := s.load(ctx, q, mid.UUID(), id, true)
+		if err != nil {
+			return err
+		}
+		if invoice.Origin != string(billing.InvoiceOriginMerchant) || invoice.Status != string(billing.InvoiceDraft) {
+			return ErrActionNotAllowed
+		}
+		now := s.now()
+		currencyCode := invoice.Currency
+		subtotal := invoice.Subtotal
+		discountAmount := invoice.DiscountAmount
+		total := invoice.Total
+		if in.Lines != nil {
+			quote, err := s.Quote(ctx, q, mid.UUID(), invoice.CustomerID, in.Lines, now)
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(quote.Currency, invoice.Currency) {
+				return apperr.Invalidf("draft invoice currency cannot change from %s to %s", invoice.Currency, quote.Currency).WithParam("lines")
+			}
+			if i := quote.Refused(); i >= 0 {
+				return &LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
+			}
+			if _, err := collectionMethod(CreateInput{
+				Origin:           billing.InvoiceOriginMerchant,
+				CollectionMethod: billing.InvoiceCollectionMethod(invoice.CollectionMethod),
+			}, quote); err != nil {
+				return err
+			}
+			if err := q.DeleteDraftInvoiceLines(ctx, gen.DeleteDraftInvoiceLinesParams{MerchantID: mid.UUID(), InvoiceID: id}); err != nil {
+				return err
+			}
+			if err := insertQuotedLines(ctx, q, mid.UUID(), id, invoice.CustomerID, quote.Lines, now); err != nil {
+				return err
+			}
+			currencyCode = quote.Currency
+			subtotal = quote.Subtotal
+			discountAmount = quote.DiscountAmount
+			total = quote.Total
+		}
+		memo := invoice.Memo
+		if in.Memo != nil {
+			memo = nextMemo
+		}
+		dueAt := invoice.DueAt
+		if in.DueAt != nil {
+			t := in.DueAt.UTC()
+			dueAt = &t
+		}
+		meta := invoice.Metadata
+		if in.Metadata != nil {
+			meta = nextMeta
+		}
+		n, err := q.UpdateDraftInvoice(ctx, gen.UpdateDraftInvoiceParams{
+			MerchantID: mid.UUID(), ID: id,
+			Currency: currencyCode, Subtotal: subtotal, DiscountAmount: discountAmount, Total: total,
+			Memo: memo, DueAt: dueAt, Metadata: meta, Now: now,
+		})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrActionNotAllowed
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, id)
+}
+
+// DeleteDraft deletes a pre-finalization draft merchant invoice and its lines,
+// releasing any reserved discount redemption. Returns ErrActionNotAllowed (409)
+// once finalized.
+func (s *Service) DeleteDraft(ctx context.Context, id uuid.UUID) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.DB.NewWithPgxTx(tx).Gen(ctx)
+		head, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: id})
+		if db.IsNotFound(err) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: head.CustomerID}); err != nil {
+			return err
+		}
+		row, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: mid.UUID(), ID: id})
+		if db.IsNotFound(err) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if row.Origin != string(billing.InvoiceOriginMerchant) || row.Status != string(billing.InvoiceDraft) {
+			return ErrActionNotAllowed
+		}
+		now := s.now()
+		if err := discounts.ReleaseForInvoice(ctx, q, mid.UUID(), id, discounts.ReleaseInvoiceVoided, now); err != nil {
+			return err
+		}
+		n, err := q.DeleteDraftInvoice(ctx, gen.DeleteDraftInvoiceParams{MerchantID: mid.UUID(), ID: id})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrActionNotAllowed
+		}
+		return nil
+	})
+}
+
+// FinalizeDraft atomically numbers and finalizes a draft merchant invoice,
+// transitioning it to open (or paid if zero-total or paid from a merchant unit
+// balance), optionally attaching a pay URL, and emitting invoice.finalized.
+func (s *Service) FinalizeDraft(ctx context.Context, id uuid.UUID, in FinalizeInput) (*Invoice, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.DB.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
+		head, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: id})
+		if db.IsNotFound(err) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: head.CustomerID}); err != nil {
+			return err
+		}
+		invoice, err := s.load(ctx, q, mid.UUID(), id, true)
+		if err != nil {
+			return err
+		}
+		if invoice.Origin != string(billing.InvoiceOriginMerchant) {
+			return ErrActionNotAllowed
+		}
+		if invoice.Status == string(billing.InvoiceOpen) ||
+			(invoice.Status == string(billing.InvoicePaid) && (invoice.Total == 0 || InMerchantUnit(invoice.Currency))) {
+			if in.Attach != nil {
+				return ErrActionNotAllowed
+			}
+			return nil
+		}
+		if invoice.Status != string(billing.InvoiceDraft) {
+			return ErrActionNotAllowed
+		}
+		if len(invoice.Lines) == 0 {
+			return apperr.Invalidf("draft invoice must have at least one line to finalize").WithParam("lines")
+		}
+		unit := InMerchantUnit(invoice.Currency)
+		if in.Attach != nil && unit {
+			return apperr.Invalidf("an invoice in a merchant's unit is paid from the customer's balance as it is finalized: it has no pay URL").WithParam("pay_url")
+		}
+		now := s.now()
+		if err := s.StillBuyable(ctx, q, invoice, now); err != nil {
+			return err
+		}
+		number, err := q.NextInvoiceNumber(ctx, mid.UUID())
+		if err != nil {
+			return err
+		}
+		finalized, err := q.FinalizeDraftInvoice(ctx, gen.FinalizeDraftInvoiceParams{
+			MerchantID: mid.UUID(), ID: id, Number: number, IsUnit: unit, Now: now,
+		})
+		if err != nil {
+			return err
+		}
+		if in.Attach != nil {
+			if err := in.Attach(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		if err := s.event(ctx, q, &finalized, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{}); err != nil {
+			return err
+		}
+		if finalized.Total > 0 && !unit {
+			return nil
+		}
+		loaded, err := s.load(ctx, q, mid.UUID(), id, true)
+		if err != nil {
+			return err
+		}
+		if finalized.Total > 0 {
+			_, err = s.payFromBalance(ctx, d, loaded)
+			return err
+		}
+		_, err = s.settle(ctx, d, loaded, nil)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, id)
+}
+
+func sanitizeInvoiceMemo(in *string) (*string, error) {
+	if in == nil {
+		return nil, nil
+	}
+	raw := *in
+	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
+		return nil, apperr.Invalidf("memo must be valid UTF-8 without NUL bytes").WithParam("memo")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if len(trimmed) > 2000 {
+		return nil, apperr.Invalidf("memo must be at most 2000 bytes").WithParam("memo")
+	}
+	return &trimmed, nil
+}
+
+func sanitizeInvoiceMetadata(in map[string]string) ([]byte, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	if len(in) > 50 {
+		return nil, apperr.Invalidf("metadata supports at most 50 keys").WithParam("metadata")
+	}
+	clean := make(map[string]string, len(in))
+	for k, v := range in {
+		if !utf8.ValidString(k) || strings.ContainsRune(k, 0) {
+			return nil, apperr.Invalidf("metadata keys must be valid UTF-8 without NUL bytes").WithParam("metadata")
+		}
+		if !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+			return nil, apperr.Invalidf("metadata values must be valid UTF-8 without NUL bytes").WithParam("metadata")
+		}
+		tk := strings.TrimSpace(k)
+		if tk == "" || len(tk) > 64 {
+			return nil, apperr.Invalidf("metadata keys must be 1 to 64 bytes").WithParam("metadata")
+		}
+		if len(v) > 500 {
+			return nil, apperr.Invalidf("metadata values must be at most 500 bytes").WithParam("metadata")
+		}
+		clean[tk] = v
+	}
+	raw, err := json.Marshal(clean)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
 // collectionMethod is how the new invoice is collected. A merchant invoice
 // charged automatically is charged to a saved card without the customer
 // present: in a card currency, in whole minor units, and with no recurring
@@ -253,13 +616,17 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Invoice, error) {
 	return s.load(ctx, s.DB.Gen(ctx), mid.UUID(), id, false)
 }
 
-// GetForCustomer reads customer's own invoice; another's does not exist.
+// GetForCustomer reads customer's own invoice; another's or a merchant's
+// private pre-finalization draft does not exist to the customer.
 func (s *Service) GetForCustomer(ctx context.Context, customerID, id uuid.UUID) (*Invoice, error) {
 	invoice, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if invoice.CustomerID != customerID {
+		return nil, ErrNotFound
+	}
+	if invoice.Origin == string(billing.InvoiceOriginMerchant) && invoice.Status == string(billing.InvoiceDraft) {
 		return nil, ErrNotFound
 	}
 	return invoice, nil
@@ -289,6 +656,8 @@ type ListFilter struct {
 	SubscriptionID *uuid.UUID
 	Status         *string
 	Origin         *string
+	// ExcludeMerchantDrafts hides pre-finalization merchant drafts (customer views).
+	ExcludeMerchantDrafts bool
 	// OverdueAt lists the open invoices due before it.
 	OverdueAt *time.Time
 }
@@ -309,7 +678,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter, page billing.Page
 	}
 	q := s.DB.Gen(ctx)
 	rows, err := q.ListInvoicesPage(ctx, gen.ListInvoicesPageParams{MerchantID: mid.UUID(), CustomerID: filter.CustomerID, PriceID: filter.PriceID, Status: filter.Status,
-		Origin: filter.Origin, SubscriptionID: filter.SubscriptionID, OverdueAt: filter.OverdueAt,
+		Origin: filter.Origin, ExcludeMerchantDrafts: filter.ExcludeMerchantDrafts, SubscriptionID: filter.SubscriptionID, OverdueAt: filter.OverdueAt,
 		AfterCreatedAt: at, AfterID: after, RowLimit: pagination.Fetch(limit)})
 	if err != nil {
 		return billing.ListPage[*Invoice]{}, err
@@ -323,14 +692,15 @@ func (s *Service) List(ctx context.Context, filter ListFilter, page billing.Page
 }
 
 // ListByIDs reads the merchant's named invoices, newest first; unknown ones
-// are absent.
-func (s *Service) ListByIDs(ctx context.Context, ids []uuid.UUID) ([]*Invoice, error) {
+// are absent. When excludeMerchantDrafts is true, private pre-finalization
+// merchant drafts are omitted.
+func (s *Service) ListByIDs(ctx context.Context, ids []uuid.UUID, excludeMerchantDrafts bool) ([]*Invoice, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
 	q := s.DB.Gen(ctx)
-	rows, err := q.ListInvoicesByIDs(ctx, gen.ListInvoicesByIDsParams{MerchantID: mid.UUID(), Ids: ids})
+	rows, err := q.ListInvoicesByIDs(ctx, gen.ListInvoicesByIDsParams{MerchantID: mid.UUID(), Ids: ids, ExcludeMerchantDrafts: excludeMerchantDrafts})
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +779,7 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 			return err
 		}
 		if invoice.Origin != string(billing.InvoiceOriginMerchant) || invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) ||
-			invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) {
+			invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.CreditedAmount > 0 {
 			return ErrNotVoidable
 		}
 		now := s.now()

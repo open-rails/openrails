@@ -34,6 +34,8 @@ export type OpenRailsErrorCode =
   | "checkout_session_not_payable"
   | "credential_expired"
   | "credential_revoked"
+  | "credit_note_exceeds_invoice"
+  | "credit_note_invalid"
   | "csrf_origin_denied"
   | "currency_unsupported"
   | "customer_action_required"
@@ -76,6 +78,7 @@ export type OpenRailsErrorCode =
   | "invalid_settlement_status_request"
   | "invoice_action_not_allowed"
   | "invoice_has_recurring_line"
+  | "invoice_not_finalized"
   | "invoice_not_payable"
   | "invoice_not_voidable"
   | "invoker_scoped_principal"
@@ -227,6 +230,8 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   checkout_session_not_payable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or expired, or a draft, which is paid once frozen." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
+  credit_note_exceeds_invoice: { status: 409, type: "invalid_request_error", meaning: "The credit note total or line amount exceeds the remaining creditable or refundable balance on the invoice." },
+  credit_note_invalid: { status: 400, type: "invalid_request_error", meaning: "The credit note request or allocation is invalid; param names the field." },
   csrf_origin_denied: { status: 403, type: "authorization_error", meaning: "A cookie-authenticated request came from an origin that is not allowed." },
   currency_unsupported: { status: 400, type: "invalid_request_error", meaning: "The currency is not in OpenRails' registry." },
   customer_action_required: { status: 403, type: "authorization_error", meaning: "Only the customer may take this action, through their own step." },
@@ -269,6 +274,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   invalid_settlement_status_request: { status: 400, type: "invalid_request_error", meaning: "A settlement status read needs a customer and a price." },
   invoice_action_not_allowed: { status: 409, type: "invalid_request_error", meaning: "The invoice's origin or status does not allow this action." },
   invoice_has_recurring_line: { status: 409, type: "invalid_request_error", meaning: "An invoice with a recurring line is paid by the customer, whose card its renewals charge; it cannot be recorded as paid." },
+  invoice_not_finalized: { status: 409, type: "invalid_request_error", meaning: "The invoice is not finalized (draft or void) and cannot receive a credit note." },
   invoice_not_payable: { status: 409, type: "invalid_request_error", meaning: "The invoice takes no payment: it is paid or void." },
   invoice_not_voidable: { status: 409, type: "invalid_request_error", meaning: "An open merchant invoice can be voided while its payment is idle or awaiting the customer." },
   invoker_scoped_principal: { status: 403, type: "authorization_error", meaning: "An invoker-scoped credential spends a customer's balance but may not manage the account." },

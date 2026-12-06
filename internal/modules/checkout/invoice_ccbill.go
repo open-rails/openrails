@@ -99,7 +99,7 @@ func (s *Collector) payCCBill(ctx context.Context, in InvoicePayInput, target pa
 		}
 		linked = *stand
 	}
-	if target.discountAmount > 0 || target.total != linked.Amount {
+	if target.discountAmount > 0 || target.creditedAmount > 0 || target.total != linked.Amount {
 		return invoices.ErrOptionMissing
 	}
 	if err := s.deps.db.LoadPricePSPBindings(ctx, []*models.Price{&linked}, nil); err != nil {

@@ -44,6 +44,9 @@ type (
 	DiscountID             uuid.UUID
 	DiscountCodeID         uuid.UUID
 	SubscriptionDiscountID uuid.UUID
+	// CreditNoteID names one immutable credit note; CreditNoteLineID one of its lines.
+	CreditNoteID     uuid.UUID
+	CreditNoteLineID uuid.UUID
 )
 
 const (
@@ -63,6 +66,8 @@ const (
 	discountIDPrefix             = "dsc_"
 	discountCodeIDPrefix         = "dco_"
 	subscriptionDiscountIDPrefix = "sds_"
+	creditNoteIDPrefix           = "cn_"
+	creditNoteLineIDPrefix       = "cnl_"
 )
 
 // MerchantID is the merchant's own UUID (billing.merchants.id, never an
@@ -146,6 +151,14 @@ func ParseSubscriptionDiscountID(s string) (SubscriptionDiscountID, error) {
 	u, err := parsePrefixedID("subscription discount", subscriptionDiscountIDPrefix, s)
 	return SubscriptionDiscountID(u), err
 }
+func ParseCreditNoteID(s string) (CreditNoteID, error) {
+	u, err := parsePrefixedID("credit note", creditNoteIDPrefix, s)
+	return CreditNoteID(u), err
+}
+func ParseCreditNoteLineID(s string) (CreditNoteLineID, error) {
+	u, err := parsePrefixedID("credit note line", creditNoteLineIDPrefix, s)
+	return CreditNoteLineID(u), err
+}
 
 // ParseCustomerID reads the plain UUID spelling of a customer id.
 func ParseCustomerID(s string) (CustomerID, error) {
@@ -169,6 +182,8 @@ func (id CustomerSessionID) UUID() uuid.UUID      { return uuid.UUID(id) }
 func (id DiscountID) UUID() uuid.UUID             { return uuid.UUID(id) }
 func (id DiscountCodeID) UUID() uuid.UUID         { return uuid.UUID(id) }
 func (id SubscriptionDiscountID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id CreditNoteID) UUID() uuid.UUID           { return uuid.UUID(id) }
+func (id CreditNoteLineID) UUID() uuid.UUID       { return uuid.UUID(id) }
 
 func (id CustomerID) IsZero() bool             { return uuid.UUID(id) == uuid.Nil }
 func (id ProductID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
@@ -186,6 +201,8 @@ func (id CustomerSessionID) IsZero() bool      { return uuid.UUID(id) == uuid.Ni
 func (id DiscountID) IsZero() bool             { return uuid.UUID(id) == uuid.Nil }
 func (id DiscountCodeID) IsZero() bool         { return uuid.UUID(id) == uuid.Nil }
 func (id SubscriptionDiscountID) IsZero() bool { return uuid.UUID(id) == uuid.Nil }
+func (id CreditNoteID) IsZero() bool           { return uuid.UUID(id) == uuid.Nil }
+func (id CreditNoteLineID) IsZero() bool       { return uuid.UUID(id) == uuid.Nil }
 
 // String is the wire spelling; the zero id is "".
 func (id CustomerID) String() string { return formatPrefixedID("", uuid.UUID(id)) }
@@ -222,6 +239,12 @@ func (id DiscountCodeID) String() string {
 func (id SubscriptionDiscountID) String() string {
 	return formatPrefixedID(subscriptionDiscountIDPrefix, uuid.UUID(id))
 }
+func (id CreditNoteID) String() string {
+	return formatPrefixedID(creditNoteIDPrefix, uuid.UUID(id))
+}
+func (id CreditNoteLineID) String() string {
+	return formatPrefixedID(creditNoteLineIDPrefix, uuid.UUID(id))
+}
 
 func (id CustomerID) MarshalText() ([]byte, error)             { return []byte(id.String()), nil }
 func (id ProductID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
@@ -239,6 +262,8 @@ func (id CustomerSessionID) MarshalText() ([]byte, error)      { return []byte(i
 func (id DiscountID) MarshalText() ([]byte, error)             { return []byte(id.String()), nil }
 func (id DiscountCodeID) MarshalText() ([]byte, error)         { return []byte(id.String()), nil }
 func (id SubscriptionDiscountID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+func (id CreditNoteID) MarshalText() ([]byte, error)           { return []byte(id.String()), nil }
+func (id CreditNoteLineID) MarshalText() ([]byte, error)       { return []byte(id.String()), nil }
 
 func (id *CustomerID) UnmarshalText(text []byte) error {
 	parsed, err := ParseCustomerID(string(text))
@@ -318,6 +343,16 @@ func (id *DiscountCodeID) UnmarshalText(text []byte) error {
 }
 func (id *SubscriptionDiscountID) UnmarshalText(text []byte) error {
 	parsed, err := ParseSubscriptionDiscountID(string(text))
+	*id = parsed
+	return err
+}
+func (id *CreditNoteID) UnmarshalText(text []byte) error {
+	parsed, err := ParseCreditNoteID(string(text))
+	*id = parsed
+	return err
+}
+func (id *CreditNoteLineID) UnmarshalText(text []byte) error {
+	parsed, err := ParseCreditNoteLineID(string(text))
 	*id = parsed
 	return err
 }
