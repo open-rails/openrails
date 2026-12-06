@@ -189,10 +189,15 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `total_changed` | 409 | `invalid_request_error` | The total changed. Preview it again. |
 | `unknown_field` | 400 | `invalid_request_error` | The JSON body names a field the route does not accept; param is the field. |
 | `unsupported_media_type` | 415 | `invalid_request_error` | The request body is not application/json. |
+| `usage_already_posted` | 409 | `invalid_request_error` | The correction would reduce a meter cell below the quantity or stated amount already posted to the ledger. |
+| `usage_backfill_not_found` | 404 | `invalid_request_error` | No usage backfill job matches the id. |
+| `usage_event_not_found` | 404 | `invalid_request_error` | No stored usage event matches the id and source within raw event retention. |
+| `usage_event_voided` | 409 | `invalid_request_error` | The usage event was already voided and cannot be amended or voided again. |
 | `usage_events_expired` | 400 | `invalid_request_error` | Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start. |
 | `usage_expired` | 422 | `invalid_request_error` | The event could first have been sent longer ago than the event store keeps raw usage, less a day: a gate's resend, or an event dated that long ago on the events route. It is refused and not billed. |
 | `usage_meter_invalid` | 400 | `invalid_request_error` | The meter definition is invalid. |
 | `usage_not_priced` | 422 | `invalid_request_error` | A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field. |
+| `usage_period_closed` | 409 | `invalid_request_error` | An issued usage invoice already closes the period covering this event; closed periods cannot be mutated. |
 | `usage_value_missing` | 422 | `invalid_request_error` | The usage event lacks the property its sum meter reads as its value (value_property, by default value). |
 | `webhook_account_mismatch` | 400 | `invalid_request_error` | The webhook's account does not match its payload. |
 | `webhook_endpoint_limit_reached` | 409 | `invalid_request_error` | The merchant has reached the maximum number of active webhook endpoints. |

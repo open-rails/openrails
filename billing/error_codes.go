@@ -134,6 +134,21 @@ const (
 	// that counts it reads as its value (its value_property, by default
 	// value): it is refused, never counted as zero.
 	CodeUsageValueMissing ErrorCode = "usage_value_missing"
+	// CodeUsageEventNotFound: no active raw usage event matches (source, id)
+	// within raw event retention.
+	CodeUsageEventNotFound ErrorCode = "usage_event_not_found"
+	// CodeUsageEventVoided: the usage event was already voided and cannot be
+	// amended or voided again.
+	CodeUsageEventVoided ErrorCode = "usage_event_voided"
+	// CodeUsagePeriodClosed: an issued usage invoice already covers the
+	// event's pricing period or timestamp; closed periods are immutable.
+	CodeUsagePeriodClosed ErrorCode = "usage_period_closed"
+	// CodeUsageAlreadyPosted: a void or downward amendment would reduce a
+	// meter cell below the quantity or stated amount already posted to the
+	// billing ledger.
+	CodeUsageAlreadyPosted ErrorCode = "usage_already_posted"
+	// CodeUsageBackfillNotFound: no usage backfill job matches the id.
+	CodeUsageBackfillNotFound ErrorCode = "usage_backfill_not_found"
 )
 
 // CodePSPProbeLimited: the provider refused this login twice within the hour,
@@ -489,6 +504,11 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeAllowanceNotGranted, 409, invalid, "The customer holds no metered entitlement on the allowance's meter."},
 	{CodeUsageExpired, 422, invalid, "The event could first have been sent longer ago than the event store keeps raw usage, less a day: a gate's resend, or an event dated that long ago on the events route. It is refused and not billed."},
 	{CodeUsageValueMissing, 422, invalid, "The usage event lacks the property its sum meter reads as its value (value_property, by default value)."},
+	{CodeUsageEventNotFound, 404, invalid, "No stored usage event matches the id and source within raw event retention."},
+	{CodeUsageEventVoided, 409, invalid, "The usage event was already voided and cannot be amended or voided again."},
+	{CodeUsagePeriodClosed, 409, invalid, "An issued usage invoice already closes the period covering this event; closed periods cannot be mutated."},
+	{CodeUsageAlreadyPosted, 409, invalid, "The correction would reduce a meter cell below the quantity or stated amount already posted to the ledger."},
+	{CodeUsageBackfillNotFound, 404, invalid, "No usage backfill job matches the id."},
 	{CodePurchaseReviewResolved, 409, invalid, "The purchase review was already resolved."},
 
 	// Incidents.

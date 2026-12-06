@@ -18,6 +18,7 @@ migration 0014_discounts_and_promo_codes.up.sql sha256:b660523890abe6c5ad67719f5
 migration 0015_split_collections_and_actions.up.sql sha256:c5f4bc587ad09f53dfc287d1fee473ee8ea93748eeb3f9057712aa8b085bc076
 migration 0016_credit_notes_and_draft_invoices.up.sql sha256:0ad3a8fdee8ce8bdda770b80c761739dbc6fc04867270958c2d529ed37b70a2c
 migration 0017_tax_lines_and_rates.up.sql sha256:ded0e13141b487e12c1fa8a6ad9d2b743965f1a3d77dfb54fd2d162f13f77cca
+migration 0018_usage_corrections.up.sql sha256:573c8dd0d8c38fa6b5ab01e228e241d651ea826171fcf326c59ad87683fe5bbd
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2741,6 +2742,78 @@ table billing.usage_accounts
   trigger CREATE TRIGGER guard_usage_account BEFORE DELETE OR UPDATE ON billing.usage_accounts FOR EACH ROW EXECUTE FUNCTION billing.guard_usage_account()
   trigger CREATE TRIGGER immutable_usage_accounts_truncate BEFORE TRUNCATE ON billing.usage_accounts FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
+table billing.usage_backfill_jobs
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column reason text NOT NULL
+  column status text NOT NULL
+  column total_events integer NOT NULL
+  column accepted_count integer NOT NULL DEFAULT 0
+  column refused_count integer NOT NULL DEFAULT 0
+  column refused_details jsonb NOT NULL DEFAULT '[]'::jsonb
+  column idempotency_key text
+  column request_digest bytea
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column started_at timestamp with time zone
+  column completed_at timestamp with time zone
+  column last_error text
+  constraint usage_backfill_jobs_accepted_count_check CHECK ((accepted_count >= 0))
+  constraint usage_backfill_jobs_counts_check CHECK (((accepted_count + refused_count) <= total_events))
+  constraint usage_backfill_jobs_idempotency_key_check CHECK (((idempotency_key IS NULL) OR ((btrim(idempotency_key) <> ''::text) AND (octet_length(idempotency_key) <= 255))))
+  constraint usage_backfill_jobs_idempotency_pair_check CHECK (((idempotency_key IS NULL) = (request_digest IS NULL)))
+  constraint usage_backfill_jobs_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint usage_backfill_jobs_pkey PRIMARY KEY (merchant_id, id)
+  constraint usage_backfill_jobs_reason_check CHECK (((btrim(reason) <> ''::text) AND (octet_length(reason) <= 1024)))
+  constraint usage_backfill_jobs_refused_count_check CHECK ((refused_count >= 0))
+  constraint usage_backfill_jobs_refused_details_check CHECK ((jsonb_typeof(refused_details) = 'array'::text))
+  constraint usage_backfill_jobs_request_digest_check CHECK (((request_digest IS NULL) OR (octet_length(request_digest) = 32)))
+  constraint usage_backfill_jobs_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'running'::text, 'completed'::text, 'failed'::text])))
+  constraint usage_backfill_jobs_total_events_check CHECK ((total_events >= 1))
+  index CREATE INDEX usage_backfill_jobs_created_idx ON billing.usage_backfill_jobs USING btree (merchant_id, created_at DESC, id DESC)
+  index CREATE UNIQUE INDEX usage_backfill_jobs_idempotency_key ON billing.usage_backfill_jobs USING btree (merchant_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)
+  index CREATE UNIQUE INDEX usage_backfill_jobs_pkey ON billing.usage_backfill_jobs USING btree (merchant_id, id)
+
+table billing.usage_event_corrections
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column root_event_id uuid NOT NULL
+  column source text NOT NULL
+  column external_id text NOT NULL
+  column customer_id uuid NOT NULL
+  column revision integer NOT NULL
+  column action text NOT NULL
+  column reason text NOT NULL
+  column before_snapshot jsonb NOT NULL
+  column after_snapshot jsonb
+  column neg_event_id uuid NOT NULL
+  column pos_event_id uuid
+  column idempotency_key text NOT NULL
+  column request_digest bytea NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint usage_event_corrections_action_check CHECK ((action = ANY (ARRAY['amend'::text, 'void'::text])))
+  constraint usage_event_corrections_after_snapshot_check CHECK (((after_snapshot IS NULL) OR (jsonb_typeof(after_snapshot) = 'object'::text)))
+  constraint usage_event_corrections_before_snapshot_check CHECK ((jsonb_typeof(before_snapshot) = 'object'::text))
+  constraint usage_event_corrections_customer_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE RESTRICT
+  constraint usage_event_corrections_external_id_check CHECK (((external_id <> ''::text) AND (octet_length(external_id) <= 255)))
+  constraint usage_event_corrections_idempotency_key UNIQUE (merchant_id, idempotency_key)
+  constraint usage_event_corrections_idempotency_key_check CHECK (((btrim(idempotency_key) <> ''::text) AND (octet_length(idempotency_key) <= 255)))
+  constraint usage_event_corrections_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint usage_event_corrections_pkey PRIMARY KEY (merchant_id, id)
+  constraint usage_event_corrections_reason_check CHECK (((btrim(reason) <> ''::text) AND (octet_length(reason) <= 1024)))
+  constraint usage_event_corrections_request_digest_check CHECK ((octet_length(request_digest) = 32))
+  constraint usage_event_corrections_revision_check CHECK ((revision >= 1))
+  constraint usage_event_corrections_root_revision_key UNIQUE (merchant_id, root_event_id, revision)
+  constraint usage_event_corrections_source_check CHECK ((octet_length(source) <= 255))
+  constraint usage_event_corrections_void_after_check CHECK (((action = 'void'::text) = (after_snapshot IS NULL)))
+  constraint usage_event_corrections_void_pos_check CHECK (((action = 'void'::text) = (pos_event_id IS NULL)))
+  index CREATE INDEX usage_event_corrections_customer_idx ON billing.usage_event_corrections USING btree (merchant_id, customer_id, created_at DESC, id DESC)
+  index CREATE UNIQUE INDEX usage_event_corrections_idempotency_key ON billing.usage_event_corrections USING btree (merchant_id, idempotency_key)
+  index CREATE UNIQUE INDEX usage_event_corrections_pkey ON billing.usage_event_corrections USING btree (merchant_id, id)
+  index CREATE INDEX usage_event_corrections_root_idx ON billing.usage_event_corrections USING btree (merchant_id, root_event_id, revision DESC)
+  index CREATE UNIQUE INDEX usage_event_corrections_root_revision_key ON billing.usage_event_corrections USING btree (merchant_id, root_event_id, revision)
+  trigger CREATE TRIGGER immutable_usage_event_corrections BEFORE DELETE OR UPDATE ON billing.usage_event_corrections FOR EACH ROW EXECUTE FUNCTION billing.guard_usage_event_correction_immutability()
+  trigger CREATE TRIGGER immutable_usage_event_corrections_truncate BEFORE TRUNCATE ON billing.usage_event_corrections FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
 table billing.usage_line_postings
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3339,6 +3412,28 @@ function billing.guard_usage_account()
           RAISE EXCEPTION 'usage account facts in % cannot be rewritten', TG_TABLE_NAME USING ERRCODE = '23514';
       END IF;
       RETURN NEW;
+  END;
+  $function$
+
+function billing.guard_usage_event_correction_immutability()
+  CREATE OR REPLACE FUNCTION billing.guard_usage_event_correction_immutability()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  BEGIN
+      IF TG_OP = 'DELETE' THEN
+          RAISE EXCEPTION 'immutable billing facts in % cannot be modified', TG_TABLE_NAME USING ERRCODE = '23514';
+      END IF;
+      IF to_jsonb(NEW) - ARRAY['before_snapshot', 'after_snapshot'] = to_jsonb(OLD) - ARRAY['before_snapshot', 'after_snapshot']
+         AND NEW.before_snapshot = OLD.before_snapshot - ARRAY['invoker', 'properties']
+         AND (
+             (OLD.after_snapshot IS NULL AND NEW.after_snapshot IS NULL)
+             OR (OLD.after_snapshot IS NOT NULL AND NEW.after_snapshot = OLD.after_snapshot - ARRAY['invoker', 'properties'])
+         ) THEN
+          RETURN NEW;
+      END IF;
+      RAISE EXCEPTION 'immutable billing facts in % cannot be modified', TG_TABLE_NAME USING ERRCODE = '23514';
   END;
   $function$
 

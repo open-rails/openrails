@@ -624,6 +624,10 @@ A **running charge** bills a rate per hour from start to stop: a rented machine,
 | Method | Use it to |
 |---|---|
 | `Create` | send a batch of usage events no gate admits; a retry of the batch counts each event once |
+| `AmendEvent` | replace mutable fields of an active usage event in an open billing period (`PUT /v1/usage/events/{id}`); accepts `openrails.WithIdempotencyKey` (required) |
+| `VoidEvent` | cancel an active usage event in an open billing period (`POST /v1/usage/events/{id}/void`); accepts `openrails.WithIdempotencyKey` (required) |
+| `CreateBackfill` | submit historical usage events dated up to 35 days back into open billing periods (`POST /v1/usage/backfills`); accepts `openrails.WithIdempotencyKey` |
+| `GetBackfill` | read the status and per-event refusal details of a usage backfill job (`GET /v1/usage/backfills/{id}`) |
 | `QueryMeter` | aggregate a meter's deduplicated raw usage events (`POST /v1/meters/{key}/query`) over `[From, To)` by declared dimensions (plus optional `customer_id`), filters, and calendar time buckets (`hour`, `day`, `week`, `month`) with keyset pagination |
 
 ```go guide:usage-events

@@ -10584,6 +10584,329 @@
         ]
       }
     },
+    "/v1/usage/events/{id}": {
+      "put": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "AmendUsageEvent",
+        "description": "AmendUsageEvent replaces mutable fields (properties, timestamp, event_type, invoker, amount, admitted_at) of an active usage event in an open billing period by appending a compensating reversal and a replacement row in ClickHouse alongside an immutable correction record in PostgreSQL. CustomerID and Currency are immutable. Closed (invoiced) periods return usage_period_closed; downward amendments below already-posted ledger totals return usage_already_posted; voided events return usage_event_voided. Requires Idempotency-Key.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AmendUsageEventParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageEventCorrection"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:usage:manage",
+          "root": "root:usage:manage"
+        },
+        "x-openrails-event-store": true,
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "service_unavailable",
+          "usage_already_posted",
+          "usage_event_not_found",
+          "usage_event_voided",
+          "usage_expired",
+          "usage_not_priced",
+          "usage_period_closed",
+          "usage_value_missing"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request",
+          "event_store"
+        ]
+      }
+    },
+    "/v1/usage/events/{id}/void": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "VoidUsageEvent",
+        "description": "VoidUsageEvent cancels an active usage event in an open billing period by appending a signed compensating reversal row in ClickHouse and an immutable audit record in PostgreSQL. Closed (invoiced) periods return usage_period_closed; voiding below already-posted ledger totals returns usage_already_posted; already-voided events return usage_event_voided. Requires Idempotency-Key.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoidUsageEventParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageEventCorrection"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:usage:manage",
+          "root": "root:usage:manage"
+        },
+        "x-openrails-event-store": true,
+        "x-openrails-errors": [
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "service_unavailable",
+          "usage_already_posted",
+          "usage_event_not_found",
+          "usage_event_voided",
+          "usage_expired",
+          "usage_period_closed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request",
+          "event_store"
+        ]
+      }
+    },
+    "/v1/usage/backfills": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "CreateUsageBackfill",
+        "description": "CreateUsageBackfill submits 1 to billing.MaxUsageEvents historical usage events dated up to 35 days back (bypassing the 6-day POST /v1/usage/events cutoff) into open billing periods while refusing any event that falls in a closed (invoiced) period with usage_period_closed. Batches of up to billing.UsageBackfillSyncLimit (1,000) events run synchronously; larger batches enqueue an asynchronous background job.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUsageBackfillParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageBackfill"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageBackfill"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:usage:manage",
+          "root": "root:usage:manage"
+        },
+        "x-openrails-event-store": true,
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "idempotency_key_reused",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable",
+          "usage_not_priced",
+          "usage_period_closed",
+          "usage_value_missing"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request",
+          "event_store"
+        ]
+      }
+    },
+    "/v1/usage/backfills/{id}": {
+      "get": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "GetUsageBackfill",
+        "description": "GetUsageBackfill returns the status, counts, and per-event refusal details of a usage backfill job.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageBackfill"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:usage:read",
+          "root": "root:usage:read"
+        },
+        "x-openrails-event-store": true,
+        "x-openrails-errors": [
+          "usage_backfill_not_found"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "event_store"
+        ]
+      }
+    },
     "/v1/usage-sessions": {
       "post": {
         "tags": [
@@ -18692,6 +19015,45 @@
           "refusal"
         ]
       },
+      "AmendUsageEventParams": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "invoker": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "admitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "AmountDueLine": {
         "type": "object",
         "properties": {
@@ -21557,6 +21919,20 @@
           },
           "active": {
             "type": "boolean"
+          }
+        }
+      },
+      "CreateUsageBackfillParams": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageEvent"
+            }
           }
         }
       },
@@ -24952,10 +25328,15 @@
               "total_changed",
               "unknown_field",
               "unsupported_media_type",
+              "usage_already_posted",
+              "usage_backfill_not_found",
+              "usage_event_not_found",
+              "usage_event_voided",
               "usage_events_expired",
               "usage_expired",
               "usage_meter_invalid",
               "usage_not_priced",
+              "usage_period_closed",
               "usage_value_missing",
               "webhook_account_mismatch",
               "webhook_endpoint_limit_reached",
@@ -35947,6 +36328,66 @@
           "next_cursor"
         ]
       },
+      "UsageBackfill": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "queued",
+              "running"
+            ]
+          },
+          "total_events": {
+            "type": "integer"
+          },
+          "accepted_count": {
+            "type": "integer"
+          },
+          "refused_count": {
+            "type": "integer"
+          },
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageEventRefusal"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "reason",
+          "status",
+          "total_events",
+          "accepted_count",
+          "refused_count",
+          "refused",
+          "created_at"
+        ]
+      },
       "UsageBillingAccount": {
         "type": "object",
         "properties": {
@@ -36247,6 +36688,56 @@
           }
         }
       },
+      "UsageEventCorrection": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "amend",
+              "void"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "before": {
+            "$ref": "#/components/schemas/UsageEventSnapshot"
+          },
+          "after": {
+            "$ref": "#/components/schemas/UsageEventSnapshot"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "event_id",
+          "customer_id",
+          "revision",
+          "action",
+          "reason",
+          "before",
+          "created_at"
+        ]
+      },
       "UsageEventRefusal": {
         "type": "object",
         "properties": {
@@ -36275,6 +36766,58 @@
           "id",
           "status",
           "error"
+        ]
+      },
+      "UsageEventSnapshot": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "invoker": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "admitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "period_starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "currency",
+          "event_type",
+          "timestamp",
+          "admitted_at",
+          "period_starts_at"
         ]
       },
       "UsageHold": {
@@ -36920,6 +37463,17 @@
           "remaining"
         ]
       },
+      "VoidUsageEventParams": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "WebhookDelivery": {
         "type": "object",
         "properties": {
@@ -37365,10 +37919,15 @@
               "total_changed",
               "unknown_field",
               "unsupported_media_type",
+              "usage_already_posted",
+              "usage_backfill_not_found",
+              "usage_event_not_found",
+              "usage_event_voided",
               "usage_events_expired",
               "usage_expired",
               "usage_meter_invalid",
               "usage_not_priced",
+              "usage_period_closed",
               "usage_value_missing",
               "webhook_account_mismatch",
               "webhook_endpoint_limit_reached",
@@ -38444,6 +39003,26 @@
       "type": "invalid_request_error",
       "meaning": "The request body is not application/json."
     },
+    "usage_already_posted": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The correction would reduce a meter cell below the quantity or stated amount already posted to the ledger."
+    },
+    "usage_backfill_not_found": {
+      "status": 404,
+      "type": "invalid_request_error",
+      "meaning": "No usage backfill job matches the id."
+    },
+    "usage_event_not_found": {
+      "status": 404,
+      "type": "invalid_request_error",
+      "meaning": "No stored usage event matches the id and source within raw event retention."
+    },
+    "usage_event_voided": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The usage event was already voided and cannot be amended or voided again."
+    },
     "usage_events_expired": {
       "status": 400,
       "type": "invalid_request_error",
@@ -38463,6 +39042,11 @@
       "status": 422,
       "type": "invalid_request_error",
       "meaning": "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field."
+    },
+    "usage_period_closed": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "An issued usage invoice already closes the period covering this event; closed periods cannot be mutated."
     },
     "usage_value_missing": {
       "status": 422,

@@ -27,7 +27,7 @@ func requestBodyLimit(r *http.Request, ordinary int64) int64 {
 	if isUsagePost(r, "/v1/usage/sync") && ordinary == DefaultMaxBodyBytes {
 		return billing.MaxSyncBodyBytes
 	}
-	if isUsagePost(r, "/v1/usage/events") && ordinary == DefaultMaxBodyBytes {
+	if (isUsagePost(r, "/v1/usage/events") || isUsagePost(r, "/v1/usage/backfills")) && ordinary == DefaultMaxBodyBytes {
 		return billing.MaxUsageEventBytes
 	}
 	return ordinary

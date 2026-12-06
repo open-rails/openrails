@@ -52,6 +52,7 @@ var kinds = map[string]time.Duration{
 	jobargs.KindWebhookDeliver:           DefaultTimeout,
 	jobargs.KindTaxCommit:                DefaultTimeout,
 	jobargs.KindTaxReverse:               DefaultTimeout,
+	jobargs.KindUsageBackfill:            time.Hour,
 	jobargs.KindProviderOperation:        DefaultTimeout,
 	payments.KindStoredCardRefresh:       DefaultTimeout,
 	webhooks.KindNMICardUpdate:           DefaultTimeout,

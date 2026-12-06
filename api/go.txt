@@ -121,8 +121,12 @@ pkg openrails, method (TaxRates) Create(context.Context, billing.CreateTaxRatePa
 pkg openrails, method (TaxRates) Get(context.Context, billing.TaxRateID) (*billing.TaxRate, error)
 pkg openrails, method (TaxRates) List(context.Context, billing.TaxRateListParams) iter.Seq2[billing.TaxRate, error]
 pkg openrails, method (TaxRates) Update(context.Context, billing.TaxRateID, billing.UpdateTaxRateParams) (*billing.TaxRate, error)
+pkg openrails, method (Usage) AmendEvent(context.Context, string, billing.AmendUsageEventParams, ...CallOption) (*billing.UsageEventCorrection, error)
 pkg openrails, method (Usage) Create(context.Context, billing.CreateUsageEventsParams) (*billing.CreateUsageEventsResult, error)
+pkg openrails, method (Usage) CreateBackfill(context.Context, billing.CreateUsageBackfillParams, ...CallOption) (*billing.UsageBackfill, error)
+pkg openrails, method (Usage) GetBackfill(context.Context, billing.UsageBackfillID) (*billing.UsageBackfill, error)
 pkg openrails, method (Usage) QueryMeter(context.Context, string, billing.QueryMeterParams) (*billing.MeterQueryResult, error)
+pkg openrails, method (Usage) VoidEvent(context.Context, string, billing.VoidUsageEventParams, ...CallOption) (*billing.UsageEventCorrection, error)
 pkg openrails, method (UsageSessions) Get(context.Context, string) (*billing.UsageSession, error)
 pkg openrails, method (UsageSessions) List(context.Context, billing.UsageSessionListParams) iter.Seq2[billing.UsageSession, error]
 pkg openrails, method (UsageSessions) Start(context.Context, billing.StartUsageSessionParams) (*billing.UsageSession, error)
@@ -435,10 +439,15 @@ pkg openrails/billing, const CodeTooManyBuckets ErrorCode = "too_many_buckets"
 pkg openrails/billing, const CodeTotalChanged ErrorCode = "total_changed"
 pkg openrails/billing, const CodeUnknownField ErrorCode = "unknown_field"
 pkg openrails/billing, const CodeUnsupportedMediaType ErrorCode = "unsupported_media_type"
+pkg openrails/billing, const CodeUsageAlreadyPosted ErrorCode = "usage_already_posted"
+pkg openrails/billing, const CodeUsageBackfillNotFound ErrorCode = "usage_backfill_not_found"
+pkg openrails/billing, const CodeUsageEventNotFound ErrorCode = "usage_event_not_found"
+pkg openrails/billing, const CodeUsageEventVoided ErrorCode = "usage_event_voided"
 pkg openrails/billing, const CodeUsageEventsExpired ErrorCode = "usage_events_expired"
 pkg openrails/billing, const CodeUsageExpired ErrorCode = "usage_expired"
 pkg openrails/billing, const CodeUsageMeterInvalid ErrorCode = "usage_meter_invalid"
 pkg openrails/billing, const CodeUsageNotPriced ErrorCode = "usage_not_priced"
+pkg openrails/billing, const CodeUsagePeriodClosed ErrorCode = "usage_period_closed"
 pkg openrails/billing, const CodeUsageValueMissing ErrorCode = "usage_value_missing"
 pkg openrails/billing, const CodeWebhookAccountMismatch ErrorCode = "webhook_account_mismatch"
 pkg openrails/billing, const CodeWebhookEndpointLimitReached ErrorCode = "webhook_endpoint_limit_reached"
@@ -1013,6 +1022,11 @@ pkg openrails/billing, const UnusedMerchantRefusedReserved UnusedMerchantRefusal
 pkg openrails/billing, const UnusedMerchantRefusedUsed UnusedMerchantRefusal = "used"
 pkg openrails/billing, const UnverifiedAwaitingProvider UnverifiedReason = "awaiting_provider"
 pkg openrails/billing, const UnverifiedUnconfirmed UnverifiedReason = "unconfirmed"
+pkg openrails/billing, const UsageBackfillCompleted UsageBackfillStatus = "completed"
+pkg openrails/billing, const UsageBackfillFailed UsageBackfillStatus = "failed"
+pkg openrails/billing, const UsageBackfillQueued UsageBackfillStatus = "queued"
+pkg openrails/billing, const UsageBackfillRunning UsageBackfillStatus = "running"
+pkg openrails/billing, const UsageBackfillSyncLimit untyped int = 1000
 pkg openrails/billing, const UsageByDay UsageInterval = "day"
 pkg openrails/billing, const UsageByEventType UsageGroupBy = "event_type"
 pkg openrails/billing, const UsageByHour UsageInterval = "hour"
@@ -1020,6 +1034,8 @@ pkg openrails/billing, const UsageByInvoker UsageGroupBy = "invoker"
 pkg openrails/billing, const UsageByMeter UsageGroupBy = "meter"
 pkg openrails/billing, const UsageByMonth UsageInterval = "month"
 pkg openrails/billing, const UsageByWeek UsageInterval = "week"
+pkg openrails/billing, const UsageCorrectionAmend UsageCorrectionAction = "amend"
+pkg openrails/billing, const UsageCorrectionVoid UsageCorrectionAction = "void"
 pkg openrails/billing, const UsageSessionRunning UsageSessionStatus = "running"
 pkg openrails/billing, const UsageSessionStopped UsageSessionStatus = "stopped"
 pkg openrails/billing, const WebhookDeliveryStatusFailed WebhookDeliveryStatus = "failed"
@@ -1086,6 +1102,8 @@ pkg openrails/billing, func ParseRunID(string) (RunID, error)
 pkg openrails/billing, func ParseSubscriptionDiscountID(string) (SubscriptionDiscountID, error)
 pkg openrails/billing, func ParseSubscriptionID(string) (SubscriptionID, error)
 pkg openrails/billing, func ParseTaxRateID(string) (TaxRateID, error)
+pkg openrails/billing, func ParseUsageBackfillID(string) (UsageBackfillID, error)
+pkg openrails/billing, func ParseUsageCorrectionID(string) (UsageCorrectionID, error)
 pkg openrails/billing, func ParseUsageSessionID(string) (UsageSessionID, error)
 pkg openrails/billing, func ParseWebhookDeliveryID(string) (WebhookDeliveryID, error)
 pkg openrails/billing, func ParseWebhookEndpointID(string) (WebhookEndpointID, error)
@@ -1148,6 +1166,8 @@ pkg openrails/billing, method (*StatusError) Is(error) bool
 pkg openrails/billing, method (*SubscriptionDiscountID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*SubscriptionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*TaxRateID) UnmarshalText([]byte) error
+pkg openrails/billing, method (*UsageBackfillID) UnmarshalText([]byte) error
+pkg openrails/billing, method (*UsageCorrectionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*UsageEvent) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*UsageProperties) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*UsageSessionID) UnmarshalText([]byte) error
@@ -1342,6 +1362,14 @@ pkg openrails/billing, method (TaxRateID) UUID() uuid.UUID
 pkg openrails/billing, method (TaxType) Valid() bool
 pkg openrails/billing, method (TaxabilityReason) Valid() bool
 pkg openrails/billing, method (UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error)
+pkg openrails/billing, method (UsageBackfillID) IsZero() bool
+pkg openrails/billing, method (UsageBackfillID) MarshalText() ([]byte, error)
+pkg openrails/billing, method (UsageBackfillID) String() string
+pkg openrails/billing, method (UsageBackfillID) UUID() uuid.UUID
+pkg openrails/billing, method (UsageCorrectionID) IsZero() bool
+pkg openrails/billing, method (UsageCorrectionID) MarshalText() ([]byte, error)
+pkg openrails/billing, method (UsageCorrectionID) String() string
+pkg openrails/billing, method (UsageCorrectionID) UUID() uuid.UUID
 pkg openrails/billing, method (UsageEvent) DecodeError() error
 pkg openrails/billing, method (UsageSessionID) IsZero() bool
 pkg openrails/billing, method (UsageSessionID) MarshalText() ([]byte, error)
@@ -1406,6 +1434,17 @@ pkg openrails/billing, type AllowanceSet struct, Currency catalog.Currency `json
 pkg openrails/billing, type AllowanceSet struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type AllowanceSet struct, Refusal *Refusal `json:"refusal"`
 pkg openrails/billing, type AllowanceSet struct, SpendRates map[string]float64 `json:"spend_rates"`
+pkg openrails/billing, type AmendUsageEventParams struct
+pkg openrails/billing, type AmendUsageEventParams struct, AdmittedAt *time.Time `json:"admitted_at,omitempty"`
+pkg openrails/billing, type AmendUsageEventParams struct, Amount *catalog.Decimal `json:"amount,omitempty"`
+pkg openrails/billing, type AmendUsageEventParams struct, Currency catalog.Currency `json:"currency,omitempty"`
+pkg openrails/billing, type AmendUsageEventParams struct, CustomerID CustomerID `json:"customer_id,omitzero"`
+pkg openrails/billing, type AmendUsageEventParams struct, EventType string `json:"event_type,omitempty"`
+pkg openrails/billing, type AmendUsageEventParams struct, Invoker *string `json:"invoker,omitempty"`
+pkg openrails/billing, type AmendUsageEventParams struct, Properties UsageProperties `json:"properties,omitempty"`
+pkg openrails/billing, type AmendUsageEventParams struct, Reason string `json:"reason"`
+pkg openrails/billing, type AmendUsageEventParams struct, Source string `json:"source,omitempty"`
+pkg openrails/billing, type AmendUsageEventParams struct, Timestamp *time.Time `json:"timestamp,omitempty"`
 pkg openrails/billing, type AmountDueLine struct
 pkg openrails/billing, type AmountDueLine struct, Amount *catalog.Decimal `json:"amount"`
 pkg openrails/billing, type AmountDueLine struct, Currency catalog.Currency `json:"currency"`
@@ -1870,6 +1909,9 @@ pkg openrails/billing, type CreateTaxRateParams struct, PostalCodePrefix *string
 pkg openrails/billing, type CreateTaxRateParams struct, RatePPM int `json:"rate_ppm"`
 pkg openrails/billing, type CreateTaxRateParams struct, State *string `json:"state,omitempty"`
 pkg openrails/billing, type CreateTaxRateParams struct, TaxType TaxType `json:"tax_type"`
+pkg openrails/billing, type CreateUsageBackfillParams struct
+pkg openrails/billing, type CreateUsageBackfillParams struct, Events []UsageEvent `json:"events"`
+pkg openrails/billing, type CreateUsageBackfillParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type CreateUsageEventsParams struct
 pkg openrails/billing, type CreateUsageEventsParams struct, Events []UsageEvent `json:"events"`
 pkg openrails/billing, type CreateUsageEventsResult struct
@@ -4716,6 +4758,20 @@ pkg openrails/billing, type Usage struct, HasMore bool `json:"has_more"`
 pkg openrails/billing, type Usage struct, NextCursor *string `json:"next_cursor"`
 pkg openrails/billing, type Usage struct, Timezone string `json:"timezone"`
 pkg openrails/billing, type Usage struct, To time.Time `json:"to"`
+pkg openrails/billing, type UsageBackfill struct
+pkg openrails/billing, type UsageBackfill struct, AcceptedCount int `json:"accepted_count"`
+pkg openrails/billing, type UsageBackfill struct, CompletedAt *time.Time `json:"completed_at,omitempty"`
+pkg openrails/billing, type UsageBackfill struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type UsageBackfill struct, ID UsageBackfillID `json:"id"`
+pkg openrails/billing, type UsageBackfill struct, LastError *string `json:"last_error,omitempty"`
+pkg openrails/billing, type UsageBackfill struct, Reason string `json:"reason"`
+pkg openrails/billing, type UsageBackfill struct, Refused []UsageEventRefusal `json:"refused"`
+pkg openrails/billing, type UsageBackfill struct, RefusedCount int `json:"refused_count"`
+pkg openrails/billing, type UsageBackfill struct, StartedAt *time.Time `json:"started_at,omitempty"`
+pkg openrails/billing, type UsageBackfill struct, Status UsageBackfillStatus `json:"status"`
+pkg openrails/billing, type UsageBackfill struct, TotalEvents int `json:"total_events"`
+pkg openrails/billing, type UsageBackfillID [16]byte
+pkg openrails/billing, type UsageBackfillStatus string
 pkg openrails/billing, type UsageBillingAccount struct
 pkg openrails/billing, type UsageBillingAccount struct, BillingAnchor *time.Time `json:"billing_anchor"`
 pkg openrails/billing, type UsageBillingAccount struct, CollectionThreshold *catalog.Decimal `json:"collection_threshold"`
@@ -4751,6 +4807,8 @@ pkg openrails/billing, type UsageCharge struct, Cell *string `json:"cell"`
 pkg openrails/billing, type UsageCharge struct, MeterKey string `json:"meter_key"`
 pkg openrails/billing, type UsageCharge struct, Model catalog.Model `json:"model"`
 pkg openrails/billing, type UsageCharge struct, Quantity catalog.Decimal `json:"quantity"`
+pkg openrails/billing, type UsageCorrectionAction string
+pkg openrails/billing, type UsageCorrectionID [16]byte
 pkg openrails/billing, type UsageEstimate struct
 pkg openrails/billing, type UsageEstimate struct, Amount *catalog.Decimal `json:"amount,omitempty"`
 pkg openrails/billing, type UsageEstimate struct, EventType string `json:"event_type"`
@@ -4767,6 +4825,17 @@ pkg openrails/billing, type UsageEvent struct, Invoker string `json:"invoker,omi
 pkg openrails/billing, type UsageEvent struct, Properties UsageProperties `json:"properties,omitempty"`
 pkg openrails/billing, type UsageEvent struct, Source string `json:"source,omitempty"`
 pkg openrails/billing, type UsageEvent struct, Timestamp time.Time `json:"timestamp,omitzero"`
+pkg openrails/billing, type UsageEventCorrection struct
+pkg openrails/billing, type UsageEventCorrection struct, Action UsageCorrectionAction `json:"action"`
+pkg openrails/billing, type UsageEventCorrection struct, After *UsageEventSnapshot `json:"after,omitempty"`
+pkg openrails/billing, type UsageEventCorrection struct, Before UsageEventSnapshot `json:"before"`
+pkg openrails/billing, type UsageEventCorrection struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type UsageEventCorrection struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type UsageEventCorrection struct, EventID string `json:"event_id"`
+pkg openrails/billing, type UsageEventCorrection struct, ID UsageCorrectionID `json:"id"`
+pkg openrails/billing, type UsageEventCorrection struct, Reason string `json:"reason"`
+pkg openrails/billing, type UsageEventCorrection struct, Revision int `json:"revision"`
+pkg openrails/billing, type UsageEventCorrection struct, Source string `json:"source,omitempty"`
 pkg openrails/billing, type UsageEventRef struct
 pkg openrails/billing, type UsageEventRef struct, ID string `json:"id"`
 pkg openrails/billing, type UsageEventRef struct, SessionID GateSessionID `json:"session_id"`
@@ -4776,6 +4845,18 @@ pkg openrails/billing, type UsageEventRefusal struct, Error *ErrorDetails `json:
 pkg openrails/billing, type UsageEventRefusal struct, ID string `json:"id"`
 pkg openrails/billing, type UsageEventRefusal struct, Index int `json:"index"`
 pkg openrails/billing, type UsageEventRefusal struct, Status int `json:"status"`
+pkg openrails/billing, type UsageEventSnapshot struct
+pkg openrails/billing, type UsageEventSnapshot struct, AdmittedAt time.Time `json:"admitted_at"`
+pkg openrails/billing, type UsageEventSnapshot struct, Amount *catalog.Decimal `json:"amount,omitempty"`
+pkg openrails/billing, type UsageEventSnapshot struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type UsageEventSnapshot struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type UsageEventSnapshot struct, EventType string `json:"event_type"`
+pkg openrails/billing, type UsageEventSnapshot struct, ID string `json:"id"`
+pkg openrails/billing, type UsageEventSnapshot struct, Invoker string `json:"invoker,omitempty"`
+pkg openrails/billing, type UsageEventSnapshot struct, PeriodStartsAt time.Time `json:"period_starts_at"`
+pkg openrails/billing, type UsageEventSnapshot struct, Properties UsageProperties `json:"properties,omitempty"`
+pkg openrails/billing, type UsageEventSnapshot struct, Source string `json:"source,omitempty"`
+pkg openrails/billing, type UsageEventSnapshot struct, Timestamp time.Time `json:"timestamp"`
 pkg openrails/billing, type UsageGroupBy string
 pkg openrails/billing, type UsageHold struct
 pkg openrails/billing, type UsageHold struct, Allowance string `json:"allowance"`
@@ -4895,6 +4976,9 @@ pkg openrails/billing, type ViewWindow struct
 pkg openrails/billing, type ViewWindow struct, EndsAt *time.Time `json:"ends_at"`
 pkg openrails/billing, type ViewWindow struct, Remaining catalog.Decimal `json:"remaining"`
 pkg openrails/billing, type ViewWindow struct, StartsAt *time.Time `json:"starts_at"`
+pkg openrails/billing, type VoidUsageEventParams struct
+pkg openrails/billing, type VoidUsageEventParams struct, Reason string `json:"reason"`
+pkg openrails/billing, type VoidUsageEventParams struct, Source string `json:"source,omitempty"`
 pkg openrails/billing, type WebhookDelivery struct
 pkg openrails/billing, type WebhookDelivery struct, Attempts int32 `json:"attempts"`
 pkg openrails/billing, type WebhookDelivery struct, CreatedAt time.Time `json:"created_at"`

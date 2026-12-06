@@ -106,6 +106,16 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.UsageBalancesWorker{DB: r.DB, Ledger: r.LedgerService}); err != nil {
 		return fmt.Errorf("add usage balances worker: %w", err)
 	}
+	if err := addWorker(workers, &riverjobs.UsageBackfillWorker{
+		DB:     r.DB,
+		Ledger: r.LedgerService,
+		FX:     r.FXProvider,
+		Fair:   r.UsageSyncGate,
+		Clock:  clock,
+		Log:    r.Log,
+	}); err != nil {
+		return fmt.Errorf("add usage backfill worker: %w", err)
+	}
 	// A customer's convergence, queued by each mutation that changed it.
 	if err := addWorker(workers, &riverjobs.CustomerConvergeWorker{
 		DB: r.DB, Config: r.Config, Clock: clock,

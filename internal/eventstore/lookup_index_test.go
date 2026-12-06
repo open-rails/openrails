@@ -75,24 +75,28 @@ func TestStoredSinceTwoStepLookup(t *testing.T) {
 						*(dest[3].(*string)) = "chat"
 						*(dest[4].(*string)) = "invoker-1"
 						*(dest[5].(*string)) = string(UsageSucceeded)
-						*(dest[6].(*string)) = ""
-						*(dest[7].(*string)) = "api"
-						*(dest[8].(*string)) = "evt-1"
-						*(dest[9].(*uuid.UUID)) = uuid.Nil
-						*(dest[10].(*time.Time)) = occurred
-						*(dest[11].(*time.Time)) = occurred
-						*(dest[12].(*time.Time)) = since
-						*(dest[13].(*string)) = `{}`
-						*(dest[14].(**int64)) = nil
-						*(dest[15].(*[]string)) = []string{"tokens"}
-						*(dest[16].(*[]string)) = []string{""}
-						*(dest[17].(*[]uuid.UUID)) = []uuid.UUID{priceID}
-						*(dest[18].(*[]int64)) = []int64{1000}
-						*(dest[19].(*[]int64)) = []int64{0}
-						*(dest[20].(*[]string)) = nil
-						*(dest[21].(*[]time.Time)) = nil
-						*(dest[22].(*[]*time.Time)) = nil
-						*(dest[23].(*[]int64)) = nil
+						*(dest[6].(*int8)) = 1
+						*(dest[7].(*uint32)) = 0
+						*(dest[8].(*uuid.UUID)) = uuid.Nil
+						*(dest[9].(*string)) = ""
+						*(dest[10].(*string)) = "api"
+						*(dest[11].(*string)) = "evt-1"
+						*(dest[12].(*uuid.UUID)) = uuid.Nil
+						*(dest[13].(*time.Time)) = occurred
+						*(dest[14].(*time.Time)) = occurred
+						*(dest[15].(*time.Time)) = occurred
+						*(dest[16].(*time.Time)) = since
+						*(dest[17].(*string)) = `{}`
+						*(dest[18].(**int64)) = nil
+						*(dest[19].(*[]string)) = []string{"tokens"}
+						*(dest[20].(*[]string)) = []string{""}
+						*(dest[21].(*[]uuid.UUID)) = []uuid.UUID{priceID}
+						*(dest[22].(*[]int64)) = []int64{1000}
+						*(dest[23].(*[]int64)) = []int64{0}
+						*(dest[24].(*[]string)) = nil
+						*(dest[25].(*[]time.Time)) = nil
+						*(dest[26].(*[]*time.Time)) = nil
+						*(dest[27].(*[]int64)) = nil
 						return nil
 					},
 				},

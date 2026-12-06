@@ -34,7 +34,7 @@ var rules = map[string]string{
 	"currency-field": "4: a currency field is a catalog.Currency",
 	"ctx-first":      "5: a context.Context parameter comes first",
 	"verb":           "5: a *Client or group method taking a context starts with a verb of verbs",
-	"string-param":   "5: a positional string of a *Client or group method is a key, reference, requestID(s) or idempotencyKey",
+	"string-param":   "5: a positional string of a *Client or group method is a key, reference, eventID, requestID(s) or idempotencyKey",
 	"list-page":      "6: a *Client or group List method returns an iter.Seq2[T, error]",
 	"json-dash":      "7: no exported field is tagged json:\"-\"",
 	"error-code":     "8: each billing.ErrorCodes() entry has a billing.ErrorCode constant",
@@ -43,14 +43,14 @@ var rules = map[string]string{
 // verbs is the closed list a *Client or group method name starts with.
 var verbs = []string{
 	"Get", "List", "Create", "Update", "Delete", "Ensure",
-	"Apply", "Approve", "Cancel", "Check", "Credit", "Discard", "Expire", "Finalize", "Grant", "Import", "Migrate", "Preview", "Query", "Refund", "Replay", "Revoke", "Rotate", "Start", "Stop", "Test", "Void",
+	"Amend", "Apply", "Approve", "Cancel", "Check", "Credit", "Discard", "Expire", "Finalize", "Grant", "Import", "Migrate", "Preview", "Query", "Refund", "Replay", "Revoke", "Rotate", "Start", "Stop", "Test", "Void",
 }
 
 // groups are the *Client's operation groups, each a type of its own.
 var groups = []string{"Client", "Catalog", "Discounts", "Access", "Customers", "Subscriptions", "Checkouts", "Invoices", "CreditNotes", "Payments", "Charges", "Usage", "Merchant", "WebhookEndpoints"}
 
 // stringParams are the names a *Client or group method's positional string may have.
-var stringParams = []string{"key", "reference", "requestID", "requestIDs", "idempotencyKey"}
+var stringParams = []string{"key", "reference", "eventID", "requestID", "requestIDs", "idempotencyKey"}
 
 // An exception allows the findings of rule whose identifier matches pattern
 // (path.Match). One that allows nothing fails Lint.

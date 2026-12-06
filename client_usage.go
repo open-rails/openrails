@@ -62,6 +62,34 @@ func (g Usage) QueryMeter(ctx context.Context, key string, params billing.QueryM
 	return call[*billing.MeterQueryResult](ctx, g.c, "POST /v1/meters/{key}/query", []string{key}, "", params)
 }
 
+// AmendEvent replaces mutable fields of an active usage event in an open
+// billing period. Pass WithIdempotencyKey (required) so retries replay the
+// same correction receipt.
+func (g Usage) AmendEvent(ctx context.Context, eventID string, params billing.AmendUsageEventParams, opts ...CallOption) (*billing.UsageEventCorrection, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	return call[*billing.UsageEventCorrection](ctx, g.c, "PUT /v1/usage/events/{id}", []string{eventID}, key, params)
+}
+
+// VoidEvent voids an active usage event in an open billing period. Pass
+// WithIdempotencyKey (required) so retries replay the same correction receipt.
+func (g Usage) VoidEvent(ctx context.Context, eventID string, params billing.VoidUsageEventParams, opts ...CallOption) (*billing.UsageEventCorrection, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	return call[*billing.UsageEventCorrection](ctx, g.c, "POST /v1/usage/events/{id}/void", []string{eventID}, key, params)
+}
+
+// CreateBackfill submits 1 to billing.MaxUsageEvents historical usage events
+// dated up to 35 days back into open billing periods. Pass WithIdempotencyKey
+// to make retries replay the same backfill job.
+func (g Usage) CreateBackfill(ctx context.Context, params billing.CreateUsageBackfillParams, opts ...CallOption) (*billing.UsageBackfill, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	return call[*billing.UsageBackfill](ctx, g.c, "POST /v1/usage/backfills", nil, key, params)
+}
+
+// GetBackfill reads the status and refusal details of one usage backfill job.
+func (g Usage) GetBackfill(ctx context.Context, id billing.UsageBackfillID) (*billing.UsageBackfill, error) {
+	return call[*billing.UsageBackfill](ctx, g.c, "GET /v1/usage/backfills/{id}", []string{id.String()}, "", nil)
+}
+
 // The gate's own calls.
 
 func (c *Client) syncUsage(ctx context.Context, params billing.SyncUsageParams) (*billing.SyncUsageResult, error) {

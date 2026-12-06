@@ -65,8 +65,8 @@ WHERE outcome != 'refused' AND (merchant_id, customer_id, event_id) NOT IN (
 // meter cell.
 func derivePeriods(events string) string {
 	return `SELECT merchant_id, customer_id, currency, period_starts_at, tupleElement(r, 1) AS meter, tupleElement(r, 2) AS cell,
-       tupleElement(r, 3) AS price_id, tupleElement(r, 4) AS quantity, tupleElement(r, 5) AS stated, toInt64(1) AS requests
-FROM (SELECT merchant_id, customer_id, currency, period_starts_at, arrayJoin(arrayConcat(
+       tupleElement(r, 3) AS price_id, tupleElement(r, 4) AS quantity, tupleElement(r, 5) AS stated, toInt64(sign) AS requests
+FROM (SELECT merchant_id, customer_id, currency, period_starts_at, sign, arrayJoin(arrayConcat(
     [tuple('', '', ` + zeroUUID + `, toInt128(0), toInt128(ifNull(stated, 0)))],
     arrayMap((m, c, p, q, s) -> tuple(toString(m), c, p, toInt128(q), toInt128(s)),
         ` + "`charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`" + `))) AS r
@@ -80,8 +80,8 @@ func deriveHistory(events string) string {
        period_starts_at, tupleElement(r, 4) AS requests, tupleElement(r, 5) AS quantity, tupleElement(r, 6) AS stated
 FROM (SELECT merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')) AS bucket_at, currency, event_type, period_starts_at,
     arrayJoin(arrayConcat(
-    [tuple('', '', ` + zeroUUID + `, toInt64(1), toInt128(0), toInt128(ifNull(stated, 0)))],
-    arrayMap((m, c, p, q, s) -> tuple(toString(m), c, p, toInt64(1), toInt128(q), toInt128(s)),
+    [tuple('', '', ` + zeroUUID + `, toInt64(sign), toInt128(0), toInt128(ifNull(stated, 0)))],
+    arrayMap((m, c, p, q, s) -> tuple(toString(m), c, p, toInt64(sign), toInt128(q), toInt128(s)),
         ` + "`charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`" + `))) AS r
     FROM (` + events + `))`
 }

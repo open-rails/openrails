@@ -22,41 +22,51 @@ func TestBuildMeterQuerySQLAllAggregations(t *testing.T) {
 		valueProp  string
 		wantSelect string
 		wantWhere  string
+		wantHaving string
+		additive   bool
 	}{
 		{
 			agg:        catalog.AggregationSum,
 			valueProp:  "$.usage.tokens",
-			wantSelect: "toString(sum(assumeNotNull(toDecimal128OrNull(",
+			wantSelect: "toString(sum(if(sign < 0, -assumeNotNull(toDecimal128OrNull(",
 			wantWhere:  "IS NOT NULL",
+			wantHaving: "HAVING sum(toInt64(sign)) > 0",
+			additive:   true,
 		},
 		{
 			agg:        catalog.AggregationCount,
 			valueProp:  "",
-			wantSelect: "toString(count()) AS val",
+			wantSelect: "toString(sum(toInt64(sign))) AS val",
+			wantHaving: "HAVING sum(toInt64(sign)) > 0",
+			additive:   true,
 		},
 		{
 			agg:        catalog.AggregationMin,
 			valueProp:  "latency",
 			wantSelect: "toString(min(assumeNotNull(toDecimal128OrNull(",
 			wantWhere:  "IS NOT NULL",
+			wantHaving: "HAVING count() > 0",
 		},
 		{
 			agg:        catalog.AggregationMax,
 			valueProp:  "$.cpu.cores",
 			wantSelect: "toString(max(assumeNotNull(toDecimal128OrNull(",
 			wantWhere:  "IS NOT NULL",
+			wantHaving: "HAVING count() > 0",
 		},
 		{
 			agg:        catalog.AggregationLatest,
 			valueProp:  "$.seats.active",
 			wantSelect: "toString(argMax(assumeNotNull(toDecimal128OrNull(",
 			wantWhere:  "IS NOT NULL",
+			wantHaving: "HAVING count() > 0",
 		},
 		{
 			agg:        catalog.AggregationUniqueCount,
 			valueProp:  "$.actor.id",
 			wantSelect: "toString(uniqExact(multiIf(",
 			wantWhere:  "!= ''",
+			wantHaving: "HAVING count() > 0",
 		},
 	}
 
@@ -82,7 +92,11 @@ func TestBuildMeterQuerySQLAllAggregations(t *testing.T) {
 			if tc.agg == catalog.AggregationLatest {
 				require.Contains(t, sql, "tuple(occurred_at, ingested_at, event_id)")
 			}
-			require.Contains(t, sql, "HAVING count() > 0")
+			if !tc.additive {
+				require.Contains(t, sql, "sign = 1")
+				require.Contains(t, sql, "SELECT supersedes_event_id, toUInt32(revision - 1) FROM {database}.usage_events FINAL WHERE merchant_id = "+mid+" AND event_type = 'chat' AND occurred_at >= ")
+			}
+			require.Contains(t, sql, tc.wantHaving)
 			require.Contains(t, sql, "LIMIT 51")
 		})
 	}
@@ -132,7 +146,7 @@ func TestBuildMeterQuerySQLPositionalAliasesNestedPathsAndBucketing(t *testing.T
 	require.Contains(t, sql, "AS d_1")
 	require.Contains(t, sql, "IN ('us-east', 'eu-west')")
 	require.Contains(t, sql, "GROUP BY w, c_id, d_0, d_1")
-	require.Contains(t, sql, "HAVING count() > 0 AND tuple(w, c_id, d_0, d_1) > tuple(toDate('2026-06-01'), '22222222-2222-7222-8222-222222222222', 'us-east', 'gpt-4o')")
+	require.Contains(t, sql, "HAVING sum(toInt64(sign)) > 0 AND tuple(w, c_id, d_0, d_1) > tuple(toDate('2026-06-01'), '22222222-2222-7222-8222-222222222222', 'us-east', 'gpt-4o')")
 	require.Contains(t, sql, "ORDER BY w ASC, c_id ASC, d_0 ASC, d_1 ASC")
 	require.Contains(t, sql, "LIMIT 26")
 }
@@ -200,7 +214,7 @@ func TestBuildMeterQuerySQLInjectionDefenses(t *testing.T) {
 		require.Contains(t, resolved, "'foo{database}bar'")
 		require.Contains(t, resolved, `'null\0line\ncarriage\r'`)
 		require.Contains(t, resolved, `IN ('\' OR 1=1 --', '\'; DROP TABLE usage_events; --', 'a\\\' OR \'1\'=\'1', 'foo{database}bar', 'null\0line\ncarriage\r')`)
-		require.Contains(t, resolved, `HAVING count() > 0 AND tuple(d_0) > tuple('\' OR 1=1 --')`)
+		require.Contains(t, resolved, `HAVING sum(toInt64(sign)) > 0 AND tuple(d_0) > tuple('\' OR 1=1 --')`)
 	})
 
 	t.Run("invalid property paths are rejected even inside eventstore", func(t *testing.T) {
