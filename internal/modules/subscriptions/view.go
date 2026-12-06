@@ -72,6 +72,61 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 		v := billing.UnverifiedReason(*sub.UnverifiedReason)
 		out.UnverifiedReason = &v
 	}
+	if len(sub.Items) > 0 {
+		out.Items = make([]billing.SubscriptionItem, 0, len(sub.Items))
+		for i := range sub.Items {
+			iv, err := subscriptionItemView(&sub.Items[i])
+			if err != nil {
+				return out, err
+			}
+			out.Items = append(out.Items, iv)
+		}
+	}
+	return out, nil
+}
+
+func subscriptionItemView(item *models.SubscriptionItem) (billing.SubscriptionItem, error) {
+	var priceID *billing.PriceID
+	if item.Price != nil {
+		id := item.Price.PublicID
+		priceID = &id
+	}
+	buyer, err := BuyerPrice(item.Price)
+	if err != nil {
+		return billing.SubscriptionItem{}, err
+	}
+	out := billing.SubscriptionItem{
+		ID:         billing.SubscriptionItemID(item.ID),
+		Position:   item.Position,
+		IsPrimary:  item.IsPrimary,
+		ProductID:  billing.ProductID(item.ProductID),
+		PriceID:    priceID,
+		Quantity:   CloneQuantity(item.Quantity),
+		RailItemID: item.RailItemID,
+		Price:      buyer,
+		Product:    item.Product.Summary(),
+		CreatedAt:  item.CreatedAt,
+		UpdatedAt:  item.UpdatedAt,
+	}
+	if item.PendingEffectiveAt != nil && item.PendingAt != nil {
+		sc := &billing.ScheduledItemChange{
+			Quantity:    CloneQuantity(item.PendingQuantity),
+			Remove:      item.PendingRemove,
+			EffectiveAt: *item.PendingEffectiveAt,
+			CreatedAt:   *item.PendingAt,
+		}
+		if item.ScheduledPrice != nil {
+			id := item.ScheduledPrice.PublicID
+			sc.PriceID = &id
+			if sc.Price, err = BuyerPrice(item.ScheduledPrice); err != nil {
+				return billing.SubscriptionItem{}, err
+			}
+		}
+		if item.ScheduledProduct != nil {
+			sc.Product = item.ScheduledProduct.Summary()
+		}
+		out.ScheduledChange = sc
+	}
 	return out, nil
 }
 

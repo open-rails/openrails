@@ -117,6 +117,9 @@ type Subscription struct {
 	// ScheduledChange is the change served on the wire: Pending, else a price
 	// migration's move; loaded only by the readers that serve it.
 	ScheduledChange *ScheduledChange `json:"-"`
+	// Items are the subscription's live recurring items (primary + add-ons),
+	// batch-loaded by view readers.
+	Items []SubscriptionItem `json:"-"`
 
 	// Quantity is the seats each period bills: set only for a per-seat price,
 	// on an engine NMI or Stripe subscription.

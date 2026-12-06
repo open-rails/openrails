@@ -290,6 +290,7 @@ type InvoiceLine struct {
 	BillingIntervalMonths *int                `json:"billing_interval_months"`
 	AccessDurationHours   *int                `json:"access_duration_hours"`
 	SubscriptionID        *SubscriptionID     `json:"subscription_id"`
+	SubscriptionItemID    *SubscriptionItemID `json:"subscription_item_id,omitempty"`
 	EntitlementGrantID    *EntitlementGrantID `json:"entitlement_grant_id"`
 	// Usage is what a usage line bills; null on any other line.
 	Usage *InvoiceLineUsage `json:"usage"`

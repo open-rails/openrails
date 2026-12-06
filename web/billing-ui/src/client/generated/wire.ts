@@ -1543,6 +1543,7 @@ export type InvoiceLine = {
   billing_interval_months: number | null
   access_duration_hours: number | null
   subscription_id: string | null
+  subscription_item_id?: string
   entitlement_grant_id: string | null
   usage: InvoiceLineUsage | null
 }
@@ -2887,6 +2888,16 @@ export type ScheduledChange = {
   product?: ProductSummary
 }
 
+export type ScheduledItemChange = {
+  price_id?: string
+  quantity?: number
+  remove?: boolean
+  effective_at: string
+  created_at: string
+  price?: Price
+  product?: ProductSummary
+}
+
 export type ScheduledMRR = {
   kind: "churn" | "contraction" | "expansion"
   amount: string
@@ -3051,6 +3062,7 @@ export type Subscription = {
   product_id: string
   price_id: string | null
   quantity: number | null
+  items?: SubscriptionItem[]
   mrr: SubscriptionMRR | null
   mrr_risk: MRRRisk | null
   psp_id: string
@@ -3222,6 +3234,21 @@ export type SubscriptionHistoryTransition = {
   cancel_type?: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user"
   from_period_end: string | null
   to_period_end: string | null
+}
+
+export type SubscriptionItem = {
+  id: string
+  position: number
+  is_primary: boolean
+  product_id: string
+  price_id: string | null
+  quantity: number | null
+  rail_item_id?: string
+  scheduled_change?: ScheduledItemChange
+  price?: Price
+  product?: ProductSummary
+  created_at: string
+  updated_at: string
 }
 
 export type SubscriptionMRR = {

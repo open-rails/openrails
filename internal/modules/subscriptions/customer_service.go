@@ -175,7 +175,11 @@ func (s *CustomerSubscriptionService) enrichSubscriptionResponses(ctx context.Co
 		applySubscriptionAccess(responses, active)
 	}
 	if s.SubscriptionRepo != nil && s.SubscriptionRepo.Database() != nil {
-		if err := LoadScheduledChanges(ctx, s.SubscriptionRepo.Database(), subscriptionsOf(responses)); err != nil {
+		subModels := subscriptionsOf(responses)
+		if err := LoadScheduledChanges(ctx, s.SubscriptionRepo.Database(), subModels); err != nil {
+			return err
+		}
+		if err := LoadSubscriptionItems(ctx, s.SubscriptionRepo.Database(), subModels); err != nil {
 			return err
 		}
 	}

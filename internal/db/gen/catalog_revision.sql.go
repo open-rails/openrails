@@ -144,7 +144,7 @@ func (q *Queries) LockMerchantCatalogNowait(ctx context.Context, merchantID uuid
 }
 
 const productTierGroupBlocked = `-- name: ProductTierGroupBlocked :one
-SELECT EXISTS (
+SELECT (EXISTS (
     SELECT 1 FROM billing.subscriptions s
     WHERE s.merchant_id = $1::uuid AND s.product_id = $2::uuid
       AND s.deleted_at IS NULL
@@ -159,7 +159,11 @@ SELECT EXISTS (
                    WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
                      AND ((i.intent_type = 'tier_change' AND i.rail <> 'solana') OR i.intent_type = 'initial_membership')
                      AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')))
-)::boolean AS blocked
+) OR EXISTS (
+    SELECT 1 FROM billing.subscription_items si
+    WHERE si.merchant_id = $1::uuid AND si.product_id = $2::uuid
+      AND si.subscription_live_engine AND si.removed_at IS NULL AND si.pending_effective_at IS NOT NULL
+))::boolean AS blocked
 `
 
 type ProductTierGroupBlockedParams struct {

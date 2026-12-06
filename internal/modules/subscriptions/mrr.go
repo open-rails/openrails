@@ -23,17 +23,19 @@ type MRRView struct {
 // mrrNamed is the named subscriptions' MRR facts at $3 ($1 the merchant, $2
 // their ids).
 var mrrNamed = mrrhistory.NowSQL("billing.mrr_log", "r.merchant_id = $1 AND r.subscription_id = ANY($2::uuid[])", "$3::timestamptz")
+var mrrNamedItems = mrrhistory.NowItemsSQL("billing.mrr_log", "r.merchant_id = $1 AND r.subscription_id = ANY($2::uuid[])", "$3::timestamptz")
 
 // mrrViewsSQL is each named subscription with a price: what it adds at $3
 // and its end ahead from its facts (none before its first: its price's
 // currency), a scheduled change of its MRR, and its open at-risk case.
-var mrrViewsSQL = `WITH n AS MATERIALIZED ` + mrrNamed + `
+var mrrViewsSQL = `WITH n AS MATERIALIZED ` + mrrNamed + `,
+ni AS MATERIALIZED ` + mrrNamedItems + `
 SELECT s.id, s.customer_id, COALESCE(n.currency, p.currency, '')::text, COALESCE(n.mrr, 0)::bigint, n.ends_at, x.amount::bigint, x.effective_at::timestamptz,
        c.entry_reason, c.since
 FROM billing.subscriptions s
 JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 LEFT JOIN n ON n.subscription_id = s.id
-LEFT JOIN ` + mrrhistory.ScheduledChangesSQL("n", "$1") + ` x ON x.subscription_id = s.id
+LEFT JOIN ` + mrrhistory.ScheduledChangesSQL("ni", "$1") + ` x ON x.subscription_id = s.id
 LEFT JOIN ` + mrrhistory.CaseSQL("billing.mrr_log", "r.merchant_id = $1 AND r.subscription_id = ANY($2::uuid[])", "$3::timestamptz") + ` c ON c.subscription_id = s.id
 WHERE s.merchant_id = $1 AND s.id = ANY($2::uuid[])`
 

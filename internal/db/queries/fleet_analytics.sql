@@ -58,11 +58,13 @@ SELECT m.currency::text AS currency, count(*)::bigint AS subscriptions, COALESCE
 FROM billing.subscriptions s
 JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 JOIN LATERAL (
-    SELECT l.currency, l.mrr
-    FROM billing.mrr_log l
-    WHERE l.merchant_id = s.merchant_id AND l.subscription_id = s.id AND l.kind = 'level'
-    ORDER BY l.occurred_at DESC, l.id DESC
-    LIMIT 1
+    SELECT (array_agg(x.currency ORDER BY (x.mrr > 0) DESC, x.subscription_item_id))[1] AS currency,
+           sum(x.mrr)::bigint AS mrr
+    FROM (SELECT DISTINCT ON (l.subscription_item_id) l.subscription_item_id, l.currency, l.mrr
+          FROM billing.mrr_log l
+          WHERE l.merchant_id = s.merchant_id AND l.subscription_id = s.id AND l.kind = 'level'
+          ORDER BY l.subscription_item_id, l.occurred_at DESC, l.id DESC) x
+    HAVING count(*) > 0
 ) m ON true
 WHERE s.status = 'active' AND s.deleted_at IS NULL AND (pr.billing_interval_hours > 0 OR pr.billing_interval_months > 0)
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR s.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)

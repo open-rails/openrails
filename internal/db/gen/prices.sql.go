@@ -1364,6 +1364,8 @@ SELECT (
     EXISTS (SELECT 1 FROM billing.prices WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND kind = 'metered')
     OR EXISTS (SELECT 1 FROM billing.invoice_lines WHERE merchant_id = $1::uuid AND price_id = ANY($2::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = $1::uuid AND price_id = ANY($2::uuid[]))
+    OR EXISTS (SELECT 1 FROM billing.subscription_items WHERE merchant_id = $1::uuid
+        AND (price_id = ANY($2::uuid[]) OR pending_price_id = ANY($2::uuid[])))
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = $1::uuid AND from_price_id = ANY($2::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = $1::uuid AND to_price_id = ANY($2::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.subscription_changes WHERE merchant_id = $1::uuid AND kind = 'pending_change'

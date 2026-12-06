@@ -769,6 +769,7 @@ pkg openrails/billing, const MaxMeterQueryGroupBy untyped int = 8
 pkg openrails/billing, const MaxMeterQueryLimit untyped int = 1000
 pkg openrails/billing, const MaxPageLimit untyped int = 500
 pkg openrails/billing, const MaxSharedCardCustomers untyped int = 25
+pkg openrails/billing, const MaxSubscriptionItems untyped int = 25
 pkg openrails/billing, const MaxSyncBodyBytes untyped int = 8388608
 pkg openrails/billing, const MaxSyncHolds untyped int = 10000
 pkg openrails/billing, const MaxSyncResponseBytes untyped int = 4194304
@@ -1103,6 +1104,7 @@ pkg openrails/billing, func ParseReservationID(string) (ReservationID, error)
 pkg openrails/billing, func ParseRunID(string) (RunID, error)
 pkg openrails/billing, func ParseSubscriptionDiscountID(string) (SubscriptionDiscountID, error)
 pkg openrails/billing, func ParseSubscriptionID(string) (SubscriptionID, error)
+pkg openrails/billing, func ParseSubscriptionItemID(string) (SubscriptionItemID, error)
 pkg openrails/billing, func ParseTaxRateID(string) (TaxRateID, error)
 pkg openrails/billing, func ParseUsageBackfillID(string) (UsageBackfillID, error)
 pkg openrails/billing, func ParseUsageCorrectionID(string) (UsageCorrectionID, error)
@@ -1168,6 +1170,7 @@ pkg openrails/billing, method (*StatusError) Error() string
 pkg openrails/billing, method (*StatusError) Is(error) bool
 pkg openrails/billing, method (*SubscriptionDiscountID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*SubscriptionID) UnmarshalText([]byte) error
+pkg openrails/billing, method (*SubscriptionItemID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*TaxRateID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*UsageBackfillID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*UsageCorrectionID) UnmarshalText([]byte) error
@@ -1355,6 +1358,10 @@ pkg openrails/billing, method (SubscriptionID) IsZero() bool
 pkg openrails/billing, method (SubscriptionID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (SubscriptionID) String() string
 pkg openrails/billing, method (SubscriptionID) UUID() uuid.UUID
+pkg openrails/billing, method (SubscriptionItemID) IsZero() bool
+pkg openrails/billing, method (SubscriptionItemID) MarshalText() ([]byte, error)
+pkg openrails/billing, method (SubscriptionItemID) String() string
+pkg openrails/billing, method (SubscriptionItemID) UUID() uuid.UUID
 pkg openrails/billing, method (TaxBehavior) Valid() bool
 pkg openrails/billing, method (TaxExempt) Valid() bool
 pkg openrails/billing, method (TaxFallback) Valid() bool
@@ -2809,6 +2816,7 @@ pkg openrails/billing, type InvoiceLine struct, ProductID *ProductID `json:"prod
 pkg openrails/billing, type InvoiceLine struct, Quantity *int `json:"quantity"`
 pkg openrails/billing, type InvoiceLine struct, Source *string `json:"source"`
 pkg openrails/billing, type InvoiceLine struct, SubscriptionID *SubscriptionID `json:"subscription_id"`
+pkg openrails/billing, type InvoiceLine struct, SubscriptionItemID *SubscriptionItemID `json:"subscription_item_id,omitempty"`
 pkg openrails/billing, type InvoiceLine struct, TaxAmount catalog.Decimal `json:"tax_amount"`
 pkg openrails/billing, type InvoiceLine struct, TaxInclusiveAmount catalog.Decimal `json:"tax_inclusive_amount"`
 pkg openrails/billing, type InvoiceLine struct, UnitAmount catalog.Decimal `json:"unit_amount"`
@@ -4202,6 +4210,14 @@ pkg openrails/billing, type ScheduledChange struct, Product *ProductSummary `jso
 pkg openrails/billing, type ScheduledChange struct, Quantity *int `json:"quantity"`
 pkg openrails/billing, type ScheduledChange struct, Source ScheduledChangeSource `json:"source"`
 pkg openrails/billing, type ScheduledChangeSource string
+pkg openrails/billing, type ScheduledItemChange struct
+pkg openrails/billing, type ScheduledItemChange struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type ScheduledItemChange struct, EffectiveAt time.Time `json:"effective_at"`
+pkg openrails/billing, type ScheduledItemChange struct, Price *Price `json:"price,omitempty"`
+pkg openrails/billing, type ScheduledItemChange struct, PriceID *PriceID `json:"price_id,omitempty"`
+pkg openrails/billing, type ScheduledItemChange struct, Product *ProductSummary `json:"product,omitempty"`
+pkg openrails/billing, type ScheduledItemChange struct, Quantity *int `json:"quantity,omitempty"`
+pkg openrails/billing, type ScheduledItemChange struct, Remove bool `json:"remove,omitempty"`
 pkg openrails/billing, type ScheduledMRR struct
 pkg openrails/billing, type ScheduledMRR struct, Amount catalog.Decimal `json:"amount"`
 pkg openrails/billing, type ScheduledMRR struct, EffectiveAt time.Time `json:"effective_at"`
@@ -4318,6 +4334,7 @@ pkg openrails/billing, type Subscription struct, DeletionScheduledAt *time.Time 
 pkg openrails/billing, type Subscription struct, Dunning *SubscriptionDunning `json:"dunning"`
 pkg openrails/billing, type Subscription struct, EndedAt *time.Time `json:"ended_at"`
 pkg openrails/billing, type Subscription struct, ID SubscriptionID `json:"id"`
+pkg openrails/billing, type Subscription struct, Items []SubscriptionItem `json:"items,omitempty"`
 pkg openrails/billing, type Subscription struct, MRR *SubscriptionMRR `json:"mrr"`
 pkg openrails/billing, type Subscription struct, MRRRisk *MRRRisk `json:"mrr_risk"`
 pkg openrails/billing, type Subscription struct, MandateID *MandateID `json:"mandate_id"`
@@ -4486,6 +4503,20 @@ pkg openrails/billing, type SubscriptionHostEvent struct, Quantity *int32 `json:
 pkg openrails/billing, type SubscriptionHostEvent struct, Status SubscriptionStatus `json:"status"`
 pkg openrails/billing, type SubscriptionHostEvent struct, SubscriptionID SubscriptionID `json:"subscription_id"`
 pkg openrails/billing, type SubscriptionID [16]byte
+pkg openrails/billing, type SubscriptionItem struct
+pkg openrails/billing, type SubscriptionItem struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type SubscriptionItem struct, ID SubscriptionItemID `json:"id"`
+pkg openrails/billing, type SubscriptionItem struct, IsPrimary bool `json:"is_primary"`
+pkg openrails/billing, type SubscriptionItem struct, Position int `json:"position"`
+pkg openrails/billing, type SubscriptionItem struct, Price *Price `json:"price,omitempty"`
+pkg openrails/billing, type SubscriptionItem struct, PriceID *PriceID `json:"price_id"`
+pkg openrails/billing, type SubscriptionItem struct, Product *ProductSummary `json:"product,omitempty"`
+pkg openrails/billing, type SubscriptionItem struct, ProductID ProductID `json:"product_id"`
+pkg openrails/billing, type SubscriptionItem struct, Quantity *int `json:"quantity"`
+pkg openrails/billing, type SubscriptionItem struct, RailItemID *string `json:"rail_item_id,omitempty"`
+pkg openrails/billing, type SubscriptionItem struct, ScheduledChange *ScheduledItemChange `json:"scheduled_change,omitempty"`
+pkg openrails/billing, type SubscriptionItem struct, UpdatedAt time.Time `json:"updated_at"`
+pkg openrails/billing, type SubscriptionItemID [16]byte
 pkg openrails/billing, type SubscriptionListParams struct
 pkg openrails/billing, type SubscriptionListParams struct, AtRisk bool `form:"at_risk"`
 pkg openrails/billing, type SubscriptionListParams struct, CancelAtPeriodEnd *bool `form:"cancel_at_period_end"`

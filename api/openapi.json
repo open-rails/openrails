@@ -26751,6 +26751,9 @@
               }
             ]
           },
+          "subscription_item_id": {
+            "type": "string"
+          },
           "entitlement_grant_id": {
             "oneOf": [
               {
@@ -33864,6 +33867,38 @@
           "created_at"
         ]
       },
+      "ScheduledItemChange": {
+        "type": "object",
+        "properties": {
+          "price_id": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "remove": {
+            "type": "boolean"
+          },
+          "effective_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Price"
+          },
+          "product": {
+            "$ref": "#/components/schemas/ProductSummary"
+          }
+        },
+        "required": [
+          "effective_at",
+          "created_at"
+        ]
+      },
       "ScheduledMRR": {
         "type": "object",
         "properties": {
@@ -34485,6 +34520,12 @@
                 "type": "null"
               }
             ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubscriptionItem"
+            }
           },
           "mrr": {
             "oneOf": [
@@ -35457,6 +35498,73 @@
           "to_status",
           "from_period_end",
           "to_period_end"
+        ]
+      },
+      "SubscriptionItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "price_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quantity": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rail_item_id": {
+            "type": "string"
+          },
+          "scheduled_change": {
+            "$ref": "#/components/schemas/ScheduledItemChange"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Price"
+          },
+          "product": {
+            "$ref": "#/components/schemas/ProductSummary"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "position",
+          "is_primary",
+          "product_id",
+          "price_id",
+          "quantity",
+          "created_at",
+          "updated_at"
         ]
       },
       "SubscriptionMRR": {

@@ -592,8 +592,8 @@ RETURNING *;
 
 -- name: SetPendingChange :one
 -- The subscription's pending change becomes this one (price_id NULL: none),
--- recorded as a pending_change. It sets one only while none is pending and
--- clears one only while one is.
+-- mirrored onto its primary item and recorded as a pending_change. It sets
+-- one only while none is pending and clears one only while one is.
 WITH s AS (
     UPDATE billing.subscriptions SET pending_from_price_id = CASE WHEN sqlc.narg(price_id)::uuid IS NOT NULL THEN price_id END,
         pending_price_id = sqlc.narg(price_id)::uuid, pending_quantity = sqlc.narg(quantity)::integer,
@@ -601,12 +601,23 @@ WITH s AS (
         pending_at = CASE WHEN sqlc.narg(price_id)::uuid IS NOT NULL THEN sqlc.arg(now)::timestamptz END
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(subscription_id)::uuid
       AND (pending_price_id IS NULL) = (sqlc.narg(price_id)::uuid IS NOT NULL)
-    RETURNING merchant_id, id, price_id, pending_price_id, pending_quantity, pending_effective_at
+    RETURNING merchant_id, id, price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at
+), si AS (
+    UPDATE billing.subscription_items i
+    SET pending_price_id = s.pending_price_id,
+        pending_quantity = s.pending_quantity,
+        pending_remove = false,
+        pending_effective_at = s.pending_effective_at,
+        pending_at = s.pending_at,
+        updated_at = sqlc.arg(now)::timestamptz
+    FROM s
+    WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id AND i.is_primary AND i.removed_at IS NULL
+    RETURNING i.id
 )
-INSERT INTO billing.subscription_changes (merchant_id, subscription_id, kind, occurred_at, decision, origin, actor, executor, operation_id,
+INSERT INTO billing.subscription_changes (merchant_id, subscription_id, subscription_item_id, kind, occurred_at, decision, origin, actor, executor, operation_id,
     from_price_id, to_price_id, to_quantity, to_due_at, reason)
-SELECT merchant_id, id, 'pending_change', sqlc.arg(now)::timestamptz, sqlc.arg(decision)::text, sqlc.narg(origin)::text, sqlc.narg(actor)::text,
-    sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid, price_id, pending_price_id, pending_quantity, pending_effective_at, sqlc.narg(reason)::text
+SELECT s.merchant_id, s.id, (SELECT id FROM si LIMIT 1), 'pending_change', sqlc.arg(now)::timestamptz, sqlc.arg(decision)::text, sqlc.narg(origin)::text, sqlc.narg(actor)::text,
+    sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid, s.price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, sqlc.narg(reason)::text
 FROM s
 RETURNING id;
 

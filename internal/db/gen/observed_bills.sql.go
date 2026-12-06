@@ -181,12 +181,18 @@ func (q *Queries) CreateObservedInvoice(ctx context.Context, arg CreateObservedI
 
 const createObservedInvoiceLine = `-- name: CreateObservedInvoiceLine :exec
 INSERT INTO billing.invoice_lines (merchant_id, id, invoice_id, customer_id, "position", price_id, product_id, description,
-    quantity, unit_amount, amount, discount_amount, ownership, claim_key, billing_interval_hours, billing_interval_months, access_duration_hours, provider_access_default, subscription_id, source, provider_amount, created_at)
+    quantity, unit_amount, amount, discount_amount, ownership, claim_key, billing_interval_hours, billing_interval_months, access_duration_hours, provider_access_default, subscription_id, subscription_item_id, source, provider_amount, created_at)
 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::int,
     $6::uuid, $7::uuid, $8::text, $9::int,
     $10::bigint, $11::bigint, $12::bigint, $13::text, $14::text,
     $15::int, $16::int, $17::int, $18::boolean, $19::uuid,
-    $20::text, true, $21::timestamptz)
+    COALESCE($20::uuid, CASE WHEN $19::uuid IS NOT NULL THEN (
+        SELECT i.id FROM billing.subscription_items i
+        WHERE i.merchant_id = $1::uuid
+          AND i.subscription_id = $19::uuid
+          AND i.is_primary AND i.removed_at IS NULL
+    ) END),
+    $21::text, true, $22::timestamptz)
 `
 
 type CreateObservedInvoiceLineParams struct {
@@ -209,6 +215,7 @@ type CreateObservedInvoiceLineParams struct {
 	AccessDurationHours   *int32
 	ProviderAccessDefault bool
 	SubscriptionID        *uuid.UUID
+	SubscriptionItemID    *uuid.UUID
 	Source                *string
 	Now                   time.Time
 }
@@ -234,6 +241,7 @@ func (q *Queries) CreateObservedInvoiceLine(ctx context.Context, arg CreateObser
 		arg.AccessDurationHours,
 		arg.ProviderAccessDefault,
 		arg.SubscriptionID,
+		arg.SubscriptionItemID,
 		arg.Source,
 		arg.Now,
 	)

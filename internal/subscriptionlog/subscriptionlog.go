@@ -114,6 +114,11 @@ func WriteIDs(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []u
 // Changed records what one write changed: old is the row before it, nil for
 // an insert; s is the row it wrote.
 func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
+	if old == nil || primaryItemFieldsDiffer(old, s) {
+		if err := syncPrimaryItem(ctx, q, s); err != nil {
+			return err
+		}
+	}
 	if err := statusTransition(ctx, q, old, s, by); err != nil {
 		return err
 	}
@@ -313,6 +318,42 @@ func sameInt(a, b *int32) bool {
 		return a == nil && b == nil
 	}
 	return *a == *b
+}
+
+func primaryItemFieldsDiffer(o, n *gen.BillingSubscription) bool {
+	return o.ProductID != n.ProductID ||
+		!sameID(o.PriceID, n.PriceID) ||
+		!sameText(o.TierGroup, n.TierGroup) ||
+		!sameInt(o.Quantity, n.Quantity) ||
+		!sameInt(o.AccessDurationHoursSnapshot, n.AccessDurationHoursSnapshot) ||
+		o.ProviderAccessDefaultSnapshot != n.ProviderAccessDefaultSnapshot ||
+		!sameID(o.PendingPriceID, n.PendingPriceID) ||
+		!sameInt(o.PendingQuantity, n.PendingQuantity) ||
+		!sameTime(o.PendingEffectiveAt, n.PendingEffectiveAt) ||
+		!sameTime(o.PendingAt, n.PendingAt)
+}
+
+func syncPrimaryItem(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription) error {
+	if _, err := q.UpsertPrimarySubscriptionItem(ctx, gen.UpsertPrimarySubscriptionItemParams{
+		MerchantID:                    s.MerchantID,
+		SubscriptionID:                s.ID,
+		CustomerID:                    s.CustomerID,
+		ProductID:                     s.ProductID,
+		PriceID:                       s.PriceID,
+		TierGroup:                     s.TierGroup,
+		Quantity:                      s.Quantity,
+		AccessDurationHoursSnapshot:   s.AccessDurationHoursSnapshot,
+		ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
+		PendingPriceID:                s.PendingPriceID,
+		PendingQuantity:               s.PendingQuantity,
+		PendingEffectiveAt:            s.PendingEffectiveAt,
+		PendingAt:                     s.PendingAt,
+		CreatedAt:                     s.CreatedAt,
+		UpdatedAt:                     s.UpdatedAt,
+	}); err != nil {
+		return fmt.Errorf("sync primary subscription item for %s: %w", s.ID, err)
+	}
+	return nil
 }
 
 func sortedUnique(ids []uuid.UUID) []uuid.UUID {

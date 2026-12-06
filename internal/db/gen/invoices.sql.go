@@ -673,15 +673,15 @@ SELECT
             WHERE l.merchant_id = $1::uuid AND l.customer_id = $2::uuid AND l.kind = 'level'
               AND l.occurred_at <= $4::timestamptz AND l.mrr > 0)::boolean AS had_mrr,
     EXISTS (SELECT 1 FROM (
-              SELECT max(y.mrr) FILTER (WHERE y.kind = 'level') AS level,
+              SELECT COALESCE(sum(y.mrr) FILTER (WHERE y.kind = 'level'), 0) AS level,
                      max(CASE WHEN y.cancel_type = 'upgrade' THEN y.decided_at ELSE COALESCE(y.ends_at, y.decided_at) END)
                        FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') AS ends_at
-              FROM (SELECT DISTINCT ON (l.subscription_id, l.kind) l.subscription_id, l.kind, l.mrr, l.action, l.cancel_type, l.decided_at, l.ends_at
+              FROM (SELECT DISTINCT ON (l.subscription_id, l.kind, l.subscription_item_id) l.subscription_id, l.kind, l.mrr, l.action, l.cancel_type, l.decided_at, l.ends_at
                     FROM billing.mrr_log l
                     WHERE l.merchant_id = $1::uuid AND l.kind IN ('level', 'cancel') AND l.occurred_at <= $4::timestamptz
                       AND l.subscription_id IN (SELECT s.id FROM billing.subscriptions s
                                                 WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid)
-                    ORDER BY l.subscription_id, l.kind, l.occurred_at DESC, l.id DESC) y
+                    ORDER BY l.subscription_id, l.kind, l.subscription_item_id, l.occurred_at DESC, l.id DESC) y
               GROUP BY y.subscription_id) n
             WHERE n.level > 0 AND (n.ends_at IS NULL OR n.ends_at > $4::timestamptz))::boolean AS has_mrr
 `
@@ -890,7 +890,7 @@ func (q *Queries) GetInvoiceByIdempotencyKey(ctx context.Context, arg GetInvoice
 }
 
 const getInvoiceLine = `-- name: GetInvoiceLine :one
-SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id, credit, discount_amount, tax_amount, tax_inclusive_amount FROM billing.invoice_lines
+SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id, credit, discount_amount, tax_amount, tax_inclusive_amount, subscription_item_id FROM billing.invoice_lines
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -938,12 +938,13 @@ func (q *Queries) GetInvoiceLine(ctx context.Context, arg GetInvoiceLineParams) 
 		&i.DiscountAmount,
 		&i.TaxAmount,
 		&i.TaxInclusiveAmount,
+		&i.SubscriptionItemID,
 	)
 	return i, err
 }
 
 const getInvoiceLineBySubscription = `-- name: GetInvoiceLineBySubscription :one
-SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id, credit, discount_amount, tax_amount, tax_inclusive_amount FROM billing.invoice_lines
+SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id, credit, discount_amount, tax_amount, tax_inclusive_amount, subscription_item_id FROM billing.invoice_lines
 WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
   AND subscription_id = $3::uuid
 `
@@ -995,6 +996,7 @@ func (q *Queries) GetInvoiceLineBySubscription(ctx context.Context, arg GetInvoi
 		&i.DiscountAmount,
 		&i.TaxAmount,
 		&i.TaxInclusiveAmount,
+		&i.SubscriptionItemID,
 	)
 	return i, err
 }
@@ -1310,7 +1312,7 @@ func (q *Queries) ListCheckoutExpiryMerchants(ctx context.Context, arg ListCheck
 }
 
 const listInvoiceLines = `-- name: ListInvoiceLines :many
-SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id, credit, discount_amount, tax_amount, tax_inclusive_amount FROM billing.invoice_lines
+SELECT merchant_id, id, invoice_id, customer_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, access_duration_hours, credit_grant, subscription_id, product_access_id, created_at, source, provider_amount, provider_access_default, billing_interval_months, service_starts_at, service_ends_at, service_ended_at, period_starts_at, period_ends_at, cell, metered_quantity, running_charge_id, credit, discount_amount, tax_amount, tax_inclusive_amount, subscription_item_id FROM billing.invoice_lines
 WHERE merchant_id = $1::uuid AND invoice_id = ANY($2::uuid[])
 ORDER BY invoice_id, "position"
 `
@@ -1365,6 +1367,7 @@ func (q *Queries) ListInvoiceLines(ctx context.Context, arg ListInvoiceLinesPara
 			&i.DiscountAmount,
 			&i.TaxAmount,
 			&i.TaxInclusiveAmount,
+			&i.SubscriptionItemID,
 		); err != nil {
 			return nil, err
 		}
@@ -1930,22 +1933,34 @@ func (q *Queries) SetInvoiceLatePayment(ctx context.Context, arg SetInvoiceLateP
 const setInvoiceLineProduced = `-- name: SetInvoiceLineProduced :exec
 UPDATE billing.invoice_lines
 SET subscription_id = COALESCE($1::uuid, subscription_id),
-    product_access_id = COALESCE($2::uuid, product_access_id)
-WHERE merchant_id = $3::uuid AND id = $4::uuid
+    subscription_item_id = COALESCE(
+        $2::uuid,
+        subscription_item_id,
+        CASE WHEN $1::uuid IS NOT NULL THEN (
+            SELECT i.id FROM billing.subscription_items i
+            WHERE i.merchant_id = $3::uuid
+              AND i.subscription_id = $1::uuid
+              AND i.is_primary AND i.removed_at IS NULL
+        ) END
+    ),
+    product_access_id = COALESCE($4::uuid, product_access_id)
+WHERE merchant_id = $3::uuid AND id = $5::uuid
 `
 
 type SetInvoiceLineProducedParams struct {
-	SubscriptionID  *uuid.UUID
-	ProductAccessID *uuid.UUID
-	MerchantID      uuid.UUID
-	ID              uuid.UUID
+	SubscriptionID     *uuid.UUID
+	SubscriptionItemID *uuid.UUID
+	MerchantID         uuid.UUID
+	ProductAccessID    *uuid.UUID
+	ID                 uuid.UUID
 }
 
 func (q *Queries) SetInvoiceLineProduced(ctx context.Context, arg SetInvoiceLineProducedParams) error {
 	_, err := q.db.Exec(ctx, setInvoiceLineProduced,
 		arg.SubscriptionID,
-		arg.ProductAccessID,
+		arg.SubscriptionItemID,
 		arg.MerchantID,
+		arg.ProductAccessID,
 		arg.ID,
 	)
 	return err

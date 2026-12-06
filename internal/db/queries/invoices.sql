@@ -127,15 +127,15 @@ SELECT
             WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.customer_id = sqlc.arg(customer_id)::uuid AND l.kind = 'level'
               AND l.occurred_at <= sqlc.arg(at)::timestamptz AND l.mrr > 0)::boolean AS had_mrr,
     EXISTS (SELECT 1 FROM (
-              SELECT max(y.mrr) FILTER (WHERE y.kind = 'level') AS level,
+              SELECT COALESCE(sum(y.mrr) FILTER (WHERE y.kind = 'level'), 0) AS level,
                      max(CASE WHEN y.cancel_type = 'upgrade' THEN y.decided_at ELSE COALESCE(y.ends_at, y.decided_at) END)
                        FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') AS ends_at
-              FROM (SELECT DISTINCT ON (l.subscription_id, l.kind) l.subscription_id, l.kind, l.mrr, l.action, l.cancel_type, l.decided_at, l.ends_at
+              FROM (SELECT DISTINCT ON (l.subscription_id, l.kind, l.subscription_item_id) l.subscription_id, l.kind, l.mrr, l.action, l.cancel_type, l.decided_at, l.ends_at
                     FROM billing.mrr_log l
                     WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.kind IN ('level', 'cancel') AND l.occurred_at <= sqlc.arg(at)::timestamptz
                       AND l.subscription_id IN (SELECT s.id FROM billing.subscriptions s
                                                 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid)
-                    ORDER BY l.subscription_id, l.kind, l.occurred_at DESC, l.id DESC) y
+                    ORDER BY l.subscription_id, l.kind, l.subscription_item_id, l.occurred_at DESC, l.id DESC) y
               GROUP BY y.subscription_id) n
             WHERE n.level > 0 AND (n.ends_at IS NULL OR n.ends_at > sqlc.arg(at)::timestamptz))::boolean AS has_mrr;
 
@@ -298,6 +298,16 @@ ORDER BY invoice_id, "position";
 -- name: SetInvoiceLineProduced :exec
 UPDATE billing.invoice_lines
 SET subscription_id = COALESCE(sqlc.narg(subscription_id)::uuid, subscription_id),
+    subscription_item_id = COALESCE(
+        sqlc.narg(subscription_item_id)::uuid,
+        subscription_item_id,
+        CASE WHEN sqlc.narg(subscription_id)::uuid IS NOT NULL THEN (
+            SELECT i.id FROM billing.subscription_items i
+            WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+              AND i.subscription_id = sqlc.narg(subscription_id)::uuid
+              AND i.is_primary AND i.removed_at IS NULL
+        ) END
+    ),
     product_access_id = COALESCE(sqlc.narg(product_access_id)::uuid, product_access_id)
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
