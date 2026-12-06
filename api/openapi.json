@@ -12797,6 +12797,440 @@
         ]
       }
     },
+    "/v1/webhook-endpoints": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "CreateWebhookEndpoint",
+        "description": "CreateWebhookEndpoint registers a typed outbound webhook endpoint and returns its signing secret once. The endpoint cursor starts at the merchant's current event log head so historical events are not backfilled. It needs merchant configuration held in Vault.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWebhookEndpointParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookEndpointWithSecret"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-mounted-when": "merchant_config_edits",
+        "x-openrails-errors": [
+          "merchant_config_read_only",
+          "resource_conflict",
+          "service_unavailable",
+          "webhook_endpoint_limit_reached",
+          "webhook_invalid"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListWebhookEndpoints",
+        "description": "ListWebhookEndpoints lists the merchant's active outbound webhook endpoints, newest first. Signing secrets are never returned.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "disabled",
+                "enabled"
+              ]
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/WebhookEndpoint"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_query",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/webhook-endpoints/{id}": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GetWebhookEndpoint",
+        "description": "GetWebhookEndpoint reads one active outbound webhook endpoint without its signing secret.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookEndpoint"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "UpdateWebhookEndpoint",
+        "description": "UpdateWebhookEndpoint updates an outbound webhook endpoint's URL, description, status or subscribed event types.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWebhookEndpointParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookEndpoint"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-mounted-when": "merchant_config_edits",
+        "x-openrails-errors": [
+          "invalid_param",
+          "merchant_config_read_only",
+          "resource_not_found",
+          "service_unavailable",
+          "webhook_invalid"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "DeleteWebhookEndpoint",
+        "description": "DeleteWebhookEndpoint soft-deletes an outbound webhook endpoint and deletes its signing secret from Vault.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-mounted-when": "merchant_config_edits",
+        "x-openrails-errors": [
+          "invalid_param",
+          "merchant_config_read_only",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/webhook-endpoints/{id}/rotate-secret": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "RotateWebhookSecret",
+        "description": "RotateWebhookSecret mints a new signing secret and returns it once. The previous secret remains valid for dual-key signing until previous_secret_expires_at (default 24 hours; 0 drops it immediately).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateWebhookSecretParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookEndpointWithSecret"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-mounted-when": "merchant_config_edits",
+        "x-openrails-errors": [
+          "invalid_param",
+          "merchant_config_read_only",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "webhook_invalid"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/configuration": {
       "get": {
         "tags": [
@@ -13077,7 +13511,8 @@
                 "meter",
                 "price",
                 "product",
-                "psp"
+                "psp",
+                "webhook_endpoint"
               ]
             }
           },
@@ -18683,6 +19118,23 @@
           }
         }
       },
+      "CreateWebhookEndpointParams": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "event_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "CreditGrantDocument": {
         "type": "object",
         "properties": {
@@ -20755,6 +21207,7 @@
               "usage_not_priced",
               "usage_value_missing",
               "webhook_account_mismatch",
+              "webhook_endpoint_limit_reached",
               "webhook_invalid"
             ]
           },
@@ -22571,7 +23024,8 @@
               "meter",
               "price",
               "product",
-              "psp"
+              "psp",
+              "webhook_endpoint"
             ]
           },
           "object_id": {
@@ -28474,6 +28928,14 @@
           }
         }
       },
+      "RotateWebhookSecretParams": {
+        "type": "object",
+        "properties": {
+          "grace_period_seconds": {
+            "type": "integer"
+          }
+        }
+      },
       "RunningCharge": {
         "type": "object",
         "properties": {
@@ -30852,6 +31314,30 @@
           }
         }
       },
+      "UpdateWebhookEndpointParams": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "enabled"
+            ]
+          },
+          "event_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "Usage": {
         "type": "object",
         "properties": {
@@ -32132,6 +32618,152 @@
           "created_at"
         ]
       },
+      "WebhookEndpoint": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "enabled"
+            ]
+          },
+          "event_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "secret_hint": {
+            "type": "string"
+          },
+          "secret_version": {
+            "type": "integer"
+          },
+          "secret_rotated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "previous_secret_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "consecutive_failures": {
+            "type": "integer"
+          },
+          "last_delivery_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_failure_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "status",
+          "event_types",
+          "secret_hint",
+          "secret_version",
+          "consecutive_failures",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "WebhookEndpointWithSecret": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "enabled"
+            ]
+          },
+          "event_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "secret_hint": {
+            "type": "string"
+          },
+          "secret_version": {
+            "type": "integer"
+          },
+          "secret_rotated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "previous_secret_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "consecutive_failures": {
+            "type": "integer"
+          },
+          "last_delivery_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_failure_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "signing_secret": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "status",
+          "event_types",
+          "secret_hint",
+          "secret_version",
+          "consecutive_failures",
+          "created_at",
+          "updated_at",
+          "signing_secret"
+        ]
+      },
       "WebhookReceipt": {
         "type": "object",
         "properties": {
@@ -32360,6 +32992,7 @@
               "usage_not_priced",
               "usage_value_missing",
               "webhook_account_mismatch",
+              "webhook_endpoint_limit_reached",
               "webhook_invalid"
             ]
           },
@@ -33406,6 +34039,11 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The webhook's account does not match its payload."
+    },
+    "webhook_endpoint_limit_reached": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The merchant has reached the maximum number of active webhook endpoints."
     },
     "webhook_invalid": {
       "status": 400,

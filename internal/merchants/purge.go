@@ -51,6 +51,8 @@ var merchantOwnedTables = []string{
 	// invoices' billing contacts, and imported roster contact facts.
 	"notifier_contacts",
 	"notice_circuits",
+	"webhook_deliveries",
+	"webhook_endpoints",
 	"customer_billing_contacts",
 	"customer_keys",
 	"invoice_billing_contacts",
@@ -111,6 +113,10 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":
 		return q.CountMerchantRowsNoticeCircuits(ctx, id)
+	case "webhook_deliveries":
+		return q.CountMerchantRowsWebhookDeliveries(ctx, id)
+	case "webhook_endpoints":
+		return q.CountMerchantRowsWebhookEndpoints(ctx, id)
 	case "customer_billing_contacts":
 		return q.CountMerchantRowsCustomerBillingContacts(ctx, id)
 	case "customer_keys":
@@ -185,6 +191,10 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":
 		return q.PurgeMerchantRowsNoticeCircuits(ctx, id)
+	case "webhook_deliveries":
+		return q.PurgeMerchantRowsWebhookDeliveries(ctx, id)
+	case "webhook_endpoints":
+		return q.PurgeMerchantRowsWebhookEndpoints(ctx, id)
 	case "customer_billing_contacts":
 		return q.PurgeMerchantRowsCustomerBillingContacts(ctx, id)
 	case "customer_keys":

@@ -622,6 +622,56 @@ func (g Merchant) Import(ctx context.Context, book billing.DeclaredBilling) (*bi
 	})
 }
 
+// WebhookEndpoints manages a merchant's typed outbound webhook endpoints and
+// their Vault-backed signing secrets.
+type WebhookEndpoints struct{ c *Client }
+
+// WebhookEndpoints is the handle's outbound webhook endpoint operations.
+func (c *Client) WebhookEndpoints() WebhookEndpoints { return WebhookEndpoints{c} }
+
+// Create registers a new outbound webhook endpoint and returns its signing
+// secret once.
+func (g WebhookEndpoints) Create(ctx context.Context, params billing.CreateWebhookEndpointParams) (*billing.WebhookEndpointWithSecret, error) {
+	return call(ctx, g.c, "POST /v1/webhook-endpoints", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.WebhookEndpointWithSecret, error) {
+		return s.CreateWebhookEndpoint(ctx, params)
+	})
+}
+
+// List lists the merchant's active outbound webhook endpoints, newest first.
+func (g WebhookEndpoints) List(ctx context.Context, params billing.WebhookEndpointListParams) iter.Seq2[billing.WebhookEndpoint, error] {
+	return paged(ctx, g.c, "GET /v1/webhook-endpoints", &params, &params.Cursor, (*service.Service).ListWebhookEndpoints)
+}
+
+// Get reads one active outbound webhook endpoint without secret material.
+func (g WebhookEndpoints) Get(ctx context.Context, id billing.WebhookEndpointID) (*billing.WebhookEndpoint, error) {
+	return call(ctx, g.c, "GET /v1/webhook-endpoints/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.WebhookEndpoint, error) {
+		return s.GetWebhookEndpoint(ctx, id)
+	})
+}
+
+// Update changes mutable fields on an outbound webhook endpoint.
+func (g WebhookEndpoints) Update(ctx context.Context, id billing.WebhookEndpointID, params billing.UpdateWebhookEndpointParams) (*billing.WebhookEndpoint, error) {
+	return call(ctx, g.c, "PATCH /v1/webhook-endpoints/{id}", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.WebhookEndpoint, error) {
+		return s.UpdateWebhookEndpoint(ctx, id, params)
+	})
+}
+
+// Delete soft-deletes an outbound webhook endpoint and deletes its signing
+// secret from Vault.
+func (g WebhookEndpoints) Delete(ctx context.Context, id billing.WebhookEndpointID) (*billing.DeleteResult, error) {
+	return call(ctx, g.c, "DELETE /v1/webhook-endpoints/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.DeleteResult, error) {
+		return s.DeleteWebhookEndpoint(ctx, id)
+	})
+}
+
+// RotateSecret mints a new signing secret and returns it once, keeping the
+// previous secret valid for dual-key signing during the configured grace period.
+func (g WebhookEndpoints) RotateSecret(ctx context.Context, id billing.WebhookEndpointID, params billing.RotateWebhookSecretParams) (*billing.WebhookEndpointWithSecret, error) {
+	return call(ctx, g.c, "POST /v1/webhook-endpoints/{id}/rotate-secret", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (*billing.WebhookEndpointWithSecret, error) {
+		return s.RotateWebhookSecret(ctx, id, params)
+	})
+}
+
 // Events is the merchant's event log, read by cursor: fulfillment and sync.
 func (c *Client) Events() eventlog.Reader {
 	return eventlog.ReaderFunc(func(ctx context.Context, q eventlog.Query) (eventlog.Page, error) {

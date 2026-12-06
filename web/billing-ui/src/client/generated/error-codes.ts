@@ -179,6 +179,7 @@ export type OpenRailsErrorCode =
   | "usage_not_priced"
   | "usage_value_missing"
   | "webhook_account_mismatch"
+  | "webhook_endpoint_limit_reached"
   | "webhook_invalid"
 
 export type OpenRailsErrorType = "api_error" | "authentication_error" | "authorization_error" | "card_error" | "invalid_request_error" | "rate_limit_error"
@@ -366,5 +367,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   usage_not_priced: { status: 422, type: "invalid_request_error", meaning: "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field." },
   usage_value_missing: { status: 422, type: "invalid_request_error", meaning: "The usage event lacks the property its sum meter reads as its value (value_property, by default value)." },
   webhook_account_mismatch: { status: 400, type: "invalid_request_error", meaning: "The webhook's account does not match its payload." },
+  webhook_endpoint_limit_reached: { status: 409, type: "invalid_request_error", meaning: "The merchant has reached the maximum number of active webhook endpoints." },
   webhook_invalid: { status: 400, type: "invalid_request_error", meaning: "The outbound webhook is invalid." },
 }

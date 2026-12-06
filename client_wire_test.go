@@ -87,6 +87,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	customer, sub, pay := billing.CustomerID(uuid.New()), billing.SubscriptionID(uuid.New()), billing.PaymentID(uuid.New())
 	invoice, session, grant := billing.InvoiceID(uuid.New()), billing.CheckoutSessionID(uuid.New()), billing.ProductAccessID(uuid.New())
 	prod, walletGrant, mig := billing.ProductID(uuid.New()), billing.WalletGrantID(uuid.New()), billing.PriceMigrationID(uuid.New())
+	webhookEndpoint := billing.WebhookEndpointID(uuid.New())
 	price, _ := billing.ParsePriceID("pro:monthly:v1")
 	rev := int64(3)
 	for _, c := range []struct {
@@ -328,6 +329,29 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		}},
 		{"POST /v1/billing-import", "/v1/billing-import", "", billing.DeclaredBilling{AsOf: time.Unix(0, 0).UTC()}, func(c *Client) error {
 			_, err := c.Merchant().Import(ctx, billing.DeclaredBilling{AsOf: time.Unix(0, 0).UTC()})
+			return err
+		}},
+		{"POST /v1/webhook-endpoints", "/v1/webhook-endpoints", "", billing.CreateWebhookEndpointParams{URL: "https://example.com/webhooks", EventTypes: []string{"*"}}, func(c *Client) error {
+			_, err := c.WebhookEndpoints().Create(ctx, billing.CreateWebhookEndpointParams{URL: "https://example.com/webhooks", EventTypes: []string{"*"}})
+			return err
+		}},
+		{"GET /v1/webhook-endpoints", "/v1/webhook-endpoints", "", billing.WebhookEndpointListParams{Status: new(billing.WebhookEndpointStatusEnabled)}, func(c *Client) error {
+			return drain(c.WebhookEndpoints().List(ctx, billing.WebhookEndpointListParams{Status: new(billing.WebhookEndpointStatusEnabled)}))
+		}},
+		{"GET /v1/webhook-endpoints/{id}", "/v1/webhook-endpoints/" + webhookEndpoint.String(), "", nil, func(c *Client) error {
+			_, err := c.WebhookEndpoints().Get(ctx, webhookEndpoint)
+			return err
+		}},
+		{"PATCH /v1/webhook-endpoints/{id}", "/v1/webhook-endpoints/" + webhookEndpoint.String(), "", billing.UpdateWebhookEndpointParams{Status: new(billing.WebhookEndpointStatusDisabled)}, func(c *Client) error {
+			_, err := c.WebhookEndpoints().Update(ctx, webhookEndpoint, billing.UpdateWebhookEndpointParams{Status: new(billing.WebhookEndpointStatusDisabled)})
+			return err
+		}},
+		{"DELETE /v1/webhook-endpoints/{id}", "/v1/webhook-endpoints/" + webhookEndpoint.String(), "", nil, func(c *Client) error {
+			_, err := c.WebhookEndpoints().Delete(ctx, webhookEndpoint)
+			return err
+		}},
+		{"POST /v1/webhook-endpoints/{id}/rotate-secret", "/v1/webhook-endpoints/" + webhookEndpoint.String() + "/rotate-secret", "", billing.RotateWebhookSecretParams{GracePeriodSeconds: new(3600)}, func(c *Client) error {
+			_, err := c.WebhookEndpoints().RotateSecret(ctx, webhookEndpoint, billing.RotateWebhookSecretParams{GracePeriodSeconds: new(3600)})
 			return err
 		}},
 		{"GET /v1/events", "/v1/events", "", billing.EventListParams{Cursor: "c", Limit: 10}, func(c *Client) error {

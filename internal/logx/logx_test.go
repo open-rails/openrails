@@ -20,6 +20,8 @@ func TestRedact(t *testing.T) {
 		"dial postgres://billing:hunter2@db:5432/x":       "dial postgres://[redacted]@db:5432/x",
 		"security_key=abc123 gateway refused":             "security_key=[redacted] gateway refused",
 		"whsec_critical_fixture did not verify":           "[redacted] did not verify",
+		"whsec_aB3+cD4/eF5= did not verify":               "[redacted] did not verify",
+		"mywhsec_value and campus_plan stayed intact":     "mywhsec_value and campus_plan stayed intact",
 		"pay url pus_AbCdEf0123_-99 leaked":               "pay url [redacted] leaked",
 		"bt key key_prod_abc123_XYZ rejected":             "bt key [redacted] rejected",
 		"bt test key_test_abc123-XYZ rejected":            "bt test [redacted] rejected",
