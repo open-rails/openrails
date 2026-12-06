@@ -2,10 +2,14 @@ package solana
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/open-rails/openrails/internal/gatewaybackoff"
 )
 
 const (
@@ -60,12 +64,40 @@ func isBulk(ctx context.Context) bool {
 	return b
 }
 
+var sharedBackoffStore gatewaybackoff.Binding
+
+// ShareBackoff shares Solana bulk RPC 429 backoff windows across replicas
+// through s until restore is called. Without it (or when s is nil), backoff
+// windows stay in this process's memory. Live RPC endpoint health is never
+// affected by shared bulk backoffs.
+func ShareBackoff(s gatewaybackoff.Store) (restore func()) {
+	return sharedBackoffStore.Share(s)
+}
+
+func backoffStore() gatewaybackoff.Store {
+	return sharedBackoffStore.Load()
+}
+
+// bulkBackoffKey returns a secret-free shared backoff key for key's RPC chain.
+func bulkBackoffKey(key chainKey) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(key.network))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(key.url))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(key.public))
+	return "solana:bulk_backoff:" + key.network + ":" + hex.EncodeToString(h.Sum(nil))
+}
+
 // bulkPacer paces bulk RPC calls for one rpcChain independently of live
 // endpoint health.
 type bulkPacer struct {
+	backoffKey           string
+	store                gatewaybackoff.Store // optional per-pacer override (tests)
 	slots                chan struct{}
 	mu                   sync.Mutex
 	next                 time.Time
+	backoffUntil         time.Time
 	streak               int
 	successStreak        int
 	throttledUntil       time.Time
@@ -79,7 +111,12 @@ type bulkPacer struct {
 }
 
 func newBulkPacer() *bulkPacer {
+	return newBulkPacerForKey("")
+}
+
+func newBulkPacerForKey(backoffKey string) *bulkPacer {
 	return &bulkPacer{
+		backoffKey:           backoffKey,
 		slots:                make(chan struct{}, bulkMaxInFlight),
 		spacing:              bulkSpacing,
 		throttledSpacing:     bulkThrottledSpacing,
@@ -89,6 +126,40 @@ func newBulkPacer() *bulkPacer {
 		backoffMax:           bulkBackoffMax,
 		yieldStep:            bulkYieldStep,
 	}
+}
+
+func (p *bulkPacer) sharedStore() gatewaybackoff.Store {
+	if p.store != nil {
+		return p.store
+	}
+	return backoffStore()
+}
+
+// syncSharedBackoff pulls any active peer bulk 429 backoff for this RPC chain
+// from the shared store without ever shortening a longer local backoff or
+// touching live endpoint health.
+func (p *bulkPacer) syncSharedBackoff(ctx context.Context) {
+	store := p.sharedStore()
+	if store == nil || p.backoffKey == "" {
+		return
+	}
+	remoteUntil, ok := store.Read(ctx, p.backoffKey)
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	if remoteUntil.After(p.backoffUntil) {
+		p.backoffUntil = remoteUntil
+		if remoteUntil.After(p.next) {
+			p.next = remoteUntil
+		}
+		throttled := remoteUntil.Add(p.throttleDecay)
+		if throttled.After(p.throttledUntil) {
+			p.throttledUntil = throttled
+		}
+		p.successStreak = 0
+	}
+	p.mu.Unlock()
 }
 
 // admit acquires a bulk concurrency slot and waits for the bulk schedule's next
@@ -121,9 +192,13 @@ func (p *bulkPacer) admit(ctx context.Context, liveActive *atomic.Int32) (func()
 			<-p.slots
 			return nil, err
 		}
+		p.syncSharedBackoff(ctx)
 		p.mu.Lock()
 		now := time.Now()
 		waitUntil := p.next
+		if p.backoffUntil.After(waitUntil) {
+			waitUntil = p.backoffUntil
+		}
 		if !waitUntil.After(now) {
 			space := p.spacing
 			if now.Before(p.throttledUntil) {
@@ -145,8 +220,14 @@ func (p *bulkPacer) admit(ctx context.Context, liveActive *atomic.Int32) (func()
 // onRateLimit records a 429 response for bulk traffic and returns the backoff
 // duration applied to subsequent bulk sends.
 func (p *bulkPacer) onRateLimit() time.Duration {
+	return p.onRateLimitContext(context.Background())
+}
+
+// onRateLimitContext records a 429 response for bulk traffic, publishes the
+// monotonic backoff deadline to the shared store when configured, and returns
+// the backoff duration applied to subsequent bulk sends.
+func (p *bulkPacer) onRateLimitContext(ctx context.Context) time.Duration {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	now := time.Now()
 	p.throttledUntil = now.Add(p.throttleDecay)
 	p.successStreak = 0
@@ -158,8 +239,17 @@ func (p *bulkPacer) onRateLimit() time.Duration {
 		wait = half + time.Duration(rand.Int64N(int64(half)+1)) // #nosec G404 -- jitter, not a secret
 	}
 	until := now.Add(wait)
-	if until.After(p.next) {
-		p.next = until
+	if until.After(p.backoffUntil) {
+		p.backoffUntil = until
+	}
+	if p.backoffUntil.After(p.next) {
+		p.next = p.backoffUntil
+	}
+	published := p.backoffUntil
+	p.mu.Unlock()
+
+	if store := p.sharedStore(); store != nil && p.backoffKey != "" {
+		store.Record(ctx, p.backoffKey, published)
 	}
 	return wait
 }

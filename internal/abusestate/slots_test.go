@@ -4,6 +4,8 @@ import (
 	"log/slog"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 func TestClaimTakesOneSlotUntilItOpens(t *testing.T) {
@@ -85,5 +87,45 @@ func TestReserveSpacesInstants(t *testing.T) {
 	s.Defer(t.Context(), "pace", now, now.Add(time.Second))
 	if at, ok := s.Reserve(t.Context(), "pace", now.Add(5*time.Second), 200*time.Millisecond, 0); !ok || !at.Equal(now.Add(5*time.Second)) {
 		t.Fatalf("a shorter Defer moved the slot: %v, %v", at, ok)
+	}
+}
+
+func TestDeferAndOpensFailOpenOnRedisErrorAndIgnorePast(t *testing.T) {
+	// Point at a closed local port with tight timeouts so Redis immediately fails.
+	rdb := redis.NewClient(&redis.Options{
+		Addr:         "127.0.0.1:1",
+		DialTimeout:  50 * time.Millisecond,
+		ReadTimeout:  50 * time.Millisecond,
+		WriteTimeout: 50 * time.Millisecond,
+		MaxRetries:   -1,
+	})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	s := New(slog.New(slog.DiscardHandler), rdb)
+	s.SetClock(func() time.Time { return now })
+
+	// Opens on an empty key fails open when Redis is unreachable.
+	if at, ok := s.Opens(t.Context(), "backoff:acct", now); ok || !at.IsZero() {
+		t.Fatalf("Opens on unreachable Redis = %v, %v; want zero, false", at, ok)
+	}
+	if s.Fallbacks() == 0 {
+		t.Fatal("expected Redis fallback count to increment on unreachable Redis")
+	}
+
+	// Defer ignores non-future deadlines.
+	s.Defer(t.Context(), "backoff:past", now, now)
+	s.Defer(t.Context(), "backoff:past", now, now.Add(-time.Second))
+	if at, ok := s.Opens(t.Context(), "backoff:past", now); ok || !at.IsZero() {
+		t.Fatalf("past Defer should be ignored, got %v, %v", at, ok)
+	}
+
+	// Defer falls back to memory monotonically when Redis is down.
+	longUntil := now.Add(30 * time.Second)
+	s.Defer(t.Context(), "backoff:acct", now, longUntil)
+	s.Defer(t.Context(), "backoff:acct", now, now.Add(5*time.Second))
+	got, ok := s.Opens(t.Context(), "backoff:acct", now)
+	if !ok || !got.Equal(longUntil) {
+		t.Fatalf("Opens after monotonic fallback Defer = %v, %v; want %v, true", got, ok, longUntil)
 	}
 }

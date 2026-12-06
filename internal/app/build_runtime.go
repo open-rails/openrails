@@ -38,9 +38,11 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/gatewaybackoff"
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/pyth"
+	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -447,9 +449,15 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	runtime.Messages = &messages.Service{DB: database, Email: sender, Destinations: noticeChannels, Recipients: runtime.Recipients,
 		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
 
-	// Every instance paces each NMI account on one schedule, in Redis.
+	// Every instance paces each NMI account on one schedule in Redis, and
+	// shares NMI/Stripe/Solana 429/301 backoff windows (plus NMI bulk throttle
+	// cooldowns) across replicas without per-request Redis I/O on Stripe/Solana.
 	if abuseState.UsesRedis() {
 		runtime.unshareNMIPacing = nmi.SharePacing(abuseState)
+		sharedBackoff := gatewaybackoff.NewCached(gatewaybackoff.NewSlotStore(abuseState), gatewaybackoff.DefaultPollInterval)
+		runtime.unshareNMIBackoff = nmi.ShareBackoff(sharedBackoff)
+		runtime.unshareStripeBackoff = stripeapi.ShareBackoff(sharedBackoff)
+		runtime.unshareSolanaBackoff = solanarpc.ShareBackoff(sharedBackoff)
 	}
 	// Counted signals reach signal_counts every few seconds, and once more
 	// at Close.

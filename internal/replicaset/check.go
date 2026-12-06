@@ -32,10 +32,7 @@ func Check(ctx context.Context, d *db.DB) (string, error) {
 		return "", fmt.Errorf("replica set: %w", err)
 	}
 	differs := Joined(set.Disagreement, Versions(set.Versions))
-	var noRedis string
-	if set.WithoutRedis > 1 {
-		noRedis = fmt.Sprintf("no Redis (%d replicas)", set.WithoutRedis)
-	}
+	noRedis := NoRedisWarning(int(set.WithoutRedis))
 	deployment := Joined(differs, noRedis)
 	live, err := q.ListLiveReplicas(ctx)
 	if err != nil {
@@ -118,18 +115,46 @@ func settle(ctx context.Context, q *gen.Queries, mid uuid.UUID, slug string, liv
 	return err
 }
 
-// logged is the deployment-wide disagreement last logged.
+// noRedisLogKey distinguishes pure multi-replica unconfigured-Redis warnings
+// from replica-set disagreements in LogChange.
+const noRedisLogKey = "replicas.no_redis"
+
+// logged is the deployment-wide disagreement or warning last logged.
 var logged logx.States
 
-// LogChange logs a deployment-wide disagreement when it changes.
+// LogChange logs a deployment-wide disagreement or multi-replica
+// unconfigured-Redis warning when it changes.
 func LogChange(ctx context.Context, log *slog.Logger, what string) {
+	logChange(ctx, &logged, log, what)
+}
+
+func isOnlyNoRedis(what string) bool {
+	return strings.HasPrefix(what, "no Redis (") && !strings.Contains(what, ",")
+}
+
+func logChange(ctx context.Context, states *logx.States, log *slog.Logger, what string) {
+	log = logx.Or(log)
 	if what == "" {
-		if logged.Clear(IncidentType) {
+		if states.Clear(IncidentType) {
 			log.InfoContext(ctx, "replica set: the replicas agree again; provider writes resume")
+		}
+		if states.Clear(noRedisLogKey) {
+			log.InfoContext(ctx, "replica set: Redis is now shared across replicas or a single replica is running")
 		}
 		return
 	}
-	if logged.Changed(IncidentType, what) {
+	if isOnlyNoRedis(what) {
+		if states.Clear(IncidentType) {
+			log.InfoContext(ctx, "replica set: the replicas agree again; provider writes resume")
+		}
+		if states.Changed(noRedisLogKey, what) {
+			log.WarnContext(ctx, "replica set: multiple replicas share this billing database without Redis; rate limits, abuse state, and gateway 429 backoffs are not shared across replicas (writes are not held)",
+				"warning", what, "remediation", "configure redis.url (or Deps.Redis embedded) on every replica, or run a single replica")
+		}
+		return
+	}
+	states.Clear(noRedisLogKey)
+	if states.Changed(IncidentType, what) {
 		log.ErrorContext(ctx, "replica set: the processes running OpenRails on this database differ; the replicas.disagree incident names what holds", "disagree_on", what)
 	}
 }

@@ -146,7 +146,7 @@ func newRPCChain(key chainKey) *rpcChain {
 		clients:   clients,
 		network:   key.network,
 		failures:  make(map[int]time.Time),
-		bulk:      newBulkPacer(),
+		bulk:      newBulkPacerForKey(bulkBackoffKey(key)),
 	}
 }
 
@@ -370,7 +370,7 @@ func (c *RPCClient) withBulkFallback(ctx context.Context, operation string, time
 				break
 			}
 			if isRateLimitError(err) {
-				wait := c.bulk.onRateLimit()
+				wait := c.bulk.onRateLimitContext(ctx)
 				c.log().WarnContext(ctx, "Solana bulk RPC rate-limited; backing off bulk reads without cooling live endpoint",
 					"endpoint", endpoint.Name, "operation", operation, "attempt", attempt+1, "backoff", wait)
 				if attempt+1 < bulkRateLimitAttempts {

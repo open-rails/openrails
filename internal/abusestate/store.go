@@ -230,6 +230,9 @@ return 1`)
 // Defer keeps key's slot shut until until, or longer if it is held longer:
 // a provider asked its callers to wait. now is the caller's clock.
 func (s *Store) Defer(ctx context.Context, key string, now, until time.Time) {
+	if !until.After(now) {
+		return
+	}
 	ms := ceilMilli(until)
 	keep := max(2*time.UnixMilli(ms).Sub(now), time.Second)
 	if s.redis() {

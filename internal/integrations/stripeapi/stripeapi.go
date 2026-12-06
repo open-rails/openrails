@@ -94,7 +94,7 @@ func (t *guardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
-			until, _ := pace.limited(resp.Header)
+			until, _ := pace.limited(req.Context(), resp.Header)
 			if !mutating {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				_ = resp.Body.Close()
