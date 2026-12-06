@@ -107,6 +107,38 @@ func (s *Store) readRollup(ctx context.Context, what string, r rollup, where str
 	return s.query(ctx, what, read(tail), scan)
 }
 
+// readRollupView reads rollup r from its running total (window 0, with its
+// mark row) and then from tailTable for ingest windows after the mark (or all
+// windows before the first rollup). Views use this to avoid scanning raw
+// usage_events; exact billing reads always use readRollup.
+func (s *Store) readRollupView(ctx context.Context, what string, r rollup, tailTable string, read func(src string, withMark bool) string, dest []any, add func()) error {
+	var merchant uuid.UUID
+	var through uint32
+	row := append(append([]any{&merchant}, dest...), &through)
+	var mark window
+	marked := false
+	scan := func(rows interface{ Scan(...any) error }) error {
+		if err := rows.Scan(row...); err != nil {
+			return err
+		}
+		if merchant == uuid.Nil {
+			mark, marked = window(through), true
+			return nil
+		}
+		add()
+		return nil
+	}
+	if err := s.query(ctx, what, read("SELECT * FROM {database}."+r.table+" WHERE ingest_window = 0", true), scan); err != nil {
+		return err
+	}
+	tailCond := "ingest_window >= 0"
+	if marked {
+		tailCond = fmt.Sprintf("ingest_window > %d", mark)
+	}
+	tail := "SELECT *, toUInt32(0) AS rolled_through FROM {database}." + tailTable + " WHERE " + tailCond
+	return s.query(ctx, what, read(tail, false), scan)
+}
+
 // orMark lets a rollup's mark row through a read's filter.
 func orMark(filter string) string { return "(" + filter + ") OR merchant_id = " + zeroUUID }
 
@@ -194,15 +226,34 @@ func periodSums(quantity, stated *big.Int) (int64, int64, bool) {
 }
 
 func (s *Store) limitRows(ctx context.Context, who, filter string) ([]LimitRow, error) {
+	return s.scanLimitRows(func(dest []any, add func()) error {
+		return s.readRollup(ctx, "read limit usage", rollupOf("limit_usage"), who, func(src string) string {
+			return `SELECT merchant_id, customer_id, limit_key, window_starts_at, sum(units), max(rolled_through) FROM (` + src + `)
+WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, limit_key, window_starts_at`
+		}, dest, add)
+	})
+}
+
+func (s *Store) limitRowsView(ctx context.Context, filter string) ([]LimitRow, error) {
+	return s.scanLimitRows(func(dest []any, add func()) error {
+		return s.readRollupView(ctx, "read limit usage for view", rollupOf("limit_usage"), "limit_usage_tail", func(src string, withMark bool) string {
+			cond := filter
+			if withMark {
+				cond = orMark(filter)
+			}
+			return `SELECT merchant_id, customer_id, limit_key, window_starts_at, sum(units), max(rolled_through) FROM (` + src + `)
+WHERE ` + cond + ` GROUP BY merchant_id, customer_id, limit_key, window_starts_at`
+		}, dest, add)
+	})
+}
+
+func (s *Store) scanLimitRows(run func(dest []any, add func()) error) ([]LimitRow, error) {
 	sums := map[LimitRow]*big.Int{}
 	var order []LimitRow
 	var r LimitRow
 	var customer uuid.UUID
 	var units big.Int
-	err := s.readRollup(ctx, "read limit usage", rollupOf("limit_usage"), who, func(src string) string {
-		return `SELECT merchant_id, customer_id, limit_key, window_starts_at, sum(units), max(rolled_through) FROM (` + src + `)
-WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id, limit_key, window_starts_at`
-	}, []any{&customer, &r.Key, &r.WindowStartsAt, &units}, func() {
+	err := run([]any{&customer, &r.Key, &r.WindowStartsAt, &units}, func() {
 		k := LimitRow{CustomerID: billing.CustomerID(customer), Key: r.Key, WindowStartsAt: r.WindowStartsAt.UTC()}
 		if sums[k] == nil {
 			sums[k] = new(big.Int)
@@ -449,16 +500,64 @@ FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_i
 	return out, nil
 }
 
+// UsagePeriodsForView reads per-period running totals for admission views from
+// usage_periods (rolled up) plus the pre-aggregated usage_periods_tail for
+// unrolled windows. When customers is empty, it issues one merchant-wide read
+// for the currency. Exact billing reads (postings, invoices, PendingUsage) use
+// UsagePeriods instead.
+func (s *Store) UsagePeriodsForView(ctx context.Context, customers []billing.CustomerID, currency string, startedFrom time.Time) ([]PeriodUsage, error) {
+	mid, err := s.merchant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := func(who string) ([]PeriodUsage, error) {
+		filter := fmt.Sprintf("%s AND currency = %s AND meter != '' AND period_starts_at >= %s", who, stringLiteral(currency), timeLiteral(startedFrom))
+		return s.periodTotalsView(ctx, "read usage periods for view", rollupOf("usage_periods"), "usage_periods_tail", func(src string, withMark bool) string {
+			cond := filter
+			if withMark {
+				cond = orMark(filter)
+			}
+			return `SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), max(rolled_through)
+FROM (` + src + `) WHERE ` + cond + ` GROUP BY merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id`
+		})
+	}
+	if len(customers) == 0 {
+		return query("merchant_id = " + mid)
+	}
+	var out []PeriodUsage
+	for chunk := range slices.Chunk(customers, customerChunk) {
+		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
+		rows, err := query(who)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
+}
+
 // periodTotals reads per-period quantities from rollup r through read,
 // summing the running total's rows and the tail's by key.
 func (s *Store) periodTotals(ctx context.Context, what string, r rollup, who string, read func(src string) string) ([]PeriodUsage, error) {
+	return s.scanPeriodTotals(func(dest []any, add func()) error {
+		return s.readRollup(ctx, what, r, who, read, dest, add)
+	})
+}
+
+func (s *Store) periodTotalsView(ctx context.Context, what string, r rollup, tailTable string, read func(src string, withMark bool) string) ([]PeriodUsage, error) {
+	return s.scanPeriodTotals(func(dest []any, add func()) error {
+		return s.readRollupView(ctx, what, r, tailTable, read, dest, add)
+	})
+}
+
+func (s *Store) scanPeriodTotals(run func(dest []any, add func()) error) ([]PeriodUsage, error) {
 	type sums struct{ quantity, stated big.Int }
 	totals := map[PeriodUsage]*sums{}
 	var order []PeriodUsage
 	var p PeriodUsage
 	var customer uuid.UUID
 	var quantity, stated big.Int
-	err := s.readRollup(ctx, what, r, who, read, []any{&customer, &p.Currency, &p.PeriodStartsAt, &p.Meter, &p.Cell, &p.PriceID, &quantity, &stated}, func() {
+	err := run([]any{&customer, &p.Currency, &p.PeriodStartsAt, &p.Meter, &p.Cell, &p.PriceID, &quantity, &stated}, func() {
 		k := PeriodUsage{CustomerID: billing.CustomerID(customer), Currency: p.Currency, PeriodStartsAt: p.PeriodStartsAt.UTC(), Meter: p.Meter, Cell: p.Cell, PriceID: p.PriceID}
 		t := totals[k]
 		if t == nil {

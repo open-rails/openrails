@@ -163,7 +163,7 @@ const DefaultEventsKeptDays = 7
 // are.
 const (
 	RollupWindow  = time.Minute
-	IngestMargin  = time.Minute
+	IngestMargin  = 35 * time.Second
 	RecheckAfter  = time.Hour
 	LedgerKept    = 2 * 24 * time.Hour
 	InsertTimeout = 20 * time.Second

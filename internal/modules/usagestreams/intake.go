@@ -189,15 +189,17 @@ func (s Syncer) openAccounts(ctx context.Context, merchant uuid.UUID, b *batch) 
 	if len(accounts) == 0 {
 		return nil
 	}
-	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(allowances.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
-			return err
-		}
-		if err := setLockTimeout(ctx, q, lockBudget); err != nil {
-			return err
-		}
-		return s.Ledger.WithDatabase(s.DB.NewWithPgxTx(tx)).OpenUsageAccounts(ctx, q, merchant, accounts)
+	return s.Ledger.EnsureUsageAccounts(ctx, merchant, accounts, now, func(ctx context.Context, mine []ledger.UsageAccountDue) error {
+		return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := gen.New(tx)
+			if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(allowances.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
+				return err
+			}
+			if err := setLockTimeout(ctx, q, lockBudget); err != nil {
+				return err
+			}
+			return s.Ledger.WithDatabase(s.DB.NewWithPgxTx(tx)).OpenUsageAccounts(ctx, q, merchant, mine)
+		})
 	})
 }
 

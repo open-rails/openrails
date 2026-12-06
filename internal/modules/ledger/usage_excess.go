@@ -137,6 +137,170 @@ func (s *Service) ChargeStandings(ctx context.Context, q *gen.Queries, merchantI
 	return ex.standings, nil
 }
 
+// ChargeSnapshot holds all PostgreSQL state needed to walk customers'
+// overage-charge allowances against ClickHouse outside a ReadSnapshot
+// transaction. When the merchant has no balanced overage-charge allowances,
+// charged is empty and resolving it reads nothing.
+type ChargeSnapshot struct {
+	merchant uuid.UUID
+	now      time.Time
+	defs     []allowances.Definition
+	charged  []allowances.Definition
+	meters   []string
+	points   map[uuid.UUID]map[string]chargeCheckpoint
+	floors   map[billing.CustomerID]map[string]time.Time
+	history  map[uuid.UUID]allowances.History
+	versions map[string][]allowances.Version
+}
+
+// ReadChargeSnapshot reads all PostgreSQL state required to walk customers'
+// overage-charge allowances inside q's ReadSnapshot transaction without calling
+// ClickHouse.
+func (s *Service) ReadChargeSnapshot(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, defs []allowances.Definition, customers []uuid.UUID, now time.Time) (*ChargeSnapshot, error) {
+	snap := &ChargeSnapshot{merchant: merchantID, now: now, defs: defs}
+	if len(customers) == 0 {
+		return snap, nil
+	}
+	charged := chargeAllowances(defs)
+	if len(charged) == 0 {
+		return snap, nil
+	}
+	snap.charged = charged
+	snap.meters = chargedMeters(charged)
+	keys := make([]string, 0, len(charged))
+	for _, d := range charged {
+		keys = append(keys, d.Key)
+	}
+	points, err := loadCheckpoints(ctx, q, merchantID, customers)
+	if err != nil {
+		return nil, err
+	}
+	snap.points = points
+	base := usageOpenSince(now).Add(-chargeLookback(charged))
+	snap.floors = make(map[billing.CustomerID]map[string]time.Time, len(customers))
+	from := base
+	for _, c := range customers {
+		f := make(map[string]time.Time, len(snap.meters))
+		for _, m := range snap.meters {
+			f[m] = base
+			if p, ok := points[c][m]; ok {
+				f[m] = p.at
+			}
+			if f[m].Before(from) {
+				from = f[m]
+			}
+		}
+		snap.floors[billing.CustomerID(c)] = f
+	}
+	if snap.history, err = s.levelHistory(ctx, q, merchantID, customers, from); err != nil {
+		return nil, err
+	}
+	if snap.versions, err = allowances.LoadVersions(ctx, q, merchantID, keys); err != nil {
+		return nil, err
+	}
+	return snap, nil
+}
+
+// ChargeStandingsFromSnapshot walks ClickHouse ChargeUsage against snap
+// without re-reading checkpoints, level history, or allowance versions from
+// PostgreSQL.
+func (s *Service) ChargeStandingsFromSnapshot(ctx context.Context, q *gen.Queries, snap *ChargeSnapshot, customers []uuid.UUID) (map[uuid.UUID]map[string]allowances.ChargeStanding, error) {
+	ex, err := s.resolveChargeWalk(ctx, q, snap, customers, true)
+	if err != nil {
+		return nil, err
+	}
+	return ex.standings, nil
+}
+
+func (s *Service) resolveChargeWalk(ctx context.Context, q *gen.Queries, snap *ChargeSnapshot, customers []uuid.UUID, standings bool) (*excess, error) {
+	out := &excess{charged: map[string]bool{}, lines: map[uuid.UUID][]excessLine{},
+		standings: map[uuid.UUID]map[string]allowances.ChargeStanding{}, states: map[uuid.UUID]map[string]allowances.ChargeState{}}
+	if snap == nil || len(snap.charged) == 0 || len(customers) == 0 {
+		return out, nil
+	}
+	for _, d := range snap.charged {
+		out.charged[d.Meter] = true
+	}
+	store := s.eventStore(q)
+	if store == nil {
+		return out, nil
+	}
+	floors := make(map[billing.CustomerID]map[string]time.Time, len(customers))
+	for _, c := range customers {
+		if f, ok := snap.floors[billing.CustomerID(c)]; ok {
+			floors[billing.CustomerID(c)] = f
+		}
+	}
+	if len(floors) == 0 {
+		return out, nil
+	}
+	readers, err := s.allowanceReaders(ctx, q, snap.merchant, customers, snap.charged, snap.now)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := store.ChargeUsage(merchant.WithID(ctx, billing.MerchantID(snap.merchant)), floors)
+	if err != nil {
+		return nil, err
+	}
+	uses := map[uuid.UUID]map[string][]allowances.ChargeUse{}
+	for _, row := range rows {
+		c := row.CustomerID.UUID()
+		if uses[c] == nil {
+			uses[c] = map[string][]allowances.ChargeUse{}
+		}
+		uses[c][row.Meter] = append(uses[c][row.Meter], allowances.ChargeUse{At: row.At, Line: row.Line, Units: row.Units})
+	}
+	for _, c := range customers {
+		reader, ok := readers[c]
+		if !ok {
+			continue
+		}
+		for _, meter := range snap.meters {
+			floor := floors[billing.CustomerID(c)][meter]
+			var charging []allowances.Charging
+			for _, d := range snap.charged {
+				if d.Meter != meter {
+					continue
+				}
+				charging = append(charging, allowances.Charging{Def: d, Anchors: reader.Anchors(ctx, d),
+					Amounts:  reader.Steps(d, snap.versions[d.Key], snap.history[c], floor, snap.now),
+					Declared: allowances.Declared(d, snap.versions[d.Key])})
+			}
+			grid := allowances.ChargeGrid(snap.defs, meter)
+			var state *allowances.ChargeState
+			if p, ok := snap.points[c][meter]; ok {
+				state = &allowances.ChargeState{Through: p.at, Windows: p.windows}
+				for _, l := range p.excess {
+					out.lines[c] = append(out.lines[c], excessLine{currency: l.Currency, end: p.at,
+						line: periodLine{l.PeriodStartsAt.UTC(), lineKey{meter, l.Cell, l.PriceID}}, units: l.Units})
+				}
+			}
+			walk := allowances.NewWalk(charging, grid, snap.now, state)
+			left, err := walk.Take(uses[c][meter], time.Time{})
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range left {
+				out.lines[c] = append(out.lines[c], excessLine{currency: e.Line.Currency, end: e.At.Add(grid),
+					line: periodLine{e.Line.PeriodStartsAt.UTC(), lineKey{meter, e.Line.Cell, e.Line.PriceID}}, units: e.Units})
+			}
+			if standings {
+				st, err := walk.Standings(snap.now)
+				if err != nil {
+					return nil, err
+				}
+				if out.standings[c] == nil {
+					out.standings[c] = map[string]allowances.ChargeStanding{}
+				}
+				for _, item := range st {
+					out.standings[c][item.Allowance] = item
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
 // walkCharged walks customers' charged meters (allowances.Walk): each
 // meter's usage from the event store, from its checkpoint (r.checkpoints)
 // or the windows holding the oldest period still read, under the amounts

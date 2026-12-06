@@ -87,7 +87,7 @@ type Service struct {
 // customer's usage can be collected; nil only for a service that never
 // judges it, which then fails any judgment.
 func NewService(database *db.DB, collectible UsageCollectibility, clocks ...clockwork.Clock) *Service {
-	s := &Service{db: database, clock: timeutil.FirstClock(clocks...), usageCollectible: collectible, opened: &openedAccounts{seen: map[openedAccount]time.Time{}}}
+	s := &Service{db: database, clock: timeutil.FirstClock(clocks...), usageCollectible: collectible, opened: newOpenedAccounts()}
 	s.views = newViewPending(s)
 	return s
 }

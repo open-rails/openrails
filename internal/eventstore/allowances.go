@@ -33,6 +33,18 @@ const allowanceChunk = 400
 // each one's floor, and of every window without an end: a superset of what
 // their grants have not folded, which the reader narrows.
 func (s *Store) AllowanceUsage(ctx context.Context, floors map[billing.CustomerID]time.Time) ([]LimitRow, error) {
+	return s.allowanceUsage(ctx, floors, false)
+}
+
+// AllowanceUsageForView reads customers' allowance rows for admission views
+// from limit_usage (rolled up) plus the pre-aggregated limit_usage_tail for
+// unrolled windows. Exact reads (folds, customer balance reads) use
+// AllowanceUsage instead.
+func (s *Store) AllowanceUsageForView(ctx context.Context, floors map[billing.CustomerID]time.Time) ([]LimitRow, error) {
+	return s.allowanceUsage(ctx, floors, true)
+}
+
+func (s *Store) allowanceUsage(ctx context.Context, floors map[billing.CustomerID]time.Time, view bool) ([]LimitRow, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
 		return nil, err
@@ -53,7 +65,12 @@ func (s *Store) AllowanceUsage(ctx context.Context, floors map[billing.CustomerI
 		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
 		filter := fmt.Sprintf("%s AND startsWith(limit_key, %s) AND (window_ends_at IS NULL OR toUnixTimestamp64Micro(window_ends_at) > transform(toString(customer_id), [%s], [%s], toInt64(0)))",
 			who, stringLiteral(AllowancePrefix), strings.Join(ids, ", "), strings.Join(micros, ", "))
-		rows, err := s.limitRows(ctx, who, filter)
+		var rows []LimitRow
+		if view {
+			rows, err = s.limitRowsView(ctx, filter)
+		} else {
+			rows, err = s.limitRows(ctx, who, filter)
+		}
 		if err != nil {
 			return nil, err
 		}

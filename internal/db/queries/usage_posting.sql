@@ -17,6 +17,19 @@ ORDER BY m.customer_id, m.currency
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
     post_due_at = LEAST(u.post_due_at, EXCLUDED.post_due_at), post_checked_at = NULL, updated_at = EXCLUDED.updated_at;
 
+-- name: QueueUsagePostingIfEarlier :exec
+-- Pre-sync account opening queues postings in (customer, currency) order,
+-- updating an existing row only when it is not queued, was marked checked, or
+-- the new due date is earlier: concurrent syncs for already-queued accounts
+-- avoid redundant row locks and heap updates.
+INSERT INTO billing.usage_accounts AS u (merchant_id, customer_id, currency, post_due_at, created_at, updated_at)
+SELECT sqlc.arg(merchant_id)::uuid, m.customer_id, m.currency, m.due_at, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[], sqlc.arg(due_ats)::timestamptz[]) AS m(customer_id, currency, due_at)
+ORDER BY m.customer_id, m.currency
+ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
+    post_due_at = LEAST(u.post_due_at, EXCLUDED.post_due_at), post_checked_at = NULL, updated_at = EXCLUDED.updated_at
+WHERE u.post_due_at IS NULL OR u.post_checked_at IS NOT NULL OR EXCLUDED.post_due_at < u.post_due_at;
+
 -- name: ShareUsagePosting :many
 -- A sync's hold on its queued accounts, taken in (customer, currency) order
 -- before the event store takes its usage and kept until it commits: a

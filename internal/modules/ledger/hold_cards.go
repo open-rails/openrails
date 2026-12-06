@@ -16,15 +16,19 @@ import (
 // currency's scale in reg. A dynamic card has no bound: its gate needs the
 // stated amount.
 func ViewCards(reg currency.Registry, pinned []byte) ([]billing.ViewMeteredPrice, []billing.PriceBound, error) {
-	cards := []billing.ViewMeteredPrice{}
-	bounds := []billing.PriceBound{}
 	if len(pinned) == 0 {
-		return cards, bounds, nil
+		return []billing.ViewMeteredPrice{}, []billing.PriceBound{}, nil
 	}
 	var rating []ratingCard
 	if err := json.Unmarshal(pinned, &rating); err != nil {
 		return nil, nil, fmt.Errorf("decode pinned rate cards: %w", err)
 	}
+	return viewCardsFromRating(reg, rating)
+}
+
+func viewCardsFromRating(reg currency.Registry, rating []ratingCard) ([]billing.ViewMeteredPrice, []billing.PriceBound, error) {
+	cards := make([]billing.ViewMeteredPrice, 0, len(rating))
+	bounds := []billing.PriceBound{}
 	for _, c := range rating {
 		u, ok := reg.Lookup(string(c.Currency))
 		if !ok {
