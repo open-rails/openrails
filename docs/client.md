@@ -385,6 +385,11 @@ A subscription's `status` is its billing lifecycle (`active`, `past_due`, `await
 | `List` | read them, with price, product, access, scheduled change, card and recovery, their `State` and `Terms`; `Dunning: true` lists open renewal cases |
 | `Get` | read one |
 | `Cancel` | stop renewal at period end; `RevokeAccess` ends access now; `AccountDeletion` cancels locally and holds the provider stop; `StopDunning` ends one in dunning now |
+| `ListItems` | list the live recurring items of one subscription in position order |
+| `CreateItem` | add a recurring add-on item to an active engine subscription; pass `WithIdempotencyKey` and `ProrationBehavior: "none"` for staff additions that charge nothing now |
+| `UpdateItem` | update a subscription item's price, seats, or scheduled change; pass `WithIdempotencyKey` |
+| `DeleteItem` | remove a non-primary subscription item at `period_end` (default) or immediately with `Effective: "now"` (and optional `RevokeAccess`); pass `WithIdempotencyKey` |
+| `PreviewItemChange` | quote adding, updating, or removing a subscription item without mutating state |
 
 ```go guide:subscriptions
 subs := shop.Subscriptions()

@@ -115,8 +115,13 @@ pkg openrails, method (Payments) Get(context.Context, billing.PaymentID) (*billi
 pkg openrails, method (Payments) List(context.Context, billing.PaymentListParams) iter.Seq2[billing.Payment, error]
 pkg openrails, method (Payments) Refund(context.Context, billing.PaymentID, billing.RefundPaymentParams, ...CallOption) (*billing.Payment, error)
 pkg openrails, method (Subscriptions) Cancel(context.Context, billing.SubscriptionID, billing.CancelSubscriptionParams) (*billing.Subscription, error)
+pkg openrails, method (Subscriptions) CreateItem(context.Context, billing.SubscriptionID, billing.AddSubscriptionItemParams, ...CallOption) (*billing.SubscriptionItemChange, error)
+pkg openrails, method (Subscriptions) DeleteItem(context.Context, billing.SubscriptionID, billing.SubscriptionItemID, billing.RemoveSubscriptionItemParams, ...CallOption) (*billing.SubscriptionItemChange, error)
 pkg openrails, method (Subscriptions) Get(context.Context, billing.SubscriptionID) (*billing.Subscription, error)
 pkg openrails, method (Subscriptions) List(context.Context, billing.SubscriptionListParams) iter.Seq2[billing.Subscription, error]
+pkg openrails, method (Subscriptions) ListItems(context.Context, billing.SubscriptionID) iter.Seq2[billing.SubscriptionItem, error]
+pkg openrails, method (Subscriptions) PreviewItemChange(context.Context, billing.SubscriptionID, billing.PreviewSubscriptionItemChangeParams) (*billing.SubscriptionItemChangePreview, error)
+pkg openrails, method (Subscriptions) UpdateItem(context.Context, billing.SubscriptionID, billing.SubscriptionItemID, billing.UpdateSubscriptionItemParams, ...CallOption) (*billing.SubscriptionItemChange, error)
 pkg openrails, method (TaxRates) Create(context.Context, billing.CreateTaxRateParams) (*billing.TaxRate, error)
 pkg openrails, method (TaxRates) Get(context.Context, billing.TaxRateID) (*billing.TaxRate, error)
 pkg openrails, method (TaxRates) List(context.Context, billing.TaxRateListParams) iter.Seq2[billing.TaxRate, error]
@@ -431,6 +436,12 @@ pkg openrails/billing, const CodeSubscriptionChangeRenewalDue ErrorCode = "subsc
 pkg openrails/billing, const CodeSubscriptionChangeRequiresLinkedPlan ErrorCode = "subscription_change_requires_linked_plan"
 pkg openrails/billing, const CodeSubscriptionChangeTargetInactive ErrorCode = "subscription_change_target_inactive"
 pkg openrails/billing, const CodeSubscriptionChangeUnsupportedOnRail ErrorCode = "subscription_change_unsupported_on_rail"
+pkg openrails/billing, const CodeSubscriptionItemCadenceMismatch ErrorCode = "subscription_item_cadence_mismatch"
+pkg openrails/billing, const CodeSubscriptionItemCannotRemovePrimary ErrorCode = "subscription_item_cannot_remove_primary"
+pkg openrails/billing, const CodeSubscriptionItemCreditUnsupported ErrorCode = "subscription_item_credit_unsupported"
+pkg openrails/billing, const CodeSubscriptionItemLimitExceeded ErrorCode = "subscription_item_limit_exceeded"
+pkg openrails/billing, const CodeSubscriptionItemNotFound ErrorCode = "subscription_item_not_found"
+pkg openrails/billing, const CodeSubscriptionMultiItemUnsupportedOnRail ErrorCode = "subscription_multi_item_unsupported_on_rail"
 pkg openrails/billing, const CodeSubscriptionNotActive ErrorCode = "subscription_not_active"
 pkg openrails/billing, const CodeSubscriptionPaidThrough ErrorCode = "subscription_paid_through"
 pkg openrails/billing, const CodeSubscriptionResumable ErrorCode = "subscription_resumable"
@@ -1402,6 +1413,11 @@ pkg openrails/billing, type AccountingBasis string
 pkg openrails/billing, type AccountingSettings struct
 pkg openrails/billing, type AccountingSettings struct, Basis AccountingBasis `json:"basis,omitempty"`
 pkg openrails/billing, type AccountingSettings struct, Timezone string `json:"timezone,omitempty"`
+pkg openrails/billing, type AddSubscriptionItemParams struct
+pkg openrails/billing, type AddSubscriptionItemParams struct, PriceID PriceID `json:"price_id"`
+pkg openrails/billing, type AddSubscriptionItemParams struct, ProrationBehavior string `json:"proration_behavior,omitempty"`
+pkg openrails/billing, type AddSubscriptionItemParams struct, Quantity *int `json:"quantity,omitempty"`
+pkg openrails/billing, type AddSubscriptionItemParams struct, Reason string `json:"reason,omitempty"`
 pkg openrails/billing, type AdminAccess struct
 pkg openrails/billing, type AdminAccess struct, Admin AccessLevel `json:"admin"`
 pkg openrails/billing, type AdminAccess struct, ApplicationPermissions []Permission `json:"application_permissions"`
@@ -3811,6 +3827,13 @@ pkg openrails/billing, type PreviewParams struct, CustomerID CustomerID `json:"c
 pkg openrails/billing, type PreviewParams struct, DiscountCode string `json:"discount_code,omitempty"`
 pkg openrails/billing, type PreviewParams struct, Lines []LineParams `json:"lines"`
 pkg openrails/billing, type PreviewParams struct, TaxAddress *TaxAddress `json:"tax_address,omitempty"`
+pkg openrails/billing, type PreviewSubscriptionItemChangeParams struct
+pkg openrails/billing, type PreviewSubscriptionItemChangeParams struct, Action string `json:"action"`
+pkg openrails/billing, type PreviewSubscriptionItemChangeParams struct, Effective string `json:"effective,omitempty"`
+pkg openrails/billing, type PreviewSubscriptionItemChangeParams struct, ItemID *SubscriptionItemID `json:"item_id,omitempty"`
+pkg openrails/billing, type PreviewSubscriptionItemChangeParams struct, PriceID *PriceID `json:"price_id,omitempty"`
+pkg openrails/billing, type PreviewSubscriptionItemChangeParams struct, ProrationBehavior string `json:"proration_behavior,omitempty"`
+pkg openrails/billing, type PreviewSubscriptionItemChangeParams struct, Quantity *int `json:"quantity,omitempty"`
 pkg openrails/billing, type Price struct
 pkg openrails/billing, type Price struct, Archived bool `json:"archived"`
 pkg openrails/billing, type Price struct, CreatedAt time.Time `json:"created_at"`
@@ -4135,6 +4158,10 @@ pkg openrails/billing, type Refusal struct, Allowance *string `json:"allowance"`
 pkg openrails/billing, type Refusal struct, DenyCode DenyCode `json:"deny_code"`
 pkg openrails/billing, type Refusal struct, ResetsAt *time.Time `json:"resets_at"`
 pkg openrails/billing, type Refusal struct, RetryAfterSeconds *int64 `json:"retry_after_seconds"`
+pkg openrails/billing, type RemoveSubscriptionItemParams struct
+pkg openrails/billing, type RemoveSubscriptionItemParams struct, Effective string `form:"effective" json:"effective,omitempty"`
+pkg openrails/billing, type RemoveSubscriptionItemParams struct, Reason string `form:"reason" json:"reason,omitempty"`
+pkg openrails/billing, type RemoveSubscriptionItemParams struct, RevokeAccess bool `form:"revoke_access" json:"revoke_access,omitempty"`
 pkg openrails/billing, type RenameMerchantParams struct
 pkg openrails/billing, type RenameMerchantParams struct, Name string `json:"name"`
 pkg openrails/billing, type Renewal struct
@@ -4516,6 +4543,33 @@ pkg openrails/billing, type SubscriptionItem struct, Quantity *int `json:"quanti
 pkg openrails/billing, type SubscriptionItem struct, RailItemID *string `json:"rail_item_id,omitempty"`
 pkg openrails/billing, type SubscriptionItem struct, ScheduledChange *ScheduledItemChange `json:"scheduled_change,omitempty"`
 pkg openrails/billing, type SubscriptionItem struct, UpdatedAt time.Time `json:"updated_at"`
+pkg openrails/billing, type SubscriptionItemChange struct
+pkg openrails/billing, type SubscriptionItemChange struct, AmountDueNow catalog.Decimal `json:"amount_due_now"`
+pkg openrails/billing, type SubscriptionItemChange struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type SubscriptionItemChange struct, Effective string `json:"effective"`
+pkg openrails/billing, type SubscriptionItemChange struct, Item *SubscriptionItem `json:"item,omitempty"`
+pkg openrails/billing, type SubscriptionItemChange struct, ItemID *SubscriptionItemID `json:"item_id,omitempty"`
+pkg openrails/billing, type SubscriptionItemChange struct, Message string `json:"message,omitempty"`
+pkg openrails/billing, type SubscriptionItemChange struct, NextAction *NextAction `json:"next_action,omitempty"`
+pkg openrails/billing, type SubscriptionItemChange struct, NextChargeAmount catalog.Decimal `json:"next_charge_amount"`
+pkg openrails/billing, type SubscriptionItemChange struct, NextChargeDate *time.Time `json:"next_charge_date,omitempty"`
+pkg openrails/billing, type SubscriptionItemChange struct, Rail Rail `json:"rail"`
+pkg openrails/billing, type SubscriptionItemChange struct, Status string `json:"status"`
+pkg openrails/billing, type SubscriptionItemChange struct, SubscriptionID SubscriptionID `json:"subscription_id"`
+pkg openrails/billing, type SubscriptionItemChange struct, TaxAmount catalog.Decimal `json:"tax_amount,omitempty"`
+pkg openrails/billing, type SubscriptionItemChange struct, TransactionID *string `json:"transaction_id,omitempty"`
+pkg openrails/billing, type SubscriptionItemChangePreview struct
+pkg openrails/billing, type SubscriptionItemChangePreview struct, AmountDueNow catalog.Decimal `json:"amount_due_now"`
+pkg openrails/billing, type SubscriptionItemChangePreview struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type SubscriptionItemChangePreview struct, Effective string `json:"effective"`
+pkg openrails/billing, type SubscriptionItemChangePreview struct, ItemID *SubscriptionItemID `json:"item_id,omitempty"`
+pkg openrails/billing, type SubscriptionItemChangePreview struct, Message string `json:"message,omitempty"`
+pkg openrails/billing, type SubscriptionItemChangePreview struct, NextChargeAmount catalog.Decimal `json:"next_charge_amount"`
+pkg openrails/billing, type SubscriptionItemChangePreview struct, NextChargeDate *time.Time `json:"next_charge_date,omitempty"`
+pkg openrails/billing, type SubscriptionItemChangePreview struct, PriceID *PriceID `json:"price_id,omitempty"`
+pkg openrails/billing, type SubscriptionItemChangePreview struct, Quantity *int `json:"quantity,omitempty"`
+pkg openrails/billing, type SubscriptionItemChangePreview struct, Rail Rail `json:"rail"`
+pkg openrails/billing, type SubscriptionItemChangePreview struct, TaxAmount catalog.Decimal `json:"tax_amount,omitempty"`
 pkg openrails/billing, type SubscriptionItemID [16]byte
 pkg openrails/billing, type SubscriptionListParams struct
 pkg openrails/billing, type SubscriptionListParams struct, AtRisk bool `form:"at_risk"`
@@ -4791,6 +4845,13 @@ pkg openrails/billing, type UpdateProductParams struct, RequiredEntitlements cat
 pkg openrails/billing, type UpdateProductParams struct, TaxCode catalog.Field[string] `json:"tax_code,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct, TierGroup catalog.Field[string] `json:"tier_group,omitzero"`
 pkg openrails/billing, type UpdateProductParams struct, TierRank catalog.Field[int] `json:"tier_rank,omitzero"`
+pkg openrails/billing, type UpdateSubscriptionItemParams struct
+pkg openrails/billing, type UpdateSubscriptionItemParams struct, CancelScheduledChange bool `json:"cancel_scheduled_change,omitempty"`
+pkg openrails/billing, type UpdateSubscriptionItemParams struct, Effective string `json:"effective,omitempty"`
+pkg openrails/billing, type UpdateSubscriptionItemParams struct, PriceID *PriceID `json:"price_id,omitempty"`
+pkg openrails/billing, type UpdateSubscriptionItemParams struct, ProrationBehavior string `json:"proration_behavior,omitempty"`
+pkg openrails/billing, type UpdateSubscriptionItemParams struct, Quantity *int `json:"quantity,omitempty"`
+pkg openrails/billing, type UpdateSubscriptionItemParams struct, Reason string `json:"reason,omitempty"`
 pkg openrails/billing, type UpdateTaxRateParams struct
 pkg openrails/billing, type UpdateTaxRateParams struct, Active *bool `json:"active,omitempty"`
 pkg openrails/billing, type UpdateTaxRateParams struct, DisplayName *string `json:"display_name,omitempty"`

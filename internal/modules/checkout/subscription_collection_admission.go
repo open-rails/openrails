@@ -313,6 +313,33 @@ func RenewalInvoiceOf(terms subscriptions.RenewalTerms) invoices.Renewal {
 	if terms.RecurringIntervalMonths != nil {
 		hours = nil
 	}
+	var lines []invoices.RenewalLine
+	if len(terms.Items) > 0 {
+		lines = make([]invoices.RenewalLine, 0, len(terms.Items))
+		for _, item := range terms.Items {
+			desc := item.Description
+			if desc == "" {
+				desc = item.ProductName
+			}
+			itemID := item.SubscriptionItemID
+			lines = append(lines, invoices.RenewalLine{
+				SubscriptionItemID:    &itemID,
+				PriceID:               item.PriceID,
+				ProductID:             item.ProductID,
+				Description:           desc,
+				Quantity:              subscriptions.CloneQuantity(item.Quantity),
+				UnitAmount:            item.UnitAmount,
+				Amount:                item.Amount,
+				DiscountAmount:        item.DiscountAmount,
+				TaxAmount:             item.TaxAmount,
+				TaxInclusiveAmount:    item.TaxInclusiveAmount,
+				BillingIntervalHours:  hours,
+				BillingIntervalMonths: terms.RecurringIntervalMonths,
+				AccessDurationHours:   item.AccessDurationHours,
+				CreditGrant:           item.CreditGrant,
+			})
+		}
+	}
 	return invoices.Renewal{SubscriptionID: terms.SubscriptionID, CustomerID: terms.CustomerID, PriceID: terms.PriceID, ProductID: terms.ProductID,
 		Description: terms.ProductName, Quantity: terms.Quantity, Subtotal: terms.GrossAmount(), DiscountAmount: terms.DiscountAmount,
 		TaxAmount: terms.TaxAmount, TaxInclusiveAmount: terms.TaxInclusiveAmount, Amount: terms.Amount,
@@ -321,7 +348,7 @@ func RenewalInvoiceOf(terms subscriptions.RenewalTerms) invoices.Renewal {
 		TaxExempt: terms.TaxExempt, CustomerTaxID: terms.CustomerTaxID, TaxLines: terms.TaxLines,
 		Currency:    terms.Currency,
 		PeriodStart: terms.PeriodStart, PeriodEnd: terms.PeriodEnd, BillingIntervalHours: hours, BillingIntervalMonths: terms.RecurringIntervalMonths, AccessDurationHours: terms.AccessDurationHours,
-		CreditGrant: terms.CreditGrant}
+		CreditGrant: terms.CreditGrant, Lines: lines}
 }
 
 // collectionQuote is one collection of a due engine obligation, frozen: the
@@ -349,9 +376,14 @@ func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.S
 		return quote, err
 	}
 	q := d.Gen(ctx)
-	// An unresolved upgrade of this customer's tier group owns the
-	// membership: it either replaces it or releases it untouched.
+	// An unresolved upgrade or mid-cycle item mutation owns the membership:
+	// it either replaces/updates it or releases it untouched.
 	if _, err := q.GetConflictingInitialEnrollmentOperation(ctx, gen.GetConflictingInitialEnrollmentOperationParams{MerchantID: mid.UUID(), CustomerID: sub.CustomerID, ProductID: sub.ProductID}); err == nil {
+		return quote, subscriptions.ErrRenewalHeldByUpgrade
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return quote, err
+	}
+	if _, err := q.GetUnresolvedSubscriptionInitialMembership(ctx, gen.GetUnresolvedSubscriptionInitialMembershipParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID}); err == nil {
 		return quote, subscriptions.ErrRenewalHeldByUpgrade
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return quote, err

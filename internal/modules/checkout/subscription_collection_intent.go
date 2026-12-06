@@ -335,6 +335,18 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 		if sub.CollectionPolicy != models.CollectionPolicyEngine || string(sub.Rail) != in.Rail || sub.RailSubscriptionID != "" || sub.CustomerID != p.Renewal.CustomerID || sub.PspID != p.Renewal.PSPID || charged == nil || *charged != p.PaymentMethodID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) || sub.PriceID != p.Renewal.FromPriceID || sub.ProductID != p.Renewal.FromProductID || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod) || sub.CancelAtPeriodEnd || sub.CanceledAt != nil || sub.DeletionScheduledAt != nil || failures != p.FailureCount {
 			return errEngineObligationChanged
 		}
+		if len(p.Renewal.Items) > 0 {
+			liveItems, err := q.ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+				MerchantID:     in.MerchantID,
+				SubscriptionID: sub.ID,
+			})
+			if err != nil {
+				return err
+			}
+			if !renewalItemsMatchLive(liveItems, p.Renewal) {
+				return errEngineObligationChanged
+			}
+		}
 		if p.Instrument.Proxied() {
 			handle := payments.CustodianHandle{Custodian: p.Instrument.CustodianID, Method: p.Instrument.RailMethodRef}
 			if err := payments.LockCustodianHandles(ctx, q, in.MerchantID, handle); err != nil {
@@ -847,4 +859,62 @@ func (h *SubscriptionCollectionHandler) awaitRecoveredSubmission(ctx context.Con
 		return out
 	}
 	return intents.Retryable("unsubmitted payment awaits gated execution")
+}
+
+// renewalItemsMatchLive verifies that the live subscription_items set and any
+// due pending changes still match the renewal obligation fenced into payload.
+func renewalItemsMatchLive(live []gen.BillingSubscriptionItem, renewal subscriptions.RenewalTerms) bool {
+	if len(live) != len(renewal.Items)+len(renewal.RemovedItemIDs) {
+		return false
+	}
+	removedSet := make(map[uuid.UUID]bool, len(renewal.RemovedItemIDs))
+	for _, id := range renewal.RemovedItemIDs {
+		removedSet[id] = true
+	}
+	billedByID := make(map[uuid.UUID]subscriptions.RenewalItemTerms, len(renewal.Items))
+	for _, it := range renewal.Items {
+		billedByID[it.SubscriptionItemID] = it
+	}
+	for _, li := range live {
+		due := li.PendingEffectiveAt != nil && !li.PendingEffectiveAt.After(renewal.PeriodStart)
+		if removedSet[li.ID] {
+			if li.IsPrimary || !li.PendingRemove || !due {
+				return false
+			}
+			continue
+		}
+		want, ok := billedByID[li.ID]
+		if !ok {
+			return false
+		}
+		if li.IsPrimary != want.IsPrimary || li.ProductID != want.FromProductID || li.PriceID == nil || *li.PriceID != want.FromPriceID {
+			return false
+		}
+		if !subscriptions.SameQuantity(models.DerefIntPtr(li.Quantity), want.FromQuantity) {
+			return false
+		}
+		if !li.IsPrimary {
+			if li.PendingRemove && due {
+				return false
+			}
+			if want.PendingAction == "change" {
+				if li.PendingRemove || !due {
+					return false
+				}
+				expectedPrice := want.FromPriceID
+				if li.PendingPriceID != nil {
+					expectedPrice = *li.PendingPriceID
+				}
+				if expectedPrice != want.PriceID {
+					return false
+				}
+				if li.PendingQuantity != nil && !subscriptions.SameQuantity(models.DerefIntPtr(li.PendingQuantity), want.Quantity) {
+					return false
+				}
+			} else if due {
+				return false
+			}
+		}
+	}
+	return true
 }

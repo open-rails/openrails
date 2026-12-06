@@ -179,6 +179,12 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `subscription_change_requires_linked_plan` | 409 | `invalid_request_error` | The target price has no plan on the subscription's PSP that this change can use. |
 | `subscription_change_target_inactive` | 422 | `invalid_request_error` | The target price or its product is archived. |
 | `subscription_change_unsupported_on_rail` | 400 | `invalid_request_error` | The subscription's rail cannot make this change. |
+| `subscription_item_cadence_mismatch` | 409 | `invalid_request_error` | The item's billing cadence must match the subscription's primary item. |
+| `subscription_item_cannot_remove_primary` | 409 | `invalid_request_error` | The subscription's primary item cannot be removed; cancel the subscription or change its base plan instead. |
+| `subscription_item_credit_unsupported` | 409 | `invalid_request_error` | Credit-granting products cannot be added or updated as subscription add-on items. |
+| `subscription_item_limit_exceeded` | 409 | `invalid_request_error` | The subscription has reached the maximum number of live recurring items. |
+| `subscription_item_not_found` | 404 | `invalid_request_error` | The addressed subscription item does not exist on this subscription. |
+| `subscription_multi_item_unsupported_on_rail` | 409 | `invalid_request_error` | This subscription's rail or collection policy does not support multi-item mutations. |
 | `subscription_not_active` | 409 | `invalid_request_error` | The subscription is not active. |
 | `subscription_paid_through` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid; buy again once its paid period ends. |
 | `subscription_resumable` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again. |

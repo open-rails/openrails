@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (244), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (254), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -72,6 +72,11 @@ A customer acting on its own account.
 | POST | `/v1/me/subscriptions/{id}/confirm` | customer | — | — | 200 `SubscriptionChange`<br>202 `SubscriptionChange` |  |
 | GET | `/v1/me/subscriptions/{id}/change/options` | customer | — | — | 200 `ListPage<SubscriptionChangeOption>` |  |
 | POST | `/v1/me/subscriptions/{id}/change/preview` | customer | — | `PreviewSubscriptionChangeParams` | 200 `SubscriptionChangePreview` |  |
+| GET | `/v1/me/subscriptions/{id}/items` | customer | — | — | 200 `ListPage<SubscriptionItem>` |  |
+| POST | `/v1/me/subscriptions/{id}/items` | customer | — | `AddSubscriptionItemParams` | 200 `SubscriptionItemChange`<br>202 `SubscriptionItemChange` | `Idempotency-Key` |
+| POST | `/v1/me/subscriptions/{id}/items/preview` | customer | — | `PreviewSubscriptionItemChangeParams` | 200 `SubscriptionItemChangePreview` |  |
+| PATCH | `/v1/me/subscriptions/{id}/items/{item_id}` | customer | — | `UpdateSubscriptionItemParams` | 200 `SubscriptionItemChange`<br>202 `SubscriptionItemChange` | `Idempotency-Key` |
+| DELETE | `/v1/me/subscriptions/{id}/items/{item_id}` | customer | — | — | 200 `SubscriptionItemChange` | `Idempotency-Key` |
 | GET | `/v1/me/access-tenure` | customer | — | — | 200 `AccessTenure` |  |
 | GET | `/v1/me/entitlements` | customer | — | — | 200 `ListPage<CustomerEntitlement>` |  |
 | GET | `/v1/me` | customer | — | — | 200 `CustomerAccount` |  |
@@ -116,6 +121,11 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | POST | `/v1/subscriptions/{id}/change` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `ChangeSubscriptionParams` | 200 `SubscriptionChange`<br>202 `SubscriptionChange` | limit `off_channel`; `Idempotency-Key` |
 | GET | `/v1/subscriptions/{id}/change/options` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<SubscriptionChangeOption>` |  |
 | POST | `/v1/subscriptions/{id}/change/preview` | merchant | `merchant:customer:read`<br>`root:customer:read` | `ChangeSubscriptionParams` | 200 `SubscriptionChangePreview` |  |
+| GET | `/v1/subscriptions/{id}/items` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<SubscriptionItem>` |  |
+| POST | `/v1/subscriptions/{id}/items` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `AddSubscriptionItemParams` | 200 `SubscriptionItemChange`<br>202 `SubscriptionItemChange` | limit `off_channel`; `Idempotency-Key` |
+| POST | `/v1/subscriptions/{id}/items/preview` | merchant | `merchant:customer:read`<br>`root:customer:read` | `PreviewSubscriptionItemChangeParams` | 200 `SubscriptionItemChangePreview` |  |
+| PATCH | `/v1/subscriptions/{id}/items/{item_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateSubscriptionItemParams` | 200 `SubscriptionItemChange`<br>202 `SubscriptionItemChange` | limit `off_channel`; `Idempotency-Key` |
+| DELETE | `/v1/subscriptions/{id}/items/{item_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `SubscriptionItemChange` | limit `off_channel`; `Idempotency-Key` |
 | PUT | `/v1/subscriptions/{id}/payment-method` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `SetSubscriptionPaymentMethodParams` | 200 `Subscription` |  |
 | GET | `/v1/customers/{customer_id}/access-tenure` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `AccessTenure` |  |
 | GET | `/v1/entitlements` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CustomerEntitlement>` |  |

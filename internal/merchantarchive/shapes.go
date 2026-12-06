@@ -113,14 +113,30 @@ var operationShapes = func() map[string]shape {
 	})
 	nonexecution := keys("submitted_at code reason").with(map[string]shape{"binding": binding})
 	rebillDecline := keys("declined_at response_code provider_reference issuer_code issuer_text card_bin response_text").with(map[string]shape{"binding": binding})
-	renewal := keys("psp_id subscription_id customer_id from_price_id from_product_id price_id product_id product_name quantity amount:amount subtotal:amount discount_amount:amount tax_amount:amount tax_inclusive_amount:amount currency " +
+	creditGrant := keys("amount:amount currency expires_after_days starts_at expires_at")
+	taxAddress := keys("country state postal_code city line1")
+	customerTaxID := keys("type value")
+	taxLines := keys("position line_position tax_rate_id display_name jurisdiction tax_type rate_ppm inclusive taxable_amount:amount tax_amount:amount taxability_reason provider_ref")
+	renewalItem := keys("subscription_item_id position is_primary from_price_id from_product_id from_quantity price_id public_price_id product_id product_name description quantity " +
+		"unit_amount:amount amount:amount discount_amount:amount tax_amount:amount tax_inclusive_amount:amount access_duration_hours provider_access_default " +
+		"pending_action scheduled_change_at price_migration_id tax_code").with(map[string]shape{
+		"credit_grant": creditGrant,
+	})
+	renewal := keys("rail psp_id subscription_id customer_id from_price_id from_product_id price_id product_id product_name quantity amount:amount subtotal:amount discount_amount:amount tax_amount:amount tax_inclusive_amount:amount currency " +
 		"period_start period_end access_duration_hours provider_access_default scheduled_change_at price_migration_id recurring_interval_months calendar_anchor " +
-		"calendar_access_default subscription_discount_id discount_id discount_code_id tax_provider tax_calculation_id tax_exempt").with(map[string]shape{
-		"credit_grant":      keys("amount:amount currency expires_after_days starts_at expires_at"),
+		"calendar_access_default subscription_discount_id discount_id discount_code_id tax_provider tax_calculation_id tax_exempt removed_item_ids").with(map[string]shape{
+		"credit_grant":      creditGrant,
 		"discount_snapshot": keys("discount_id discount_code_id code name kind percent_bps amount:amount currency duration duration_cycles"),
-		"tax_address":       keys("country state postal_code city line1"),
-		"customer_tax_id":   keys("type value"),
-		"tax_lines":         keys("position line_position tax_rate_id display_name jurisdiction tax_type rate_ppm inclusive taxable_amount:amount tax_amount:amount taxability_reason provider_ref"),
+		"tax_address":       taxAddress,
+		"customer_tax_id":   customerTaxID,
+		"tax_lines":         taxLines,
+		"items":             renewalItem,
+	})
+	itemChange := keys("action item_id is_primary from_price_id from_product_id from_quantity tier_group subtotal:amount tax_amount:amount tax_inclusive_amount:amount " +
+		"tax_provider tax_calculation_id tax_exempt reason").with(map[string]shape{
+		"tax_address":     taxAddress,
+		"customer_tax_id": customerTaxID,
+		"tax_lines":       taxLines,
 	})
 	refundPayload := keys("original_payment_id reservation_id amount_cents:amount currency reason refund_reason revoke_access provider_target provider_transaction_id")
 	refundEvidence := keys("provider_refund_id refund_status recovered_receipt verified_existing destructive_no_effect status_code response_code failure_reason").
@@ -178,17 +194,17 @@ var operationShapes = func() map[string]shape {
 			"delayed_start declined not_executed request_refused response_code localization_id duplicate_refused gateway_refused failure_code resolved_absent " +
 			"released_unconfirmed release_reason avs_response cvv_response decline_transaction_id card_brand card_last4").
 			with(map[string]shape{"qualified_receipt": receipt, "operator_resolution": resolution}),
-		"initial_membership.payload": keys("request_fingerprint:digest purchase_idempotency_key psp email e2e_run_id requested_price").with(map[string]shape{
+		"initial_membership.payload": keys("request_fingerprint:digest purchase_idempotency_key psp email e2e_run_id requested_price item_request_digest:digest").with(map[string]shape{
 			"terms": keys("rail collection_policy subscription_id payment_id customer_id psp_id product_id price_id payment_method_id own_card awaiting_method product_name quantity " +
 				"amount:amount recurring_amount:amount currency accepted_at period_start period_end pending cancel_after_initial access_duration_hours " +
 				"provider_access_default recurring_interval_hours recurring_interval_months calendar_anchor calendar_access_default").
-				with(map[string]shape{"replaces": keys("subscription_id price_id period_end credit:amount"), "adds": keys("from_quantity")}),
+				with(map[string]shape{"replaces": keys("subscription_id price_id period_end credit:amount"), "adds": keys("from_quantity"), "item_change": itemChange}),
 			"instrument": instrument, "custodian_binding": hyperswitch,
 			"native_schedule": keys("plan_id start_date day_frequency plan_payments").
 				with(map[string]shape{"card": keys("FirstName LastName Address1 City State Zip Country")}),
 		}),
 		"initial_membership.result_evidence": keys("stripe_payment_intent_id authentication_required initial_submitted not_executed request_refused " +
-			"candidate_subscription_ids transaction_id subscription_id status message delayed_start verified_existing declined response_code localization_id " +
+			"candidate_subscription_ids transaction_id subscription_id subscription_item_id status message delayed_start verified_existing declined response_code localization_id " +
 			"provider_subscription_id").with(map[string]shape{
 			"qualified_initial_refusal": keys("kind response_code localization_id stripe_payment_intent_id stripe_failure_code stripe_decline_code advice_code " +
 				"network_advice_code network_decline_code").with(map[string]shape{"binding": binding}),

@@ -510,7 +510,28 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			return nil
 
 		}
-		if success && p.Terms.Adds != nil {
+		if success && p.Terms.ItemChange != nil {
+			transaction := ""
+			if paid {
+				transaction = receipt.TransactionID()
+			}
+			evidence["subscription_id"], evidence["subscription_item_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.SubscriptionID.String(), p.Terms.ItemChange.ItemID.String(), "", transaction, "success"
+			if p.Terms.ItemChange.Action == subscriptions.ItemMutationAdd {
+				evidence["message"] = "Added " + p.Terms.ProductName
+			} else {
+				evidence["message"] = "Updated " + p.Terms.ProductName
+			}
+			if receipt.ReversalKind() != "" {
+				evidence["message"] = "Payment reversed by the provider; subscription items unchanged"
+			} else if _, err := h.Collector.deps.lifecycle.ApplyItemMutationTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, p.PurchaseIdempotencyKey, p.Staff); err != nil {
+				return err
+			}
+			if paid {
+				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Collector.now()); err != nil {
+					return err
+				}
+			}
+		} else if success && p.Terms.Adds != nil {
 			transaction := ""
 			if paid {
 				transaction = receipt.TransactionID()

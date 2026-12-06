@@ -8,8 +8,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/tax"
 )
 
 const (
@@ -50,6 +52,14 @@ type Bill struct {
 	SourceKind, SourceKey         string
 	Currency                      string
 	Total                         int64
+	TaxAmount                     int64                   `json:"tax_amount,omitempty"`
+	TaxInclusiveAmount            int64                   `json:"tax_inclusive_amount,omitempty"`
+	TaxProvider                   billing.TaxProvider     `json:"tax_provider,omitempty"`
+	TaxCalculationID              *string                 `json:"tax_calculation_id,omitempty"`
+	TaxAddress                    *billing.TaxAddress     `json:"tax_address,omitempty"`
+	TaxExempt                     billing.TaxExempt       `json:"tax_exempt,omitempty"`
+	CustomerTaxID                 *billing.TaxID          `json:"customer_tax_id,omitempty"`
+	TaxLines                      []tax.CalculatedTaxLine `json:"tax_lines,omitempty"`
 	PeriodStart, PeriodEnd, DueAt time.Time
 	Lines                         []Line
 	ProviderReference             string
@@ -71,12 +81,14 @@ type Bill struct {
 // it was a catalog price. Amount is authoritative, including seat rounding.
 type Line struct {
 	ProviderAccessDefault                                            bool `json:"ProviderAccessDefault,omitempty"`
+	SubscriptionItemID                                               *uuid.UUID
 	PriceID, ProductID                                               *uuid.UUID
 	Description                                                      string
 	Quantity                                                         *int
 	UnitAmount, Amount                                               int64
 	DiscountAmount                                                   int64 `json:"discount_amount,omitempty"`
 	TaxAmount                                                        int64 `json:"tax_amount,omitempty"`
+	TaxInclusiveAmount                                               int64 `json:"tax_inclusive_amount,omitempty"`
 	Source                                                           string
 	BillingIntervalHours, BillingIntervalMonths, AccessDurationHours *int
 	Ownership, ClaimKey                                              string

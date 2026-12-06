@@ -33,13 +33,32 @@ import (
 // lifecycle (period, dunning) stays the subscription's; the invoice is what
 // the customer owes and pays.
 
+// RenewalLine is one recurring subscription item billed on a renewal invoice.
+type RenewalLine struct {
+	SubscriptionItemID    *uuid.UUID
+	PriceID               uuid.UUID
+	ProductID             uuid.UUID
+	Description           string
+	Quantity              *int
+	UnitAmount            int64
+	Amount                int64
+	DiscountAmount        int64
+	TaxAmount             int64
+	TaxInclusiveAmount    int64
+	BillingIntervalHours  *int
+	BillingIntervalMonths *int
+	AccessDurationHours   *int
+	CreditGrant           *models.CreditGrantSnapshot
+}
+
 // Renewal is one period of a subscription, at its frozen terms.
 type Renewal struct {
-	SubscriptionID uuid.UUID
-	CustomerID     uuid.UUID
-	PriceID        uuid.UUID
-	ProductID      uuid.UUID
-	Description    string
+	SubscriptionID     uuid.UUID
+	SubscriptionItemID *uuid.UUID
+	CustomerID         uuid.UUID
+	PriceID            uuid.UUID
+	ProductID          uuid.UUID
+	Description        string
 	// Quantity is the seats of a per-seat price; Amount is the period's
 	// total (Subtotal - DiscountAmount + TaxAmount).
 	Quantity              *int
@@ -64,6 +83,9 @@ type Renewal struct {
 	BillingIntervalMonths *int
 	AccessDurationHours   *int
 	CreditGrant           *models.CreditGrantSnapshot
+	// Lines are the individual recurring items billed on this renewal invoice.
+	// When empty, a single line is synthesized from the top-level fields.
+	Lines []RenewalLine
 	// CollectionMethod is how the renewal is collected: charge_automatically
 	// (the default) when its card can be charged, send_invoice when the
 	// customer must pay it by its case's end.
@@ -148,54 +170,105 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		}
 	}
 	if n == 1 {
-		var credit []byte
-		if r.CreditGrant != nil {
-			if err := r.CreditGrant.Validate(); err != nil {
+		lines := r.Lines
+		if len(lines) == 0 {
+			unit := subtotal
+			if r.Quantity != nil && *r.Quantity > 1 {
+				unit = subtotal / int64(*r.Quantity)
+			}
+			itemID := r.SubscriptionItemID
+			if itemID == nil {
+				if primary, perr := q.GetPrimarySubscriptionItem(ctx, gen.GetPrimarySubscriptionItemParams{
+					MerchantID:     merchantID,
+					SubscriptionID: r.SubscriptionID,
+				}); perr == nil {
+					pid := primary.ID
+					itemID = &pid
+				} else if !db.IsNotFound(perr) {
+					return gen.BillingInvoice{}, perr
+				}
+			}
+			lines = []RenewalLine{{
+				SubscriptionItemID:    itemID,
+				PriceID:               r.PriceID,
+				ProductID:             r.ProductID,
+				Description:           r.Description,
+				Quantity:              r.Quantity,
+				UnitAmount:            unit,
+				Amount:                subtotal,
+				DiscountAmount:        r.DiscountAmount,
+				TaxAmount:             r.TaxAmount,
+				TaxInclusiveAmount:    r.TaxInclusiveAmount,
+				BillingIntervalHours:  r.BillingIntervalHours,
+				BillingIntervalMonths: r.BillingIntervalMonths,
+				AccessDurationHours:   r.AccessDurationHours,
+				CreditGrant:           r.CreditGrant,
+			}}
+		}
+		lineIDs := make([]uuid.UUID, 0, len(lines))
+		for pos, ln := range lines {
+			var credit []byte
+			if ln.CreditGrant != nil {
+				if err := ln.CreditGrant.Validate(); err != nil {
+					return gen.BillingInvoice{}, err
+				}
+				var err error
+				if credit, err = json.Marshal(ln.CreditGrant); err != nil {
+					return gen.BillingInvoice{}, err
+				}
+			}
+			quantity, err := LineInt32(ln.Quantity)
+			if err != nil {
 				return gen.BillingInvoice{}, err
 			}
-			var err error
-			if credit, err = json.Marshal(r.CreditGrant); err != nil {
+			interval, err := LineInt32(ln.BillingIntervalHours)
+			if err != nil {
 				return gen.BillingInvoice{}, err
 			}
-		}
-		quantity, err := LineInt32(r.Quantity)
-		if err != nil {
-			return gen.BillingInvoice{}, err
-		}
-		interval, err := LineInt32(r.BillingIntervalHours)
-		if err != nil {
-			return gen.BillingInvoice{}, err
-		}
-		months, err := LineInt32(r.BillingIntervalMonths)
-		if err != nil {
-			return gen.BillingInvoice{}, err
-		}
-		access, err := LineInt32(r.AccessDurationHours)
-		if err != nil {
-			return gen.BillingInvoice{}, err
-		}
-		unit := subtotal
-		if r.Quantity != nil && *r.Quantity > 1 {
-			unit = subtotal / int64(*r.Quantity)
-		}
-		// The subscription holds the product: the line names it.
-		product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: r.ProductID})
-		if err != nil {
-			return gen.BillingInvoice{}, err
-		}
-		claim := ownership.Key(product.ID, product.TierGroup)
-		line := uuidutil.NewV7()
-		if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{MerchantID: merchantID, ID: line, InvoiceID: id, CustomerID: r.CustomerID, Position: 0,
-			PriceID: r.PriceID, ProductID: r.ProductID, Description: r.Description, Quantity: quantity, UnitAmount: unit, Amount: subtotal, DiscountAmount: r.DiscountAmount,
-			TaxAmount: r.TaxAmount, TaxInclusiveAmount: r.TaxInclusiveAmount,
-			Ownership: string(catalog.OwnershipUnique), ClaimKey: &claim, BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, CreditGrant: credit, Now: now}); err != nil {
-			return gen.BillingInvoice{}, err
-		}
-		if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: merchantID, ID: line, SubscriptionID: &r.SubscriptionID}); err != nil {
-			return gen.BillingInvoice{}, err
+			months, err := LineInt32(ln.BillingIntervalMonths)
+			if err != nil {
+				return gen.BillingInvoice{}, err
+			}
+			access, err := LineInt32(ln.AccessDurationHours)
+			if err != nil {
+				return gen.BillingInvoice{}, err
+			}
+			unit := ln.UnitAmount
+			if unit == 0 && ln.Amount > 0 {
+				unit = ln.Amount
+				if ln.Quantity != nil && *ln.Quantity > 1 {
+					unit = ln.Amount / int64(*ln.Quantity)
+				}
+			}
+			product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: ln.ProductID})
+			if err != nil {
+				return gen.BillingInvoice{}, err
+			}
+			claim := ownership.Key(product.ID, product.TierGroup)
+			lineID := uuidutil.NewV7()
+			if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{
+				MerchantID: merchantID, ID: lineID, InvoiceID: id, CustomerID: r.CustomerID, Position: int32(pos), // #nosec G115 -- capped by MaxSubscriptionItems
+				PriceID: ln.PriceID, ProductID: ln.ProductID, Description: ln.Description, Quantity: quantity,
+				UnitAmount: unit, Amount: ln.Amount, DiscountAmount: ln.DiscountAmount,
+				TaxAmount: ln.TaxAmount, TaxInclusiveAmount: ln.TaxInclusiveAmount,
+				Ownership: string(catalog.OwnershipUnique), ClaimKey: &claim,
+				BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access,
+				CreditGrant: credit, Now: now,
+			}); err != nil {
+				return gen.BillingInvoice{}, err
+			}
+			if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{
+				MerchantID:         merchantID,
+				ID:                 lineID,
+				SubscriptionID:     &r.SubscriptionID,
+				SubscriptionItemID: ln.SubscriptionItemID,
+			}); err != nil {
+				return gen.BillingInvoice{}, err
+			}
+			lineIDs = append(lineIDs, lineID)
 		}
 		if len(r.TaxLines) > 0 {
-			if err := insertInvoiceTaxLines(ctx, q, merchantID, id, []uuid.UUID{line}, r.TaxLines, now); err != nil {
+			if err := insertInvoiceTaxLines(ctx, q, merchantID, id, lineIDs, r.TaxLines, now); err != nil {
 				return gen.BillingInvoice{}, err
 			}
 		}

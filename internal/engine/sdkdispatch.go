@@ -451,6 +451,65 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.CancelSubscription(ctx, id, p)
 	},
+	"GET /v1/subscriptions/{id}/items": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseSubscriptionID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.ListSubscriptionItems(ctx, id)
+	},
+	"POST /v1/subscriptions/{id}/items": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseSubscriptionID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.AddSubscriptionItemParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.AddSubscriptionItem(ctx, id, p, req.IdempotencyKey)
+	},
+	"POST /v1/subscriptions/{id}/items/preview": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseSubscriptionID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.PreviewSubscriptionItemChangeParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.PreviewSubscriptionItemChange(ctx, id, p)
+	},
+	"PATCH /v1/subscriptions/{id}/items/{item_id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseSubscriptionID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		itemID, err := billing.ParseSubscriptionItemID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateSubscriptionItemParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateSubscriptionItem(ctx, id, itemID, p, req.IdempotencyKey)
+	},
+	"DELETE /v1/subscriptions/{id}/items/{item_id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseSubscriptionID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		itemID, err := billing.ParseSubscriptionItemID(req.Args[1])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.RemoveSubscriptionItemParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.RemoveSubscriptionItem(ctx, id, itemID, p, req.IdempotencyKey)
+	},
 
 	// Checkouts
 	"GET /v1/checkout-sessions": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {

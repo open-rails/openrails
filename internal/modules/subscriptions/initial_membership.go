@@ -50,6 +50,9 @@ type InitialMembershipPayload struct {
 	// RequestedPrice is the price reference a tier upgrade named (an id or
 	// price key); a replay may name either it or the canonical price id.
 	RequestedPrice string `json:"requested_price,omitempty"`
+	// ItemRequestDigest freezes the canonical request parameters for a paid
+	// mid-cycle subscription item mutation so replays reject parameter drift.
+	ItemRequestDigest string `json:"item_request_digest,omitempty"`
 	// Staff charge a change at the customer's request: merchant-initiated,
 	// under the card's recurring agreement.
 	Staff *StaffChange `json:"staff,omitempty"`

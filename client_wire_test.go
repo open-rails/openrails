@@ -86,6 +86,7 @@ func drain[T any](seq iter.Seq2[T, error]) error {
 func TestOperationsSendTheirRoutes(t *testing.T) {
 	ctx := t.Context()
 	customer, sub, pay := billing.CustomerID(uuid.New()), billing.SubscriptionID(uuid.New()), billing.PaymentID(uuid.New())
+	subItem := billing.SubscriptionItemID(uuid.New())
 	invoice, session, grant := billing.InvoiceID(uuid.New()), billing.CheckoutSessionID(uuid.New()), billing.EntitlementGrantID(uuid.New())
 	prod, walletGrant, mig := billing.ProductID(uuid.New()), billing.CreditGrantID(uuid.New()), billing.PriceMigrationID(uuid.New())
 	webhookEndpoint := billing.WebhookEndpointID(uuid.New())
@@ -246,6 +247,25 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		}},
 		{"POST /v1/subscriptions/{id}/cancel", "/v1/subscriptions/" + sub.String() + "/cancel", "", billing.CancelSubscriptionParams{Reason: "ban"}, func(c *Client) error {
 			_, err := c.Subscriptions().Cancel(ctx, sub, billing.CancelSubscriptionParams{Reason: "ban"})
+			return err
+		}},
+		{"GET /v1/subscriptions/{id}/items", "/v1/subscriptions/" + sub.String() + "/items", "", nil, func(c *Client) error {
+			return drain(c.Subscriptions().ListItems(ctx, sub))
+		}},
+		{"POST /v1/subscriptions/{id}/items", "/v1/subscriptions/" + sub.String() + "/items", "item-add-1", billing.AddSubscriptionItemParams{PriceID: price, ProrationBehavior: "none"}, func(c *Client) error {
+			_, err := c.Subscriptions().CreateItem(ctx, sub, billing.AddSubscriptionItemParams{PriceID: price, ProrationBehavior: "none"}, WithIdempotencyKey("item-add-1"))
+			return err
+		}},
+		{"POST /v1/subscriptions/{id}/items/preview", "/v1/subscriptions/" + sub.String() + "/items/preview", "", billing.PreviewSubscriptionItemChangeParams{Action: "add", PriceID: &price}, func(c *Client) error {
+			_, err := c.Subscriptions().PreviewItemChange(ctx, sub, billing.PreviewSubscriptionItemChangeParams{Action: "add", PriceID: &price})
+			return err
+		}},
+		{"PATCH /v1/subscriptions/{id}/items/{item_id}", "/v1/subscriptions/" + sub.String() + "/items/" + subItem.String(), "item-upd-1", billing.UpdateSubscriptionItemParams{Effective: "period_end"}, func(c *Client) error {
+			_, err := c.Subscriptions().UpdateItem(ctx, sub, subItem, billing.UpdateSubscriptionItemParams{Effective: "period_end"}, WithIdempotencyKey("item-upd-1"))
+			return err
+		}},
+		{"DELETE /v1/subscriptions/{id}/items/{item_id}", "/v1/subscriptions/" + sub.String() + "/items/" + subItem.String(), "item-rem-1", billing.RemoveSubscriptionItemParams{Effective: "period_end"}, func(c *Client) error {
+			_, err := c.Subscriptions().DeleteItem(ctx, sub, subItem, billing.RemoveSubscriptionItemParams{Effective: "period_end"}, WithIdempotencyKey("item-rem-1"))
 			return err
 		}},
 		{"GET /v1/checkout-sessions", "/v1/checkout-sessions", "", billing.CheckoutSessionListParams{CustomerID: customer}, func(c *Client) error {

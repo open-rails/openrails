@@ -344,6 +344,7 @@ func (r Route) authority() error {
 // a GET writes.
 var queryRoutes = map[string]bool{
 	"POST /v1/subscriptions/{id}/change/preview": true,
+	"POST /v1/subscriptions/{id}/items/preview":  true,
 	"POST /v1/price-migrations/preview":          true,
 	"POST /v1/psps/routing-preview":              true,
 	"POST /v1/metrics/query":                     true,

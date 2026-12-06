@@ -210,6 +210,85 @@ type ScheduledItemChange struct {
 	Product     *ProductSummary `json:"product,omitempty"`
 }
 
+// AddSubscriptionItemParams adds a recurring add-on item to an active engine
+// subscription. ProrationBehavior defaults to "create_prorations" (customer
+// prorated charge now); merchant staff may pass "none" to add the item now
+// with $0 charged until the next renewal.
+type AddSubscriptionItemParams struct {
+	PriceID           PriceID `json:"price_id"`
+	Quantity          *int    `json:"quantity,omitempty"`
+	ProrationBehavior string  `json:"proration_behavior,omitempty"`
+	Reason            string  `json:"reason,omitempty"`
+}
+
+// UpdateSubscriptionItemParams updates a live subscription item's price,
+// quantity, or scheduled change. Effective is "now" or "period_end" (defaults
+// to "now" for customer increases/upgrades and "period_end" for decreases,
+// downgrades, and staff changes unless ProrationBehavior is "none").
+type UpdateSubscriptionItemParams struct {
+	PriceID               *PriceID `json:"price_id,omitempty"`
+	Quantity              *int     `json:"quantity,omitempty"`
+	Effective             string   `json:"effective,omitempty"`
+	ProrationBehavior     string   `json:"proration_behavior,omitempty"`
+	CancelScheduledChange bool     `json:"cancel_scheduled_change,omitempty"`
+	Reason                string   `json:"reason,omitempty"`
+}
+
+// RemoveSubscriptionItemParams removes a non-primary subscription item.
+// Effective defaults to "period_end"; staff may pass "now" (and optionally
+// RevokeAccess) to remove immediately without a cash refund.
+type RemoveSubscriptionItemParams struct {
+	Effective    string `form:"effective" json:"effective,omitempty"`
+	RevokeAccess bool   `form:"revoke_access" json:"revoke_access,omitempty"`
+	Reason       string `form:"reason" json:"reason,omitempty"`
+}
+
+// PreviewSubscriptionItemChangeParams dry-runs an add, update, or remove
+// mutation without writing to the database.
+type PreviewSubscriptionItemChangeParams struct {
+	Action            string              `json:"action"`
+	ItemID            *SubscriptionItemID `json:"item_id,omitempty"`
+	PriceID           *PriceID            `json:"price_id,omitempty"`
+	Quantity          *int                `json:"quantity,omitempty"`
+	Effective         string              `json:"effective,omitempty"`
+	ProrationBehavior string              `json:"proration_behavior,omitempty"`
+}
+
+// SubscriptionItemChange is the result of adding, updating, or removing a
+// subscription item.
+type SubscriptionItemChange struct {
+	Status           string              `json:"status"`
+	Effective        string              `json:"effective"`
+	SubscriptionID   SubscriptionID      `json:"subscription_id"`
+	ItemID           *SubscriptionItemID `json:"item_id,omitempty"`
+	Item             *SubscriptionItem   `json:"item,omitempty"`
+	Rail             Rail                `json:"rail"`
+	NextAction       *NextAction         `json:"next_action,omitempty"`
+	TransactionID    *string             `json:"transaction_id,omitempty"`
+	Currency         catalog.Currency    `json:"currency"`
+	AmountDueNow     catalog.Decimal     `json:"amount_due_now"`
+	TaxAmount        catalog.Decimal     `json:"tax_amount,omitempty"`
+	NextChargeAmount catalog.Decimal     `json:"next_charge_amount"`
+	NextChargeDate   *time.Time          `json:"next_charge_date,omitempty"`
+	Message          string              `json:"message,omitempty"`
+}
+
+// SubscriptionItemChangePreview is the read-only quote for a subscription item
+// add, update, or remove operation.
+type SubscriptionItemChangePreview struct {
+	Effective        string              `json:"effective"`
+	ItemID           *SubscriptionItemID `json:"item_id,omitempty"`
+	PriceID          *PriceID            `json:"price_id,omitempty"`
+	Quantity         *int                `json:"quantity,omitempty"`
+	Rail             Rail                `json:"rail"`
+	Currency         catalog.Currency    `json:"currency"`
+	AmountDueNow     catalog.Decimal     `json:"amount_due_now"`
+	TaxAmount        catalog.Decimal     `json:"tax_amount,omitempty"`
+	NextChargeAmount catalog.Decimal     `json:"next_charge_amount"`
+	NextChargeDate   *time.Time          `json:"next_charge_date,omitempty"`
+	Message          string              `json:"message,omitempty"`
+}
+
 // SubscriptionTerms are what a subscription bills each cycle for all its
 // seats: the terms its provider states (a read of the provider records them),
 // else its price's. Exactly one interval is set. MonthlyAmount is Amount over

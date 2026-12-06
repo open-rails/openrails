@@ -11,6 +11,23 @@ import (
 var (
 	priceMigrationErrors       = codes("invalid_param", "price_change_currency_mismatch", "price_change_target_archived", "resource_not_found")
 	priceMigrationCreateErrors = codes("invalid_param", "price_change_currency_mismatch", "price_change_target_archived", "price_migration_in_progress", "resource_not_found")
+	subscriptionItemErrors     = codes(
+		"already_owned", "card_declined", "customer_action_required", "customer_email_required",
+		"default_payment_method_required", "entitlement_required",
+		"idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused",
+		"invalid_param", "payment_duplicate_refused", "payment_method_stale", "payment_provider_rejected",
+		"price_change_currency_mismatch", "provider_writes_disabled", "quantity_not_allowed",
+		"rebill_terms_committed", "resource_access_denied", "resource_conflict", "resource_not_found",
+		"service_unavailable", "subscription_change_cycle_unknown", "subscription_change_idempotency_conflict",
+		"subscription_change_idempotency_key_required", "subscription_change_in_flight",
+		"subscription_change_period_unknown", "subscription_change_renewal_due",
+		"subscription_change_target_inactive", "subscription_item_cadence_mismatch",
+		"subscription_item_cannot_remove_primary", "subscription_item_credit_unsupported",
+		"subscription_item_limit_exceeded", "subscription_item_not_found",
+		"subscription_multi_item_unsupported_on_rail", "subscription_not_active",
+		"tax_address_required", "tax_calculation_failed",
+	)
+	customerSubscriptionItemErrors = append(codes("authentication_required"), subscriptionItemErrors...)
 )
 
 // subscriptionsRoutes is recurring agreements: reading, canceling, resuming
@@ -54,6 +71,24 @@ var subscriptionsRoutes = []Route{
 			"when it would take effect, without changing anything. A staff change charges nothing and waits for " +
 			"the next renewal.",
 		Request: handlers.ChangeSubscriptionRequest{}, Responses: []Reply{{200, billing.SubscriptionChangePreview{}}}, Errors: codes("card_declined", "customer_action_required", "customer_email_required", "invalid_param", "payment_method_stale", "payment_provider_rejected", "price_change_currency_mismatch", "resource_not_found", "resource_not_found", "quantity_not_allowed", "resource_conflict", "resource_not_found", "service_unavailable", "subscription_change_already_scheduled", "subscription_change_credit_exceeds_price", "subscription_change_cycle_unknown", "subscription_change_in_flight", "subscription_change_period_unknown", "subscription_change_provider_conflict", "subscription_change_renewal_due", "subscription_change_requires_linked_plan", "subscription_change_target_inactive", "subscription_change_unsupported_on_rail", "subscription_not_active", "resource_not_found"), Handler: h(handlers.AdminPreviewSubscriptionChange)},
+	{Method: GET, Path: "/v1/subscriptions/{id}/items", Group: Admin, Auth: AuthMerchant, Name: "ListSubscriptionItems", Level: LevelRead,
+		Doc:       "ListSubscriptionItems lists the live recurring items of one subscription in position order.",
+		Responses: []Reply{{200, billing.ListPage[billing.SubscriptionItem]{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.AdminListSubscriptionItems)},
+	{Method: POST, Path: "/v1/subscriptions/{id}/items", Group: Admin, Auth: AuthMerchant, Name: "AddSubscriptionItem", Level: LevelUpdate, Limit: middleware.AdminOperationOffChannel, IdempotencyKey: true,
+		Doc: "AddSubscriptionItem adds a recurring add-on item to an active engine subscription. Staff requests " +
+			"never initiate an off-session charge: pass proration_behavior=\"none\" to add immediately with $0 due now.",
+		Request: billing.AddSubscriptionItemParams{}, Responses: []Reply{{200, billing.SubscriptionItemChange{}}, {202, billing.SubscriptionItemChange{}}}, Errors: subscriptionItemErrors, Handler: h(handlers.AdminAddSubscriptionItem)},
+	{Method: POST, Path: "/v1/subscriptions/{id}/items/preview", Group: Admin, Auth: AuthMerchant, Name: "PreviewSubscriptionItemChange", Level: LevelRead,
+		Doc:     "PreviewSubscriptionItemChange quotes adding, updating, or removing a subscription item without mutating state.",
+		Request: billing.PreviewSubscriptionItemChangeParams{}, Responses: []Reply{{200, billing.SubscriptionItemChangePreview{}}}, Errors: subscriptionItemErrors, Handler: h(handlers.AdminPreviewSubscriptionItemChange)},
+	{Method: PATCH, Path: "/v1/subscriptions/{id}/items/{item_id}", Group: Admin, Auth: AuthMerchant, Name: "UpdateSubscriptionItem", Level: LevelUpdate, Limit: middleware.AdminOperationOffChannel, IdempotencyKey: true,
+		Doc: "UpdateSubscriptionItem updates a live subscription item's price, seats, or scheduled change. Staff " +
+			"requests never initiate an off-session charge.",
+		Request: billing.UpdateSubscriptionItemParams{}, Responses: []Reply{{200, billing.SubscriptionItemChange{}}, {202, billing.SubscriptionItemChange{}}}, Errors: subscriptionItemErrors, Handler: h(handlers.AdminUpdateSubscriptionItem)},
+	{Method: DELETE, Path: "/v1/subscriptions/{id}/items/{item_id}", Group: Admin, Auth: AuthMerchant, Name: "RemoveSubscriptionItem", Level: LevelUpdate, Limit: middleware.AdminOperationOffChannel, IdempotencyKey: true,
+		Doc: "RemoveSubscriptionItem schedules removal of a non-primary subscription item at period_end, or " +
+			"removes it immediately when effective=\"now\" (with optional revoke_access).",
+		Query: billing.RemoveSubscriptionItemParams{}, Responses: []Reply{{200, billing.SubscriptionItemChange{}}}, Errors: subscriptionItemErrors, Handler: h(handlers.AdminRemoveSubscriptionItem)},
 	{Method: PUT, Path: "/v1/subscriptions/{id}/payment-method", Group: Admin, Auth: AuthMerchant, Name: "SetSubscriptionPaymentMethod", Level: LevelUpdate,
 		Doc: "SetSubscriptionPaymentMethod gives a subscription its own card, another of the customer's saved " +
 			"cards, or with a nil PaymentMethodID makes it follow the customer's default card, " +
@@ -97,4 +132,14 @@ var subscriptionsRoutes = []Route{
 		Responses: []Reply{{200, billing.ListPage[billing.SubscriptionChangeOption]{}}}, Errors: codes("authentication_required", "invalid_param", "resource_conflict", "service_unavailable", "subscription_change_in_flight", "subscription_not_active", "resource_not_found"), Handler: h(handlers.SubscriptionChangeOptions)},
 	{Method: POST, Path: "/v1/me/subscriptions/{id}/change/preview", Group: Customer, Auth: AuthCustomer,
 		Request: handlers.PreviewSubscriptionChangeParams{}, Responses: []Reply{{200, billing.SubscriptionChangePreview{}}}, Errors: codes("authentication_required", "card_declined", "customer_email_required", "invalid_param", "payment_method_stale", "payment_provider_rejected", "price_change_currency_mismatch", "resource_not_found", "resource_not_found", "quantity_not_allowed", "resource_conflict", "resource_not_found", "service_unavailable", "subscription_change_already_scheduled", "subscription_change_credit_exceeds_price", "subscription_change_cycle_unknown", "subscription_change_in_flight", "subscription_change_period_unknown", "subscription_change_provider_conflict", "subscription_change_renewal_due", "subscription_change_requires_linked_plan", "subscription_change_target_inactive", "subscription_change_unsupported_on_rail", "subscription_not_active", "resource_not_found"), Handler: h(handlers.PreviewSubscriptionChange)},
+	{Method: GET, Path: "/v1/me/subscriptions/{id}/items", Group: Customer, Auth: AuthCustomer,
+		Responses: []Reply{{200, billing.ListPage[billing.SubscriptionItem]{}}}, Errors: codes("authentication_required", "invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.ListMySubscriptionItems)},
+	{Method: POST, Path: "/v1/me/subscriptions/{id}/items", Group: Customer, Auth: AuthCustomer, IdempotencyKey: true,
+		Request: billing.AddSubscriptionItemParams{}, Responses: []Reply{{200, billing.SubscriptionItemChange{}}, {202, billing.SubscriptionItemChange{}}}, Errors: customerSubscriptionItemErrors, Handler: h(handlers.AddMySubscriptionItem)},
+	{Method: POST, Path: "/v1/me/subscriptions/{id}/items/preview", Group: Customer, Auth: AuthCustomer,
+		Request: billing.PreviewSubscriptionItemChangeParams{}, Responses: []Reply{{200, billing.SubscriptionItemChangePreview{}}}, Errors: customerSubscriptionItemErrors, Handler: h(handlers.PreviewMySubscriptionItemChange)},
+	{Method: PATCH, Path: "/v1/me/subscriptions/{id}/items/{item_id}", Group: Customer, Auth: AuthCustomer, IdempotencyKey: true,
+		Request: billing.UpdateSubscriptionItemParams{}, Responses: []Reply{{200, billing.SubscriptionItemChange{}}, {202, billing.SubscriptionItemChange{}}}, Errors: customerSubscriptionItemErrors, Handler: h(handlers.UpdateMySubscriptionItem)},
+	{Method: DELETE, Path: "/v1/me/subscriptions/{id}/items/{item_id}", Group: Customer, Auth: AuthCustomer, IdempotencyKey: true,
+		Query: billing.RemoveSubscriptionItemParams{}, Responses: []Reply{{200, billing.SubscriptionItemChange{}}}, Errors: customerSubscriptionItemErrors, Handler: h(handlers.RemoveMySubscriptionItem)},
 }

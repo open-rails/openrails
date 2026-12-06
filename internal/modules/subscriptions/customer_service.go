@@ -352,6 +352,16 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		}
 		locked.SetCancelReason(reason)
 		locked.DeletionScheduledAt = subscription.DeletionScheduledAt
+		if err := dropPendingChange(ctx, txdb, locked, now); err != nil {
+			return fmt.Errorf("failed to clear pending change: %w", err)
+		}
+		if err := txdb.Gen(ctx).ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
+			MerchantID:     locked.MerchantID,
+			SubscriptionID: locked.ID,
+			UpdatedAt:      now,
+		}); err != nil {
+			return fmt.Errorf("failed to clear pending subscription items: %w", err)
+		}
 		if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, locked, now); err != nil {
 			return fmt.Errorf("failed to update subscription status: %w", err)
 		}
