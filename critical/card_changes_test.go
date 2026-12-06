@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -84,7 +84,7 @@ func nmiAdvisoryPull(t *testing.T, a *authorityWorld, since time.Time) {
 	client.UseTransport(a.deps.NMITransport)
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
-	engine := reconcile.NewEngine(database, embedded.Graph(a.engine).Config, nil, map[reconcile.Provider]reconcile.RailFetcher{reconcile.ProviderNMI: nmirail.NewFetcher(client)}, nil)
+	engine := reconcile.NewEngine(database, internalengine.Graph(a.engine).Config, nil, map[reconcile.Provider]reconcile.RailFetcher{reconcile.ProviderNMI: nmirail.NewFetcher(client)}, nil)
 	engine.Now = a.clock.Now
 	binding := reconcile.PSPBinding{ID: psp.ID.UUID(), Rail: "nmi", AccountID: psp.GatewayID}
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {

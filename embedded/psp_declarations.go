@@ -1,4 +1,4 @@
-package openrails
+package embedded
 
 import (
 	"time"

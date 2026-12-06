@@ -26,7 +26,7 @@ import (
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/jobargs"
@@ -96,7 +96,7 @@ func TestWebhookEndpoints(t *testing.T) {
 	t.Run("crud-secret-lifecycle-rotation-pagination-audit-and-archive-safety", func(t *testing.T) {
 		a, _ := newWebhookEndpointWorld(t)
 		ctx := t.Context()
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		mid := a.alpha.MerchantID()
 
 		// Advance the merchant's eventlog_streams.position so we verify new
@@ -374,7 +374,7 @@ func TestWebhookEndpoints(t *testing.T) {
 	t.Run("max-16-active-endpoints-and-vault-failure-safety", func(t *testing.T) {
 		a, v := newWebhookEndpointWorld(t)
 		ctx := t.Context()
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		mid := a.alpha.MerchantID()
 
 		// Create 16 endpoints (the maximum).
@@ -462,7 +462,7 @@ func TestWebhookEndpoints(t *testing.T) {
 	t.Run("dispatch-delivery-dual-key-rotation-test-deliveries-and-replay", func(t *testing.T) {
 		a, _ := newWebhookEndpointWorld(t)
 		ctx := t.Context()
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		mid := a.alpha.MerchantID()
 		configCred := consoleStaff(t, a, "webhook-delivery-admin", billing.MerchantConfigRead, billing.MerchantConfigManage)
 
@@ -801,7 +801,7 @@ func TestWebhookEndpoints(t *testing.T) {
 	t.Run("retries-exhaustion-ssrf-erased-event-and-retention-sweep", func(t *testing.T) {
 		a, _ := newWebhookEndpointWorld(t)
 		ctx := t.Context()
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		mid := a.alpha.MerchantID()
 		mctx := merchant.WithID(ctx, mid)
 
@@ -1019,7 +1019,7 @@ func TestWebhookEndpoints(t *testing.T) {
 	t.Run("reenable-no-backfill-readonly-snooze-pre-http-errors-and-pending-guard", func(t *testing.T) {
 		a, _ := newWebhookEndpointWorld(t)
 		ctx := t.Context()
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		mid := a.alpha.MerchantID()
 		mctx := merchant.WithID(ctx, mid)
 

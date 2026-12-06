@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 )
@@ -70,7 +71,7 @@ func changedFields(t *testing.T, e billing.LogEntry) map[string]map[string]any {
 // Trust tiers are gone: a merchant document or catalog naming them is
 // refused rather than loaded without the limits it declares.
 func trustTiersRemoved(t *testing.T) {
-	_, _, err := openrails.ParseMerchantDocument([]byte("slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: builder, requirements: [{net_paid_amount: 5 USD}]}]\n"))
+	_, _, err := embedded.ParseMerchantDocument([]byte("slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: builder, requirements: [{net_paid_amount: 5 USD}]}]\n"))
 	require.ErrorContains(t, err, "removed: OpenRails has no trust tiers")
 	for _, document := range []string{
 		"schema_version: 1\ntier_entitlements: {builder: [perks]}\n",
@@ -146,7 +147,7 @@ func failedUsageWindowsRemoved(t *testing.T) {
 		"billing_policy: {bad_spend_windows: [{key: hour, window_seconds: 3600, limit: 1 USD}]}":             "billing_policy: removed",
 		"billing_policy: {levels: [{entitlement: t, bad_spend_windows: [], outstanding_cap_amount: 5 USD}]}": "billing_policy: removed",
 	} {
-		_, _, err := openrails.ParseMerchantDocument([]byte("slug: shop\ndisplay_name: Shop\n" + key + "\n"))
+		_, _, err := embedded.ParseMerchantDocument([]byte("slug: shop\ndisplay_name: Shop\n" + key + "\n"))
 		require.ErrorContains(t, err, refusal, key)
 	}
 
@@ -170,10 +171,10 @@ func billingPolicyRemoved(t *testing.T) {
 		"billing_policy_bindings: [{policy: starter}]",
 		"arrears_grace_days: 7",
 	} {
-		_, _, err := openrails.ParseMerchantDocument([]byte("slug: shop\ndisplay_name: Shop\n" + key + "\n"))
+		_, _, err := embedded.ParseMerchantDocument([]byte("slug: shop\ndisplay_name: Shop\n" + key + "\n"))
 		require.ErrorContains(t, err, ": removed: ", key)
 	}
-	_, _, err := openrails.ParseMerchantDocument([]byte("slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD}\n"))
+	_, _, err := embedded.ParseMerchantDocument([]byte("slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD}\n"))
 	require.ErrorContains(t, err, "usage_billing.currencies sets each currency's credit_limit, collection_threshold, delinquency_grace_days and delinquency_floor")
 
 	a, _ := newPSPWorld(t)

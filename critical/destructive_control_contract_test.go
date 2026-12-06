@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/stretchr/testify/require"
 )
@@ -112,7 +113,7 @@ func TestDestructiveControls(t *testing.T) {
 		// The host's own handle names no person, and the person whose action
 		// opened the trip cannot reset it, however the host names them.
 		trigger, _, _ := holdEvidence(t, a.alpha, hold)
-		self, err := a.alpha.ActingFor(trigger)
+		self, err := embedded.ActingFor(a.alpha, trigger)
 		require.NoError(t, err)
 		for _, client := range []*openrails.Client{a.alphaRemote, a.betaRemote, a.alpha, self} {
 			_, err := invoke[*billing.Incident](t.Context(), client, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "untrusted clear"})
@@ -140,7 +141,7 @@ func TestDestructiveControls(t *testing.T) {
 	})
 	t.Run("OR-J34-S03/reviewed-clear-resumes-action-without-replaying-prior-effects", func(t *testing.T) {
 		a, grants, hold := hostHeldAccess(t)
-		reviewer, err := a.alpha.ActingFor(holdReviewer)
+		reviewer, err := embedded.ActingFor(a.alpha, holdReviewer)
 		require.NoError(t, err)
 		reset, err := invoke[*billing.Incident](t.Context(), reviewer, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed seven independent corrections"})
 		require.NoError(t, err)
@@ -180,9 +181,9 @@ func TestDestructiveControls(t *testing.T) {
 	})
 	t.Run("OR-J34-S31/a-remote-handle-refuses-acting-for", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		_, err := a.alphaRemote.ActingFor(holdReviewer)
+		_, err := embedded.ActingFor(a.alphaRemote, holdReviewer)
 		require.Error(t, err, "a remote handle's credential names its caller")
-		reviewer, err := a.alpha.ActingFor(holdReviewer)
+		reviewer, err := embedded.ActingFor(a.alpha, holdReviewer)
 		require.NoError(t, err)
 		_, err = openrails.NewGate(reviewer, openrails.GateDeps{})
 		require.Error(t, err, "a gate serves every request, so it takes the merchant's own handle")

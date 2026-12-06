@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -25,7 +26,7 @@ import (
 // declareCheckoutPage declares the payment page on a loopback origin of its
 // own, from the built assets, before the engine is built;
 // serveCheckoutPage serves it there.
-func declareCheckoutPage(t *testing.T, cfg *openrails.Config, deps *openrails.Deps) *httptest.Server {
+func declareCheckoutPage(t *testing.T, cfg *embedded.Config, deps *embedded.Deps) *httptest.Server {
 	t.Helper()
 	assets := os.Getenv("OPENRAILS_CRITICAL_PAYMENT_ASSETS")
 	require.NotEmpty(t, assets, "built real payment assets are mandatory")
@@ -36,7 +37,7 @@ func declareCheckoutPage(t *testing.T, cfg *openrails.Config, deps *openrails.De
 	return server
 }
 
-func serveCheckoutPage(t *testing.T, server *httptest.Server, engine *openrails.Engine) *httptest.Server {
+func serveCheckoutPage(t *testing.T, server *httptest.Server, engine *embedded.Engine) *httptest.Server {
 	t.Helper()
 	origin, handler := engine.CheckoutPage()
 	require.Equal(t, "http://"+server.Listener.Addr().String(), origin)

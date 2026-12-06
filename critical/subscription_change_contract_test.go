@@ -21,7 +21,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -515,7 +515,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		var mandate string
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+mandates+" WHERE merchant_id = $1 AND subscription_id = $2 AND status NOT IN ('revoked', 'ended')", mid, sub.ID.UUID()).Scan(&mandate))
 		require.Equal(t, "active", mandate)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		require.NoError(t, merchantarchive.Export(t.Context(), rt.DB, a.clock, a.alpha.MerchantID(), io.Discard))
 		p.core.SetDecline("4242", "")
 		fleet := startFleet(t, a.world)
@@ -697,7 +697,7 @@ func TestEngineInPlaceUpgrades(t *testing.T) {
 		require.Equal(t, sub.ID, *changed.SubscriptionID)
 
 		// Load the accepted upgrade intent terms before a subsequent renewal mutates sub again.
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		var intentID uuid.UUID
 		require.NoError(t, a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
@@ -774,7 +774,7 @@ func TestEngineInPlaceUpgrades(t *testing.T) {
 		sameInstant(t, jan31.Add(720*time.Hour), *windows.Items[0].EndsAt)
 
 		// Archive export must validate cleanly without complaining about access mismatch.
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		require.NoError(t, merchantarchive.Export(t.Context(), rt.DB, a.clock, a.alpha.MerchantID(), io.Discard))
 	})
 

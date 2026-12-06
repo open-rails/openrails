@@ -1,4 +1,4 @@
-package openrails
+package embedded
 
 import (
 	"context"
@@ -27,8 +27,9 @@ import (
 )
 
 const (
-	rootPkg   = "github.com/open-rails/openrails"
-	configPkg = "github.com/open-rails/openrails/internal/config"
+	rootPkg     = "github.com/open-rails/openrails"
+	embeddedPkg = "github.com/open-rails/openrails/embedded"
+	configPkg   = "github.com/open-rails/openrails/internal/config"
 )
 
 // The values Config's fields take are the engine's.
@@ -73,7 +74,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 		ProviderEndpoints: ProviderEndpoints{NMIGatewayURL: "http://127.0.0.1:1", StripeAPIURL: "http://127.0.0.1:2", SolanaRPCURL: "http://127.0.0.1:3",
 			CCBillDataLinkURL: "http://127.0.0.1:4", CCBillWebhookSources: []string{"127.0.0.1/32"}},
 	}
-	for _, field := range mirror.Zero(deps, rootPkg) {
+	for _, field := range mirror.Zero(deps, embeddedPkg) {
 		t.Fatalf("the test leaves %s zero", field)
 	}
 	out := engineDeps(deps)

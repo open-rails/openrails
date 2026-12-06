@@ -79,5 +79,5 @@ func validationError(err error) error {
 		errors.As(err, &postgres) && (strings.HasPrefix(postgres.Code, "08") || strings.HasPrefix(postgres.Code, "53") || strings.HasPrefix(postgres.Code, "57")) {
 		return fmt.Errorf("openrails: validate database migrations: %w", err)
 	}
-	return fmt.Errorf("%w; run openrails.Migrate before application startup: %w", billing.ErrMigrationsRequired, err)
+	return fmt.Errorf("%w; run embedded.Migrate before application startup: %w", billing.ErrMigrationsRequired, err)
 }

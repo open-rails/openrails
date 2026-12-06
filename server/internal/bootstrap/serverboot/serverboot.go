@@ -1,5 +1,5 @@
 // Package serverboot converges the standalone server's boot merchant manifest
-// onto an engine built by openrails.New.
+// onto an engine built by embedded.New.
 package serverboot
 
 import (

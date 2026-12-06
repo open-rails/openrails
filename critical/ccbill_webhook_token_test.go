@@ -13,8 +13,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/stretchr/testify/require"
 )
@@ -27,11 +27,11 @@ const (
 
 // ccbillTokenWorld is ccbillWebhookWorld behind the merchant's own proxy
 // (loopback), its CCBill PSP declared by declare.
-func ccbillTokenWorld(t *testing.T, declare func(w *world, psp *openrails.CCBillPSP)) *authorityWorld {
+func ccbillTokenWorld(t *testing.T, declare func(w *world, psp *embedded.CCBillPSP)) *authorityWorld {
 	t.Helper()
 	return ccbillWebhookWorld(t, func(w *world) {
 		w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
-		psp := openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}
+		psp := embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}
 		declare(w, &psp)
 		m := cfgMerchant(w.cfg, "alpha")
 		m.PSPs = billing.PSPs{"ccbill": psp.PSPConfig()}
@@ -105,7 +105,7 @@ func requireInvalidToken(t *testing.T, status int, body string) {
 
 func TestCCBillWebhookToken(t *testing.T) {
 	t.Run("OR-J28-S17/a-declared-webhook-token-is-required-and-the-source-address-still-is", func(t *testing.T) {
-		a := ccbillTokenWorld(t, func(_ *world, psp *openrails.CCBillPSP) { psp.WebhookToken = ccbillToken })
+		a := ccbillTokenWorld(t, func(_ *world, psp *embedded.CCBillPSP) { psp.WebhookToken = ccbillToken })
 		price := ccbillMemberPrice(t, a.alpha)
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC().Truncate(time.Second)
@@ -134,7 +134,7 @@ func TestCCBillWebhookToken(t *testing.T) {
 		require.EqualValues(t, 10_000_000, ccbillPayments(t, a.world, alice)["912233445566778801"])
 	})
 	t.Run("OR-J28-S18/a-rotated-out-webhook-token-verifies-only-inside-its-overlap", func(t *testing.T) {
-		a := ccbillTokenWorld(t, func(w *world, psp *openrails.CCBillPSP) {
+		a := ccbillTokenWorld(t, func(w *world, psp *embedded.CCBillPSP) {
 			psp.WebhookToken, psp.WebhookTokenPrevious = ccbillToken, ccbillPreviousToken
 			psp.WebhookOverlapExpiresAt = w.clock.Now().Add(time.Hour)
 		})
@@ -149,14 +149,14 @@ func TestCCBillWebhookToken(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, body)
 	})
 	t.Run("OR-J28-S19/without-a-declared-token-the-tokenless-url-works-and-the-token-url-is-refused", func(t *testing.T) {
-		a := ccbillTokenWorld(t, func(*world, *openrails.CCBillPSP) {})
+		a := ccbillTokenWorld(t, func(*world, *embedded.CCBillPSP) {})
 		status, body := ccbillProbe(t, a, "")
 		require.Equal(t, http.StatusOK, status, body)
 		status, body = ccbillProbe(t, a, ccbillToken)
 		requireInvalidToken(t, status, body)
 	})
 	t.Run("OR-J28-S20/require-webhook-token-false-admits-a-tokenless-delivery-never-a-wrong-token", func(t *testing.T) {
-		a := ccbillTokenWorld(t, func(_ *world, psp *openrails.CCBillPSP) {
+		a := ccbillTokenWorld(t, func(_ *world, psp *embedded.CCBillPSP) {
 			psp.WebhookToken, psp.RequireWebhookToken = ccbillToken, ptr(false)
 		})
 		status, body := ccbillProbe(t, a, "")
@@ -178,8 +178,8 @@ func TestCCBillWebhookToken(t *testing.T) {
 	})
 	t.Run("OR-J28-S22/a-tokenless-delivery-is-never-handed-to-a-sibling-psp-without-a-token", func(t *testing.T) {
 		a := newAccountClassWorld(t, billing.PSPs{
-			"ccbill-live":    openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", WebhookToken: ccbillToken}.PSPConfig(),
-			"ccbill-sandbox": openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig(),
+			"ccbill-live":    embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", WebhookToken: ccbillToken}.PSPConfig(),
+			"ccbill-sandbox": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig(),
 		}, nil, func(w *world) { w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"} })
 		ids := pspIDs(t, a.alpha)
 		require.Len(t, ids, 2)
@@ -192,7 +192,7 @@ func TestCCBillWebhookToken(t *testing.T) {
 		require.Equal(t, []uuid.UUID{ids["ccbill-live"]}, webhookAccepted(t, a.world))
 	})
 	t.Run("OR-J28-S24/through-cloudflare-the-source-address-is-cf-connecting-ip-never-a-written-x-forwarded-for", func(t *testing.T) {
-		a := ccbillTokenWorld(t, func(w *world, psp *openrails.CCBillPSP) {
+		a := ccbillTokenWorld(t, func(w *world, psp *embedded.CCBillPSP) {
 			psp.WebhookToken = ccbillToken
 			w.deps.ProviderEndpoints.CCBillWebhookSources = nil // CCBill's published ranges
 		})
@@ -213,7 +213,7 @@ func TestCCBillWebhookToken(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
 		a, _ := newPSPWorld(t, func(w *world) {
-			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL(), CCBillWebhookSources: []string{"127.0.0.1/32"}}
+			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL(), CCBillWebhookSources: []string{"127.0.0.1/32"}}
 		})
 		dataLink.SetClock(a.clock.Now)
 		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
@@ -237,7 +237,7 @@ func TestCCBillWebhookToken(t *testing.T) {
 	})
 	t.Run("OR-J28-S27/a-declared-source-never-sends-a-live-accounts-webhook-and-is-checked-before-the-body", func(t *testing.T) {
 		a := newAccountClassWorld(t, billing.PSPs{
-			"ccbill-live": openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", WebhookToken: ccbillToken}.PSPConfig(),
+			"ccbill-live": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", WebhookToken: ccbillToken}.PSPConfig(),
 		}, nil, func(w *world) {
 			w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
 			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
@@ -257,7 +257,7 @@ func TestCCBillWebhookToken(t *testing.T) {
 		require.Equal(t, []uuid.UUID{pspIDs(t, a.alpha)["ccbill-live"]}, webhookAccepted(t, a.world))
 	})
 	t.Run("OR-J28-S21/the-token-url-exists-only-for-ccbill", func(t *testing.T) {
-		a := ccbillTokenWorld(t, func(_ *world, psp *openrails.CCBillPSP) { psp.WebhookToken = ccbillToken })
+		a := ccbillTokenWorld(t, func(_ *world, psp *embedded.CCBillPSP) { psp.WebhookToken = ccbillToken })
 		for _, rail := range []string{"nmi", "stripe", "solana", "basistheory"} {
 			status, body := ccbillTokenNotice(t, a, rail, ccbillToken, "", "Probe", nil)
 			require.Equal(t, http.StatusNotFound, status, "%s: %s", rail, body)

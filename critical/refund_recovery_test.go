@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -56,7 +56,7 @@ func nmiRefundRequest(r *http.Request) bool {
 
 func refundOperation(t *testing.T, a *authorityWorld, payment billing.PaymentID, key string, verify bool) gen.BillingProviderIntent {
 	t.Helper()
-	rt := embedded.Graph(a.engine).Runtime
+	rt := internalengine.Graph(a.engine).Runtime
 	var row gen.BillingProviderIntent
 	require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 		var err error
@@ -231,7 +231,7 @@ func TestRefundRecovery(t *testing.T) {
 				require.Equal(t, payment.String(), incident.Evidence["payment_id"])
 				p.core.ClearIntercepts()
 
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				resolve := func(resolution intents.Resolution) error {
 					return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 						resolved, err := rt.IntentRunner().Resolve(ctx, row.ID, resolution)
@@ -327,7 +327,7 @@ func TestRefundRecovery(t *testing.T) {
 			row := refundOperation(t, a, payment, "unseen", true)
 			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 
-			rt := embedded.Graph(a.engine).Runtime
+			rt := internalengine.Graph(a.engine).Runtime
 			resolve := func(id uuid.UUID, resolution intents.Resolution) error {
 				return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					_, err := rt.IntentRunner().Resolve(ctx, id, resolution)
@@ -373,7 +373,7 @@ func TestRefundRecovery(t *testing.T) {
 		require.NotEmpty(t, renewal)
 		_, err := p.core.Refund(renewal, 1000)
 		require.NoError(t, err)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
 			return err
@@ -594,7 +594,7 @@ func TestRefundRecovery(t *testing.T) {
 				}
 				require.Equal(t, payment.String(), incident.Evidence["payment_id"])
 				require.Equal(t, reason, incident.Evidence["reason"])
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				resolve := func(resolution intents.Resolution) error {
 					return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 						resolved, err := rt.IntentRunner().Resolve(ctx, row.ID, resolution)

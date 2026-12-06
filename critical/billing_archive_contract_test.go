@@ -35,10 +35,11 @@ import (
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/archivewire"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db/models"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive"
@@ -97,7 +98,7 @@ func bindRestoredMerchant(t *testing.T, source, target *world, merchant billing.
 	target.cfg.Merchants = slices.Clone(target.cfg.Merchants)
 	setCfgMerchant(&target.cfg, "restored-source", restoredDeclaration(source))
 	var err error
-	target.engine, err = openrails.New(t.Context(), target.cfg, target.deps)
+	target.engine, err = embedded.New(t.Context(), target.cfg, target.deps)
 	require.NoError(t, err)
 	target.alpha, err = declaredMerchant(target.engine, "alpha")
 	require.NoError(t, err)
@@ -122,7 +123,7 @@ func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 func restoreSolanaBook(t *testing.T, s *solanaWorld, archive []byte) (*world, *openrails.Client) {
 	t.Helper()
 	target, client := archiveTarget(t, s.world, func(w *world) {
-		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
+		w.deps.ProviderEndpoints = embedded.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
 		w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
 	})
 	s.node.SetClock(target.clock.Now)
@@ -135,9 +136,9 @@ func restoreSolanaBook(t *testing.T, s *solanaWorld, archive []byte) (*world, *o
 	// The restored merchant keeps its issuer: its return URLs' origin.
 	declaration := restoredDeclaration(s.world)
 	declaration.Issuer = alphaSite
-	declaration.PSPs = billing.PSPs{"solana": openrails.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}
+	declaration.PSPs = billing.PSPs{"solana": embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}
 	setCfgMerchant(&cfg, "restored-source", declaration)
-	target.engine, err = openrails.New(t.Context(), cfg, target.deps)
+	target.engine, err = embedded.New(t.Context(), cfg, target.deps)
 	require.NoError(t, err)
 	client, err = target.engine.Merchant(s.alpha.MerchantID())
 	require.NoError(t, err)
@@ -167,7 +168,7 @@ func TestBillingArchive(t *testing.T) {
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source.world)
 		mux := http.NewServeMux()
-		require.NoError(t, openrailshttp.Mount(mux, target.engine, openrails.Routes{Auth: source.auth.Authenticator(), RouteGroups: openrails.RouteGroups{MerchantConfig: true}}))
+		require.NoError(t, openrailshttp.Mount(mux, target.engine, embedded.Routes{Auth: source.auth.Authenticator(), RouteGroups: embedded.RouteGroups{MerchantConfig: true}}))
 		server := httptest.NewUnstartedServer(mux)
 		server.Config.ReadTimeout = time.Second
 		server.Start()
@@ -228,7 +229,7 @@ func TestBillingArchive(t *testing.T) {
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source.world)
 		mux := http.NewServeMux()
-		require.NoError(t, openrailshttp.Mount(mux, target.engine, openrails.Routes{Auth: source.auth.Authenticator(), RouteGroups: openrails.RouteGroups{MerchantConfig: true}}))
+		require.NoError(t, openrailshttp.Mount(mux, target.engine, embedded.Routes{Auth: source.auth.Authenticator(), RouteGroups: embedded.RouteGroups{MerchantConfig: true}}))
 		server := httptest.NewUnstartedServer(mux)
 		server.Config.ReadTimeout = 10 * time.Second
 		server.Start()
@@ -328,7 +329,7 @@ func TestBillingArchive(t *testing.T) {
 		a.clock.Advance(8 * 24 * time.Hour)
 		status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Cut access immediately", "revoke_access": true})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			var err error
 			row, err = rt.IntentRunner().Resolve(ctx, row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Checked empty renewal order"})
@@ -534,11 +535,11 @@ func TestBillingArchive(t *testing.T) {
 		// The restored merchant keeps its issuer: its return URLs' origin.
 		declaration := restoredDeclaration(source.world)
 		declaration.Issuer = alphaSite
-		declaration.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
+		declaration.PSPs = billing.PSPs{"stripe": embedded.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
 		setCfgMerchant(&cfg, "restored-source", declaration)
 		deps := target.deps
 		page := declareCheckoutPage(t, &cfg, &deps)
-		target.engine, err = openrails.New(t.Context(), cfg, deps)
+		target.engine, err = embedded.New(t.Context(), cfg, deps)
 		require.NoError(t, err)
 		client, err = target.engine.Merchant(source.alpha.MerchantID())
 		require.NoError(t, err)
@@ -685,7 +686,7 @@ func TestBillingArchive(t *testing.T) {
 			merchant := cfgMerchant(w.cfg, "alpha")
 			merchant.CardVaults = billing.CardVaults{"hs": {Kind: billing.CardVaultHyperSwitch, Environment: billing.EnvironmentTest, AccountID: "merchant_critical",
 				Settings: map[string]any{"public_api_key": "pk_snd_critical", "profile_id": "pro_critical"}, Secrets: map[string]string{"api_key": "snd_critical_private"}}}
-			merchant.PSPs["hs"] = openrails.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, CardVault: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
+			merchant.PSPs["hs"] = embedded.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, CardVault: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		})
 		mid := a.alpha.MerchantID().UUID()
@@ -1069,7 +1070,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 		archive := archiveBytes(t, s.alpha)
 		// A pull whose key names another episode is the archive's fault.
 		_, refusing := archiveTarget(t, s.world, func(w *world) {
-			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
+			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
 			w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
 		})
 		forged := forgedArchive(t, archive, "provider_intents", func(row map[string]*string) {

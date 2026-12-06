@@ -25,6 +25,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // gateSpec is one gate process: a gate per merchant over the remote client
@@ -480,7 +481,7 @@ func gateClients(ctx context.Context, w *worker) ([]*openrails.Client, func(), e
 		for _, gm := range spec.Merchants {
 			slugs = append(slugs, gm.Slug)
 		}
-		eng, err := openrails.New(ctx, embeddedConfig(spec.Schema, spec.CHDatabase, slugs), openrails.Deps{Postgres: pool, Redis: rdb, ClickHouse: ch, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
+		eng, err := embedded.New(ctx, embeddedConfig(spec.Schema, spec.CHDatabase, slugs), embedded.Deps{Postgres: pool, Redis: rdb, ClickHouse: ch, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
 		if err != nil {
 			pool.Close()
 			return nil, nil, err
@@ -506,8 +507,8 @@ func gateClients(ctx context.Context, w *worker) ([]*openrails.Client, func(), e
 
 // embeddedConfig is the engine every embedded process and the coordinator
 // open on a world's schema, declaring the same merchants.
-func embeddedConfig(schema, chdb string, slugs []string) openrails.Config {
-	cfg := openrails.Config{Database: billing.DatabaseConfig{Schema: schema}, ClickHouse: billing.ClickHouseConfig{Database: chdb},
+func embeddedConfig(schema, chdb string, slugs []string) embedded.Config {
+	cfg := embedded.Config{Database: billing.DatabaseConfig{Schema: schema}, ClickHouse: billing.ClickHouseConfig{Database: chdb},
 		RateLimits: billing.RateLimitsConfig{}}
 	for _, s := range slugs {
 		cfg.Merchants = append(cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: merchantDocument(s)})

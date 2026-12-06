@@ -27,8 +27,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/riverqueue/river/rivertype"
@@ -40,7 +40,7 @@ import (
 type standaloneDocs map[string][]byte
 
 // declaredFromYAML declares the world's merchants as a host reading YAML
-// does (openrails.ParseMerchantDocument), keeping each document in docs, and
+// does (embedded.ParseMerchantDocument), keeping each document in docs, and
 // gives the world the critical Redis, which the standalone server shares.
 func declaredFromYAML(t *testing.T, docs standaloneDocs) func(*world) {
 	return func(w *world) {
@@ -50,7 +50,7 @@ func declaredFromYAML(t *testing.T, docs standaloneDocs) func(*world) {
 			declared.Slug = slug
 			raw, err := yaml.Marshal(declared.MerchantDocument)
 			require.NoError(t, err)
-			doc, ignored, err := openrails.ParseMerchantDocument(raw)
+			doc, ignored, err := embedded.ParseMerchantDocument(raw)
 			require.NoError(t, err)
 			require.Empty(t, ignored)
 			declared.MerchantDocument = doc
@@ -206,7 +206,7 @@ func besideStandalone(t *testing.T) (*authorityWorld, *nmiJournal, *billing.Subs
 	a, p := newNMIWorldWithAuth(t, hostAuthAside(t), behindWall(7*24*time.Hour+10*time.Minute, "the standalone server bills on the wall clock"), declaredFromYAML(t, docs))
 	sub := nmiEngineMembershipOn(t, a, p, 7*24)
 	set := newReplicaSet(t, a.world, 2, nil)
-	set.mount(t, openrails.Routes{Auth: a.auth.Authenticator()})
+	set.mount(t, embedded.Routes{Auth: a.auth.Authenticator()})
 	set.start(t, false)
 	eventually(t, func() bool {
 		for _, job := range set.jobs(t, "openrails.billing_pass") {

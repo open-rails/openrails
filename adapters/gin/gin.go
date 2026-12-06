@@ -7,15 +7,15 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // Mount registers one native route per method and path of the routes
 // selection selects (Engine.Routes) on the root engine: the API under
-// selection.Prefix, e.g. Mount(r, engine, openrails.Routes{Auth: auth,
+// selection.Prefix, e.g. Mount(r, engine, embedded.Routes{Auth: auth,
 // Prefix: "/billing"}) serves /billing/v1/*. Gin keeps its own 404, 405 and
 // redirect policy.
-func Mount(router *gin.Engine, engine *openrails.Engine, selection openrails.Routes) error {
+func Mount(router *gin.Engine, engine *embedded.Engine, selection embedded.Routes) error {
 	if engine == nil || router == nil {
 		return fmt.Errorf("openrailsgin: Mount requires a Gin engine and an OpenRails engine")
 	}
@@ -29,7 +29,7 @@ func Mount(router *gin.Engine, engine *openrails.Engine, selection openrails.Rou
 // MountRoutes registers a host-selected subset of Engine.Routes on the root
 // engine. Hosts can own an individual route without duplicating path or HEAD
 // handling.
-func MountRoutes(router *gin.Engine, routes []openrails.Route) error {
+func MountRoutes(router *gin.Engine, routes []embedded.Route) error {
 	if router == nil {
 		return fmt.Errorf("openrailsgin: MountRoutes requires a Gin engine")
 	}

@@ -26,8 +26,8 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -180,8 +180,8 @@ type hostIssuers struct {
 	issuers   []string
 }
 
-func (h hostIssuers) Channel(merchant billing.MerchantID) *openrails.NotificationChannel {
-	return openrails.Notifications(h.publisher, merchant, h.issuers...)
+func (h hostIssuers) Channel(merchant billing.MerchantID) *embedded.NotificationChannel {
+	return embedded.Notifications(h.publisher, merchant, h.issuers...)
 }
 
 // strayPublisher is a host's publisher no notice should reach.
@@ -588,7 +588,7 @@ func TestNoticeDestinations(t *testing.T) {
 		})
 		// The second host runs an engine on the same merchant and queue, its
 		// channel taking the second issuer's customers.
-		set := newReplicaSet(t, a.world, 2, func(_ int, _ *openrails.Config, deps *openrails.Deps) {
+		set := newReplicaSet(t, a.world, 2, func(_ int, _ *embedded.Config, deps *embedded.Deps) {
 			deps.Notifications = hostIssuers{publisher: stray, issuers: []string{two}}
 		})
 		customers := map[string]billing.CustomerID{one: issuedCustomer(t, a, "issuer-one", one), two: issuedCustomer(t, a, "issuer-two", two),
@@ -854,7 +854,7 @@ func TestNoticeDestinations(t *testing.T) {
 
 		// Another process starts on the merchant's new document, the secret
 		// rotated, having served none before; its load wakes the notices.
-		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
+		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *embedded.Config, _ *embedded.Deps) {
 			m := cfgMerchant(*cfg, "alpha")
 			n := *m.Notifications
 			n.Secrets.SigningSecret = rotated
@@ -981,11 +981,11 @@ func TestNoticeDestinations(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		deps := a.deps
 		deps.Email, deps.Contacts = &alertMailbox{}, nil
-		e, err := openrails.New(t.Context(), a.cfg, deps)
+		e, err := embedded.New(t.Context(), a.cfg, deps)
 		if e != nil {
 			require.NoError(t, e.Close(context.Background()))
 		}
-		require.ErrorIs(t, err, openrails.ErrContactsRequired, "its customers would be emailed from the kept copy alone")
+		require.ErrorIs(t, err, embedded.ErrContactsRequired, "its customers would be emailed from the kept copy alone")
 		require.Contains(t, err.Error(), "Deps.Contacts")
 	})
 

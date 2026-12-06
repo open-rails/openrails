@@ -18,21 +18,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
-var update = flag.Bool("update", false, "rewrite .env.example and merchant.example.yaml")
+var update = flag.Bool("update", false, "rewrite .env.example and config/merchant.example.yaml")
 
 const regenerate = "`go -C server test ./internal/hostconfig -run TestExamples -update`"
 
 // TestExamples keeps the repository's two configuration references equal to
 // what the configuration types generate: .env.example, every environment
 // variable the openrails binary reads (hostconfig.Settings), and
-// merchant.example.yaml, every key of a merchant's document
+// config/merchant.example.yaml, every key of a merchant's document
 // (billing.MerchantDocument, with a PSP of each rail and a custodian of each
 // kind). Descriptions are the fields' doc comments. -update rewrites them.
 func TestExamples(t *testing.T) {
@@ -52,7 +52,7 @@ func TestExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string][]byte{".env.example": env, "merchant.example.yaml": merchant} {
+	for name, body := range map[string][]byte{".env.example": env, "config/merchant.example.yaml": merchant} {
 		path := filepath.Join("..", "..", "..", name)
 		if *update {
 			if err := os.WriteFile(path, body, 0o644); err != nil {
@@ -186,7 +186,7 @@ func envExample(settings []hostconfig.Setting, d docs) ([]byte, error) {
 # upper-cased and joined by "_"; a list is comma-separated, a section or a
 # list of sections JSON. A variable inside a known section that names no key
 # is ignored with a warning. Policy is set in config.yaml only: ` + strings.Join(hostconfig.FileOnlySections, ", ") + `.
-# A merchant's settings are no variables: its document is merchant.example.yaml.
+# A merchant's settings are no variables: its document is config/merchant.example.yaml.
 `)
 	var order []string
 	sections := map[string][]string{}
@@ -226,9 +226,9 @@ func envExample(settings []hostconfig.Setting, d docs) ([]byte, error) {
 
 // pspTypes are the typed PSP declarations, one per rail, whose psp tags are
 // exactly a PSP's fields.
-var pspTypes = []reflect.Type{reflect.TypeFor[openrails.NMIPSP](), reflect.TypeFor[openrails.StripePSP](), reflect.TypeFor[openrails.CCBillPSP](), reflect.TypeFor[openrails.SolanaPSP]()}
+var pspTypes = []reflect.Type{reflect.TypeFor[embedded.NMIPSP](), reflect.TypeFor[embedded.StripePSP](), reflect.TypeFor[embedded.CCBillPSP](), reflect.TypeFor[embedded.SolanaPSP]()}
 
-// merchantExample renders merchant.example.yaml.
+// merchantExample renders config/merchant.example.yaml.
 func merchantExample(d docs) ([]byte, error) {
 	w := &yamlWriter{d: d}
 	w.b.WriteString(`# One merchant's document, with every key: a reference, read by nothing.

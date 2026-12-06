@@ -27,6 +27,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
+	"github.com/open-rails/openrails/embedded"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -58,27 +59,27 @@ func TestCustomerBindingContracts(t *testing.T) {
 		_, err = a.beta.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		missing := billing.CustomerID(uuid.New())
-		selection := openrails.CustomerRoutes{Prefix: "/account/links/{link_id}/me", Auth: credential, Resolve: func(r *http.Request, verified auth.Verified) (openrails.CustomerBinding, error) {
+		selection := embedded.CustomerRoutes{Prefix: "/account/links/{link_id}/me", Auth: credential, Resolve: func(r *http.Request, verified auth.Verified) (embedded.CustomerBinding, error) {
 			actor, err := a.auth.ResolveTenantActor(r.Context(), verified)
 			if err != nil {
-				return openrails.CustomerBinding{}, err
+				return embedded.CustomerBinding{}, err
 			}
 			if !active.Load() || actor.AccountID != a.alice.ID || actor.TenantID != a.tenant {
-				return openrails.CustomerBinding{}, billing.ErrNotFound
+				return embedded.CustomerBinding{}, billing.ErrNotFound
 			}
 			switch r.PathValue("link_id") {
 			case link:
-				return openrails.CustomerBinding{MerchantID: a.alpha.MerchantID(), CustomerID: customer}, nil
+				return embedded.CustomerBinding{MerchantID: a.alpha.MerchantID(), CustomerID: customer}, nil
 			case "other-merchant":
-				return openrails.CustomerBinding{MerchantID: a.beta.MerchantID(), CustomerID: customer}, nil
+				return embedded.CustomerBinding{MerchantID: a.beta.MerchantID(), CustomerID: customer}, nil
 			case "missing-customer":
-				return openrails.CustomerBinding{MerchantID: a.alpha.MerchantID(), CustomerID: missing}, nil
+				return embedded.CustomerBinding{MerchantID: a.alpha.MerchantID(), CustomerID: missing}, nil
 			case "resolver-outage":
-				return openrails.CustomerBinding{}, errors.Join(auth.ErrUnavailable, errors.New("private resolver failure"))
+				return embedded.CustomerBinding{}, errors.Join(auth.ErrUnavailable, errors.New("private resolver failure"))
 			case "empty-binding":
-				return openrails.CustomerBinding{}, nil
+				return embedded.CustomerBinding{}, nil
 			default:
-				return openrails.CustomerBinding{}, billing.ErrNotFound
+				return embedded.CustomerBinding{}, billing.ErrNotFound
 			}
 		}}
 		routes, err := a.engine.CustomerRoutes(selection)
@@ -274,15 +275,15 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.NoError(t, err)
 		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("mapped-membership-invoice"))
 		require.NoError(t, err)
-		routes, err := a.engine.CustomerRoutes(openrails.CustomerRoutes{Prefix: "/mapped", Auth: a.auth.Authenticator(), Resolve: func(r *http.Request, v auth.Verified) (openrails.CustomerBinding, error) {
+		routes, err := a.engine.CustomerRoutes(embedded.CustomerRoutes{Prefix: "/mapped", Auth: a.auth.Authenticator(), Resolve: func(r *http.Request, v auth.Verified) (embedded.CustomerBinding, error) {
 			actor, err := a.auth.ResolveTenantActor(r.Context(), v)
 			if err != nil {
-				return openrails.CustomerBinding{}, err
+				return embedded.CustomerBinding{}, err
 			}
 			if actor.AccountID != a.alice.ID || actor.TenantID != a.tenant {
-				return openrails.CustomerBinding{}, billing.ErrNotFound
+				return embedded.CustomerBinding{}, billing.ErrNotFound
 			}
-			return openrails.CustomerBinding{MerchantID: a.alpha.MerchantID(), CustomerID: customer}, nil
+			return embedded.CustomerBinding{MerchantID: a.alpha.MerchantID(), CustomerID: customer}, nil
 		}})
 		require.NoError(t, err)
 		mux := http.NewServeMux()
@@ -418,15 +419,15 @@ func TestCustomerBindingContracts(t *testing.T) {
 		mapped := billing.CustomerID(uuid.New())
 		_, err := a.alpha.Customers().Update(t.Context(), mapped, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
-		routes, err := a.engine.CustomerRoutes(openrails.CustomerRoutes{Prefix: "/mapped", Auth: a.auth.Authenticator(), Resolve: func(r *http.Request, v auth.Verified) (openrails.CustomerBinding, error) {
+		routes, err := a.engine.CustomerRoutes(embedded.CustomerRoutes{Prefix: "/mapped", Auth: a.auth.Authenticator(), Resolve: func(r *http.Request, v auth.Verified) (embedded.CustomerBinding, error) {
 			actor, err := a.auth.ResolveTenantActor(r.Context(), v)
 			if err != nil {
-				return openrails.CustomerBinding{}, err
+				return embedded.CustomerBinding{}, err
 			}
 			if actor.AccountID != a.alice.ID {
-				return openrails.CustomerBinding{}, billing.ErrNotFound
+				return embedded.CustomerBinding{}, billing.ErrNotFound
 			}
-			return openrails.CustomerBinding{MerchantID: a.alpha.MerchantID(), CustomerID: mapped}, nil
+			return embedded.CustomerBinding{MerchantID: a.alpha.MerchantID(), CustomerID: mapped}, nil
 		}})
 		require.NoError(t, err)
 		mux := http.NewServeMux()

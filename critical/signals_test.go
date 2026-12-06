@@ -19,10 +19,10 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/ccbillmock"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
@@ -288,7 +288,7 @@ func TestSignalRules(t *testing.T) {
 		// refresh does.
 		read := func(t *testing.T, w *world, psp billing.PSPID, changes int) {
 			t.Helper()
-			rt := embedded.Graph(w.engine).Runtime
+			rt := internalengine.Graph(w.engine).Runtime
 			ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 			require.NoError(t, webhooks.Drift(ctx, rt.DB, rt.Signals, psp.UUID(), changes))
 			require.NoError(t, webhooks.StampPull(ctx, rt.DB, psp.UUID(), w.clock.Now()))
@@ -338,7 +338,7 @@ func TestSignalRules(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
 		a, _ := newPSPWorld(t, func(w *world) {
-			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
+			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
 		})
 		dataLink.SetClock(a.clock.Now)
 		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
@@ -352,7 +352,7 @@ func TestSignalRules(t *testing.T) {
 
 		// A week of its webhooks, as verifying them counts them, then a
 		// silent day.
-		counter := embedded.Graph(a.engine).Runtime.Signals
+		counter := internalengine.Graph(a.engine).Runtime.Signals
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		for day := range 7 {
 			if day > 0 {

@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -185,7 +185,7 @@ func TestPSPImportReads(t *testing.T) {
 		require.Empty(t, iw.subscriptions(t, alice))
 
 		// An enforce pass creates the subscription Stripe bills her for.
-		rt := embedded.Graph(iw.engine).Runtime
+		rt := internalengine.Graph(iw.engine).Runtime
 		database, err := producerDB(iw.pool, iw.schema)
 		require.NoError(t, err)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), iw.alpha, "ListPSPs", billing.PSPListParams{})
@@ -196,7 +196,7 @@ func TestPSPImportReads(t *testing.T) {
 		armed, provider, arming := builder.ArmPSP(ctx, iw.alpha.MerchantID(), psps.Items[0].ID.UUID())
 		require.Equal(t, reconcile.PSPArmed, arming)
 		require.Equal(t, reconcile.ProviderStripe, provider)
-		engine := reconcile.NewEngine(database, embedded.Graph(iw.engine).Config, nil, map[reconcile.Provider]reconcile.RailFetcher{reconcile.ProviderStripe: armed.Fetchers[reconcile.ProviderStripe]}, nil)
+		engine := reconcile.NewEngine(database, internalengine.Graph(iw.engine).Config, nil, map[reconcile.Provider]reconcile.RailFetcher{reconcile.ProviderStripe: armed.Fetchers[reconcile.ProviderStripe]}, nil)
 		engine.Now = iw.clock.Now
 		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
 			_, err := engine.Run(ctx, reconcile.RunParams{Mode: reconcile.ModeEnforce, Mutations: &reconcile.LocalMutationPolicy{Insert: true}, Providers: []reconcile.Provider{reconcile.ProviderStripe},

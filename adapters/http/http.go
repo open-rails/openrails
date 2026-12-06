@@ -6,14 +6,14 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // Mount registers the routes selection selects (Engine.Routes) on the root
 // router: a *http.ServeMux, or a Chi root Mux (any router with Chi's
 // Method(string, string, http.Handler)). The API lands under
-// selection.Prefix: openrails.Routes{Prefix: "/billing"} serves /billing/v1/*.
-func Mount(target any, engine *openrails.Engine, selection openrails.Routes) error {
+// selection.Prefix: embedded.Routes{Prefix: "/billing"} serves /billing/v1/*.
+func Mount(target any, engine *embedded.Engine, selection embedded.Routes) error {
 	if engine == nil {
 		return fmt.Errorf("openrailshttp: Mount requires an engine")
 	}
@@ -24,7 +24,7 @@ func Mount(target any, engine *openrails.Engine, selection openrails.Routes) err
 	return mount(target, routes)
 }
 
-func mount(target any, routes []openrails.Route) error {
+func mount(target any, routes []embedded.Route) error {
 	switch r := target.(type) {
 	case interface {
 		Method(string, string, http.Handler)

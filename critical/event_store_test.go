@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -219,11 +220,11 @@ func storeMigrationsAndIdentity(t *testing.T) {
 	w := newWorld(t)
 	ctx := t.Context()
 	conn := w.deps.ClickHouse
-	reopen := func(cfg openrails.Config, deps openrails.Deps) error {
+	reopen := func(cfg embedded.Config, deps embedded.Deps) error {
 		t.Helper()
 		require.NoError(t, w.engine.Close(context.Background()))
 		w.engine = nil
-		engine, err := openrails.New(ctx, cfg, deps)
+		engine, err := embedded.New(ctx, cfg, deps)
 		if err == nil {
 			w.engine = engine
 		}
@@ -248,7 +249,7 @@ func storeMigrationsAndIdentity(t *testing.T) {
 
 	// A restart and an explicit migration change nothing.
 	require.NoError(t, reopen(w.cfg, w.deps))
-	require.NoError(t, openrails.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse))
+	require.NoError(t, embedded.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse))
 	require.Equal(t, installed, tables())
 	var applied uint64
 	require.NoError(t, conn.QueryRow(ctx, "SELECT count() FROM `"+w.schema+"`.schema_migrations FINAL").Scan(&applied))
@@ -265,7 +266,7 @@ func storeMigrationsAndIdentity(t *testing.T) {
 	// Without ClickHouse the database starts: usage is off.
 	without := w.deps
 	without.ClickHouse = nil
-	engine, err := openrails.New(ctx, w.cfg, without)
+	engine, err := embedded.New(ctx, w.cfg, without)
 	require.NoError(t, err)
 	w.engine = engine
 	client, err := declaredMerchant(engine, "alpha")
@@ -296,7 +297,7 @@ func rawEventsKept(t *testing.T) {
 	w.engine = nil
 	cfg := w.cfg
 	cfg.ClickHouse.EventsKeptDays = 30
-	engine, err := openrails.New(ctx, cfg, w.deps)
+	engine, err := embedded.New(ctx, cfg, w.deps)
 	require.NoError(t, err)
 	w.engine = engine
 	for _, table := range []string{"usage_events", "usage_events_by_id"} {
@@ -317,15 +318,15 @@ func rawEventsKept(t *testing.T) {
 	code, ok := billing.ErrorCodeFrom(read(now.Add(-31 * 24 * time.Hour)))
 	require.True(t, ok)
 	require.Equal(t, billing.CodeUsageEventsExpired, code)
-	require.NoError(t, openrails.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse))
+	require.NoError(t, embedded.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse))
 	for _, table := range []string{"usage_events", "usage_events_by_id"} {
 		require.Contains(t, ttl(table), "TTL toDateTime(ingested_at) + toIntervalDay(7) ", "a migration takes the deployment's setting it is given (%s)", table)
 	}
 }
 
 // openrailsNewErr is New's refusal; an engine it opens is closed.
-func openrailsNewErr(ctx context.Context, cfg openrails.Config, deps openrails.Deps) error {
-	engine, err := openrails.New(ctx, cfg, deps)
+func openrailsNewErr(ctx context.Context, cfg embedded.Config, deps embedded.Deps) error {
+	engine, err := embedded.New(ctx, cfg, deps)
 	if err == nil {
 		_ = engine.Close(context.Background())
 	}
@@ -347,14 +348,14 @@ func concurrentStoreMigrations(t *testing.T) {
 		_ = w.deps.ClickHouse.Exec(cleanup, "DROP DATABASE IF EXISTS `"+fresh+"` SYNC")
 		_, _ = w.pool.Exec(cleanup, "DROP SCHEMA IF EXISTS "+pgx.Identifier{fresh}.Sanitize()+", "+pgx.Identifier{fresh + "_river"}.Sanitize()+" CASCADE")
 	})
-	var engines [2]*openrails.Engine
+	var engines [2]*embedded.Engine
 	var errs [2]error
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for i := range engines {
 		wg.Go(func() {
 			<-start
-			engines[i], errs[i] = openrails.New(ctx, cfg, w.deps)
+			engines[i], errs[i] = embedded.New(ctx, cfg, w.deps)
 		})
 	}
 	close(start)

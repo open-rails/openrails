@@ -9,8 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // A checkout.fallbacks PSP stays out of payment_options while a primary a
@@ -18,11 +18,11 @@ import (
 func TestCheckoutFallbacks(t *testing.T) {
 	t.Run("OR-J38-S164/a-primary-no-browser-can-show-does-not-hide-its-fallback", func(t *testing.T) {
 		a, _ := newNMIWorld(t, func(w *world) {
-			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
+			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 			m := cfgMerchant(w.cfg, "alpha")
 			// Armed, but without the Collect.js key its card fields need.
-			m.PSPs["nmi"] = openrails.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook"}.PSPConfig()
-			m.PSPs["ccbill"] = openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
+			m.PSPs["nmi"] = embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook"}.PSPConfig()
+			m.PSPs["ccbill"] = embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
 			m.Checkout = &billing.MerchantCheckoutSettings{Fallbacks: map[string]billing.CheckoutFallback{"ccbill": {For: []string{"nmi"}, AfterFailures: 2}}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})

@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/openrailstest/nmimock"
 	"github.com/open-rails/openrails/server"
 	"github.com/open-rails/openrails/server/internal/bootstrap/serverboot"
@@ -64,7 +64,7 @@ func run(configPath, manifest, nmiGateway string, lifetime time.Duration) error 
 		return err
 	}
 	defer opened.Close()
-	opened.Deps.ProviderEndpoints = openrails.ProviderEndpoints{NMIGatewayURL: nmiGateway}
+	opened.Deps.ProviderEndpoints = embedded.ProviderEndpoints{NMIGatewayURL: nmiGateway}
 	srv, err := server.New(ctx, cfg.Server, server.Deps{Engine: opened.Deps})
 	if err != nil {
 		return fmt.Errorf("bootstrap server: %w", err)

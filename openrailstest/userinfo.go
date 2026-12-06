@@ -12,7 +12,7 @@ import (
 
 // UserInfo is an in-memory directory for a host's tests: an
 // authkit/userinfo.Lookup and a helpers/message.Contacts to pass as
-// openrails.Deps.UserInfo and Deps.Contacts in place of AuthKit. It is safe
+// embedded.Deps.UserInfo and Deps.Contacts in place of AuthKit. It is safe
 // for concurrent use.
 type UserInfo struct {
 	mu   sync.Mutex

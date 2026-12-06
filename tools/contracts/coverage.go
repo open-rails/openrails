@@ -38,8 +38,8 @@ const (
 )
 
 var (
-	coveredMethod = regexp.MustCompile(`^pkg openrails, method \(\*?(Client|Catalog|Entitlements|Customers|Subscriptions|Checkouts|Invoices|Payments|UsageSessions|Usage|Merchant|Engine|Remote|Gate|Ticket)\) (\w+)\(`)
-	coveredFunc   = regexp.MustCompile(`^pkg openrails, func (\w+)\(`)
+	coveredMethod = regexp.MustCompile(`^pkg openrails(?:/embedded)?, method \(\*?(Client|Catalog|Entitlements|Customers|Subscriptions|Checkouts|Invoices|Payments|UsageSessions|Usage|Merchant|WebhookEndpoints|Engine|Remote|Gate|Ticket)\) (\w+)\(`)
+	coveredFunc   = regexp.MustCompile(`^pkg openrails(?:/embedded)?, func (\w+)\(`)
 	upperToken    = regexp.MustCompile(`[A-Z]\w*`)
 )
 
@@ -338,13 +338,13 @@ func buildCoverage(root, goTxt string) (*Coverage, error) {
 	for k := range topKeys {
 		keys[k] = true
 	}
-	example, err := os.ReadFile(filepath.Join(root, "config.example.yaml"))
+	example, err := os.ReadFile(filepath.Join(root, "config", "config.example.yaml"))
 	if err != nil {
 		return nil, err
 	}
 	var doc map[string]any
 	if err := yaml.Unmarshal(example, &doc); err != nil {
-		return nil, fmt.Errorf("config.example.yaml: %w", err)
+		return nil, fmt.Errorf("config/config.example.yaml: %w", err)
 	}
 	var leaf func(prefix string, v any)
 	leaf = func(prefix string, v any) {
@@ -444,7 +444,7 @@ func normKey(k string) string {
 
 // configPackages are the packages whose types the binary's file decodes
 // into, by the name other packages import them under.
-var configPackages = map[string]string{"hostconfig": "server/internal/hostconfig", "server": "server", "billing": "billing", "openrails": "."}
+var configPackages = map[string]string{"hostconfig": "server/internal/hostconfig", "server": "server", "billing": "billing", "openrails": ".", "embedded": "embedded"}
 
 // configStructPaths walks the file's two decode targets, hostconfig.Config
 // and server.Config (the engine's billing.Config inline), by their yaml
@@ -490,7 +490,7 @@ func configStructPaths(root string) (paths, maps, top map[string]bool, err error
 		case *ast.SelectorExpr:
 			if x, ok := t.X.(*ast.Ident); ok && types[x.Name] != nil {
 				name := t.Sel.Name
-				if x.Name == "openrails" && name == "Config" {
+				if (x.Name == "openrails" || x.Name == "embedded") && name == "Config" {
 					x.Name, name = "billing", "Config" // the alias
 				}
 				if st := types[x.Name][name]; st != nil {

@@ -16,10 +16,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -210,7 +210,7 @@ func TestDunning(t *testing.T) {
 	t.Run("OR-J16-S05/a-failing-due-pass-holds-back-no-other-merchants-renewal", func(t *testing.T) {
 		a, provider, stuck := purchasedMembershipWith(t, 24, func(w *world) {
 			beta := cfgMerchant(w.cfg, "beta")
-			beta.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e_beta", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_beta", PublishableKey: "pk_test_critical"}.PSPConfig()}
+			beta.PSPs = billing.PSPs{"stripe": embedded.StripePSP{AccountID: "acct_e2e_beta", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_beta", PublishableKey: "pk_test_critical"}.PSPConfig()}
 			setCfgMerchant(&w.cfg, "beta", beta)
 		})
 		a.clock.Advance(time.Hour)
@@ -445,7 +445,7 @@ func TestDunning(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		fleet := skippedNMIRenewal(t, a, p, sub)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+		runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
 		// The retry's first run stalls on its schedule read, which then fails.
 		var stalled atomic.Bool
 		arrived, release := make(chan struct{}), make(chan struct{})
@@ -558,7 +558,7 @@ func recoveryRetry(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) 
 	var id uuid.UUID
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
 		" WHERE subscription_id = $1 AND intent_type = 'manual_rebill'", sub.UUID()).Scan(&id))
-	row, err := intents.NewStore(embedded.Graph(a.engine).Runtime.DB).Get(merchant.WithID(t.Context(), a.alpha.MerchantID()), id)
+	row, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Get(merchant.WithID(t.Context(), a.alpha.MerchantID()), id)
 	require.NoError(t, err)
 	return row
 }

@@ -5,11 +5,11 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // EmbeddedHealth serves readiness from the engine and logs the optional probes.
-func EmbeddedHealth(ctx context.Context, mux *http.ServeMux, bill *openrails.Engine, logger *slog.Logger) {
+func EmbeddedHealth(ctx context.Context, mux *http.ServeMux, bill *embedded.Engine, logger *slog.Logger) {
 	// guide:embedded-health
 	mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, r *http.Request) {
 		if err := bill.Ready(r.Context()); err != nil {

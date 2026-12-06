@@ -36,8 +36,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/logx"
 	merchantctx "github.com/open-rails/openrails/internal/merchant"
@@ -122,8 +123,8 @@ type noticeFile struct {
 	mu   sync.Mutex
 }
 
-func (n *noticeFile) Channel(m billing.MerchantID) *openrails.NotificationChannel {
-	return &openrails.NotificationChannel{Merchant: m, Publisher: n, Operators: []string{"critical-operator"}}
+func (n *noticeFile) Channel(m billing.MerchantID) *embedded.NotificationChannel {
+	return &embedded.NotificationChannel{Merchant: m, Publisher: n, Operators: []string{"critical-operator"}}
 }
 
 func (n *noticeFile) Publish(_ context.Context, pubs []notify.Publication, _ ...pgx.Tx) error {
@@ -148,10 +149,10 @@ func (n *noticeFile) Withdraw(context.Context, []notify.Withdrawal, ...pgx.Tx) e
 // declareUnits declares units in the merchant's configuration where it
 // lives, as its operator would: Vault's document, or else the file's. No edit
 // is admitted or recorded as an actor's.
-func declareUnits(t *testing.T, engine *openrails.Engine, id billing.MerchantID, units []billing.PricingUnit) {
+func declareUnits(t *testing.T, engine *embedded.Engine, id billing.MerchantID, units []billing.PricingUnit) {
 	t.Helper()
 	require.NotEmpty(t, units, "the parent names the units every merchant declares")
-	config := embedded.Graph(engine).Runtime.MerchantConfig
+	config := internalengine.Graph(engine).Runtime.MerchantConfig
 	ctx := merchantctx.WithID(t.Context(), id)
 	held, err := config.Reload(ctx, id)
 	require.NoError(t, err)
@@ -242,9 +243,9 @@ func TestServerFixture(t *testing.T) {
 	}
 	var denyNative atomic.Bool
 	denyNative.Store(cfg.CustomerAdmissionPolicy)
-	var customerPolicy func(context.Context, auth.Verified, openrails.CustomerBinding) error
+	var customerPolicy func(context.Context, auth.Verified, embedded.CustomerBinding) error
 	if cfg.CustomerAdmissionPolicy {
-		customerPolicy = func(_ context.Context, v auth.Verified, binding openrails.CustomerBinding) error {
+		customerPolicy = func(_ context.Context, v auth.Verified, binding embedded.CustomerBinding) error {
 			id := v.Identity()
 			if binding.MerchantID.IsZero() || binding.CustomerID.String() != id.Subject {
 				return auth.ErrForbidden
@@ -262,7 +263,7 @@ func TestServerFixture(t *testing.T) {
 	totpKey := make([]byte, 32)
 	_, err = rand.Read(totpKey)
 	require.NoError(t, err)
-	engineCfg := openrails.Config{Database: billing.DatabaseConfig{Schema: cfg.Schema}, PublicURL: httpServer.URL, RateLimits: billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}, CheckoutOrigin: cfg.CheckoutOrigin}
+	engineCfg := embedded.Config{Database: billing.DatabaseConfig{Schema: cfg.Schema}, PublicURL: httpServer.URL, RateLimits: billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}, CheckoutOrigin: cfg.CheckoutOrigin}
 	var vault *vaultapi.Client
 	if cfg.VaultMount != "" {
 		vaultCfg := vaultapi.DefaultConfig()
@@ -272,7 +273,7 @@ func TestServerFixture(t *testing.T) {
 		vault.SetToken(cfg.VaultToken)
 		engineCfg.Vault = billing.VaultConfig{KVMount: cfg.VaultMount}
 	}
-	engineDeps := openrails.Deps{Postgres: pool, Redis: shared, Vault: vault, Clock: clock, FXTransport: wire{fx, transport}, ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: cfg.NMIURL}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}
+	engineDeps := embedded.Deps{Postgres: pool, Redis: shared, Vault: vault, Clock: clock, FXTransport: wire{fx, transport}, ProviderEndpoints: embedded.ProviderEndpoints{NMIGatewayURL: cfg.NMIURL}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}
 	if cfg.Notices != "" {
 		engineDeps.Notifications = &noticeFile{path: cfg.Notices}
 	}
@@ -369,10 +370,10 @@ func TestServerFixture(t *testing.T) {
 		clients[slug] = client
 	}
 	if cfg.MappedCustomers {
-		mapped, err := srv.Engine().CustomerRoutes(openrails.CustomerRoutes{Prefix: "/__mapped/{merchant}/me", Auth: ak.Authenticator(), Resolve: func(r *http.Request, verified auth.Verified) (openrails.CustomerBinding, error) {
+		mapped, err := srv.Engine().CustomerRoutes(embedded.CustomerRoutes{Prefix: "/__mapped/{merchant}/me", Auth: ak.Authenticator(), Resolve: func(r *http.Request, verified auth.Verified) (embedded.CustomerBinding, error) {
 			actor, err := ak.ResolveTenantActor(r.Context(), verified)
 			if err != nil {
-				return openrails.CustomerBinding{}, err
+				return embedded.CustomerBinding{}, err
 			}
 			slug := r.PathValue("merchant")
 			customer, exists := out.Merchants[slug]
@@ -381,9 +382,9 @@ func TestServerFixture(t *testing.T) {
 				owner = out.BobID
 			}
 			if !exists || actor.AccountID != owner {
-				return openrails.CustomerBinding{}, billing.ErrNotFound
+				return embedded.CustomerBinding{}, billing.ErrNotFound
 			}
-			return openrails.CustomerBinding{MerchantID: customer.ID, CustomerID: customer.CustomerID}, nil
+			return embedded.CustomerBinding{MerchantID: customer.ID, CustomerID: customer.CustomerID}, nil
 		}})
 		require.NoError(t, err)
 		mux := http.NewServeMux()
@@ -521,7 +522,7 @@ func TestServerFixture(t *testing.T) {
 				var p billing.CreateProductParams
 				require.NoError(t, json.Unmarshal(cmd.Body, &p))
 				var value *billing.Product
-				err := embedded.Send(t.Context(), clients[cmd.Merchant], "POST /v1/products", nil, "", p, &value)
+				err := internalengine.Send(t.Context(), clients[cmd.Merchant], "POST /v1/products", nil, "", p, &value)
 				result.Result = value
 				if err != nil {
 					result.Error = err.Error()

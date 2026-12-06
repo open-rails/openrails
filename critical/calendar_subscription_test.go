@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
 	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
 	"github.com/open-rails/openrails/internal/sqlschema"
@@ -147,7 +148,7 @@ products:
 		// A restart after February must recover the 31st, not repeat February's elapsed days.
 		require.NoError(t, fleet.Stop(context.Background()))
 		require.NoError(t, a.engine.Close(context.Background()))
-		a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+		a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)
 		a.alpha, err = declaredMerchant(a.engine, "alpha")
 		require.NoError(t, err)

@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// Config is the engine's settings: plain data, as openrails.New takes them
+// Config is the engine's settings: plain data, as embedded.New takes them
 // and as the standalone server's file spells them (the yaml keys).
-// Everything that reaches outside the process is in openrails.Deps. Whether
+// Everything that reaches outside the process is in embedded.Deps. Whether
 // money is real is each PSP's declared environment, never the deployment's;
 // how much OpenRails may write to providers, and whether the charges it
 // initiates wait, are each merchant's controls.
@@ -79,13 +79,13 @@ type DatabaseConfig struct {
 	Schema string `yaml:"schema"`
 	// SkipMigrations makes New check the schemas and apply nothing: a
 	// migration missing, or recorded with other content, is
-	// ErrMigrationsRequired. Run openrails.Migrate (and MigrateClickHouse)
+	// ErrMigrationsRequired. Run embedded.Migrate (and MigrateClickHouse)
 	// first.
 	SkipMigrations bool `yaml:"skip_migrations"`
 }
 
 // ClickHouseConfig names the ClickHouse database the event store keeps its
-// tables in. New creates or upgrades it, as openrails.MigrateClickHouse does;
+// tables in. New creates or upgrades it, as embedded.MigrateClickHouse does;
 // with Database.SkipMigrations it only checks it.
 type ClickHouseConfig struct {
 	// Database holds the event store's tables.

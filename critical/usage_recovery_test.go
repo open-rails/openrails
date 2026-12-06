@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
@@ -168,7 +168,7 @@ func TestUsageRecovery(t *testing.T) {
 		// The process forgets the merchant's configuration, as one that has
 		// not read it since it started: the look reads it first, inside its
 		// transaction, and the load runs on its own.
-		embedded.Graph(w.engine).Runtime.MerchantConfig.Forget(w.alpha.MerchantID())
+		internalengine.Graph(w.engine).Runtime.MerchantConfig.Forget(w.alpha.MerchantID())
 		require.False(t, runPass(t, fleet), "every look of the pass succeeds")
 		grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", grants[0].ID)
 		require.NoError(t, err)
@@ -253,7 +253,7 @@ func TestUsageRecovery(t *testing.T) {
 			require.NoError(t, err)
 		}
 		require.Equal(t, river.EventKindJobSnoozed, awaitErasure(t, events), "the first run stops part way")
-		store := embedded.Graph(w.engine).Runtime.DB.EventStore()
+		store := internalengine.Graph(w.engine).Runtime.DB.EventStore()
 		eventually(t, func() bool { return store.Availability() == nil }, 15*time.Second, 20*time.Millisecond, "event store probe clears transient unavailability")
 		w.clock.Advance(time.Minute)
 		require.Equal(t, river.EventKindJobCompleted, awaitErasure(t, events), "the next finishes")

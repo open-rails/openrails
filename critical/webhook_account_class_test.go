@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -46,13 +47,13 @@ func newAccountClassWorld(t *testing.T, alpha, beta billing.PSPs, configure ...f
 
 // restartWith boots the world's engine again with change applied to its
 // configuration, behind a new server the remote clients follow.
-func (a *authorityWorld) restartWith(t *testing.T, change func(*openrails.Config)) {
+func (a *authorityWorld) restartWith(t *testing.T, change func(*embedded.Config)) {
 	t.Helper()
 	a.server.Close()
 	require.NoError(t, a.engine.Close(context.Background()))
 	change(&a.cfg)
 	var err error
-	a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+	a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 	require.NoError(t, err)
 	a.alpha, err = declaredMerchant(a.engine, "alpha")
 	require.NoError(t, err)
@@ -123,7 +124,7 @@ func woken(t *testing.T, fleet *river.Client[pgx.Tx], kind string) map[string]uu
 func TestWebhookAccountClasses(t *testing.T) {
 	t.Run("OR-J28-S06/another-merchants-claim-in-the-other-class-is-refused-and-the-owners-webhooks-keep-working", func(t *testing.T) {
 		a := newAccountClassWorld(t, billing.PSPs{
-			"stripe": openrails.StripePSP{AccountID: "acct_owned", Environment: billing.EnvironmentLive, SecretKey: "sk_live_owner", WebhookSigningSecret: "whsec_owner"}.PSPConfig(),
+			"stripe": embedded.StripePSP{AccountID: "acct_owned", Environment: billing.EnvironmentLive, SecretKey: "sk_live_owner", WebhookSigningSecret: "whsec_owner"}.PSPConfig(),
 		}, nil, func(w *world) {
 			declaration := cfgMerchant(w.cfg, "alpha")
 			declaration.CardVaults = billing.CardVaults{"cards": {Kind: "basis_theory", Environment: "live", AccountID: "00000000-0000-4000-8000-0000000000c1",
@@ -140,9 +141,9 @@ func TestWebhookAccountClasses(t *testing.T) {
 		}
 		delivered("evt_before_claims", "prod_before_claims")
 
-		a.restartWith(t, func(cfg *openrails.Config) {
+		a.restartWith(t, func(cfg *embedded.Config) {
 			declaration := cfgMerchant(*cfg, "beta")
-			declaration.PSPs = billing.PSPs{"squat": openrails.StripePSP{AccountID: "acct_owned", Environment: billing.EnvironmentTest, SecretKey: "sk_test_squat", WebhookSigningSecret: "whsec_squat"}.PSPConfig()}
+			declaration.PSPs = billing.PSPs{"squat": embedded.StripePSP{AccountID: "acct_owned", Environment: billing.EnvironmentTest, SecretKey: "sk_test_squat", WebhookSigningSecret: "whsec_squat"}.PSPConfig()}
 			declaration.CardVaults = billing.CardVaults{"cards": {Kind: "basis_theory", Environment: "test", AccountID: "00000000-0000-4000-8000-0000000000c1",
 				Settings: map[string]any{"public_api_key": "public-squat"}, Secrets: map[string]string{"api_key": "private-squat"}}}
 			setCfgMerchant(cfg, "beta", declaration)
@@ -166,10 +167,10 @@ func TestWebhookAccountClasses(t *testing.T) {
 	t.Run("OR-J28-S07/one-merchants-live-and-test-psps-on-one-account-each-receive-their-own-events", func(t *testing.T) {
 		t.Run("stripe", func(t *testing.T) {
 			a := newAccountClassWorld(t, billing.PSPs{
-				"stripe-live": openrails.StripePSP{AccountID: "acct_classes", Environment: billing.EnvironmentLive, SecretKey: "sk_live_classes", WebhookSigningSecret: "whsec_live_classes"}.PSPConfig(),
-				"stripe-test": openrails.StripePSP{AccountID: "acct_classes", Environment: billing.EnvironmentTest, SecretKey: "sk_test_classes", WebhookSigningSecret: "whsec_test_classes"}.PSPConfig(),
-				"one-live":    openrails.StripePSP{AccountID: "acct_one_secret", Environment: billing.EnvironmentLive, SecretKey: "sk_live_one", WebhookSigningSecret: "whsec_one_secret"}.PSPConfig(),
-				"one-test":    openrails.StripePSP{AccountID: "acct_one_secret", Environment: billing.EnvironmentTest, SecretKey: "sk_test_one", WebhookSigningSecret: "whsec_one_secret"}.PSPConfig(),
+				"stripe-live": embedded.StripePSP{AccountID: "acct_classes", Environment: billing.EnvironmentLive, SecretKey: "sk_live_classes", WebhookSigningSecret: "whsec_live_classes"}.PSPConfig(),
+				"stripe-test": embedded.StripePSP{AccountID: "acct_classes", Environment: billing.EnvironmentTest, SecretKey: "sk_test_classes", WebhookSigningSecret: "whsec_test_classes"}.PSPConfig(),
+				"one-live":    embedded.StripePSP{AccountID: "acct_one_secret", Environment: billing.EnvironmentLive, SecretKey: "sk_live_one", WebhookSigningSecret: "whsec_one_secret"}.PSPConfig(),
+				"one-test":    embedded.StripePSP{AccountID: "acct_one_secret", Environment: billing.EnvironmentTest, SecretKey: "sk_test_one", WebhookSigningSecret: "whsec_one_secret"}.PSPConfig(),
 			}, nil)
 			ids := pspIDs(t, a.alpha)
 			require.Len(t, ids, 4)
@@ -204,8 +205,8 @@ func TestWebhookAccountClasses(t *testing.T) {
 		})
 		t.Run("nmi", func(t *testing.T) {
 			a := newAccountClassWorld(t, billing.PSPs{
-				"nmi-live": openrails.NMIPSP{GatewayID: "classes-gateway", Environment: billing.EnvironmentLive, SecurityKey: "live-security-key", WebhookSigningSecret: "nmi-live-secret"}.PSPConfig(),
-				"nmi-test": openrails.NMIPSP{GatewayID: "classes-gateway", Environment: billing.EnvironmentTest, SecurityKey: "test-security-key", WebhookSigningSecret: "nmi-test-secret"}.PSPConfig(),
+				"nmi-live": embedded.NMIPSP{GatewayID: "classes-gateway", Environment: billing.EnvironmentLive, SecurityKey: "live-security-key", WebhookSigningSecret: "nmi-live-secret"}.PSPConfig(),
+				"nmi-test": embedded.NMIPSP{GatewayID: "classes-gateway", Environment: billing.EnvironmentTest, SecurityKey: "test-security-key", WebhookSigningSecret: "nmi-test-secret"}.PSPConfig(),
 			}, nil)
 			ids := pspIDs(t, a.alpha)
 			require.Len(t, ids, 2)
@@ -257,7 +258,7 @@ func TestWebhookAccountClasses(t *testing.T) {
 		// another merchant's PSP of the account in the other class would
 		// verify alpha's tokenless postbacks too, archived or not.
 		owned := func(subacc string, archived bool) billing.PSPConfig {
-			return openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subacc, Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", Archived: archived}.PSPConfig()
+			return embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subacc, Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", Archived: archived}.PSPConfig()
 		}
 		for name, release := range map[string]billing.PSPs{
 			// Alpha drains it: its members' postbacks still come.
@@ -271,14 +272,14 @@ func TestWebhookAccountClasses(t *testing.T) {
 				a := newAccountClassWorld(t, billing.PSPs{"ccbill": owned("0000", false)}, nil, func(w *world) { w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"} })
 				owner := pspIDs(t, a.alpha)["ccbill"]
 				require.NotEqual(t, uuid.Nil, owner)
-				a.restartWith(t, func(cfg *openrails.Config) {
+				a.restartWith(t, func(cfg *embedded.Config) {
 					declaration := cfgMerchant(*cfg, "alpha")
 					declaration.PSPs = release
 					setCfgMerchant(cfg, "alpha", declaration)
 				})
-				a.restartWith(t, func(cfg *openrails.Config) {
+				a.restartWith(t, func(cfg *embedded.Config) {
 					declaration := cfgMerchant(*cfg, "beta")
-					declaration.PSPs = billing.PSPs{"squat": openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-squat"}.PSPConfig()}
+					declaration.PSPs = billing.PSPs{"squat": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-squat"}.PSPConfig()}
 					setCfgMerchant(cfg, "beta", declaration)
 				})
 				require.Empty(t, pspIDs(t, a.beta), "another merchant's claim of the account in the other class is not served")

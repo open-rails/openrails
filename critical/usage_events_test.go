@@ -21,7 +21,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
@@ -47,7 +47,7 @@ func createEvents(t *testing.T, client *openrails.Client, events ...billing.Usag
 func postEvents(t *testing.T, client *openrails.Client, body string) *billing.CreateUsageEventsResult {
 	t.Helper()
 	var out billing.CreateUsageEventsResult
-	require.NoError(t, embedded.Send(t.Context(), client, "POST /v1/usage/events", nil, "", json.RawMessage(body), &out))
+	require.NoError(t, internalengine.Send(t.Context(), client, "POST /v1/usage/events", nil, "", json.RawMessage(body), &out))
 	return &out
 }
 
@@ -459,7 +459,7 @@ products:
 			require.NoError(t, err)
 			var out billing.CreateUsageEventsResult
 			header := http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {id}}
-			require.NoError(t, embedded.Stream(t.Context(), w.alpha, http.MethodPost, "/v1/usage/events", strings.NewReader(string(body)), header, func(resp *http.Response) error {
+			require.NoError(t, internalengine.Stream(t.Context(), w.alpha, http.MethodPost, "/v1/usage/events", strings.NewReader(string(body)), header, func(resp *http.Response) error {
 				return json.NewDecoder(resp.Body).Decode(&out)
 			}))
 			require.Empty(t, out.Refused)
@@ -733,7 +733,7 @@ products:
 		}
 		check("events", postEvents(t, w.alpha, `{"events":[`+strings.ReplaceAll(events, "%s", "events")+`]}`).Refused)
 		var synced billing.SyncUsageResult
-		require.NoError(t, embedded.Send(t.Context(), w.alpha, "POST /v1/usage/sync", nil, "",
+		require.NoError(t, internalengine.Send(t.Context(), w.alpha, "POST /v1/usage/sync", nil, "",
 			json.RawMessage(fmt.Sprintf(`{"session_id":%q,"events":[%s]}`, newStream(), strings.ReplaceAll(events, "%s", "sync"))), &synced))
 		check("sync", synced.Refused)
 		// Each good event is taken; the refused are stored refused.

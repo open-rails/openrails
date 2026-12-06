@@ -22,7 +22,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -324,7 +324,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: "0223344556600000501", TransactionID: "0912233445500000501", At: now.Add(-30 * time.Hour), Amount: "23.00"})
 		dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: "0223344556600000502", TransactionID: "0912233445500000502", At: now.Add(-3*ccbillDay - 5*time.Hour), Amount: "14.95"})
 
-		rt := embedded.Graph(w.engine).Runtime
+		rt := internalengine.Graph(w.engine).Runtime
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)

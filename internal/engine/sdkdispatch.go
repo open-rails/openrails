@@ -50,6 +50,45 @@ func (t *SDKTransport) InTx() bool {
 	return t != nil && t.tx != nil
 }
 
+// HasInvoker reports whether this transport acts for a host-verified person (ActingFor).
+func (t *SDKTransport) HasInvoker() bool {
+	return t != nil && t.invoker != nil
+}
+
+// Engine returns the backing engine.
+func (t *SDKTransport) Engine() *Engine {
+	if t == nil {
+		return nil
+	}
+	return t.eng
+}
+
+// Merchant returns the bound merchant ID.
+func (t *SDKTransport) Merchant() billing.MerchantID {
+	if t == nil {
+		return billing.MerchantID{}
+	}
+	return t.merchant
+}
+
+// Invoker returns the bound person invoker, or nil.
+func (t *SDKTransport) Invoker() *billingauth.Invoker {
+	if t == nil {
+		return nil
+	}
+	return t.invoker
+}
+
+// WithTx returns a derived SDKTransport joining tx.
+func (t *SDKTransport) WithTx(tx pgx.Tx) *SDKTransport {
+	return t.eng.NewSDKTransport(t.merchant, t.invoker, tx)
+}
+
+// WithInvoker returns a derived SDKTransport acting for invoker.
+func (t *SDKTransport) WithInvoker(invoker *billingauth.Invoker) *SDKTransport {
+	return t.eng.NewSDKTransport(t.merchant, invoker, t.tx)
+}
+
 // Do validates path arguments and transaction bounds, enters the route's host
 // gate via Engine.Do, dispatches directly to *service.Service, and writes the
 // wire-normalized result into outPtr.

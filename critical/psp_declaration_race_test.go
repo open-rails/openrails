@@ -14,9 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/embedded"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchants"
 )
@@ -66,12 +66,12 @@ func replicaLosesPSPKey(t *testing.T) {
 	id := merchants.PspID(string(other.Rail), string(other.Environment), other.AccountID)
 	held, release := holdInsert(t, w, "psps", "id, merchant_id, key, rail, environment, account_id",
 		id, w.alpha.MerchantID().UUID(), "~held", string(other.Rail), string(other.Environment), "held")
-	var replica *openrails.Engine
+	var replica *embedded.Engine
 	var err error
 	started := make(chan struct{})
 	go func() {
 		defer close(started)
-		replica, err = openrails.New(t.Context(), declaringCCBill(w, other), w.deps)
+		replica, err = embedded.New(t.Context(), declaringCCBill(w, other), w.deps)
 	}()
 	t.Cleanup(func() {
 		release()
@@ -97,7 +97,7 @@ func replicaLosesPSPKey(t *testing.T) {
 	// The deployment settles on the replica's account: a reload once Recheck
 	// has passed finds the key its own.
 	redeclare(t, w, "alpha", func(m *billing.MerchantDeclaration) { m.PSPs = billing.PSPs{"ccbill": other} })
-	cache := embedded.Graph(replica).Runtime.MerchantConfig
+	cache := internalengine.Graph(replica).Runtime.MerchantConfig
 	eventually(t, func() bool {
 		cache.Expire()
 		listedPSPs(t, replica)
@@ -171,12 +171,12 @@ func pspKeyMoves(t *testing.T) {
 
 // ccbillSandbox is a sandbox CCBill account of one client account.
 func ccbillSandbox(subaccount string) billing.PSPConfig {
-	return openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subaccount, Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
+	return embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subaccount, Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
 }
 
 // declaringCCBill is w's configuration with alpha declaring psp as its
 // ccbill PSP.
-func declaringCCBill(w *world, psp billing.PSPConfig) openrails.Config {
+func declaringCCBill(w *world, psp billing.PSPConfig) embedded.Config {
 	cfg := w.cfg
 	cfg.Merchants = slices.Clone(w.cfg.Merchants)
 	m := cfgMerchant(cfg, "alpha")
@@ -208,12 +208,12 @@ func holdInsert(t *testing.T, w *world, table, columns string, values ...any) (h
 // startHeld starts n engines on cfg at once, as a deployment's replicas
 // start, waits until each waits on holder's row, and releases them together.
 // Each is closed at the end.
-func startHeld(t *testing.T, w *world, cfg openrails.Config, n int, holder int32, release func()) []*openrails.Engine {
+func startHeld(t *testing.T, w *world, cfg embedded.Config, n int, holder int32, release func()) []*embedded.Engine {
 	t.Helper()
-	engines, errs := make([]*openrails.Engine, n), make([]error, n)
+	engines, errs := make([]*embedded.Engine, n), make([]error, n)
 	var started sync.WaitGroup
 	for i := range engines {
-		started.Go(func() { engines[i], errs[i] = openrails.New(t.Context(), cfg, w.deps) })
+		started.Go(func() { engines[i], errs[i] = embedded.New(t.Context(), cfg, w.deps) })
 	}
 	t.Cleanup(func() {
 		release()
@@ -235,7 +235,7 @@ func startHeld(t *testing.T, w *world, cfg openrails.Config, n int, holder int32
 }
 
 // listedPSPs is every PSP of alpha's the engine lists.
-func listedPSPs(t *testing.T, engine *openrails.Engine) []billing.PSP {
+func listedPSPs(t *testing.T, engine *embedded.Engine) []billing.PSP {
 	t.Helper()
 	client, err := declaredMerchant(engine, "alpha")
 	require.NoError(t, err)

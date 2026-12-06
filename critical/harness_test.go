@@ -20,7 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/destructive"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
@@ -35,6 +35,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,11 +45,11 @@ type world struct {
 	pool   *pgxpool.Pool
 	schema string
 	clock  *businessClock
-	engine *openrails.Engine
+	engine *embedded.Engine
 	alpha  *openrails.Client
 	beta   *openrails.Client
-	cfg    openrails.Config
-	deps   openrails.Deps
+	cfg    embedded.Config
+	deps   embedded.Deps
 	// posture is the declared merchants' write posture once the engine is
 	// up, with rebills released and destructive actions disarmed: readonly
 	// unless a scenario sets full (fullWrites) or limited. Empty (asCreated)
@@ -72,7 +73,7 @@ func (w *world) applyAllowances() {
 	}
 	l := destructive.DefaultLimits
 	w.limits(&l)
-	embedded.Graph(w.engine).Runtime.DestructiveAdmissions.SetLimits(l)
+	internalengine.Graph(w.engine).Runtime.DestructiveAdmissions.SetLimits(l)
 }
 
 // setLimits applies destructive-action limits now, after setup they must not
@@ -116,7 +117,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 		}
 		pool.Close()
 	})
-	w.cfg = openrails.Config{
+	w.cfg = embedded.Config{
 		Database: billing.DatabaseConfig{Schema: w.schema},
 		Merchants: []billing.MerchantDeclaration{
 			// Wallets hold a merchant's own units: every world's merchants
@@ -125,7 +126,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 			{MerchantDocument: billing.MerchantDocument{Slug: "beta", DisplayName: "Beta", MerchantSettings: billing.MerchantSettings{PricingUnits: []billing.PricingUnit{creditsUnit}}}},
 		},
 	}
-	w.deps = openrails.Deps{Postgres: pool, Clock: w.clock, FXTransport: fixedFX(t), ClickHouse: criticalClickHouse(t, w.schema)}
+	w.deps = embedded.Deps{Postgres: pool, Clock: w.clock, FXTransport: fixedFX(t), ClickHouse: criticalClickHouse(t, w.schema)}
 	w.cfg.ClickHouse.Database = w.schema
 	for _, change := range configure {
 		change(w)
@@ -149,7 +150,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 		}
 	}
 	w.deps.Logger = census.logger(w.deps.Logger)
-	w.engine, err = openrails.New(t.Context(), w.cfg, w.deps)
+	w.engine, err = embedded.New(t.Context(), w.cfg, w.deps)
 	require.NoError(t, err)
 	w.applyAllowances()
 	t.Cleanup(func() { require.NoError(t, w.engine.Close(context.Background())) })
@@ -189,7 +190,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 // file world's start records its declaration as the file's.
 func holdUnitsInVault(t *testing.T, w *world, id billing.MerchantID, units []billing.PricingUnit) {
 	t.Helper()
-	cache := embedded.Graph(w.engine).Runtime.MerchantConfig
+	cache := internalengine.Graph(w.engine).Runtime.MerchantConfig
 	source, ok := cache.Source().(*merchantdocs.VaultSource)
 	require.True(t, ok, "Vault holds the merchants' configuration")
 	ctx := merchant.WithID(t.Context(), id)
@@ -372,7 +373,7 @@ func criticalClickHouse(t *testing.T, database string) driver.Conn {
 func withoutEventStore(w *world) { w.deps.ClickHouse = nil }
 
 // declaredMerchant is the handle of the merchant engine declares under slug.
-func declaredMerchant(engine *openrails.Engine, slug string) (*openrails.Client, error) {
+func declaredMerchant(engine *embedded.Engine, slug string) (*openrails.Client, error) {
 	id, err := engine.DeclaredMerchant(slug)
 	if err != nil {
 		return nil, err
@@ -439,7 +440,7 @@ func billedTo(country, postal string) *billing.BillingDetails {
 
 // cfgMerchant is a copy of cfg's declaration of slug; the bare slug when it
 // declares none.
-func cfgMerchant(cfg openrails.Config, slug string) billing.MerchantDeclaration {
+func cfgMerchant(cfg embedded.Config, slug string) billing.MerchantDeclaration {
 	for _, m := range cfg.Merchants {
 		if m.Slug == slug {
 			return m
@@ -449,7 +450,7 @@ func cfgMerchant(cfg openrails.Config, slug string) billing.MerchantDeclaration 
 }
 
 // setCfgMerchant replaces cfg's declaration of slug with m, or adds it.
-func setCfgMerchant(cfg *openrails.Config, slug string, m billing.MerchantDeclaration) {
+func setCfgMerchant(cfg *embedded.Config, slug string, m billing.MerchantDeclaration) {
 	m.Slug = slug
 	for i := range cfg.Merchants {
 		if cfg.Merchants[i].Slug == slug {
@@ -469,7 +470,7 @@ func redeclare(t *testing.T, w *world, slug string, change func(*billing.Merchan
 	m := cfgMerchant(w.cfg, slug)
 	change(&m)
 	setCfgMerchant(&w.cfg, slug, m)
-	graph := embedded.Graph(w.engine)
+	graph := internalengine.Graph(w.engine)
 	_, refused, err := merchantbootstrap.ProvisionMerchant(t.Context(), merchantbootstrap.ProvisionMerchantParams{
 		Config: graph.Config, Database: graph.Runtime.DB, Merchants: graph.Runtime.Merchants, Slug: slug, Merchant: m.MerchantDocument,
 	})

@@ -19,6 +19,7 @@ import (
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -140,7 +141,7 @@ func TestPublicLifecycle(t *testing.T) {
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "after-remote-close", DisplayName: "Closed HTTP owner"})
 		require.ErrorIs(t, err, billing.ErrUnreachable)
-		reopened, err := openrails.New(t.Context(), w.cfg, w.deps)
+		reopened, err := embedded.New(t.Context(), w.cfg, w.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, reopened.Close(context.Background())) })
 		client, err := reopened.Merchant(w.alpha.MerchantID())
@@ -161,7 +162,7 @@ func TestPublicLifecycle(t *testing.T) {
 		_, price := publicSale(t, a, "adapter-control", amount("9.99 USD"), nil)
 		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}}, openrails.WithIdempotencyKey("adapter-owned-invoice"))
 		require.NoError(t, err)
-		selection := openrails.Routes{Prefix: "/billing", Auth: a.auth.Authenticator()}
+		selection := embedded.Routes{Prefix: "/billing", Auth: a.auth.Authenticator()}
 		missing := selection
 		missing.Auth = nil
 		bad := selection

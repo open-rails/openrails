@@ -22,8 +22,9 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -185,7 +186,7 @@ func TestTransactionPooler(t *testing.T) {
 	t.Run("OR-J04-S86/behind-pgbouncer-each-statement-runs-as-its-merchant-and-no-setting-survives-its-transaction", func(t *testing.T) {
 		w := newWorld(t, behindPgBouncer(t))
 		catalogFromFile(t, w)
-		database := embedded.Graph(w.engine).Runtime.DB
+		database := internalengine.Graph(w.engine).Runtime.DB
 		merchants := []billing.MerchantID{w.alpha.MerchantID(), w.beta.MerchantID()}
 
 		// Statements, transactions and committed custody of two merchants at
@@ -404,7 +405,7 @@ func TestTransactionPooler(t *testing.T) {
 		// A person's reset restarts the hour just after its instant, forgiving
 		// what that instant holds: a minute on, one by one, exactly two fit and
 		// the next trips the merchant again.
-		reviewer, err := r.alpha.ActingFor(holdReviewer)
+		reviewer, err := embedded.ActingFor(r.alpha, holdReviewer)
 		require.NoError(t, err)
 		_, err = invoke[*billing.Incident](t.Context(), reviewer, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed the burst"})
 		require.NoError(t, err)
@@ -423,7 +424,7 @@ func TestTransactionPooler(t *testing.T) {
 
 	t.Run("OR-J04-S89/behind-pgbouncer-without-prepared-statements-no-statement-fails-and-a-preparing-pool-is-refused", func(t *testing.T) {
 		w := newWorld(t, behindPgBouncer(t))
-		database := embedded.Graph(w.engine).Runtime.DB
+		database := internalengine.Graph(w.engine).Runtime.DB
 
 		// Many clients reuse a handful of statements over four server
 		// connections: a statement prepared on one would be missing on the
@@ -459,7 +460,7 @@ func TestTransactionPooler(t *testing.T) {
 		defer preparing.Close()
 		refused := w.cfg
 		refused.Database.Schema = criticalSchema()
-		_, err = openrails.New(t.Context(), refused, openrails.Deps{Postgres: preparing, PostgresSession: w.deps.PostgresSession, Clock: w.clock, FXTransport: fixedFX(t)})
+		_, err = embedded.New(t.Context(), refused, embedded.Deps{Postgres: preparing, PostgresSession: w.deps.PostgresSession, Clock: w.clock, FXTransport: fixedFX(t)})
 		require.Error(t, err)
 		require.True(t, strings.Contains(err.Error(), "DefaultQueryExecMode"), err.Error())
 		requireNoSettingSurvives(t)

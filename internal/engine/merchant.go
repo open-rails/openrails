@@ -20,7 +20,7 @@ func upsertMerchantConfig(ctx context.Context, a *app.App, m billing.MerchantDec
 	if directory == nil {
 		return billing.MerchantID{}, fmt.Errorf("openrails: merchant configuration is not wired")
 	}
-	// The same provisioning openrails.New and the server use: with a file the
+	// The same provisioning embedded.New and the server use: with a file the
 	// declaration is the configuration; with Vault it seeds Vault once.
 	tn, _, err := boot.ProvisionMerchant(ctx, boot.ProvisionMerchantParams{
 		Config:    a.Config,

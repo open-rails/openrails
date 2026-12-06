@@ -25,7 +25,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
@@ -112,7 +112,7 @@ func TestConcurrency(t *testing.T) {
 func staleClaimFenced(t *testing.T) {
 	s := newSales(t)
 	w := s.a.world
-	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(w.engine).Runtime.IntentRunner()
 	store := runner.Store
 	ctx := merchant.WithID(t.Context(), s.a.alpha.MerchantID())
 
@@ -151,7 +151,7 @@ func staleClaimFenced(t *testing.T) {
 	require.ErrorIs(t, store.MarkFailedRetryable(ctx, stale, at, "stale: retry"), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkUnknown(ctx, stale, at, "stale: unknown", nil), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.Park(ctx, stale, at, "stale: park"), intents.ErrClaimFenced)
-	hold, err := incidents.Raise(ctx, embedded.Graph(w.engine).Runtime.DB.Gen(ctx), incidents.Incident{Merchant: s.a.alpha.MerchantID().UUID(), Type: incidents.HoldControls, Subject: incidents.ControlReadonly})
+	hold, err := incidents.Raise(ctx, internalengine.Graph(w.engine).Runtime.DB.Gen(ctx), incidents.Incident{Merchant: s.a.alpha.MerchantID().UUID(), Type: incidents.HoldControls, Subject: incidents.ControlReadonly})
 	require.NoError(t, err)
 	require.ErrorIs(t, store.Block(ctx, stale, hold.ID, "stale: block", nil, false, at), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkSuperseded(ctx, stale, "stale: supersede"), intents.ErrClaimFenced)
@@ -219,7 +219,7 @@ func staleClaimFenced(t *testing.T) {
 func lapsedClaimReadBack(t *testing.T) {
 	s := newSales(t)
 	w := s.a.world
-	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(w.engine).Runtime.IntentRunner()
 	store := runner.Store
 	ctx := merchant.WithID(t.Context(), s.a.alpha.MerchantID())
 	paid := s.buy(t, "s202-sale")
@@ -253,7 +253,7 @@ func lapsedClaimReadBack(t *testing.T) {
 func stripeRefundKeyInUse(t *testing.T) {
 	s := newSales(t)
 	w := s.a.world
-	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(w.engine).Runtime.IntentRunner()
 	store := runner.Store
 	ctx := merchant.WithID(t.Context(), s.a.alpha.MerchantID())
 	paid := s.buy(t, "s20-201-sale")
@@ -441,7 +441,7 @@ func subscriptionOperation(t *testing.T, w *world, kind string, subscription bil
 // schedule, a further upgrade is refused before anything is charged.
 func nmiScheduleWritersSerialize(t *testing.T) {
 	a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
-	runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	schedule := *sub.RailSubscriptionID
 	_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("membership-level"), TierRank: catalog.Value(1)})
@@ -508,7 +508,7 @@ func nmiScheduleWritersSerialize(t *testing.T) {
 func resumeWaitsOutDelete(t *testing.T) {
 	a, p, sub := nmiMembershipWithAccess(t, catalog.Value(168))
 	enableLifecycleMaintenance(t, a)
-	runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	schedule := *sub.RailSubscriptionID
 	path := "/v1/me/subscriptions/" + sub.ID.String()
@@ -688,7 +688,7 @@ func resumeWaitsForPause(t *testing.T) {
 // a renewal a later claim may have sent again, so it is refused.
 func lapsedProofNeverCloses(t *testing.T) {
 	a, _, sub := purchasedMembership(t)
-	runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
 	store := runner.Store
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	// Limited writes admit the renewal and hold its charge unsent.

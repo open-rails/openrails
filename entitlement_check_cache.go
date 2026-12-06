@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/rand"
+	"crypto/sha1" // Redis EVALSHA identifies Lua scripts by SHA-1 digest.
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,13 +16,25 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/redis/go-redis/v9"
-
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/entitlementrules"
 	"github.com/open-rails/openrails/internal/sdktransport"
 )
+
+// EntitlementCheckStore is an optional shared backing store for the remote
+// entitlement check cache (EntitlementCheckCacheOptions.Store). Nil uses a
+// bounded in-process cache.
+//
+// Implementations run atomic Lua scripts against Redis 6.2+ with synchronized
+// node clocks: EvalSha runs a cached script by lowercase hex SHA-1 digest, and
+// Eval loads and runs the script source when EvalSha returns an error prefixed
+// with "NOSCRIPT ". Hosts with a go-redis client can wrap it with
+// embedded.RedisEntitlementStore or implement these two methods directly.
+type EntitlementCheckStore interface {
+	Eval(ctx context.Context, script string, keys []string, args ...any) (any, error)
+	EvalSha(ctx context.Context, sha1 string, keys []string, args ...any) (any, error)
+}
 
 // EntitlementCheckCacheOptions configures the remote Go client's entitlement
 // check cache, which is on by default for handles with a static APIKey. It
@@ -37,12 +50,12 @@ type EntitlementCheckCacheOptions struct {
 	MaxAge time.Duration
 	// Disabled turns the cache off: every check asks OpenRails.
 	Disabled bool
-	// Redis optionally shares the cache among replicas using the same API
+	// Store optionally shares the cache among replicas using the same API
 	// key. Nil uses a bounded in-process cache. Supply trusted Redis 6.2+
 	// with synchronized node clocks, as needed for Redis key expiration
 	// across failover. Use short client I/O timeouts and ContextTimeoutEnabled
 	// to release timed-out cache probes promptly. OpenRails does not close it.
-	Redis redis.UniversalClient
+	Store EntitlementCheckStore
 }
 
 // DefaultEntitlementCheckMaxAge is how long an allowed answer is reused when
@@ -104,7 +117,7 @@ type entitlementCacheState struct {
 
 type entitlementCheckCache struct {
 	maxAge    time.Duration
-	redis     redis.UniversalClient
+	store     EntitlementCheckStore
 	probes    chan struct{}
 	evictions chan struct{}
 
@@ -127,8 +140,8 @@ func newEntitlementCheckCache(opts EntitlementCheckCacheOptions) (*entitlementCh
 	case opts.MaxAge == 0:
 		opts.MaxAge = DefaultEntitlementCheckMaxAge
 	}
-	cache := &entitlementCheckCache{maxAge: opts.MaxAge, redis: opts.Redis}
-	if opts.Redis == nil {
+	cache := &entitlementCheckCache{maxAge: opts.MaxAge, store: opts.Store}
+	if opts.Store == nil {
 		cache.entries = make(map[string]*list.Element)
 	} else {
 		cache.probes = make(chan struct{}, entitlementCacheRedisPending)
@@ -303,10 +316,28 @@ func entitlementCheckDeadline(started time.Time, maxAge time.Duration, out billi
 	return started.Add(lifetime)
 }
 
+type entitlementScript struct {
+	src string
+	sha string
+}
+
+func newEntitlementScript(src string) entitlementScript {
+	sum := sha1.Sum([]byte(src))
+	return entitlementScript{src: src, sha: hex.EncodeToString(sum[:])}
+}
+
+func (s entitlementScript) run(ctx context.Context, store EntitlementCheckStore, keys []string, args ...any) (any, error) {
+	res, err := store.EvalSha(ctx, s.sha, keys, args...)
+	if err != nil && strings.HasPrefix(err.Error(), "NOSCRIPT ") {
+		return store.Eval(ctx, s.src, keys, args...)
+	}
+	return res, err
+}
+
 // KEYS[1] is the scope's generation, the rest its entries. Each value and
 // lifetime come from the same entry. TIME lets writes translate the local
 // deadline to this slot's clock, which another cluster node may not share.
-var entitlementRedisLookup = redis.NewScript(`
+var entitlementRedisLookup = newEntitlementScript(`
 local now = redis.call('TIME')
 local reply = {tonumber(now[1]), tonumber(now[2]), redis.call('GET', KEYS[1]) or ''}
 for i = 2, #KEYS do
@@ -317,7 +348,7 @@ return reply
 `)
 
 // entitlementRedisProbe reads only the clock and generation, for a live check.
-var entitlementRedisProbe = redis.NewScript(`
+var entitlementRedisProbe = newEntitlementScript(`
 local now = redis.call('TIME')
 return {tonumber(now[1]), tonumber(now[2]), redis.call('GET', KEYS[1]) or ''}
 `)
@@ -326,7 +357,7 @@ return {tonumber(now[1]), tonumber(now[2]), redis.call('GET', KEYS[1]) or ''}
 // ARGV[7..] and the rest dropped. Drops and a new generation (ARGV[3]) always
 // apply; sets apply only if the generation is still the one read before the
 // request (ARGV[2]), with PXAT ARGV[5] and NX unless ARGV[6] is empty.
-var entitlementRedisFill = redis.NewScript(`
+var entitlementRedisFill = newEntitlementScript(`
 local sets = tonumber(ARGV[1])
 local current = redis.call('GET', KEYS[1]) or ''
 for i = sets + 2, #KEYS do
@@ -356,7 +387,7 @@ type entitlementRedisClock struct {
 // lookup returns one live entry per key, or nil when any is missing, and the
 // state a fill needs.
 func (c *entitlementCheckCache) lookup(ctx context.Context, scope entitlementCacheScope) ([]entitlementCacheEntry, entitlementCacheState) {
-	if c.redis != nil {
+	if c.store != nil {
 		return c.redisLookup(ctx, scope)
 	}
 	c.mu.Lock()
@@ -387,7 +418,7 @@ func (c *entitlementCheckCache) lookup(ctx context.Context, scope entitlementCac
 
 // probe reads the state a live check's fill needs, without its entries.
 func (c *entitlementCheckCache) probe(ctx context.Context, scope entitlementCacheScope) entitlementCacheState {
-	if c.redis == nil {
+	if c.store == nil {
 		return entitlementCacheState{ok: true, epoch: c.epoch.Load()}
 	}
 	reply, received := c.redisRun(ctx, entitlementRedisProbe, []string{scope.generation})
@@ -397,10 +428,14 @@ func (c *entitlementCheckCache) probe(ctx context.Context, scope entitlementCach
 	return redisCacheState(reply, received)
 }
 
-func (c *entitlementCheckCache) redisRun(ctx context.Context, script *redis.Script, keys []string) ([]any, time.Time) {
+func (c *entitlementCheckCache) redisRun(ctx context.Context, script entitlementScript, keys []string) ([]any, time.Time) {
 	reply := withEntitlementRedisBudget(ctx, ctx, c.probes, entitlementCacheRedisTimeout, func(ctx context.Context) []any {
-		values, err := script.Run(ctx, c.redis, keys).Slice()
+		val, err := script.run(ctx, c.store, keys)
 		if err != nil {
+			return nil
+		}
+		values, ok := val.([]any)
+		if !ok {
 			return nil
 		}
 		return values
@@ -452,7 +487,7 @@ func (c *entitlementCheckCache) redisLookup(ctx context.Context, scope entitleme
 // was read. Unless live, a store keeps a valid entry: an ordinary fill never
 // overwrites one, while a live check's fresher answer does.
 func (c *entitlementCheckCache) record(ctx context.Context, scope entitlementCacheScope, state entitlementCacheState, allowed []entitlementCacheEntry, denied []string, live bool) {
-	if c.redis != nil {
+	if c.store != nil {
 		c.redisRecord(ctx, scope, state, allowed, denied, live)
 		return
 	}
@@ -536,7 +571,8 @@ func (c *entitlementCheckCache) redisRecord(ctx context.Context, scope entitleme
 	}
 	args := append([]any{len(values), state.generation, bump, max(2*c.maxAge.Milliseconds(), 1), expiry, mode}, values...)
 	write := func(ctx context.Context) error {
-		return entitlementRedisFill.Run(ctx, c.redis, keys, args...).Err()
+		_, err := entitlementRedisFill.run(ctx, c.store, keys, args...)
+		return err
 	}
 	if bump == "" {
 		withEntitlementRedisBudget(ctx, ctx, c.probes, entitlementCacheRedisTimeout, write)

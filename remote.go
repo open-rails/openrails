@@ -12,12 +12,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/clientcache"
-	"github.com/open-rails/openrails/internal/http/inprocess"
 	"github.com/open-rails/openrails/internal/http/wireform"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -217,7 +214,7 @@ func (e *BoundMerchantError) Error() string {
 func (c *Client) checkBound(resp *http.Response) error {
 	values := resp.Header.Values(merchant.BoundHeader)
 	if len(values) == 0 {
-		if c.inprocess || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return nil
 		}
 		return fmt.Errorf("%w: the response names no merchant in %s", billing.ErrUnreachable, merchant.BoundHeader)
@@ -288,77 +285,11 @@ func (c *Client) bearer(ctx context.Context) (string, error) {
 // request id and Retry-After header names. Foreign proxy responses retain a
 // bounded diagnostic excerpt but never gain a machine code.
 func statusErrorFromBody(status int, header http.Header, raw []byte) *billing.StatusError {
-	var envelope struct {
-		Error *billing.ErrorDetails `json:"error"`
-	}
-	out := &billing.StatusError{Status: status, ErrorDetails: billing.ErrorDetails{Message: excerptErrorBody(raw)}, RetryAfter: header.Get("Retry-After")}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&envelope); err == nil && envelope.Error != nil {
-		var extra any
-		if decoder.Decode(&extra) == io.EOF {
-			out.ErrorDetails = *envelope.Error
-		}
-	}
-	if out.Code == "" {
-		// A host's own router answers a path or method it routes nowhere in
-		// its own words (an embedded mount): the miss is still the registry's.
-		switch status {
-		case http.StatusNotFound:
-			out.Code = billing.CodeRouteNotFound
-		case http.StatusMethodNotAllowed:
-			out.Code = billing.CodeMethodNotAllowed
-		}
-		if info, ok := billing.LookupErrorCode(out.Code); ok {
-			out.Type = info.Type
-		}
-	}
-	if out.RequestID == "" {
-		out.RequestID = header.Get("X-Request-ID")
-	}
-	return out
+	return sdktransport.StatusErrorFromBody(status, header, raw)
 }
 
-// maxErrorMessageBytes bounds the excerpt taken from an unrecognized (non-
-// envelope) error body before it becomes a StatusError message.
-const maxErrorMessageBytes = 512
-
-// excerptErrorBody turns an opaque error body into a safe, single-line excerpt:
-// it strips control characters (collapsing runs of whitespace), trims, and
-// truncates to maxErrorMessageBytes with an ellipsis. This keeps a foreign
-// upstream payload (HTML page, stack trace) from polluting the caller's error
-// strings/logs while preserving a useful hint.
 func excerptErrorBody(raw []byte) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(raw))
-	prevSpace := false
-	for _, r := range string(raw) {
-		if r == '\uFFFD' {
-			continue
-		}
-		if r == '\n' || r == '\r' || r == '\t' || unicode.IsControl(r) || unicode.IsSpace(r) {
-			if !prevSpace {
-				b.WriteByte(' ')
-				prevSpace = true
-			}
-			continue
-		}
-		b.WriteRune(r)
-		prevSpace = false
-	}
-	msg := strings.TrimSpace(b.String())
-	if len(msg) > maxErrorMessageBytes {
-		// Truncate on a rune boundary.
-		cut := maxErrorMessageBytes
-		for cut > 0 && !utf8.RuneStart(msg[cut]) {
-			cut--
-		}
-		msg = strings.TrimSpace(msg[:cut]) + "…"
-	}
-	return msg
+	return sdktransport.ExcerptErrorBody(raw)
 }
 
 type clientResponse struct {
@@ -436,20 +367,9 @@ func (c *Client) withHTTPResponse(ctx context.Context, method, path string, rdr 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: %w", billing.ErrUnreachable, err)
 	}
-	var bearer string
-	if c.inprocess {
-		// Holding the engine is the authority: the handle's merchant and
-		// invoker reach the in-process transport as context values, never as
-		// headers.
-		ctx = inprocess.WithMerchant(ctx, c.merchantID)
-		if c.invoker != nil {
-			ctx = inprocess.WithInvoker(ctx, *c.invoker)
-		}
-	} else {
-		var err error
-		if bearer, err = c.bearer(ctx); err != nil {
-			return err
-		}
+	bearer, err := c.bearer(ctx)
+	if err != nil {
+		return err
 	}
 	req, rerr := http.NewRequestWithContext(ctx, method, c.baseURL+path, rdr)
 	if rerr != nil {
@@ -466,10 +386,7 @@ func (c *Client) withHTTPResponse(ctx context.Context, method, path string, rdr 
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	// Expectations come from the handle, never caller-supplied headers.
-	req.Header.Del(merchant.ExpectedHeader)
-	if !c.inprocess {
-		req.Header.Set(merchant.ExpectedHeader, c.merchantID.String())
-	}
+	req.Header.Set(merchant.ExpectedHeader, c.merchantID.String())
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "application/json")
 	}

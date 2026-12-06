@@ -147,7 +147,7 @@ type Descriptor struct {
 
 	// SettingKeys are the rail's other non-secret PSP fields, flat beside
 	// rail and environment in a PSP document. The root package's typed
-	// declarations (openrails.NMIPSP, ...) cover exactly these, Fields and
+	// declarations (embedded.NMIPSP, ...) cover exactly these, Fields and
 	// CredentialKeys.
 	SettingKeys []string
 

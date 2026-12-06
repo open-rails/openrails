@@ -22,10 +22,11 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	gateholds "github.com/open-rails/openrails/internal/holds"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -165,8 +166,8 @@ func (p *catalogProbe) rootPerson(t *testing.T, role iam.Role) string {
 // It answers how many it probed and the keys the world leaves unmounted.
 func (p *catalogProbe) probe(t *testing.T) (int, []string) {
 	t.Helper()
-	groups := openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}
-	mountedRoutes, err := p.engine.Routes(openrails.Routes{Auth: p.auth.Authenticator(), RouteGroups: groups})
+	groups := embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}
+	mountedRoutes, err := p.engine.Routes(embedded.Routes{Auth: p.auth.Authenticator(), RouteGroups: groups})
 	require.NoError(t, err)
 	mounted := map[string]bool{}
 	for _, route := range mountedRoutes {
@@ -309,7 +310,7 @@ func TestRoutePermissions(t *testing.T) {
 		a := newAuthorityWorld(t)
 		// Windows are minute-aligned: count them on the world's clock, which
 		// stands still.
-		embedded.Graph(a.engine).Runtime.AbuseState.SetClock(a.clock.Now)
+		internalengine.Graph(a.engine).Runtime.AbuseState.SetClock(a.clock.Now)
 		customer := customerOf(a.alice)
 		product := func(key string) billing.ProductID {
 			t.Helper()

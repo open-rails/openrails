@@ -20,10 +20,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/embedded"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -99,7 +99,7 @@ func newNMIWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config), conf
 		w.deps.NMITransport = loopbackWire{target: target, wire: wire}
 		w.posture = "full"
 		merchant := cfgMerchant(w.cfg, "alpha")
-		merchant.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
+		merchant.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
 		setCfgMerchant(&w.cfg, "alpha", merchant)
 		for _, change := range configure {
 			change(w)
@@ -259,7 +259,7 @@ func nmiMember(t *testing.T, p *nmiJournal, book *billing.DeclaredBilling, price
 // due are read as their PSP's job reads them.
 func settleImport(t *testing.T, w *world) {
 	t.Helper()
-	rt := embedded.Graph(w.engine).Runtime
+	rt := internalengine.Graph(w.engine).Runtime
 	verifier := worldVerifier(w)
 	mid := w.alpha.MerchantID()
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
@@ -318,7 +318,7 @@ func drainReads(t *testing.T, v *reconcile.Verifier, mid billing.MerchantID, psp
 
 // worldVerifier is the Verifier as the runtime's workers build it.
 func worldVerifier(w *world) *reconcile.Verifier {
-	rt := embedded.Graph(w.engine).Runtime
+	rt := internalengine.Graph(w.engine).Runtime
 	return &reconcile.Verifier{DB: rt.DB, Clock: w.clock, DeferDelete: rt.DeferredDeletes, Log: slog.Default(),
 		Builder: reconcile.MerchantFetcherBuilder{Rails: rt.Rails, Config: rt.Config, Merchants: rt.Merchants, DB: rt.DB, Log: slog.Default()}}
 }
@@ -330,7 +330,7 @@ func worldVerifier(w *world) *reconcile.Verifier {
 func verifyLanded(t *testing.T, w *world) {
 	t.Helper()
 	mid := w.alpha.MerchantID()
-	require.NoError(t, embedded.Graph(w.engine).Runtime.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+	require.NoError(t, internalengine.Graph(w.engine).Runtime.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
 		return worldVerifier(w).Pass(ctx, mid)
 	}))
 }
@@ -811,7 +811,7 @@ func TestRecordedRenewals(t *testing.T) {
 
 		// A pull's backfill records NMI's renewal as a payment and leaves the
 		// period to the renewal path, which has not run.
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		id, psp := sub.ID.UUID(), sub.PSPID.UUID()
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			_, err := (&reconcile.PGLocalWriter{DB: rt.DB, Now: a.clock.Now}).BackfillPayment(ctx, reconcile.BackfillPaymentAction{PspID: &psp, Rail: "nmi",

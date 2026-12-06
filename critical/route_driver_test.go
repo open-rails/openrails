@@ -19,7 +19,8 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/embedded"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/http/wireform"
 )
@@ -52,17 +53,17 @@ func invoke[Out any](ctx context.Context, h *openrails.Client, name string, args
 	r, path, in := routeRequest(name, args)
 	if batched(r) && reflect.TypeOf(out) != nil && reflect.TypeOf(out).Kind() == reflect.Slice {
 		var page struct{ Items Out }
-		err := embedded.Send(ctx, h, r.Method+" "+path, nil, idempotencyKey(r, args), in, &page)
+		err := internalengine.Send(ctx, h, r.Method+" "+path, nil, idempotencyKey(r, args), in, &page)
 		return page.Items, err
 	}
-	err := embedded.Send(ctx, h, r.Method+" "+path, nil, idempotencyKey(r, args), in, &out)
+	err := internalengine.Send(ctx, h, r.Method+" "+path, nil, idempotencyKey(r, args), in, &out)
 	return out, err
 }
 
 // invokeErr is invoke for a route that answers no body.
 func invokeErr(ctx context.Context, h *openrails.Client, name string, args ...any) error {
 	r, path, in := routeRequest(name, args)
-	return embedded.Send(ctx, h, r.Method+" "+path, nil, idempotencyKey(r, args), in, nil)
+	return internalengine.Send(ctx, h, r.Method+" "+path, nil, idempotencyKey(r, args), in, nil)
 }
 
 // routeRequest is the route name names, its path filled with args'
@@ -119,18 +120,18 @@ func batched(r routes.Route) bool {
 
 // exportArchive writes h's merchant's billing archive to dst.
 func exportArchive(ctx context.Context, h *openrails.Client, dst io.Writer) error {
-	return embedded.ExportArchive(ctx, h, dst)
+	return internalengine.ExportArchive(ctx, h, dst)
 }
 
 // importArchive restores src into h's merchant.
 func importArchive(ctx context.Context, h *openrails.Client, src io.Reader) (*billing.BillingArchiveImport, error) {
-	return embedded.ImportArchive(ctx, h, src)
+	return internalengine.ImportArchive(ctx, h, src)
 }
 
 // withTx is h joining the host transaction tx.
 func withTx(t *testing.T, h *openrails.Client, tx pgx.Tx) *openrails.Client {
 	t.Helper()
-	out, err := h.WithTx(tx)
+	out, err := embedded.WithTx(h, tx)
 	require.NoError(t, err)
 	return out
 }
@@ -151,7 +152,7 @@ func queryMetricsBatch(ctx context.Context, h *openrails.Client, params billing.
 		return err
 	}
 	header := http.Header{"Content-Type": {"application/json"}, "Accept": {"application/x-ndjson"}}
-	return embedded.Stream(ctx, h, http.MethodPost, "/v1/metrics/batch", bytes.NewReader(body), header, func(resp *http.Response) error {
+	return internalengine.Stream(ctx, h, http.MethodPost, "/v1/metrics/batch", bytes.NewReader(body), header, func(resp *http.Response) error {
 		decoder := json.NewDecoder(resp.Body)
 		decoder.UseNumber()
 		for {

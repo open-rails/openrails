@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/stretchr/testify/require"
 )
 
@@ -504,11 +505,11 @@ products:
 
 // loadInReplicas starts n processes on cfg, has them all load merchant's
 // configuration at once, and closes them.
-func loadInReplicas(t *testing.T, cfg openrails.Config, deps openrails.Deps, merchant billing.MerchantID, n int) {
+func loadInReplicas(t *testing.T, cfg embedded.Config, deps embedded.Deps, merchant billing.MerchantID, n int) {
 	t.Helper()
 	clients := make([]*openrails.Client, n)
 	for i := range clients {
-		replica, err := openrails.New(t.Context(), cfg, deps)
+		replica, err := embedded.New(t.Context(), cfg, deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, replica.Close(context.Background())) })
 		clients[i], err = replica.Merchant(merchant)
@@ -533,9 +534,9 @@ func loadInReplicas(t *testing.T, cfg openrails.Config, deps openrails.Deps, mer
 
 // restart starts a process on cfg, as a deploy of an edited file does: it
 // loads its merchants on start.
-func restart(t *testing.T, cfg openrails.Config, deps openrails.Deps) {
+func restart(t *testing.T, cfg embedded.Config, deps embedded.Deps) {
 	t.Helper()
-	engine, err := openrails.New(t.Context(), cfg, deps)
+	engine, err := embedded.New(t.Context(), cfg, deps)
 	require.NoError(t, err)
 	require.NoError(t, engine.Close(context.Background()))
 }

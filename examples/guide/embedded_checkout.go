@@ -5,14 +5,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/open-rails/openrails"
 	openrailsgin "github.com/open-rails/openrails/adapters/gin"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // EmbeddedCheckoutPage serves the payment page on its own origin, ahead of
 // every other route. The engine was built with Config.CheckoutOrigin and
 // Deps.CheckoutAssets.
-func EmbeddedCheckoutPage(router *gin.Engine, bill *openrails.Engine, format gin.LogFormatter) error {
+func EmbeddedCheckoutPage(router *gin.Engine, bill *embedded.Engine, format gin.LogFormatter) error {
 	// guide:embedded-checkout
 	origin, page := bill.CheckoutPage()
 	if page == nil {

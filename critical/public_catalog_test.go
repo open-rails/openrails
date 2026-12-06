@@ -21,6 +21,7 @@ import (
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -884,15 +885,15 @@ products:
 		cfg := a.cfg
 		cfg.Merchants = slices.Clone(a.cfg.Merchants)
 		declaration := cfgMerchant(cfg, "alpha")
-		declaration.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_rotated"}.PSPConfig()}
+		declaration.PSPs = billing.PSPs{"stripe": embedded.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_rotated"}.PSPConfig()}
 		setCfgMerchant(&cfg, "alpha", declaration)
 		a.server.Close()
 		require.NoError(t, a.engine.Close(t.Context()))
-		reopened, err := openrails.New(t.Context(), cfg, a.deps)
+		reopened, err := embedded.New(t.Context(), cfg, a.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, reopened.Close(context.Background())) })
 		mux := http.NewServeMux()
-		require.NoError(t, openrailshttp.Mount(mux, reopened, openrails.Routes{Auth: a.auth.Authenticator(), RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Programmatic: true}}))
+		require.NoError(t, openrailshttp.Mount(mux, reopened, embedded.Routes{Auth: a.auth.Authenticator(), RouteGroups: embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Programmatic: true}}))
 		a.server = httptest.NewServer(mux)
 		t.Cleanup(a.server.Close)
 		a.alphaRemote = a.remote(t, a.alpha.MerchantID(), a.alphaKey.Secret)

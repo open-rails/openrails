@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/http/wireform"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/mirror"
+	"github.com/open-rails/openrails/internal/sdktransport"
 )
 
 // wire records each request a remote handle sends and answers it with one
@@ -113,7 +114,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Catalog().GetProduct(ctx, prod)
 			return err
 		}},
-		{routeProducts, "/v1/products", "", billing.ProductListParams{TierGroup: "pro"}, func(c *Client) error {
+		{sdktransport.RouteProducts, "/v1/products", "", billing.ProductListParams{TierGroup: "pro"}, func(c *Client) error {
 			return drain(c.Catalog().ListProducts(ctx, billing.ProductListParams{TierGroup: "pro"}))
 		}},
 		{"PATCH /v1/products/{id}", "/v1/products/" + prod.String(), "", billing.UpdateProductParams{}, func(c *Client) error {
@@ -132,7 +133,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Catalog().GetPrice(ctx, price)
 			return err
 		}},
-		{routePrices, "/v1/prices", "", billing.PriceListParams{Key: "monthly"}, func(c *Client) error {
+		{sdktransport.RoutePrices, "/v1/prices", "", billing.PriceListParams{Key: "monthly"}, func(c *Client) error {
 			return drain(c.Catalog().ListPrices(ctx, billing.PriceListParams{Key: "monthly"}))
 		}},
 		{"PATCH /v1/prices/{id}", "/v1/prices/pro:monthly:v1", "", billing.UpdatePriceParams{}, func(c *Client) error {
@@ -158,7 +159,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Catalog().CancelMigration(ctx, mig)
 			return err
 		}},
-		{routeCheck, "/v1/entitlements/check", "", billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"a"}, Tenure: true}, func(c *Client) error {
+		{sdktransport.RouteCheck, "/v1/entitlements/check", "", billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"a"}, Tenure: true}, func(c *Client) error {
 			_, err := c.Entitlements().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"a"}, Tenure: true})
 			return err
 		}},
@@ -296,11 +297,11 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Payments().Refund(ctx, pay, billing.RefundPaymentParams{Full: true}, WithIdempotencyKey("refund-1"))
 			return err
 		}},
-		{routeStartCharge, "/v1/usage-sessions", "", billing.StartUsageSessionParams{Reference: "job"}, func(c *Client) error {
+		{sdktransport.RouteStartCharge, "/v1/usage-sessions", "", billing.StartUsageSessionParams{Reference: "job"}, func(c *Client) error {
 			_, err := c.UsageSessions().Start(ctx, billing.StartUsageSessionParams{Reference: "job"})
 			return err
 		}},
-		{routeStopCharge, "/v1/usage-sessions/job%2F1/stop", "", billing.StopUsageSessionParams{}, func(c *Client) error {
+		{sdktransport.RouteStopCharge, "/v1/usage-sessions/job%2F1/stop", "", billing.StopUsageSessionParams{}, func(c *Client) error {
 			_, err := c.UsageSessions().Stop(ctx, "job/1", billing.StopUsageSessionParams{})
 			return err
 		}},
@@ -321,7 +322,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			})
 			return err
 		}},
-		{routeConfiguration, "/v1/configuration", "", nil, func(c *Client) error {
+		{sdktransport.RouteConfiguration, "/v1/configuration", "", nil, func(c *Client) error {
 			_, err := c.Merchant().Get(ctx)
 			return err
 		}},

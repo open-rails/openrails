@@ -1,16 +1,15 @@
 pkg openrails, const DefaultEntitlementCheckMaxAge time.Duration = 120000000000
-pkg openrails, func DefaultConfig() Config
-pkg openrails, func Migrate(context.Context, *pgxpool.Pool, billing.DatabaseConfig) error
-pkg openrails, func MigrateClickHouse(context.Context, *pgxpool.Pool, driver.Conn, billing.ClickHouseConfig) error
-pkg openrails, func New(context.Context, Config, Deps) (*Engine, error)
+pkg openrails, func BuildInfo() Build
+pkg openrails, func ErrorCode(error) (billing.ErrorCode, bool)
+pkg openrails, func IsCode(error, billing.ErrorCode) bool
+pkg openrails, func IsInsufficientCredits(error) bool
+pkg openrails, func IsNotFound(error) bool
 pkg openrails, func NewGate(*Client, GateDeps) (*Gate, error)
 pkg openrails, func NewRemote(string, RemoteOptions) (*Remote, error)
-pkg openrails, func Notifications(notify.Publisher, billing.MerchantID, ...string) *NotificationChannel
-pkg openrails, func ParseMerchantDocument([]byte) (billing.MerchantDocument, []string, error)
 pkg openrails, func VerifyEventNotice(http.Header, []byte, string) (billing.EventNotice, error)
+pkg openrails, func Version() string
 pkg openrails, func WithIdempotencyKey(string) CallOption
 pkg openrails, method (*BoundMerchantError) Error() string
-pkg openrails, method (*Client) ActingFor(auth.Invoker) (*Client, error)
 pkg openrails, method (*Client) Catalog() Catalog
 pkg openrails, method (*Client) Checkouts() Checkouts
 pkg openrails, method (*Client) Customers() Customers
@@ -25,27 +24,11 @@ pkg openrails, method (*Client) Uncached() *Client
 pkg openrails, method (*Client) Usage() Usage
 pkg openrails, method (*Client) UsageSessions() UsageSessions
 pkg openrails, method (*Client) WebhookEndpoints() WebhookEndpoints
-pkg openrails, method (*Client) WithTx(pgx.Tx) (*Client, error)
-pkg openrails, method (*Engine) ArmBook(context.Context, billing.ArmBookParams) error
-pkg openrails, method (*Engine) BookStatus(context.Context) (billing.BookStatus, error)
-pkg openrails, method (*Engine) CheckoutPage() (string, http.Handler)
-pkg openrails, method (*Engine) Close(context.Context) error
-pkg openrails, method (*Engine) CustomerConfig(Routes, *http.Request) (*billing.CustomerConfig, error)
-pkg openrails, method (*Engine) CustomerRoutes(CustomerRoutes) ([]Route, error)
-pkg openrails, method (*Engine) DeclaredMerchant(string) (billing.MerchantID, error)
-pkg openrails, method (*Engine) Merchant(billing.MerchantID) (*Client, error)
-pkg openrails, method (*Engine) Probes() []Probe
-pkg openrails, method (*Engine) PublicConfig(Routes) (*billing.PublicConfig, error)
-pkg openrails, method (*Engine) Ready(context.Context) error
-pkg openrails, method (*Engine) ResolveCustomer(context.Context, auth.Authenticator, auth.Verified) (CustomerProof, error)
-pkg openrails, method (*Engine) Routes(Routes) ([]Route, error)
-pkg openrails, method (*Engine) Start(context.Context) error
 pkg openrails, method (*Gate) Admit(context.Context, billing.AdmitParams) (*Ticket, error)
 pkg openrails, method (*Gate) Allowances(context.Context, billing.CustomerID) ([]billing.CustomerAllowance, error)
 pkg openrails, method (*Gate) Close(context.Context) error
 pkg openrails, method (*Gate) Flush(context.Context) error
 pkg openrails, method (*Gate) Record(context.Context, billing.UsageEvent) error
-pkg openrails, method (*NotificationChannel) Channel(billing.MerchantID) *NotificationChannel
 pkg openrails, method (*Remote) Close(context.Context) error
 pkg openrails, method (*Remote) Merchant(billing.MerchantID) (*Client, error)
 pkg openrails, method (*Remote) Ready(context.Context) error
@@ -53,7 +36,7 @@ pkg openrails, method (*Ticket) Allowed() bool
 pkg openrails, method (*Ticket) Capture(context.Context, *billing.CaptureUsage) error
 pkg openrails, method (*Ticket) Refusal() *billing.Refusal
 pkg openrails, method (*Ticket) Release(context.Context) error
-pkg openrails, method (CCBillPSP) PSPConfig() billing.PSPConfig
+pkg openrails, method (Build) String() string
 pkg openrails, method (Catalog) Apply(context.Context, *catalog.Application, ...CallOption) (*billing.CatalogApplicationReceipt, error)
 pkg openrails, method (Catalog) CancelMigration(context.Context, billing.PriceMigrationID) (*billing.PriceMigrationCancel, error)
 pkg openrails, method (Catalog) CreatePrice(context.Context, billing.CreatePriceParams) (*billing.Price, error)
@@ -106,13 +89,10 @@ pkg openrails, method (Merchant) GetControls(context.Context) (*ops.MerchantCont
 pkg openrails, method (Merchant) Import(context.Context, billing.DeclaredBilling) (*billing.BillingImportResult, error)
 pkg openrails, method (Merchant) Update(context.Context, billing.UpdateMerchantConfigurationParams) (*billing.MerchantConfigurationState, error)
 pkg openrails, method (Merchant) UpdateControls(context.Context, ops.UpdateMerchantControlsParams) (*ops.MerchantControls, error)
-pkg openrails, method (NMIPSP) PSPConfig() billing.PSPConfig
 pkg openrails, method (Payments) Create(context.Context, billing.RecordExternalPaymentParams) (*billing.Payment, error)
 pkg openrails, method (Payments) Get(context.Context, billing.PaymentID) (*billing.Payment, error)
 pkg openrails, method (Payments) List(context.Context, billing.PaymentListParams) iter.Seq2[billing.Payment, error]
 pkg openrails, method (Payments) Refund(context.Context, billing.PaymentID, billing.RefundPaymentParams, ...CallOption) (*billing.Payment, error)
-pkg openrails, method (SolanaPSP) PSPConfig() billing.PSPConfig
-pkg openrails, method (StripePSP) PSPConfig() billing.PSPConfig
 pkg openrails, method (Subscriptions) Cancel(context.Context, billing.SubscriptionID, billing.CancelSubscriptionParams) (*billing.Subscription, error)
 pkg openrails, method (Subscriptions) Get(context.Context, billing.SubscriptionID) (*billing.Subscription, error)
 pkg openrails, method (Subscriptions) List(context.Context, billing.SubscriptionListParams) iter.Seq2[billing.Subscription, error]
@@ -139,102 +119,29 @@ pkg openrails, type AssertionKey struct, TokenURL string
 pkg openrails, type BoundMerchantError struct
 pkg openrails, type BoundMerchantError struct, Bound billing.MerchantID
 pkg openrails, type BoundMerchantError struct, Merchant billing.MerchantID
-pkg openrails, type CCBillPSP struct
-pkg openrails, type CCBillPSP struct, Archived bool `psp:"archived"`
-pkg openrails, type CCBillPSP struct, ClientAccnum string `psp:"client_accnum"`
-pkg openrails, type CCBillPSP struct, ClientSubacc string `psp:"client_subacc"`
-pkg openrails, type CCBillPSP struct, DatalinkPassword string `psp:"secrets.datalink_password"`
-pkg openrails, type CCBillPSP struct, DatalinkUsername string `psp:"secrets.datalink_username"`
-pkg openrails, type CCBillPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
-pkg openrails, type CCBillPSP struct, Environment billing.Environment `psp:"environment"`
-pkg openrails, type CCBillPSP struct, RequireWebhookToken *bool `psp:"require_webhook_token"`
-pkg openrails, type CCBillPSP struct, Salt string `psp:"secrets.salt,required"`
-pkg openrails, type CCBillPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
-pkg openrails, type CCBillPSP struct, WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
-pkg openrails, type CCBillPSP struct, WebhookToken string `psp:"secrets.webhook_token"`
-pkg openrails, type CCBillPSP struct, WebhookTokenPrevious string `psp:"secrets.webhook_token_previous"`
+pkg openrails, type Build struct
+pkg openrails, type Build struct, Commit string
+pkg openrails, type Build struct, Date string
+pkg openrails, type Build struct, Version string
 pkg openrails, type CallOption func(*callOptions)
 pkg openrails, type Catalog struct
 pkg openrails, type Checkouts struct
 pkg openrails, type Client struct
-pkg openrails, type Config = billing.Config
-pkg openrails, type CustomerBinding struct
-pkg openrails, type CustomerBinding struct, CustomerID billing.CustomerID
-pkg openrails, type CustomerBinding struct, MerchantID billing.MerchantID
-pkg openrails, type CustomerProof struct
-pkg openrails, type CustomerProof struct, CustomerID billing.CustomerID
-pkg openrails, type CustomerProof struct, Issuer *string
-pkg openrails, type CustomerProof struct, MerchantID billing.MerchantID
-pkg openrails, type CustomerRoutes struct
-pkg openrails, type CustomerRoutes struct, Auth auth.Authenticator
-pkg openrails, type CustomerRoutes struct, Prefix string
-pkg openrails, type CustomerRoutes struct, Resolve func(*http.Request, auth.Verified) (CustomerBinding, error)
 pkg openrails, type Customers struct
-pkg openrails, type DeploymentNotifications struct
-pkg openrails, type DeploymentNotifications struct, Operators []string
-pkg openrails, type DeploymentNotifications struct, Publisher notify.Publisher
-pkg openrails, type Deps struct
-pkg openrails, type Deps struct, BasisTheoryTransport http.RoundTripper
-pkg openrails, type Deps struct, CheckoutAssets fs.FS
-pkg openrails, type Deps struct, ClickHouse driver.Conn
-pkg openrails, type Deps struct, Clock clockwork.Clock
-pkg openrails, type Deps struct, Contacts message.Contacts
-pkg openrails, type Deps struct, DeploymentNotifications *DeploymentNotifications
-pkg openrails, type Deps struct, Email message.Sender
-pkg openrails, type Deps struct, FXTransport http.RoundTripper
-pkg openrails, type Deps struct, Logger *slog.Logger
-pkg openrails, type Deps struct, Meter metric.MeterProvider
-pkg openrails, type Deps struct, NMITransport http.RoundTripper
-pkg openrails, type Deps struct, Notifications NotificationChannels
-pkg openrails, type Deps struct, Postgres *pgxpool.Pool
-pkg openrails, type Deps struct, PostgresSession *pgxpool.Config
-pkg openrails, type Deps struct, ProviderEndpoints ProviderEndpoints
-pkg openrails, type Deps struct, Redis redis.UniversalClient
-pkg openrails, type Deps struct, StripeTransport http.RoundTripper
-pkg openrails, type Deps struct, UserInfo userinfo.Lookup
-pkg openrails, type Deps struct, Vault *api.Client
-pkg openrails, type Engine struct
 pkg openrails, type EntitlementCheckCacheOptions struct
 pkg openrails, type EntitlementCheckCacheOptions struct, Disabled bool
 pkg openrails, type EntitlementCheckCacheOptions struct, MaxAge time.Duration
-pkg openrails, type EntitlementCheckCacheOptions struct, Redis redis.UniversalClient
+pkg openrails, type EntitlementCheckCacheOptions struct, Store EntitlementCheckStore
+pkg openrails, type EntitlementCheckStore interface
+pkg openrails, type EntitlementCheckStore interface, Eval(context.Context, string, []string, ...any) (any, error)
+pkg openrails, type EntitlementCheckStore interface, EvalSha(context.Context, string, []string, ...any) (any, error)
 pkg openrails, type Entitlements struct
 pkg openrails, type Gate struct
 pkg openrails, type GateDeps struct
 pkg openrails, type GateDeps struct, Outbox UsageOutbox
 pkg openrails, type Invoices struct
 pkg openrails, type Merchant struct
-pkg openrails, type NMIPSP struct
-pkg openrails, type NMIPSP struct, Archived bool `psp:"archived"`
-pkg openrails, type NMIPSP struct, CardEntry string `psp:"card_entry"`
-pkg openrails, type NMIPSP struct, CardVault string `psp:"card_vault"`
-pkg openrails, type NMIPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
-pkg openrails, type NMIPSP struct, Environment billing.Environment `psp:"environment"`
-pkg openrails, type NMIPSP struct, GatewayID string `psp:"gateway_id"`
-pkg openrails, type NMIPSP struct, SecurityKey string `psp:"secrets.security_key,required"`
-pkg openrails, type NMIPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
-pkg openrails, type NMIPSP struct, TokenizationKey string `psp:"tokenization_key"`
-pkg openrails, type NMIPSP struct, TokenizationURL string `psp:"tokenization_url"`
-pkg openrails, type NMIPSP struct, WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
-pkg openrails, type NMIPSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
-pkg openrails, type NMIPSP struct, WebhookSigningSecretPrevious string `psp:"secrets.webhook_signing_secret_previous"`
-pkg openrails, type NotificationChannel struct
-pkg openrails, type NotificationChannel struct, Issuers []string
-pkg openrails, type NotificationChannel struct, Merchant billing.MerchantID
-pkg openrails, type NotificationChannel struct, Operators []string
-pkg openrails, type NotificationChannel struct, Publisher notify.Publisher
-pkg openrails, type NotificationChannels interface
-pkg openrails, type NotificationChannels interface, Channel(billing.MerchantID) *NotificationChannel
 pkg openrails, type Payments struct
-pkg openrails, type Probe struct
-pkg openrails, type Probe struct, Check func(context.Context) error
-pkg openrails, type Probe struct, Name string
-pkg openrails, type ProviderEndpoints struct
-pkg openrails, type ProviderEndpoints struct, CCBillDataLinkURL string
-pkg openrails, type ProviderEndpoints struct, CCBillWebhookSources []string
-pkg openrails, type ProviderEndpoints struct, NMIGatewayURL string
-pkg openrails, type ProviderEndpoints struct, SolanaRPCURL string
-pkg openrails, type ProviderEndpoints struct, StripeAPIURL string
 pkg openrails, type Remote struct
 pkg openrails, type RemoteCredential struct
 pkg openrails, type RemoteCredential struct, APIKey string
@@ -247,38 +154,6 @@ pkg openrails, type RemoteOptions struct, HTTPClient *http.Client
 pkg openrails, type RemoteOptions struct, Logger *slog.Logger
 pkg openrails, type RemoteOptions struct, ReadCache billing.ReadCache
 pkg openrails, type RemoteOptions struct, Timeout time.Duration
-pkg openrails, type Route struct
-pkg openrails, type Route struct, Handler http.Handler
-pkg openrails, type Route struct, Method string
-pkg openrails, type Route struct, Path string
-pkg openrails, type RouteGroups struct
-pkg openrails, type RouteGroups struct, Admin bool `yaml:"admin"`
-pkg openrails, type RouteGroups struct, Catalog bool `yaml:"catalog"`
-pkg openrails, type RouteGroups struct, MerchantConfig bool `yaml:"merchant_config"`
-pkg openrails, type RouteGroups struct, Metrics bool `yaml:"metrics"`
-pkg openrails, type RouteGroups struct, Programmatic bool `yaml:"programmatic"`
-pkg openrails, type Routes struct
-pkg openrails, type Routes struct, Auth auth.Authenticator
-pkg openrails, type Routes struct, Prefix string
-pkg openrails, type Routes struct, RouteGroups RouteGroups
-pkg openrails, type SolanaPSP struct
-pkg openrails, type SolanaPSP struct, Archived bool `psp:"archived"`
-pkg openrails, type SolanaPSP struct, Environment billing.Environment `psp:"environment"`
-pkg openrails, type SolanaPSP struct, RPCURL string `psp:"secrets.rpc_url"`
-pkg openrails, type SolanaPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
-pkg openrails, type SolanaPSP struct, Treasury string `psp:"treasury"`
-pkg openrails, type StripePSP struct
-pkg openrails, type StripePSP struct, AccountID string `psp:"account_id"`
-pkg openrails, type StripePSP struct, Archived bool `psp:"archived"`
-pkg openrails, type StripePSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
-pkg openrails, type StripePSP struct, Environment billing.Environment `psp:"environment"`
-pkg openrails, type StripePSP struct, PublishableKey string `psp:"publishable_key"`
-pkg openrails, type StripePSP struct, SecretKey string `psp:"secrets.secret_key,required"`
-pkg openrails, type StripePSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
-pkg openrails, type StripePSP struct, WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
-pkg openrails, type StripePSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
-pkg openrails, type StripePSP struct, WebhookSigningSecretPrevious string `psp:"secrets.webhook_signing_secret_previous"`
-pkg openrails, type StripePSP struct, WebhookSigningSecretThin string `psp:"secrets.webhook_signing_secret_thin"`
 pkg openrails, type Subscriptions struct
 pkg openrails, type Ticket struct
 pkg openrails, type Usage struct
@@ -288,14 +163,13 @@ pkg openrails, type UsageOutbox interface, Pending(context.Context) ([]billing.O
 pkg openrails, type UsageOutbox interface, Put(context.Context, []billing.OutboxItem) error
 pkg openrails, type UsageSessions struct
 pkg openrails, type WebhookEndpoints struct
-pkg openrails, var ErrContactsRequired error
 pkg openrails, var ErrUnavailable error
 pkg openrails/adapters/gin, func CheckoutOrigin(string, http.Handler) (gin.HandlerFunc, error)
-pkg openrails/adapters/gin, func Mount(*gin.Engine, *openrails.Engine, openrails.Routes) error
-pkg openrails/adapters/gin, func MountRoutes(*gin.Engine, []openrails.Route) error
+pkg openrails/adapters/gin, func Mount(*gin.Engine, *embedded.Engine, embedded.Routes) error
+pkg openrails/adapters/gin, func MountRoutes(*gin.Engine, []embedded.Route) error
 pkg openrails/adapters/gin, func PaymentRequest(*gin.Context) bool
 pkg openrails/adapters/gin, func RedactLog(gin.LogFormatter) gin.LogFormatter
-pkg openrails/adapters/http, func Mount(any, *openrails.Engine, openrails.Routes) error
+pkg openrails/adapters/http, func Mount(any, *embedded.Engine, embedded.Routes) error
 pkg openrails/billing, const AccessNone AccessLevel = "none"
 pkg openrails/billing, const AccessRead AccessLevel = "read"
 pkg openrails/billing, const AccessUpdate AccessLevel = "update"
@@ -4818,7 +4692,148 @@ pkg openrails/catalog, type UsagePeriod struct
 pkg openrails/catalog, type UsagePeriod struct, Interval string `json:"interval"`
 pkg openrails/catalog, type UsagePeriod struct, Kind UsagePeriodKind `json:"kind,omitempty"`
 pkg openrails/catalog, type UsagePeriodKind string
-pkg openrails/openrailstest, func CheckAuth(testing.TB, openrails.Routes, authtest.Cases)
+pkg openrails/embedded, func ActingFor(*openrails.Client, auth.Invoker) (*openrails.Client, error)
+pkg openrails/embedded, func DefaultConfig() Config
+pkg openrails/embedded, func Migrate(context.Context, *pgxpool.Pool, billing.DatabaseConfig) error
+pkg openrails/embedded, func MigrateClickHouse(context.Context, *pgxpool.Pool, driver.Conn, billing.ClickHouseConfig) error
+pkg openrails/embedded, func New(context.Context, Config, Deps) (*Engine, error)
+pkg openrails/embedded, func Notifications(notify.Publisher, billing.MerchantID, ...string) *NotificationChannel
+pkg openrails/embedded, func ParseMerchantDocument([]byte) (billing.MerchantDocument, []string, error)
+pkg openrails/embedded, func RedisEntitlementStore(redis.UniversalClient) openrails.EntitlementCheckStore
+pkg openrails/embedded, func WithTx(*openrails.Client, pgx.Tx) (*openrails.Client, error)
+pkg openrails/embedded, method (*Engine) ArmBook(context.Context, billing.ArmBookParams) error
+pkg openrails/embedded, method (*Engine) BookStatus(context.Context) (billing.BookStatus, error)
+pkg openrails/embedded, method (*Engine) CheckoutPage() (string, http.Handler)
+pkg openrails/embedded, method (*Engine) Close(context.Context) error
+pkg openrails/embedded, method (*Engine) CustomerConfig(Routes, *http.Request) (*billing.CustomerConfig, error)
+pkg openrails/embedded, method (*Engine) CustomerRoutes(CustomerRoutes) ([]Route, error)
+pkg openrails/embedded, method (*Engine) DeclaredMerchant(string) (billing.MerchantID, error)
+pkg openrails/embedded, method (*Engine) Merchant(billing.MerchantID) (*openrails.Client, error)
+pkg openrails/embedded, method (*Engine) Probes() []Probe
+pkg openrails/embedded, method (*Engine) PublicConfig(Routes) (*billing.PublicConfig, error)
+pkg openrails/embedded, method (*Engine) Ready(context.Context) error
+pkg openrails/embedded, method (*Engine) ResolveCustomer(context.Context, auth.Authenticator, auth.Verified) (CustomerProof, error)
+pkg openrails/embedded, method (*Engine) Routes(Routes) ([]Route, error)
+pkg openrails/embedded, method (*Engine) Start(context.Context) error
+pkg openrails/embedded, method (*NotificationChannel) Channel(billing.MerchantID) *NotificationChannel
+pkg openrails/embedded, method (CCBillPSP) PSPConfig() billing.PSPConfig
+pkg openrails/embedded, method (NMIPSP) PSPConfig() billing.PSPConfig
+pkg openrails/embedded, method (SolanaPSP) PSPConfig() billing.PSPConfig
+pkg openrails/embedded, method (StripePSP) PSPConfig() billing.PSPConfig
+pkg openrails/embedded, type CCBillPSP struct
+pkg openrails/embedded, type CCBillPSP struct, Archived bool `psp:"archived"`
+pkg openrails/embedded, type CCBillPSP struct, ClientAccnum string `psp:"client_accnum"`
+pkg openrails/embedded, type CCBillPSP struct, ClientSubacc string `psp:"client_subacc"`
+pkg openrails/embedded, type CCBillPSP struct, DatalinkPassword string `psp:"secrets.datalink_password"`
+pkg openrails/embedded, type CCBillPSP struct, DatalinkUsername string `psp:"secrets.datalink_username"`
+pkg openrails/embedded, type CCBillPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
+pkg openrails/embedded, type CCBillPSP struct, Environment billing.Environment `psp:"environment"`
+pkg openrails/embedded, type CCBillPSP struct, RequireWebhookToken *bool `psp:"require_webhook_token"`
+pkg openrails/embedded, type CCBillPSP struct, Salt string `psp:"secrets.salt,required"`
+pkg openrails/embedded, type CCBillPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
+pkg openrails/embedded, type CCBillPSP struct, WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
+pkg openrails/embedded, type CCBillPSP struct, WebhookToken string `psp:"secrets.webhook_token"`
+pkg openrails/embedded, type CCBillPSP struct, WebhookTokenPrevious string `psp:"secrets.webhook_token_previous"`
+pkg openrails/embedded, type Config = billing.Config
+pkg openrails/embedded, type CustomerBinding struct
+pkg openrails/embedded, type CustomerBinding struct, CustomerID billing.CustomerID
+pkg openrails/embedded, type CustomerBinding struct, MerchantID billing.MerchantID
+pkg openrails/embedded, type CustomerProof struct
+pkg openrails/embedded, type CustomerProof struct, CustomerID billing.CustomerID
+pkg openrails/embedded, type CustomerProof struct, Issuer *string
+pkg openrails/embedded, type CustomerProof struct, MerchantID billing.MerchantID
+pkg openrails/embedded, type CustomerRoutes struct
+pkg openrails/embedded, type CustomerRoutes struct, Auth auth.Authenticator
+pkg openrails/embedded, type CustomerRoutes struct, Prefix string
+pkg openrails/embedded, type CustomerRoutes struct, Resolve func(*http.Request, auth.Verified) (CustomerBinding, error)
+pkg openrails/embedded, type DeploymentNotifications struct
+pkg openrails/embedded, type DeploymentNotifications struct, Operators []string
+pkg openrails/embedded, type DeploymentNotifications struct, Publisher notify.Publisher
+pkg openrails/embedded, type Deps struct
+pkg openrails/embedded, type Deps struct, BasisTheoryTransport http.RoundTripper
+pkg openrails/embedded, type Deps struct, CheckoutAssets fs.FS
+pkg openrails/embedded, type Deps struct, ClickHouse driver.Conn
+pkg openrails/embedded, type Deps struct, Clock clockwork.Clock
+pkg openrails/embedded, type Deps struct, Contacts message.Contacts
+pkg openrails/embedded, type Deps struct, DeploymentNotifications *DeploymentNotifications
+pkg openrails/embedded, type Deps struct, Email message.Sender
+pkg openrails/embedded, type Deps struct, FXTransport http.RoundTripper
+pkg openrails/embedded, type Deps struct, Logger *slog.Logger
+pkg openrails/embedded, type Deps struct, Meter metric.MeterProvider
+pkg openrails/embedded, type Deps struct, NMITransport http.RoundTripper
+pkg openrails/embedded, type Deps struct, Notifications NotificationChannels
+pkg openrails/embedded, type Deps struct, Postgres *pgxpool.Pool
+pkg openrails/embedded, type Deps struct, PostgresSession *pgxpool.Config
+pkg openrails/embedded, type Deps struct, ProviderEndpoints ProviderEndpoints
+pkg openrails/embedded, type Deps struct, Redis redis.UniversalClient
+pkg openrails/embedded, type Deps struct, StripeTransport http.RoundTripper
+pkg openrails/embedded, type Deps struct, UserInfo userinfo.Lookup
+pkg openrails/embedded, type Deps struct, Vault *api.Client
+pkg openrails/embedded, type Engine struct
+pkg openrails/embedded, type NMIPSP struct
+pkg openrails/embedded, type NMIPSP struct, Archived bool `psp:"archived"`
+pkg openrails/embedded, type NMIPSP struct, CardEntry string `psp:"card_entry"`
+pkg openrails/embedded, type NMIPSP struct, CardVault string `psp:"card_vault"`
+pkg openrails/embedded, type NMIPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
+pkg openrails/embedded, type NMIPSP struct, Environment billing.Environment `psp:"environment"`
+pkg openrails/embedded, type NMIPSP struct, GatewayID string `psp:"gateway_id"`
+pkg openrails/embedded, type NMIPSP struct, SecurityKey string `psp:"secrets.security_key,required"`
+pkg openrails/embedded, type NMIPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
+pkg openrails/embedded, type NMIPSP struct, TokenizationKey string `psp:"tokenization_key"`
+pkg openrails/embedded, type NMIPSP struct, TokenizationURL string `psp:"tokenization_url"`
+pkg openrails/embedded, type NMIPSP struct, WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
+pkg openrails/embedded, type NMIPSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
+pkg openrails/embedded, type NMIPSP struct, WebhookSigningSecretPrevious string `psp:"secrets.webhook_signing_secret_previous"`
+pkg openrails/embedded, type NotificationChannel struct
+pkg openrails/embedded, type NotificationChannel struct, Issuers []string
+pkg openrails/embedded, type NotificationChannel struct, Merchant billing.MerchantID
+pkg openrails/embedded, type NotificationChannel struct, Operators []string
+pkg openrails/embedded, type NotificationChannel struct, Publisher notify.Publisher
+pkg openrails/embedded, type NotificationChannels interface
+pkg openrails/embedded, type NotificationChannels interface, Channel(billing.MerchantID) *NotificationChannel
+pkg openrails/embedded, type Probe struct
+pkg openrails/embedded, type Probe struct, Check func(context.Context) error
+pkg openrails/embedded, type Probe struct, Name string
+pkg openrails/embedded, type ProviderEndpoints struct
+pkg openrails/embedded, type ProviderEndpoints struct, CCBillDataLinkURL string
+pkg openrails/embedded, type ProviderEndpoints struct, CCBillWebhookSources []string
+pkg openrails/embedded, type ProviderEndpoints struct, NMIGatewayURL string
+pkg openrails/embedded, type ProviderEndpoints struct, SolanaRPCURL string
+pkg openrails/embedded, type ProviderEndpoints struct, StripeAPIURL string
+pkg openrails/embedded, type Route struct
+pkg openrails/embedded, type Route struct, Handler http.Handler
+pkg openrails/embedded, type Route struct, Method string
+pkg openrails/embedded, type Route struct, Path string
+pkg openrails/embedded, type RouteGroups struct
+pkg openrails/embedded, type RouteGroups struct, Admin bool `yaml:"admin"`
+pkg openrails/embedded, type RouteGroups struct, Catalog bool `yaml:"catalog"`
+pkg openrails/embedded, type RouteGroups struct, MerchantConfig bool `yaml:"merchant_config"`
+pkg openrails/embedded, type RouteGroups struct, Metrics bool `yaml:"metrics"`
+pkg openrails/embedded, type RouteGroups struct, Programmatic bool `yaml:"programmatic"`
+pkg openrails/embedded, type Routes struct
+pkg openrails/embedded, type Routes struct, Auth auth.Authenticator
+pkg openrails/embedded, type Routes struct, Prefix string
+pkg openrails/embedded, type Routes struct, RouteGroups RouteGroups
+pkg openrails/embedded, type SolanaPSP struct
+pkg openrails/embedded, type SolanaPSP struct, Archived bool `psp:"archived"`
+pkg openrails/embedded, type SolanaPSP struct, Environment billing.Environment `psp:"environment"`
+pkg openrails/embedded, type SolanaPSP struct, RPCURL string `psp:"secrets.rpc_url"`
+pkg openrails/embedded, type SolanaPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
+pkg openrails/embedded, type SolanaPSP struct, Treasury string `psp:"treasury"`
+pkg openrails/embedded, type StripePSP struct
+pkg openrails/embedded, type StripePSP struct, AccountID string `psp:"account_id"`
+pkg openrails/embedded, type StripePSP struct, Archived bool `psp:"archived"`
+pkg openrails/embedded, type StripePSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
+pkg openrails/embedded, type StripePSP struct, Environment billing.Environment `psp:"environment"`
+pkg openrails/embedded, type StripePSP struct, PublishableKey string `psp:"publishable_key"`
+pkg openrails/embedded, type StripePSP struct, SecretKey string `psp:"secrets.secret_key,required"`
+pkg openrails/embedded, type StripePSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
+pkg openrails/embedded, type StripePSP struct, WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
+pkg openrails/embedded, type StripePSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
+pkg openrails/embedded, type StripePSP struct, WebhookSigningSecretPrevious string `psp:"secrets.webhook_signing_secret_previous"`
+pkg openrails/embedded, type StripePSP struct, WebhookSigningSecretThin string `psp:"secrets.webhook_signing_secret_thin"`
+pkg openrails/embedded, var ErrContactsRequired error
+pkg openrails/openrailstest, func CheckAuth(testing.TB, embedded.Routes, authtest.Cases)
 pkg openrails/openrailstest, method (*UserInfo) Delete(string)
 pkg openrails/openrailstest, method (*UserInfo) Get(context.Context, []string) (map[string]userinfo.User, error)
 pkg openrails/openrailstest, method (*UserInfo) Put(userinfo.User)
@@ -4962,7 +4977,7 @@ pkg openrails/server, method (*Server) CompletePendingGroupDeletions(context.Con
 pkg openrails/server, method (*Server) CreatePSP(context.Context, billing.MerchantID, billing.CreatePSPParams) (*billing.PSP, error)
 pkg openrails/server, method (*Server) DeleteMerchant(context.Context, billing.MerchantID) (*billing.Merchant, error)
 pkg openrails/server, method (*Server) DeleteUnusedMerchant(context.Context, billing.MerchantID, string) (billing.UnusedMerchantDeletion, error)
-pkg openrails/server, method (*Server) Engine() *openrails.Engine
+pkg openrails/server, method (*Server) Engine() *embedded.Engine
 pkg openrails/server, method (*Server) EnsureCustomerPermissionGroup(context.Context, string, string) (string, error)
 pkg openrails/server, method (*Server) FleetAnalytics(context.Context, billing.MerchantID, int) (*billing.FleetSnapshot, error)
 pkg openrails/server, method (*Server) FleetTimeseries(context.Context, billing.MerchantID, int) (*billing.FleetSeries, error)
@@ -4986,7 +5001,7 @@ pkg openrails/server, method (*Server) RemoveWalletPaymentMethod(context.Context
 pkg openrails/server, method (*Server) RenameMerchant(context.Context, billing.MerchantID, billing.RenameMerchantParams) (*billing.MerchantName, error)
 pkg openrails/server, method (*Server) RenameUserMerchant(context.Context, billing.MerchantID, string, billing.RenameMerchantParams) (*billing.MerchantName, error)
 pkg openrails/server, method (*Server) RestoreMerchant(context.Context, billing.MerchantID) (*billing.Merchant, error)
-pkg openrails/server, method (*Server) Routes() ([]openrails.Route, error)
+pkg openrails/server, method (*Server) Routes() ([]embedded.Route, error)
 pkg openrails/server, method (*Server) Run(context.Context) error
 pkg openrails/server, method (*Server) Serve(context.Context) error
 pkg openrails/server, method (*Server) Start(context.Context) error
@@ -5002,7 +5017,7 @@ pkg openrails/server, type AdminConsole struct, Disabled bool `yaml:"disabled"`
 pkg openrails/server, type Config struct
 pkg openrails/server, type Config struct, AdminConsole AdminConsole `yaml:"admin_console"`
 pkg openrails/server, type Config struct, AuthKit func(*authkit.Config) `yaml:"-"`
-pkg openrails/server, type Config struct, Engine openrails.Config `yaml:",inline"`
+pkg openrails/server, type Config struct, Engine embedded.Config `yaml:",inline"`
 pkg openrails/server, type Config struct, Host string `yaml:"host"`
 pkg openrails/server, type Config struct, MerchantCreation *MerchantCreationConfig `yaml:"-"`
 pkg openrails/server, type Config struct, MetricsPort int `yaml:"metrics_port"`
@@ -5011,8 +5026,8 @@ pkg openrails/server, type Config struct, Port int `yaml:"port"`
 pkg openrails/server, type Deps struct
 pkg openrails/server, type Deps struct, Auth authkit.Deps
 pkg openrails/server, type Deps struct, ConsoleAssets fs.FS
-pkg openrails/server, type Deps struct, CustomerAdmissionPolicy func(context.Context, auth.Verified, openrails.CustomerBinding) error
-pkg openrails/server, type Deps struct, Engine openrails.Deps
+pkg openrails/server, type Deps struct, CustomerAdmissionPolicy func(context.Context, auth.Verified, embedded.CustomerBinding) error
+pkg openrails/server, type Deps struct, Engine embedded.Deps
 pkg openrails/server, type Deps struct, HasVaultedPaymentMethod func(context.Context, string) (bool, error)
 pkg openrails/server, type MerchantCreationConfig struct
 pkg openrails/server, type MerchantCreationConfig struct, FreeAllowance int

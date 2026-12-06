@@ -22,7 +22,7 @@ const InprocessBaseURL = "http://openrails.invalid"
 
 // NewClient builds an openrails.Client for merchant over an in-process
 // transport (inprocess.NewTransport), for Send and Stream: operator tooling's
-// database-only runtimes. The root package sets it.
+// database-only runtimes. Package embedded sets it.
 var NewClient func(transport http.RoundTripper, merchant billing.MerchantID) any
 
 // Transport is HTTP into the engine's staff and programmatic routes, each

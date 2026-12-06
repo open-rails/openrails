@@ -13,7 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/embedded"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -24,7 +25,7 @@ func TestIntentsCancel(t *testing.T) {
 	t.Run("OR-J43-S15/an-operator-cancels-queued-provider-intents-that-never-ran", func(t *testing.T) {
 		a, _ := newNMIWorld(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "beta")
-			m.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{GatewayID: "critical-beta-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
+			m.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-beta-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
 			setCfgMerchant(&w.cfg, "beta", m)
 		})
 		const blind = "billing-import terminal cancel, remote may be alive"
@@ -226,7 +227,7 @@ func TestIntentsCancel(t *testing.T) {
 
 	t.Run("OR-J43-S19/a-cancel-leaves-a-price-migration-push-nmi-may-have-applied", func(t *testing.T) {
 		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
-		runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+		runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		schedule := *sub.RailSubscriptionID
 		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "j43-s19-weekly", Currency: "USD", Kind: "fixed",

@@ -164,7 +164,7 @@ Each key of `config.yaml` but a policy section ([below](#configuration-reference
 
 Exceptions to the mechanical name: `VAULT_ADDR` is `vault.address` and `VAULT_CACERT` is `vault.ca_cert`; `AUTH_KEYS_PATH` is `auth.keys.path`. A key is spelled exactly as here. With `database.url` unset, libpq's own variables (`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` or `PGPASSFILE`, `PGSSLMODE`, `PGSSLROOTCERT`) name the database.
 
-The file is two Go types: `server.Config`, whose `Engine` is `openrails.Config` with its keys at the top level, and the keys only the binary reads (the connections it opens, `logger`). A key neither reads is ignored, with a warning naming it at boot (and the key it nearly spells); one that nearly spells a key under `auth`, `admin_console` or `captcha` refuses boot ("did you mean"). Embedded, decode the same keys into `openrails.Config` (its `yaml` tags).
+The file is two Go types: `server.Config`, whose `Engine` is `embedded.Config` with its keys at the top level, and the keys only the binary reads (the connections it opens, `logger`). A key neither reads is ignored, with a warning naming it at boot (and the key it nearly spells); one that nearly spells a key under `auth`, `admin_console` or `captcha` refuses boot ("did you mean"). Embedded, decode the same keys into `embedded.Config` (its `yaml` tags).
 
 The environment holds secrets and per-environment facts (URLs, hosts, ports, credentials); `config.yaml` holds policy. `rate_limits` is set in `config.yaml` alone: a variable or secret file naming one refuses boot.
 
@@ -181,9 +181,9 @@ declared environment does ([merchant configuration](client.md#merchant-configura
 
 ## Configuration reference
 
-[`config.example.yaml`](../config.example.yaml) is an annotated file;
+[`config/config.example.yaml`](../config/config.example.yaml) is an annotated file;
 [`.env.example`](../.env.example) lists every environment variable with its
-default and [`merchant.example.yaml`](../merchant.example.yaml) every key of a
+default and [`config/merchant.example.yaml`](../config/merchant.example.yaml) every key of a
 merchant's document, both generated from the configuration types (`go -C server
 test ./internal/hostconfig -run TestExamples -update`; that test refuses them
 stale). Durations

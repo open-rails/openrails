@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
 )
@@ -272,7 +273,7 @@ func TestDefaultCard(t *testing.T) {
 	t.Run("OR-J12-S211/one-customer-has-a-default-at-each-merchant", func(t *testing.T) {
 		a, journal := newNMIWorld(t, func(w *world) {
 			beta := cfgMerchant(w.cfg, "beta")
-			beta.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{GatewayID: "critical-gateway-beta", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key-beta",
+			beta.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway-beta", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key-beta",
 				WebhookSigningSecret: "critical-nmi-webhook-beta", TokenizationKey: "critical-collect-key-beta"}.PSPConfig()}
 			setCfgMerchant(&w.cfg, "beta", beta)
 		})

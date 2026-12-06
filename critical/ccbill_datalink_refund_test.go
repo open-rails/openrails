@@ -16,9 +16,10 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
@@ -42,7 +43,7 @@ func ccbillDataLinkWorld(t *testing.T) (*authorityWorld, *ccbillmock.Mock, []bil
 	t.Cleanup(func() { require.Empty(t, dataLink.Unexpected()) })
 	a, _, lines, page := ccbillMembership(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs["ccbill"] = openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt",
+		m.PSPs["ccbill"] = embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt",
 			DatalinkUsername: "critical-datalink", DatalinkPassword: "critical-datalink-password"}.PSPConfig()
 		setCfgMerchant(&w.cfg, "alpha", m)
 		w.deps.ProviderEndpoints.CCBillDataLinkURL = dataLink.URL()
@@ -110,7 +111,7 @@ func operationRow(t *testing.T, w *world, id uuid.UUID) struct{ Status, LastFail
 // resolveOperation applies an operator's resolution to operation id.
 func resolveOperation(t *testing.T, w *world, id uuid.UUID, resolution intents.Resolution) (gen.BillingProviderIntent, error) {
 	t.Helper()
-	rt := embedded.Graph(w.engine).Runtime
+	rt := internalengine.Graph(w.engine).Runtime
 	var row gen.BillingProviderIntent
 	err := rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
 		var err error
@@ -123,7 +124,7 @@ func resolveOperation(t *testing.T, w *world, id uuid.UUID, resolution intents.R
 // verifyOperation runs operation id's verifier once.
 func verifyOperation(t *testing.T, w *world, id uuid.UUID) gen.BillingProviderIntent {
 	t.Helper()
-	rt := embedded.Graph(w.engine).Runtime
+	rt := internalengine.Graph(w.engine).Runtime
 	var row gen.BillingProviderIntent
 	require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
 		var err error
@@ -297,7 +298,7 @@ func TestCCBillRefundRecovery(t *testing.T) {
 		a, dataLink, lines, page := ccbillDataLinkWorld(t)
 		dataLink.SetStatus(oneSale(dupSale, a.clock.Now()))
 		_, operation := twoPagesPaid(t, a, lines, page)
-		runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+		runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 
 		// A passes its claim check and stalls before its send fence commits;
