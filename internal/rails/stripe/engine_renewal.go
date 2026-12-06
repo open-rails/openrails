@@ -11,11 +11,45 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
+const (
+	// renewalHistorySlack bounds how far before the obligation boundary
+	// (PreviousPeriodEnd, or PeriodStart when unset) a renewal attempt could
+	// have been created, covering early scheduling and clock skew without
+	// scanning a customer's entire multi-year PaymentIntent history.
+	renewalHistorySlack = 7 * 24 * time.Hour
+	// renewalHistoryFallbackLookback bounds created[gte] when a caller omits
+	// both PreviousPeriodEnd and PeriodStart on EngineRenewal.
+	renewalHistoryFallbackLookback = 90 * 24 * time.Hour
+)
+
+func renewalHistoryLowerBound(renewal *StripeRenewal) time.Time {
+	if renewal != nil {
+		var anchor time.Time
+		switch {
+		case !renewal.PreviousPeriodEnd.IsZero() && !renewal.PeriodStart.IsZero():
+			anchor = renewal.PreviousPeriodEnd.UTC()
+			if renewal.PeriodStart.UTC().Before(anchor) {
+				anchor = renewal.PeriodStart.UTC()
+			}
+		case !renewal.PreviousPeriodEnd.IsZero():
+			anchor = renewal.PreviousPeriodEnd.UTC()
+		case !renewal.PeriodStart.IsZero():
+			anchor = renewal.PeriodStart.UTC()
+		}
+		if !anchor.IsZero() {
+			return anchor.Add(-renewalHistorySlack)
+		}
+	}
+	now := time.Now() //openrails:clock fallback physical-time lower bound for Stripe created[gte] when obligation boundary is unset
+	return now.UTC().Add(-renewalHistoryFallbackLookback)
+}
+
 // ReadEngineRenewal reconciles the persistent provider objects for a new
-// renewal identity before another create. Customer listing is fully paginated;
-// the eventually consistent Search API is not used. An empty list is not a
-// remote lock: the provider's same-attempt idempotency key remains necessary,
-// and independently writable books with divergent attempts remain unsupported.
+// renewal identity before another create. Customer listing is date-bounded and
+// paginated; the eventually consistent Search API is not used. An empty list is
+// not a remote lock: the provider's same-attempt idempotency key remains
+// necessary, and independently writable books with divergent attempts remain
+// unsupported.
 func (s *StripeService) ReadEngineRenewal(ctx context.Context, p StripeEnginePaymentParams) (StripeEnginePaymentResult, bool, error) {
 	if p.Renewal == nil {
 		// Do not reinterpret an operation accepted before stable renewal IDs.
@@ -29,8 +63,12 @@ func (s *StripeService) ReadEngineRenewal(ctx context.Context, p StripeEnginePay
 	// or incomplete pagination is inconclusive, never permission to charge.
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	query := url.Values{
+		"customer":     {p.Instrument.RailCustomerRef},
+		"created[gte]": {strconv.FormatInt(renewalHistoryLowerBound(p.Renewal).Unix(), 10)},
+	}
 	var reference string
-	err = scoped.stripeListAll(ctx, "/v1/payment_intents", url.Values{"customer": {p.Instrument.RailCustomerRef}}, func(raw json.RawMessage) error {
+	err = scoped.stripeListAll(ctx, "/v1/payment_intents", query, func(raw json.RawMessage) error {
 		var pi stripeEngineIntent
 		if err := json.Unmarshal(raw, &pi); err != nil {
 			return errors.New("Stripe renewal list malformed")

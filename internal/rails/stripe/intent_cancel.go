@@ -225,7 +225,10 @@ func (c *stripeSubClient) write(ctx context.Context, key, method, psid string, f
 		return 0, "", "", err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := stripeapi.ReadBody(resp.Body, 1<<20)
+	if err != nil {
+		return resp.StatusCode, "", "", err
+	}
 	var envelope struct {
 		Error struct {
 			Code string `json:"code"`

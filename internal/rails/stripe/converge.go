@@ -233,20 +233,27 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		_ = payments.UpsertRailCustomer(ctx, s.DB, userID, string(models.RailStripe), rec.CustomerID)
 	}
 
-	invoice, err := reader.ReadBill(ctx, rec.LatestInvoiceID)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("stripe converge: fetch initial invoice: %w", err)
+	var invoice StripeBill
+	if rec.LatestBill != nil && rec.LatestBill.ID == rec.LatestInvoiceID {
+		invoice = *rec.LatestBill
+	} else {
+		invoice, err = reader.ReadBill(ctx, rec.LatestInvoiceID)
+		if err != nil {
+			return uuid.Nil, fmt.Errorf("stripe converge: fetch initial invoice: %w", err)
+		}
 	}
 	if invoice.SubscriptionID != railSubID || invoice.CustomerID != rec.CustomerID || invoice.Status != "paid" {
 		return uuid.Nil, fmt.Errorf("stripe converge: initial invoice identity or settlement mismatch")
 	}
 	// Subscription metadata holds the accepted purchase identity; invoice
 	// metadata alone need not carry it.
-	if invoice.Metadata == nil {
-		invoice.Metadata = map[string]string{}
-	}
 	if order := rec.Metadata["order_id"]; order != "" {
-		invoice.Metadata["order_id"] = order
+		meta := make(map[string]string, len(invoice.Metadata)+1)
+		for k, v := range invoice.Metadata {
+			meta[k] = v
+		}
+		meta["order_id"] = order
+		invoice.Metadata = meta
 	}
 	var sub *models.Subscription
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

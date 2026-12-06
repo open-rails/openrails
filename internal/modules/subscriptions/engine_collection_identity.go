@@ -59,5 +59,11 @@ func NewStripeRenewal(p SubscriptionCollectionPayload) (StripeRenewal, error) {
 		return StripeRenewal{}, err
 	}
 	digest := sha256.Sum256(raw)
-	return StripeRenewal{Obligation: p.OrderReference, Attempt: p.Attempt, TermsSHA256: hex.EncodeToString(digest[:])}, nil
+	return StripeRenewal{
+		Obligation:        p.OrderReference,
+		Attempt:           p.Attempt,
+		TermsSHA256:       hex.EncodeToString(digest[:]),
+		PreviousPeriodEnd: p.PreviousPeriodEnd.UTC(),
+		PeriodStart:       p.Renewal.PeriodStart.UTC(),
+	}, nil
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -97,7 +96,7 @@ func (s *StripeService) DeleteSubscriptionItem(ctx context.Context, p rails.Stri
 		return rails.StripeSubscriptionItemState{}, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return rails.StripeSubscriptionItemState{}, fmt.Errorf("read stripe subscription item delete response: %w", err)
 	}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -32,12 +31,19 @@ import (
 // subscription id needs an invoice expansion, so SubscriptionID stays empty and
 // the invoice id stays in Raw. Vault entries come from the expanded
 // default_payment_method, not an N+1 /v1/payment_methods sweep.
+// invoiceDraftLookback shifts /v1/invoices created[gte] earlier than the pull
+// window so renewal invoices pre-created as drafts before Since and finalized
+// or paid inside [Since, Until] are captured in the bulk list.
+const invoiceDraftLookback = 48 * time.Hour
+
 type Fetcher struct {
 	SecretKey string
 	// HTTPClient defaults to stripeapi.ReadOnlyClient.
 	HTTPClient *http.Client
 	// PageLimit is the per-page list size (default and Stripe max: 100).
 	PageLimit int
+	// maxListResponseBytes overrides stripeapi.MaxListResponseBytes in tests.
+	maxListResponseBytes int64
 }
 
 // NewFetcher builds a fetcher from a Stripe secret key, on the
@@ -62,6 +68,10 @@ func (f *Fetcher) Capabilities() reconcile.Capabilities {
 }
 
 func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*reconcile.RemoteSnapshot, error) {
+	scoped := params.SubscriptionID != "" || params.CustomerID != ""
+	if !scoped {
+		ctx = stripeapi.Bulk(ctx)
+	}
 	snap := &reconcile.RemoteSnapshot{
 		Provider:     reconcile.ProviderStripe,
 		FetchedAt:    reconcile.FetchObservedAt(params),
@@ -79,9 +89,21 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 	if err != nil {
 		return nil, fmt.Errorf("stripe subscriptions: %w", err)
 	}
+	subByID := make(map[string]reconcile.RemoteSubscription, len(subPages))
+	subCustomers := make(map[string]bool, len(subPages))
+	subLatestInvoice := make(map[string]json.RawMessage, len(subPages))
 	for _, env := range subPages {
 		sub, vault := normalizeStripeSubscription(env)
 		snap.Subscriptions = append(snap.Subscriptions, sub)
+		if sub.RailSubscriptionID != "" {
+			subByID[sub.RailSubscriptionID] = sub
+			if latest := stripeSubscriptionLatestInvoice(env); isJSONObject(latest) {
+				subLatestInvoice[sub.RailSubscriptionID] = latest
+			}
+		}
+		if sub.CustomerID != "" {
+			subCustomers[sub.CustomerID] = true
+		}
 		if vault != nil {
 			snap.PaymentMethods = append(snap.PaymentMethods, *vault)
 		}
@@ -91,7 +113,7 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 	// back. An empty 200 is indistinguishable from another account's complete
 	// roster (rotated or restricted key, incident), and a customer-filtered
 	// roster proves nothing about the book.
-	if params.SubscriptionID == "" && params.CustomerID == "" && len(snap.Subscriptions) > 0 {
+	if !scoped && len(snap.Subscriptions) > 0 {
 		snap.Coverage.SubscriptionsExhaustive = true
 	}
 
@@ -99,28 +121,142 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 	if err != nil {
 		return nil, fmt.Errorf("stripe charges: %w", err)
 	}
+	chargeIdx := newStripeChargeIndex(charges)
+	txnIdxByChargeID := make(map[string]int, len(charges))
+	chargeTxnStart := len(snap.Transactions)
 	for _, obj := range charges {
-		snap.Transactions = append(snap.Transactions, normalizeStripeCharge(obj))
+		txn := normalizeStripeCharge(obj)
+		if txn.TransactionID != "" {
+			txnIdxByChargeID[txn.TransactionID] = len(snap.Transactions)
+		}
+		snap.Transactions = append(snap.Transactions, txn)
 	}
+	chargeTxnEnd := len(snap.Transactions)
 
-	reader := &HTTPStripeLivenessProber{SecretKey: f.SecretKey, HTTPClient: f.client()}
-	for _, subscription := range snap.Subscriptions {
-		if err := reader.VisitSubscriptionBills(ctx, subscription.RailSubscriptionID, func(bill StripeBill) error {
-			if bill.CustomerID != subscription.CustomerID {
+	if len(subByID) > 0 {
+		invoiceExtra := url.Values{
+			"expand[]": {"data.payments", "data.amount_paid_off_stripe"},
+		}
+		invoiceParams := params
+		if params.SubscriptionID != "" {
+			// Single-subscription probes omit created bounds so older invoices
+			// settled late are never dropped.
+			invoiceParams = reconcile.FetchParams{CustomerID: params.CustomerID}
+			invoiceExtra.Set("subscription", params.SubscriptionID)
+		} else if !invoiceParams.Since.IsZero() {
+			// Shift created[gte] back to capture drafts pre-created before Since.
+			invoiceParams.Since = invoiceParams.Since.Add(-invoiceDraftLookback)
+		}
+		invoices, err := f.listRaw(ctx, "/v1/invoices", invoiceParams, invoiceExtra)
+		if err != nil {
+			return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+		}
+		reader := &HTTPStripeLivenessProber{SecretKey: f.SecretKey, HTTPClient: f.client()}
+		seenInvoices := make(map[string]bool, len(invoices))
+		recordBill := func(bill StripeBill) error {
+			sub, ok := subByID[bill.SubscriptionID]
+			if !ok {
+				return nil
+			}
+			if bill.CustomerID != sub.CustomerID {
 				return fmt.Errorf("Stripe invoice %s belongs to another customer", bill.ID)
 			}
 			for _, payment := range bill.Payments {
-				for i := range snap.Transactions {
-					if payment.ChargeID != "" && snap.Transactions[i].TransactionID == payment.ChargeID {
+				if payment.ChargeID != "" {
+					if idx, found := txnIdxByChargeID[payment.ChargeID]; found {
 						copy := bill
-						snap.Transactions[i].ProviderBill = &copy
+						snap.Transactions[idx].ProviderBill = &copy
 					}
 				}
 			}
 			snap.Transactions = append(snap.Transactions, StripeBillFact(bill))
 			return nil
-		}); err != nil {
-			return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+		}
+
+		for _, raw := range invoices {
+			invID, subID, status, err := stripeInvoiceHeader(raw)
+			if err != nil {
+				return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+			}
+			if status == "draft" {
+				continue
+			}
+			if params.SubscriptionID != "" && subID != params.SubscriptionID {
+				return nil, fmt.Errorf("Stripe finalized invoice history: Stripe invoice belongs to a different subscription")
+			}
+			if _, ok := subByID[subID]; !ok {
+				continue
+			}
+			if invID != "" {
+				if seenInvoices[invID] {
+					continue
+				}
+				seenInvoices[invID] = true
+			}
+			bill, err := reader.hydrateBill(ctx, raw, chargeIdx)
+			if err != nil {
+				return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+			}
+			if err := recordBill(bill); err != nil {
+				return nil, err
+			}
+		}
+
+		// Check each subscription's already-expanded latest_invoice for
+		// long-retry, dunning, or off-stripe settlements whose invoice was
+		// created before the bulk invoice window.
+		for subID, rawInv := range subLatestInvoice {
+			invID, invSubID, status, created, finalizedAt, paidAt, err := stripeInvoiceActivity(rawInv)
+			if err != nil || invID == "" || status == "draft" || seenInvoices[invID] {
+				continue
+			}
+			if invSubID != "" && invSubID != subID {
+				continue
+			}
+			if params.SubscriptionID == "" && !params.Since.IsZero() &&
+				!stripeInvoiceActivityInWindow(created, finalizedAt, paidAt, params.Since, params.Until) {
+				continue
+			}
+			seenInvoices[invID] = true
+			bill, err := reader.hydrateBill(ctx, rawInv, chargeIdx)
+			if err != nil {
+				return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+			}
+			if err := recordBill(bill); err != nil {
+				return nil, err
+			}
+		}
+
+		// Close any remaining long-retry / dunning gap: if a succeeded charge
+		// for a subscription customer still lacks ProviderBill, resolve its
+		// invoice once via /v1/invoice_payments -> ReadBill.
+		for i := chargeTxnStart; i < chargeTxnEnd; i++ {
+			txn := snap.Transactions[i]
+			if txn.Type != reconcile.TransactionTypeSale || !txn.Success || txn.ProviderBill != nil {
+				continue
+			}
+			vc, ok := chargeIdx.byChargeID[txn.TransactionID]
+			if !ok || vc.Customer == "" || !subCustomers[vc.Customer] {
+				continue
+			}
+			invID, err := reader.findInvoiceIDForPayment(ctx, vc.ID, vc.PaymentIntentID)
+			if err != nil {
+				return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+			}
+			if invID == "" || seenInvoices[invID] {
+				continue
+			}
+			seenInvoices[invID] = true
+			bill, err := reader.readBillWithCharges(ctx, invID, chargeIdx)
+			if err != nil {
+				return nil, fmt.Errorf("Stripe finalized invoice history: %w", err)
+			}
+			if params.SubscriptionID != "" && bill.SubscriptionID != params.SubscriptionID {
+				continue
+			}
+			if err := recordBill(bill); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -132,19 +268,98 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 		snap.Transactions = append(snap.Transactions, normalizeStripeRefund(obj))
 	}
 
-	// /v1/disputes does not accept a customer filter.
-	cases, err := f.listRaw(ctx, "/v1/disputes", reconcile.FetchParams{Since: params.Since, Until: params.Until}, nil)
-	if err != nil {
-		return nil, fmt.Errorf("stripe disputes: %w", err)
-	}
-	for _, obj := range cases {
-		snap.Disputes = append(snap.Disputes, obj)
-		if txn, ok := normalizeStripeDispute(obj); ok {
-			snap.Transactions = append(snap.Transactions, txn)
+	// /v1/disputes does not accept a customer filter; skip the account-wide
+	// scan during single-subscription or single-customer scoped probes.
+	if scoped {
+		snap.Capabilities.Chargebacks = false
+	} else {
+		cases, err := f.listRaw(ctx, "/v1/disputes", reconcile.FetchParams{Since: params.Since, Until: params.Until}, nil)
+		if err != nil {
+			return nil, fmt.Errorf("stripe disputes: %w", err)
+		}
+		for _, obj := range cases {
+			snap.Disputes = append(snap.Disputes, obj)
+			if txn, ok := normalizeStripeDispute(obj); ok {
+				snap.Transactions = append(snap.Transactions, txn)
+			}
 		}
 	}
 
 	return snap, nil
+}
+
+func stripeSubscriptionLatestInvoice(raw json.RawMessage) json.RawMessage {
+	var env struct {
+		LatestInvoice json.RawMessage `json:"latest_invoice"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return nil
+	}
+	return env.LatestInvoice
+}
+
+func stripeInvoiceHeader(raw json.RawMessage) (invoiceID, subscriptionID, status string, err error) {
+	var head struct {
+		ID           string          `json:"id"`
+		Status       string          `json:"status"`
+		Subscription json.RawMessage `json:"subscription"`
+		Parent       struct {
+			SubscriptionDetails struct {
+				Subscription json.RawMessage `json:"subscription"`
+			} `json:"subscription_details"`
+		} `json:"parent"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return "", "", "", fmt.Errorf("decode Stripe invoice list entry: %w", err)
+	}
+	subID := stripeObjectID(head.Parent.SubscriptionDetails.Subscription)
+	if subID == "" {
+		subID = stripeObjectID(head.Subscription)
+	}
+	return strings.TrimSpace(head.ID), subID, head.Status, nil
+}
+
+func stripeInvoiceActivity(raw json.RawMessage) (invoiceID, subscriptionID, status string, created, finalizedAt, paidAt time.Time, err error) {
+	var head struct {
+		ID           string          `json:"id"`
+		Status       string          `json:"status"`
+		Created      int64           `json:"created"`
+		Subscription json.RawMessage `json:"subscription"`
+		Parent       struct {
+			SubscriptionDetails struct {
+				Subscription json.RawMessage `json:"subscription"`
+			} `json:"subscription_details"`
+		} `json:"parent"`
+		Transitions struct {
+			FinalizedAt int64 `json:"finalized_at"`
+			PaidAt      int64 `json:"paid_at"`
+		} `json:"status_transitions"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return "", "", "", time.Time{}, time.Time{}, time.Time{}, err
+	}
+	subID := stripeObjectID(head.Parent.SubscriptionDetails.Subscription)
+	if subID == "" {
+		subID = stripeObjectID(head.Subscription)
+	}
+	return strings.TrimSpace(head.ID), subID, head.Status,
+		stripeBillTime(head.Created), stripeBillTime(head.Transitions.FinalizedAt), stripeBillTime(head.Transitions.PaidAt), nil
+}
+
+func stripeInvoiceActivityInWindow(created, finalizedAt, paidAt, since, until time.Time) bool {
+	inRange := func(t time.Time) bool {
+		if t.IsZero() {
+			return false
+		}
+		if !since.IsZero() && t.Before(since) {
+			return false
+		}
+		if !until.IsZero() && t.After(until) {
+			return false
+		}
+		return true
+	}
+	return inRange(paidAt) || inRange(finalizedAt) || inRange(created)
 }
 
 // fetchReversals reads the window's refunds and disputes, and the charge each
@@ -216,14 +431,23 @@ func stripeID(obj json.RawMessage) string {
 	return v.ID
 }
 
+func (f *Fetcher) listResponseLimit() int64 {
+	if f.maxListResponseBytes > 0 {
+		return f.maxListResponseBytes
+	}
+	return stripeapi.MaxListResponseBytes
+}
+
 // listRaw cursor-paginates a Stripe list endpoint, applying created[gte/lte]
 // from Since/Until and a customer filter when set. extra adds endpoint-
-// specific query params.
+// specific query params. If a list page exceeds MaxListResponseBytes, it halves
+// the page limit and retries cleanly down to limit=1.
 func (f *Fetcher) listRaw(ctx context.Context, path string, params reconcile.FetchParams, extra url.Values) ([]json.RawMessage, error) {
 	var (
 		all           []json.RawMessage
 		startingAfter string
 	)
+	limit := f.pageLimit()
 	for {
 		values := url.Values{}
 		for k, vs := range extra {
@@ -231,7 +455,7 @@ func (f *Fetcher) listRaw(ctx context.Context, path string, params reconcile.Fet
 				values.Add(k, v)
 			}
 		}
-		values.Set("limit", strconv.Itoa(f.pageLimit()))
+		values.Set("limit", strconv.Itoa(limit))
 		if !params.Since.IsZero() {
 			values.Set("created[gte]", strconv.FormatInt(params.Since.Unix(), 10))
 		}
@@ -245,8 +469,12 @@ func (f *Fetcher) listRaw(ctx context.Context, path string, params reconcile.Fet
 			values.Set("starting_after", startingAfter)
 		}
 
-		body, err := f.get(ctx, path+"?"+values.Encode())
+		body, _, err := f.getStatusWithLimit(ctx, path+"?"+values.Encode(), f.listResponseLimit())
 		if err != nil {
+			if errors.Is(err, stripeapi.ErrResponseTooLarge) && limit > 1 {
+				limit = max(1, limit/2)
+				continue
+			}
 			return nil, err
 		}
 		var page stripeListEnvelope
@@ -306,6 +534,10 @@ func (f *Fetcher) StripeGet(ctx context.Context, path string) (json.RawMessage, 
 }
 
 func (f *Fetcher) getStatus(ctx context.Context, pathAndQuery string) ([]byte, int, error) {
+	return f.getStatusWithLimit(ctx, pathAndQuery, stripeapi.MaxResponseBytes)
+}
+
+func (f *Fetcher) getStatusWithLimit(ctx context.Context, pathAndQuery string, maxBytes int64) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stripeapi.APIBase+pathAndQuery, nil)
 	if err != nil {
 		return nil, 0, err
@@ -317,7 +549,7 @@ func (f *Fetcher) getStatus(ctx context.Context, pathAndQuery string) ([]byte, i
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, maxBytes)
 	if err != nil {
 		return nil, resp.StatusCode, err
 	}
