@@ -32,12 +32,162 @@ export const billingAdminMessages = {
   "Catch-up": "Catch-up",
   "Daily read": "Daily read",
   "Import runs": "Import runs",
-  "Card storage": "Card storage",
-  "Card storage: ": "Card storage: ",
+  "Card vault": "Card vault",
+  "Card vault: ": "Card vault: ",
+  "Card vaults": "Card vaults",
   "Changing this moves no saved card; existing cards and subscriptions keep where they are.":
     "Changing this moves no saved card; existing cards and subscriptions keep where they are.",
-  "NMI customer vault": "NMI customer vault",
-  "Hosted vault": "Hosted vault",
+  "Self-vaulted (NMI)": "Self-vaulted (NMI)",
+  "Self-vaulted (Stripe)": "Self-vaulted (Stripe)",
+  "Self-vaulted (CCBill)": "Self-vaulted (CCBill)",
+  "CCBill only supports self-vaulting.": "CCBill only supports self-vaulting.",
+  "Platform vault": "Platform vault",
+  "Basis Theory": "Basis Theory",
+  HyperSwitch: "HyperSwitch",
+  Vault: "Vault",
+  Tenant: "Tenant",
+  "Add vault": "Add vault",
+  "Add a card vault": "Add a card vault",
+  "Vault provider": "Vault provider",
+  "Vault key": "Vault key",
+  "Basis Theory tenant ID": "Basis Theory tenant ID",
+  "HyperSwitch merchant ID": "HyperSwitch merchant ID",
+  "Public collection key": "Public collection key",
+  "Publishable key": "Publishable key",
+  "Tokenization key": "Tokenization key",
+  "Private API key": "Private API key",
+  "Business profile ID": "Business profile ID",
+  "Network tokens": "Network tokens",
+  "Account updater": "Account updater",
+  "Account updater lookahead (days)": "Account updater lookahead (days)",
+  "Test: no real money moves": "Test: no real money moves",
+  "last accepted it ": "last accepted it ",
+  "External card vaults (Basis Theory or HyperSwitch) that a card PSP can store its new cards in, chosen in the PSP dialog. Existing cards and subscriptions keep where they are.":
+    "External card vaults (Basis Theory or HyperSwitch) that a card PSP can store its new cards in, chosen in the PSP dialog. Existing cards and subscriptions keep where they are.",
+  "The Tenant ID shown in your Basis Theory dashboard.":
+    "The Tenant ID shown in your Basis Theory dashboard.",
+  "Your Basis Theory tenant identifier. It scopes all stored card tokens and proxy calls to your Basis Theory account. To switch to a different tenant later, add a new vault.":
+    "Your Basis Theory tenant identifier. It scopes all stored card tokens and proxy calls to your Basis Theory account. To switch to a different tenant later, add a new vault.",
+  "Browser-side public API key used by the checkout form to tokenize card numbers directly into Basis Theory without raw card numbers ever touching your server.":
+    "Browser-side public API key used by the checkout form to tokenize card numbers directly into Basis Theory without raw card numbers ever touching your server.",
+  "Use a key that can read its application, manage the merchant's card tokens, and invoke the proxy. Saved values are never shown.":
+    "Use a key that can read its application, manage the merchant's card tokens, and invoke the proxy. Saved values are never shown.",
+  "Server-side private API key used by OpenRails to manage stored card tokens and forward charges through Basis Theory's proxy. Stored write-only and never displayed again.":
+    "Server-side private API key used by OpenRails to manage stored card tokens and forward charges through Basis Theory's proxy. Stored write-only and never displayed again.",
+  "A new key is checked with Basis Theory before anything is saved; if the check fails, nothing changes.":
+    "A new key is checked with Basis Theory before anything is saved; if the check fails, nothing changes.",
+  "Your merchant ID in your HyperSwitch deployment.":
+    "Your merchant ID in your HyperSwitch deployment.",
+  "The merchant identifier in your HyperSwitch deployment that owns stored card tokens. To switch to a different HyperSwitch merchant later, add a new vault.":
+    "The merchant identifier in your HyperSwitch deployment that owns stored card tokens. To switch to a different HyperSwitch merchant later, add a new vault.",
+  "Browser-side publishable key used by the HyperSwitch capture session to collect and tokenize customer cards without raw card numbers ever touching your server.":
+    "Browser-side publishable key used by the HyperSwitch capture session to collect and tokenize customer cards without raw card numbers ever touching your server.",
+  "Use an API key scoped to this merchant and business profile. Saved values are never shown.":
+    "Use an API key scoped to this merchant and business profile. Saved values are never shown.",
+  "Server-side API key used by OpenRails to open capture sessions, read masked card metadata, and invoke HyperSwitch's proxy. Stored write-only and never displayed again.":
+    "Server-side API key used by OpenRails to open capture sessions, read masked card metadata, and invoke HyperSwitch's proxy. Stored write-only and never displayed again.",
+  "Configure your HyperSwitch merchant account, business profile, and credentials. Saved secret values are never shown.":
+    "Configure your HyperSwitch merchant account, business profile, and credentials. Saved secret values are never shown.",
+  "Your HyperSwitch business profile ID.":
+    "Your HyperSwitch business profile ID.",
+  "The HyperSwitch business profile that owns card storage sessions and allowed proxy routes for this merchant.":
+    "The HyperSwitch business profile that owns card storage sessions and allowed proxy routes for this merchant.",
+  "To use a different provider, environment, or account, add a new vault.":
+    "To use a different provider, environment, or account, add a new vault.",
+  "The external card vault vendor that stores tokenized customer cards outside your payment processor. Basis Theory vaults can be added directly here; HyperSwitch vaults are wired by your deployment operator.":
+    "The external card vault vendor that stores tokenized customer cards outside your payment processor. Basis Theory vaults can be added directly here; HyperSwitch vaults are wired by your deployment operator.",
+  "configured by deployment operator": "configured by deployment operator",
+  "HyperSwitch vaults are configured at the deployment level and appear automatically once wired by your operator.":
+    "HyperSwitch vaults are configured at the deployment level and appear automatically once wired by your operator.",
+  "This vault provider is configured by your deployment operator.":
+    "This vault provider is configured by your deployment operator.",
+  "Managed in config": "Managed in config",
+  "Edit ": "Edit ",
+  "1 to 63 lowercase letters, digits, hyphens, or underscores":
+    "1 to 63 lowercase letters, digits, hyphens, or underscores",
+  "Lowercase letters, digits, - or _. Internal identifier; cannot be renamed later.":
+    "Lowercase letters, digits, - or _. Internal identifier; cannot be renamed later.",
+  "An internal identifier you choose for this card vault (for example bt-live). PSPs reference this key to store new cards here; it cannot be renamed after creation.":
+    "An internal identifier you choose for this card vault (for example bt-live). PSPs reference this key to store new cards here; it cannot be renamed after creation.",
+  "Live vaults store real cards for Live PSPs; Test vaults store test cards for Test and Sandbox PSPs. A PSP can only select a vault in the same environment.":
+    "Live vaults store real cards for Live PSPs; Test vaults store test cards for Test and Sandbox PSPs. A PSP can only select a vault in the same environment.",
+  "Provisions Visa and Mastercard network tokens for saved cards to improve renewal approval rates and keep cards working when physical cards are reissued. Requires the Basis Theory Network Tokens add-on.":
+    "Provisions Visa and Mastercard network tokens for saved cards to improve renewal approval rates and keep cards working when physical cards are reissued. Requires the Basis Theory Network Tokens add-on.",
+  "Provision card-network tokens for new and renewing cards.":
+    "Provision card-network tokens for new and renewing cards.",
+  "Automatically checks card networks before upcoming subscription renewals to refresh expired or replaced cards, reducing involuntary churn. Requires the Basis Theory Account Updater add-on.":
+    "Automatically checks card networks before upcoming subscription renewals to refresh expired or replaced cards, reducing involuntary churn. Requires the Basis Theory Account Updater add-on.",
+  "Automatically refresh expired or replaced cards before renewal.":
+    "Automatically refresh expired or replaced cards before renewal.",
+  "Optional: 1–120 days before renewal. Leave blank for the default of 14 days.":
+    "Optional: 1–120 days before renewal. Leave blank for the default of 14 days.",
+  "How many days ahead of a scheduled renewal OpenRails queries the card network for updated card details (1–120 days; defaults to 14 days if left blank).":
+    "How many days ahead of a scheduled renewal OpenRails queries the card network for updated card details (1–120 days; defaults to 14 days if left blank).",
+  "Account updater lookahead days must be a whole number between 1 and 120.":
+    "Account updater lookahead days must be a whole number between 1 and 120.",
+  "Controls where new customer cards captured through this PSP are stored. Self-vaulted cards stay inside this PSP account and can only be charged through it.":
+    "Controls where new customer cards captured through this PSP are stored. Self-vaulted cards stay inside this PSP account and can only be charged through it.",
+  "An external card vault (such as Basis Theory or HyperSwitch) stores cards outside the PSP so you keep portable custody. Switching this setting only affects new cards; existing saved cards and subscriptions stay where they were saved.":
+    "An external card vault (such as Basis Theory or HyperSwitch) stores cards outside the PSP so you keep portable custody. Switching this setting only affects new cards; existing saved cards and subscriptions stay where they were saved.",
+  "Add a Basis Theory vault in Card vaults (or configure HyperSwitch in your deployment) to store cards outside this PSP.":
+    "Add a Basis Theory vault in Card vaults (or configure HyperSwitch in your deployment) to store cards outside this PSP.",
+  "Stripe stores saved cards in its own vault. External card vaults (Basis Theory, HyperSwitch) are currently supported on NMI.":
+    "Stripe stores saved cards in its own vault. External card vaults (Basis Theory, HyperSwitch) are currently supported on NMI.",
+  "NMI's public Collect.js key, for the card form.":
+    "NMI's public Collect.js key, for the card form.",
+  "Browser-side public Collect.js key embedded in your checkout page so customer card numbers are tokenized directly with NMI without raw card numbers ever touching your server.":
+    "Browser-side public Collect.js key embedded in your checkout page so customer card numbers are tokenized directly with NMI without raw card numbers ever touching your server.",
+  "Stripe's public key, for the card form. It starts with pk_.":
+    "Stripe's public key, for the card form. It starts with pk_.",
+  "Browser-side public Stripe key (starts with pk_) used by Stripe Elements to tokenize cards safely in the customer's browser without raw card numbers touching your server.":
+    "Browser-side public Stripe key (starts with pk_) used by Stripe Elements to tokenize cards safely in the customer's browser without raw card numbers touching your server.",
+  "Your private NMI API Security Key used on the server to charge cards, issue refunds, and query transactions. Stored write-only and never displayed again.":
+    "Your private NMI API Security Key used on the server to charge cards, issue refunds, and query transactions. Stored write-only and never displayed again.",
+  "Your private Stripe secret API key (sk_live_ or sk_test_) used on the server to process payments, subscriptions, and refunds. Stored write-only and never displayed again.":
+    "Your private Stripe secret API key (sk_live_ or sk_test_) used on the server to process payments, subscriptions, and refunds. Stored write-only and never displayed again.",
+  "Shared secret used to cryptographically verify that incoming webhook events actually came from this payment provider and were not forged.":
+    "Shared secret used to cryptographically verify that incoming webhook events actually came from this payment provider and were not forged.",
+  "Separate Stripe signing secret used to cryptographically verify incoming Stripe thin webhook events.":
+    "Separate Stripe signing secret used to cryptographically verify incoming Stripe thin webhook events.",
+  "CCBill dynamic pricing and webhook verification salt from your CCBill subaccount settings. Used to sign checkout links and verify CCBill notifications.":
+    "CCBill dynamic pricing and webhook verification salt from your CCBill subaccount settings. Used to sign checkout links and verify CCBill notifications.",
+  "Username for CCBill's DataLink reporting service, used by OpenRails to reconcile transactions and subscription status.":
+    "Username for CCBill's DataLink reporting service, used by OpenRails to reconcile transactions and subscription status.",
+  "Password for CCBill's DataLink reporting service. Stored write-only and never displayed again.":
+    "Password for CCBill's DataLink reporting service. Stored write-only and never displayed again.",
+  "Shared token used to verify that incoming webhook notifications came from this provider.":
+    "Shared token used to verify that incoming webhook notifications came from this provider.",
+  "The payment processor or network this account runs on (such as NMI, Stripe, CCBill, or Solana). Cannot be changed after creation.":
+    "The payment processor or network this account runs on (such as NMI, Stripe, CCBill, or Solana). Cannot be changed after creation.",
+  "Whether this PSP moves real money. It is checked with the provider before the PSP is used.":
+    "Whether this PSP moves real money. It is checked with the provider before the PSP is used.",
+  "Live (or Mainnet) moves real customer money. Test, Sandbox, Devnet, and Testnet use the provider's test system where no real money moves. OpenRails verifies that your credentials match the chosen environment.":
+    "Live (or Mainnet) moves real customer money. Test, Sandbox, Devnet, and Testnet use the provider's test system where no real money moves. OpenRails verifies that your credentials match the chosen environment.",
+  "An internal identifier you choose for this PSP account in OpenRails (for example nmi-main or stripe-live). Customers never see it, and it cannot be renamed later.":
+    "An internal identifier you choose for this PSP account in OpenRails (for example nmi-main or stripe-live). Customers never see it, and it cannot be renamed later.",
+  "Your NMI merchant Gateway ID from the NMI dashboard. Used to uniquely identify which NMI account this PSP connects to.":
+    "Your NMI merchant Gateway ID from the NMI dashboard. Used to uniquely identify which NMI account this PSP connects to.",
+  "Your Stripe account identifier (starts with acct_). OpenRails checks that your API keys belong to this exact Stripe account.":
+    "Your Stripe account identifier (starts with acct_). OpenRails checks that your API keys belong to this exact Stripe account.",
+  "Your numeric CCBill client account number (for example 945280) that identifies your merchant account at CCBill.":
+    "Your numeric CCBill client account number (for example 945280) that identifies your merchant account at CCBill.",
+  "Your 4-digit CCBill subaccount number (for example 0000) used for billing and matching incoming CCBill webhooks.":
+    "Your 4-digit CCBill subaccount number (for example 0000) used for billing and matching incoming CCBill webhooks.",
+  "The Solana wallet public address where customer crypto payments are sent directly on-chain.":
+    "The Solana wallet public address where customer crypto payments are sent directly on-chain.",
+  "Security key": "Security key",
+  "Secret key": "Secret key",
+  "Webhook signing secret": "Webhook signing secret",
+  "Thin-event signing secret": "Thin-event signing secret",
+  Salt: "Salt",
+  "DataLink username": "DataLink username",
+  "DataLink password": "DataLink password",
+  "Webhook token": "Webhook token",
+  "Checking…": "Checking…",
+  Set: "Set",
+  "Not set": "Not set",
+  "Not configured": "Not configured",
+  "Leave blank to keep": "Leave blank to keep",
   "Sold via: ": "Sold via: ",
   "every method you have": "every method you have",
   "Solana plan ": "Solana plan ",
