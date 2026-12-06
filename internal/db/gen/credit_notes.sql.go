@@ -16,20 +16,20 @@ const createCreditNote = `-- name: CreateCreditNote :one
 INSERT INTO billing.credit_notes (
     merchant_id, id, invoice_id, invoice_number, customer_id,
     sequence_number, number, currency,
-    subtotal, tax_amount, total,
+    subtotal, tax_amount, tax_inclusive_amount, total,
     refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount,
     refund_payment_id, refund_action_id, wallet_grant_id,
     reason, memo, idempotency_key, request_digest, issued_at, created_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::uuid,
     $6::bigint, $7::text, $8::text,
-    $9::bigint, $10::bigint, $11::bigint,
-    $12::bigint, $13::bigint, $14::bigint, $15::bigint,
-    $16::uuid, $17::uuid, $18::uuid,
-    $19::text, $20::text, $21::text, $22::bytea,
-    $23::timestamptz, $24::timestamptz
+    $9::bigint, $10::bigint, $11::bigint, $12::bigint,
+    $13::bigint, $14::bigint, $15::bigint, $16::bigint,
+    $17::uuid, $18::uuid, $19::uuid,
+    $20::text, $21::text, $22::text, $23::bytea,
+    $24::timestamptz, $25::timestamptz
 )
-RETURNING merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at
+RETURNING merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id
 `
 
 type CreateCreditNoteParams struct {
@@ -43,6 +43,7 @@ type CreateCreditNoteParams struct {
 	Currency               string
 	Subtotal               int64
 	TaxAmount              int64
+	TaxInclusiveAmount     int64
 	Total                  int64
 	RefundAmount           int64
 	CreditAmount           int64
@@ -71,6 +72,7 @@ func (q *Queries) CreateCreditNote(ctx context.Context, arg CreateCreditNotePara
 		arg.Currency,
 		arg.Subtotal,
 		arg.TaxAmount,
+		arg.TaxInclusiveAmount,
 		arg.Total,
 		arg.RefundAmount,
 		arg.CreditAmount,
@@ -112,6 +114,8 @@ func (q *Queries) CreateCreditNote(ctx context.Context, arg CreateCreditNotePara
 		&i.RequestDigest,
 		&i.IssuedAt,
 		&i.CreatedAt,
+		&i.TaxInclusiveAmount,
+		&i.ExternalTaxReversalID,
 	)
 	return i, err
 }
@@ -119,27 +123,28 @@ func (q *Queries) CreateCreditNote(ctx context.Context, arg CreateCreditNotePara
 const createCreditNoteLine = `-- name: CreateCreditNoteLine :one
 INSERT INTO billing.credit_note_lines (
     merchant_id, id, credit_note_id, "position", type, invoice_line_id,
-    description, quantity, unit_amount, amount, tax_amount, created_at
+    description, quantity, unit_amount, amount, tax_amount, tax_inclusive_amount, created_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, $4::int, $5::text, $6::uuid,
-    $7::text, $8::int, $9::bigint, $10::bigint, $11::bigint, $12::timestamptz
+    $7::text, $8::int, $9::bigint, $10::bigint, $11::bigint, $12::bigint, $13::timestamptz
 )
-RETURNING merchant_id, id, credit_note_id, position, type, invoice_line_id, description, quantity, unit_amount, amount, tax_amount, created_at
+RETURNING merchant_id, id, credit_note_id, position, type, invoice_line_id, description, quantity, unit_amount, amount, tax_amount, created_at, tax_inclusive_amount
 `
 
 type CreateCreditNoteLineParams struct {
-	MerchantID    uuid.UUID
-	ID            uuid.UUID
-	CreditNoteID  uuid.UUID
-	Position      int32
-	Type          string
-	InvoiceLineID *uuid.UUID
-	Description   string
-	Quantity      *int32
-	UnitAmount    int64
-	Amount        int64
-	TaxAmount     int64
-	Now           time.Time
+	MerchantID         uuid.UUID
+	ID                 uuid.UUID
+	CreditNoteID       uuid.UUID
+	Position           int32
+	Type               string
+	InvoiceLineID      *uuid.UUID
+	Description        string
+	Quantity           *int32
+	UnitAmount         int64
+	Amount             int64
+	TaxAmount          int64
+	TaxInclusiveAmount int64
+	Now                time.Time
 }
 
 func (q *Queries) CreateCreditNoteLine(ctx context.Context, arg CreateCreditNoteLineParams) (BillingCreditNoteLine, error) {
@@ -155,6 +160,7 @@ func (q *Queries) CreateCreditNoteLine(ctx context.Context, arg CreateCreditNote
 		arg.UnitAmount,
 		arg.Amount,
 		arg.TaxAmount,
+		arg.TaxInclusiveAmount,
 		arg.Now,
 	)
 	var i BillingCreditNoteLine
@@ -171,12 +177,13 @@ func (q *Queries) CreateCreditNoteLine(ctx context.Context, arg CreateCreditNote
 		&i.Amount,
 		&i.TaxAmount,
 		&i.CreatedAt,
+		&i.TaxInclusiveAmount,
 	)
 	return i, err
 }
 
 const getCreditNote = `-- name: GetCreditNote :one
-SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at FROM billing.credit_notes
+SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id FROM billing.credit_notes
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -213,12 +220,14 @@ func (q *Queries) GetCreditNote(ctx context.Context, arg GetCreditNoteParams) (B
 		&i.RequestDigest,
 		&i.IssuedAt,
 		&i.CreatedAt,
+		&i.TaxInclusiveAmount,
+		&i.ExternalTaxReversalID,
 	)
 	return i, err
 }
 
 const getCreditNoteByIdempotencyKey = `-- name: GetCreditNoteByIdempotencyKey :one
-SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at FROM billing.credit_notes
+SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id FROM billing.credit_notes
 WHERE merchant_id = $1::uuid AND idempotency_key = $2::text
 `
 
@@ -255,6 +264,8 @@ func (q *Queries) GetCreditNoteByIdempotencyKey(ctx context.Context, arg GetCred
 		&i.RequestDigest,
 		&i.IssuedAt,
 		&i.CreatedAt,
+		&i.TaxInclusiveAmount,
+		&i.ExternalTaxReversalID,
 	)
 	return i, err
 }
@@ -279,7 +290,7 @@ func (q *Queries) HasInvoiceCreditNotes(ctx context.Context, arg HasInvoiceCredi
 }
 
 const listCreditNoteLines = `-- name: ListCreditNoteLines :many
-SELECT merchant_id, id, credit_note_id, position, type, invoice_line_id, description, quantity, unit_amount, amount, tax_amount, created_at FROM billing.credit_note_lines
+SELECT merchant_id, id, credit_note_id, position, type, invoice_line_id, description, quantity, unit_amount, amount, tax_amount, created_at, tax_inclusive_amount FROM billing.credit_note_lines
 WHERE merchant_id = $1::uuid AND credit_note_id = ANY($2::uuid[])
 ORDER BY credit_note_id, "position"
 `
@@ -311,6 +322,7 @@ func (q *Queries) ListCreditNoteLines(ctx context.Context, arg ListCreditNoteLin
 			&i.Amount,
 			&i.TaxAmount,
 			&i.CreatedAt,
+			&i.TaxInclusiveAmount,
 		); err != nil {
 			return nil, err
 		}
@@ -359,7 +371,7 @@ func (q *Queries) ListCreditNoteRefundStatuses(ctx context.Context, arg ListCred
 }
 
 const listCreditNotesPage = `-- name: ListCreditNotesPage :many
-SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at FROM billing.credit_notes
+SELECT merchant_id, id, invoice_id, invoice_number, customer_id, sequence_number, number, currency, subtotal, tax_amount, total, refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount, refund_payment_id, refund_action_id, wallet_grant_id, reason, memo, idempotency_key, request_digest, issued_at, created_at, tax_inclusive_amount, external_tax_reversal_id FROM billing.credit_notes
 WHERE merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR invoice_id = $2::uuid)
   AND ($3::uuid IS NULL OR customer_id = $3::uuid)
@@ -419,6 +431,8 @@ func (q *Queries) ListCreditNotesPage(ctx context.Context, arg ListCreditNotesPa
 			&i.RequestDigest,
 			&i.IssuedAt,
 			&i.CreatedAt,
+			&i.TaxInclusiveAmount,
+			&i.ExternalTaxReversalID,
 		); err != nil {
 			return nil, err
 		}
@@ -520,7 +534,10 @@ func (q *Queries) NextDocumentSequenceNumber(ctx context.Context, arg NextDocume
 }
 
 const sumCreditNoteLinesByInvoice = `-- name: SumCreditNoteLinesByInvoice :many
-SELECT l.invoice_line_id::uuid AS invoice_line_id, COALESCE(SUM(l.amount), 0)::bigint AS credited_amount
+SELECT l.invoice_line_id::uuid AS invoice_line_id,
+       COALESCE(SUM(l.amount), 0)::bigint AS credited_amount,
+       COALESCE(SUM(l.tax_amount), 0)::bigint AS credited_tax_amount,
+       COALESCE(SUM(l.tax_inclusive_amount), 0)::bigint AS credited_tax_inclusive_amount
 FROM billing.credit_note_lines l
 JOIN billing.credit_notes cn ON cn.merchant_id = l.merchant_id AND cn.id = l.credit_note_id
 WHERE cn.merchant_id = $1::uuid
@@ -535,8 +552,10 @@ type SumCreditNoteLinesByInvoiceParams struct {
 }
 
 type SumCreditNoteLinesByInvoiceRow struct {
-	InvoiceLineID  uuid.UUID
-	CreditedAmount int64
+	InvoiceLineID              uuid.UUID
+	CreditedAmount             int64
+	CreditedTaxAmount          int64
+	CreditedTaxInclusiveAmount int64
 }
 
 func (q *Queries) SumCreditNoteLinesByInvoice(ctx context.Context, arg SumCreditNoteLinesByInvoiceParams) ([]SumCreditNoteLinesByInvoiceRow, error) {
@@ -548,7 +567,12 @@ func (q *Queries) SumCreditNoteLinesByInvoice(ctx context.Context, arg SumCredit
 	var items []SumCreditNoteLinesByInvoiceRow
 	for rows.Next() {
 		var i SumCreditNoteLinesByInvoiceRow
-		if err := rows.Scan(&i.InvoiceLineID, &i.CreditedAmount); err != nil {
+		if err := rows.Scan(
+			&i.InvoiceLineID,
+			&i.CreditedAmount,
+			&i.CreditedTaxAmount,
+			&i.CreditedTaxInclusiveAmount,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

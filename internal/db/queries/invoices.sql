@@ -4,13 +4,17 @@
 -- A merchant invoice charged automatically opens its dunning case, its first
 -- charge due at once.
 INSERT INTO billing.invoices (
-    merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, discount_amount, total, number,
+    merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, discount_amount,
+    tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, total, number,
     finalized_at, memo, due_at, metadata,
     idempotency_key, request_digest, created_at, updated_at, collection_method,
     dunning_declines, dunning_transient_declines, next_collection_attempt_at
 ) SELECT
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(origin)::text,
-    'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint, 0, sqlc.arg(total)::bigint, sqlc.arg(number)::bigint,
+    'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(subtotal)::bigint, 0,
+    sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint, sqlc.arg(tax_provider)::text,
+    sqlc.narg(tax_calculation_id)::text, sqlc.narg(tax_address)::jsonb, sqlc.arg(tax_exempt)::text, sqlc.narg(customer_tax_id)::jsonb,
+    sqlc.arg(total)::bigint, sqlc.arg(number)::bigint,
     sqlc.arg(now)::timestamptz, sqlc.narg(memo)::text, sqlc.narg(due_at)::timestamptz, sqlc.narg(metadata)::jsonb,
     sqlc.narg(idempotency_key)::text, sqlc.narg(request_digest)::bytea, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz,
     sqlc.arg(collection_method)::text,
@@ -21,13 +25,17 @@ FROM (SELECT sqlc.arg(origin)::text = 'merchant' AND sqlc.arg(collection_method)
 -- An editable pre-finalization merchant invoice: unnumbered, unfinalized, no
 -- pay URL and no collection scheduled until finalized.
 INSERT INTO billing.invoices (
-    merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, discount_amount, total,
+    merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, discount_amount,
+    tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, total,
     memo, due_at, metadata,
     idempotency_key, request_digest, created_at, updated_at, collection_method,
     dunning_declines, dunning_transient_declines
 ) SELECT
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'merchant',
-    'draft', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(subtotal)::bigint, sqlc.arg(discount_amount)::bigint, sqlc.arg(total)::bigint,
+    'draft', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(subtotal)::bigint, sqlc.arg(discount_amount)::bigint,
+    sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint, sqlc.arg(tax_provider)::text,
+    sqlc.narg(tax_calculation_id)::text, sqlc.narg(tax_address)::jsonb, sqlc.arg(tax_exempt)::text, sqlc.narg(customer_tax_id)::jsonb,
+    sqlc.arg(total)::bigint,
     sqlc.narg(memo)::text, sqlc.narg(due_at)::timestamptz, sqlc.narg(metadata)::jsonb,
     sqlc.narg(idempotency_key)::text, sqlc.narg(request_digest)::bytea, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz,
     sqlc.arg(collection_method)::text,
@@ -40,6 +48,13 @@ UPDATE billing.invoices
 SET currency = sqlc.arg(currency)::text,
     subtotal = sqlc.arg(subtotal)::bigint,
     discount_amount = sqlc.arg(discount_amount)::bigint,
+    tax_amount = sqlc.arg(tax_amount)::bigint,
+    tax_inclusive_amount = sqlc.arg(tax_inclusive_amount)::bigint,
+    tax_provider = sqlc.arg(tax_provider)::text,
+    tax_calculation_id = sqlc.narg(tax_calculation_id)::text,
+    tax_address = sqlc.narg(tax_address)::jsonb,
+    tax_exempt = sqlc.arg(tax_exempt)::text,
+    customer_tax_id = sqlc.narg(customer_tax_id)::jsonb,
     total = sqlc.arg(total)::bigint,
     memo = sqlc.narg(memo)::text,
     due_at = sqlc.narg(due_at)::timestamptz,
@@ -151,13 +166,17 @@ RETURNING s.*;
 -- exists. It names the checkout that bought its subscription.
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency,
-    subtotal, discount_amount, total, discount_id, discount_code_id, discount_snapshot, number, finalized_at,
+    subtotal, discount_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id,
+    tax_address, tax_exempt, customer_tax_id, total, discount_id, discount_code_id, discount_snapshot, number, finalized_at,
     subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind, checkout_session_id,
     dunning_declines, dunning_transient_declines, collection_method
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'subscription',
     'open', 'requires_payment_method', sqlc.arg(currency)::text,
-    sqlc.arg(subtotal)::bigint, sqlc.arg(discount_amount)::bigint, sqlc.arg(total)::bigint,
+    sqlc.arg(subtotal)::bigint, sqlc.arg(discount_amount)::bigint,
+    sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint, sqlc.arg(tax_provider)::text,
+    sqlc.narg(tax_calculation_id)::text, sqlc.narg(tax_address)::jsonb, sqlc.arg(tax_exempt)::text, sqlc.narg(customer_tax_id)::jsonb,
+    sqlc.arg(total)::bigint,
     sqlc.narg(discount_id)::uuid, sqlc.narg(discount_code_id)::uuid, sqlc.narg(discount_snapshot)::jsonb, sqlc.arg(number)::bigint, sqlc.arg(now)::timestamptz,
     sqlc.arg(subscription_id)::uuid, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
     sqlc.arg(due_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, 'renewal',
@@ -206,12 +225,13 @@ LIMIT 1;
 -- name: CreateInvoiceLine :exec
 INSERT INTO billing.invoice_lines (
     merchant_id, id, invoice_id, customer_id, "position", price_id, product_id, description,
-    quantity, unit_amount, amount, discount_amount, ownership, claim_key, billing_interval_hours, billing_interval_months,
+    quantity, unit_amount, amount, discount_amount, tax_amount, tax_inclusive_amount, ownership, claim_key, billing_interval_hours, billing_interval_months,
     access_duration_hours, provider_access_default, credit_grant, created_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
     sqlc.arg(position)::int, sqlc.arg(price_id)::uuid, sqlc.arg(product_id)::uuid, sqlc.arg(description)::text,
-    sqlc.narg(quantity)::int, sqlc.arg(unit_amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(discount_amount)::bigint, sqlc.arg(ownership)::text,
+    sqlc.narg(quantity)::int, sqlc.arg(unit_amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(discount_amount)::bigint,
+    sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint, sqlc.arg(ownership)::text,
     sqlc.narg(claim_key)::text, sqlc.narg(billing_interval_hours)::int, sqlc.narg(billing_interval_months)::int, sqlc.narg(access_duration_hours)::int, sqlc.arg(provider_access_default)::boolean,
     sqlc.narg(credit_grant)::jsonb, sqlc.arg(now)::timestamptz
 );

@@ -29,6 +29,12 @@ type Customer struct {
 	// PaymentSummaries are read-only lifetime payment totals in each currency
 	// the customer has settled payments or reversals in, ordered by currency.
 	PaymentSummaries []CustomerPaymentSummary `json:"payment_summaries"`
+	// TaxAddress is the customer's stored jurisdiction for tax calculation.
+	TaxAddress *TaxAddress `json:"tax_address"`
+	// TaxID is the customer's stored tax identifier (e.g. EU VAT ID).
+	TaxID *TaxID `json:"tax_id"`
+	// TaxExempt is the customer's tax exemption posture: none, exempt, or reverse.
+	TaxExempt TaxExempt `json:"tax_exempt"`
 }
 
 // CustomerPaymentSummary is read-only lifetime payment history in one

@@ -288,6 +288,20 @@ type BillingCheckoutSession struct {
 	DiscountID           *uuid.UUID
 	DiscountCodeID       *uuid.UUID
 	DraftDiscountCode    *string
+	// Exclusive tax added to subtotal - discount_amount; 0 when tax is disabled or inclusive.
+	TaxAmount *int64
+	// Inclusive tax already contained within subtotal - discount_amount; never added to total.
+	TaxInclusiveAmount *int64
+	// Tax engine used when freezing the checkout session: none, manual, or external.
+	TaxProvider *string
+	// Opaque calculation reference returned by an external TaxCalculator.
+	TaxCalculationID *string
+	// Tax jurisdiction address supplied on the draft or frozen onto the checkout session.
+	TaxAddress []byte
+	// Frozen customer tax exemption posture at checkout creation: none, exempt, or reverse.
+	TaxExempt *string
+	// Frozen customer tax identifier ({type, value}) at checkout creation; cleared on customer erasure.
+	CustomerTaxID []byte
 }
 
 // Frozen catalog terms copied to invoice lines at settlement. Retention: deleted with their checkout session.
@@ -309,6 +323,26 @@ type BillingCheckoutSessionLine struct {
 	CreditGrant           []byte
 	ProviderAccessDefault bool
 	DiscountAmount        int64
+	TaxAmount             int64
+	TaxInclusiveAmount    int64
+}
+
+// Frozen tax breakdown lines copied to invoice_tax_lines at checkout settlement. Retention: deleted with their checkout session.
+type BillingCheckoutSessionTaxLine struct {
+	MerchantID        uuid.UUID
+	CheckoutSessionID uuid.UUID
+	Position          int32
+	LinePosition      *int32
+	TaxRateID         *uuid.UUID
+	DisplayName       string
+	Jurisdiction      *string
+	TaxType           string
+	RatePpm           int32
+	Inclusive         bool
+	TaxableAmount     int64
+	TaxAmount         int64
+	TaxabilityReason  string
+	ProviderRef       *string
 }
 
 // Immutable GAAP / EU-VAT credit notes adjusting finalized invoices with gapless per-merchant CN-000001 numbering and cash refund, wallet credit balance, open-invoice reduction, or out-of-band allocations. Retention: permanent, never pruned.
@@ -344,6 +378,10 @@ type BillingCreditNote struct {
 	RequestDigest   []byte
 	IssuedAt        time.Time
 	CreatedAt       time.Time
+	// Inclusive tax portion reversed within subtotal (not added to total); tracks pro-rata VAT/GST reversals with zero penny drift.
+	TaxInclusiveAmount int64
+	// External tax reversal id recorded write-once by the durable tax reversal worker.
+	ExternalTaxReversalID *string
 }
 
 // Immutable line items of a credit note, referencing either a specific invoice_lines row or a custom line item. Retention: permanent, never pruned.
@@ -360,6 +398,8 @@ type BillingCreditNoteLine struct {
 	Amount        int64
 	TaxAmount     int64
 	CreatedAt     time.Time
+	// Inclusive tax portion reversed within this credit note line amount (not added to total).
+	TaxInclusiveAmount int64
 }
 
 // Card vaults, one row per vault account; every saved card names one. A PSP's own vault (NMI's customer vault, a Stripe account's customers) is created with its PSP and bound to it: only that PSP charges its cards. A neutral vault (Basis Theory, Hyperswitch, the merchant's partition of the platform vault) is declared by key and its cards can be charged by any of the merchant's PSPs it reaches. A vault account belongs to one merchant only; settings and credentials stay in the merchant's configuration.
@@ -407,6 +447,14 @@ type BillingCustomer struct {
 	UsageSuspendedAt *time.Time
 	// Why the customer's usage is suspended, as the change named it.
 	UsageSuspensionReason *string
+	// Customer tax jurisdiction address (country, optional state, postal_code, city, line1). Cleared on customer erasure.
+	TaxAddress []byte
+	// Customer tax identifier kind (e.g. eu_vat, us_ein); set together with tax_id_value. Cleared on customer erasure.
+	TaxIDType *string
+	// Customer tax identifier value; set together with tax_id_type. Cleared on customer erasure.
+	TaxIDValue *string
+	// Customer tax exemption posture: none (standard taxation), exempt (0 tax), or reverse (reverse-charge 0 tax).
+	TaxExempt string
 }
 
 // A customer's own amount on one of the merchant's limits (merchant configuration limits), in native units of the limit's form: micro-units of its meter's unit, or its currency's. A limit the merchant no longer declares holds nothing back.
@@ -840,6 +888,24 @@ type BillingInvoice struct {
 	Metadata []byte
 	// Cumulative credit note applied_to_invoice_amount reducing the amount due on an open invoice without mutating its immutable total.
 	CreditedAmount int64
+	// Exclusive tax added to subtotal - discount_amount; 0 when tax is disabled or inclusive.
+	TaxAmount int64
+	// Inclusive tax contained within subtotal - discount_amount; never added to total.
+	TaxInclusiveAmount int64
+	// Tax engine used for this invoice: none, manual, or external.
+	TaxProvider string
+	// Opaque calculation reference passed to an external TaxCalculator on commit.
+	TaxCalculationID *string
+	// External tax transaction id recorded write-once by the durable tax commit worker.
+	ExternalTaxTransactionID *string
+	// External tax reversal id recorded write-once when a committed externally-taxed invoice is voided.
+	ExternalTaxVoidReversalID *string
+	// Snapshot of the tax jurisdiction address applied when pricing this invoice; cleared on customer erasure.
+	TaxAddress []byte
+	// Snapshot of customer tax exemption posture at invoice pricing: none, exempt, or reverse.
+	TaxExempt string
+	// Snapshot of customer tax identifier ({type, value}) applied to this invoice; cleared on customer erasure.
+	CustomerTaxID []byte
 }
 
 // Each merchant's invoice numbering, created by its first invoice. Finalizing an invoice takes the next number under this row's lock, held until its transaction ends: a merchant's numbers follow one another in commit order, and a rolled-back finalization takes none.
@@ -894,8 +960,30 @@ type BillingInvoiceLine struct {
 	MeteredQuantity *int64
 	RunningChargeID *uuid.UUID
 	// Of a metered or running charge line's amount, what credit paid as it posted, and of a fall what came back as credit (negative); the rest was owed, or in a merchant's unit overdrawn. NULL on any other line.
-	Credit         *int64
-	DiscountAmount int64
+	Credit             *int64
+	DiscountAmount     int64
+	TaxAmount          int64
+	TaxInclusiveAmount int64
+}
+
+// Immutable tax breakdown lines recorded when an invoice is finalized or settled. Retention: permanent, never pruned.
+type BillingInvoiceTaxLine struct {
+	MerchantID       uuid.UUID
+	ID               uuid.UUID
+	InvoiceID        uuid.UUID
+	Position         int32
+	InvoiceLineID    *uuid.UUID
+	TaxRateID        *uuid.UUID
+	DisplayName      string
+	Jurisdiction     *string
+	TaxType          string
+	RatePpm          int32
+	Inclusive        bool
+	TaxableAmount    int64
+	TaxAmount        int64
+	TaxabilityReason string
+	ProviderRef      *string
+	CreatedAt        time.Time
 }
 
 // Bulk maintenance runs on a merchant's data (prune, approval, merchant purge, billing restore, purge inventory): who ran each, when and what it touched. Retention: permanent, never pruned.
@@ -1127,6 +1215,10 @@ type BillingPayment struct {
 	ReceivableChangeAt *time.Time
 	// What a won dispute recovered of a reopened debt that neither a write-down nor a refund could take, up to what a chargeback of a cash payment of that debt took back: held for staff (a charge.unexpected incident), never revenue.
 	RecoveryHeld *int64
+	// Pro-rata tax portion reversed by a refund payment; NULL on non-refund rows.
+	TaxReversedAmount *int64
+	// External tax reversal id recorded by the durable tax reversal worker for a standalone refund.
+	ExternalTaxReversalID *string
 }
 
 // Every authorization a PSP answered (card checks, first charges, renewals, retries), approved or declined, with its response codes; never the card number or CVV. Retention: rows are deleted 25 months (761 days) after attempted_at.
@@ -1385,6 +1477,8 @@ type BillingProduct struct {
 	RequiredEntitlements []string
 	// Keys the product grants, in byte order: a holder holds them for each of its windows of the product, whenever each key was added; a removed key is held in none.
 	Entitlements []string
+	// Optional vendor-neutral tax category code passed to external tax calculators.
+	TaxCode *string
 }
 
 // Each access grant and its window: a customer holds the product for [starts_at, ends_at) unless revoked or removed. Ending access updates the row; who revoked is in destructive_actions.
@@ -1752,6 +1846,25 @@ type BillingSubscriptionDiscount struct {
 	ExhaustedAt    *time.Time
 	RemovedAt      *time.Time
 	UpdatedAt      time.Time
+}
+
+// Merchant-configured manual tax rates keyed by jurisdiction scope (country, optional state, optional postal code prefix, and tax type); financial terms are immutable once created and only display_name and active may change. Retention: permanent, never pruned.
+type BillingTaxRate struct {
+	MerchantID       uuid.UUID
+	ID               uuid.UUID
+	DisplayName      string
+	Jurisdiction     *string
+	Country          string
+	State            *string
+	PostalCodePrefix *string
+	TaxType          string
+	// Tax rate in parts per million (0..1000000, e.g. 8.875% = 88750).
+	RatePpm int32
+	// Whether the tax rate is included in the catalog price (true) or added on top of it (false).
+	Inclusive bool
+	Active    bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // A customer's usage in one currency or unit: when it opened (the anchor of its anniversary usage periods) and when it next posts. Usage and running charges open it; its money is the wallet (a unit) or the receivable (a real currency).

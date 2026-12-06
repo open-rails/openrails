@@ -87,6 +87,8 @@ const (
 	// LogObjectWebhookEndpoint is one outbound webhook endpoint: its object id
 	// is the endpoint's id (we_<uuid>).
 	LogObjectWebhookEndpoint LogObjectType = "webhook_endpoint"
+	// LogObjectTaxRate is one manual tax rate: its object id is the rate's id (txr_<uuid>).
+	LogObjectTaxRate LogObjectType = "tax_rate"
 )
 
 // LogAction is what happened to the object.

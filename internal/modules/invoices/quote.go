@@ -3,6 +3,7 @@ package invoices
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -26,13 +28,21 @@ import (
 
 // Quote is lines priced as an invoice freezes them.
 type Quote struct {
-	Currency       string
-	Subtotal       int64
-	DiscountAmount int64
-	Total          int64
-	Discount       *models.DiscountSnapshot
-	Lines          []QuotedLine
-	Reg            currency.Registry
+	Currency           string
+	Subtotal           int64
+	DiscountAmount     int64
+	TaxAmount          int64
+	TaxInclusiveAmount int64
+	TaxProvider        billing.TaxProvider
+	TaxCalculationID   *string
+	TaxAddress         *billing.TaxAddress
+	TaxExempt          billing.TaxExempt
+	CustomerTaxID      *billing.TaxID
+	TaxLines           []tax.CalculatedTaxLine
+	Total              int64
+	Discount           *models.DiscountSnapshot
+	Lines              []QuotedLine
+	Reg                currency.Registry
 }
 
 // QuotedLine is one priced line, or why it cannot be bought.
@@ -40,14 +50,16 @@ type QuotedLine struct {
 	Price   *models.Price
 	Product *models.Product
 	// Quantity is nil on a recurring line of a price without seats.
-	Quantity       *int
-	UnitAmount     int64
-	Amount         int64
-	DiscountAmount int64
-	Ownership      catalog.Ownership
-	ClaimKey       string
-	Credit         *models.CreditGrantSnapshot
-	Refusal        *billing.LineRefusal
+	Quantity           *int
+	UnitAmount         int64
+	Amount             int64
+	DiscountAmount     int64
+	TaxAmount          int64
+	TaxInclusiveAmount int64
+	Ownership          catalog.Ownership
+	ClaimKey           string
+	Credit             *models.CreditGrantSnapshot
+	Refusal            *billing.LineRefusal
 }
 
 // ApplyDiscount writes a validated discount allocation onto the quote.
@@ -57,7 +69,7 @@ func (q *Quote) ApplyDiscount(applied *discounts.Applied) {
 	}
 	q.Subtotal = applied.Allocation.Subtotal
 	q.DiscountAmount = applied.Allocation.DiscountAmount
-	q.Total = applied.Allocation.Total
+	q.Total = applied.Allocation.Total + q.TaxAmount
 	snap := applied.Snapshot
 	q.Discount = &snap
 	for i := range q.Lines {
@@ -65,6 +77,193 @@ func (q *Quote) ApplyDiscount(applied *discounts.Applied) {
 			q.Lines[i].DiscountAmount = applied.Allocation.LineDiscounts[i]
 		}
 	}
+}
+
+// ApplyTax writes a validated tax calculation onto the quote using
+// discount-before-tax composition: total = subtotal - discount_amount + tax_amount.
+func (q *Quote) ApplyTax(calc *tax.Calculation) {
+	if calc == nil {
+		return
+	}
+	q.TaxProvider = calc.Provider
+	q.TaxCalculationID = calc.CalculationID
+	q.TaxAddress = calc.Address
+	q.TaxExempt = calc.TaxExempt
+	q.CustomerTaxID = calc.CustomerTaxID
+	q.TaxAmount = calc.TaxAmount
+	q.TaxInclusiveAmount = calc.TaxInclusiveAmount
+	q.TaxLines = calc.Lines
+	q.Total = q.Subtotal - q.DiscountAmount + q.TaxAmount
+	for i := range q.Lines {
+		q.Lines[i].TaxAmount = calc.LineTaxAmounts[i]
+		q.Lines[i].TaxInclusiveAmount = calc.LineInclusiveTax[i]
+	}
+}
+
+// QuoteTaxOptions configures optional behaviors of CalculateQuoteTaxWithOptions.
+type QuoteTaxOptions struct {
+	// AllowMissingAddress allows a zero-tax draft view when RequireAddress is
+	// enabled and the customer has not yet supplied a tax address.
+	AllowMissingAddress bool
+}
+
+// CalculateQuoteTax evaluates tax for quote after any discount has been applied.
+// When the merchant's tax mode is "none" (the default), this runs zero DB
+// queries and returns immediately. Inside a Postgres transaction (d.Pool() == nil),
+// external tax mode NEVER performs network I/O and instead validates a
+// precomputed calculation from ctx (returning tax.ErrExternalRecalcNeeded if
+// inputs changed concurrently under lock).
+func CalculateQuoteTax(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, quote *Quote, overrideAddr *billing.TaxAddress) error {
+	return CalculateQuoteTaxWithOptions(ctx, d, q, merchantID, customerID, quote, overrideAddr, QuoteTaxOptions{})
+}
+
+// CalculateQuoteTaxWithOptions evaluates tax for quote with explicit options.
+func CalculateQuoteTaxWithOptions(ctx context.Context, d *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, quote *Quote, overrideAddr *billing.TaxAddress, opts QuoteTaxOptions) error {
+	if quote == nil || quote.Refused() >= 0 || quote.Currency == "" {
+		return nil
+	}
+	normOverride, err := tax.NormalizeAddress(overrideAddr, "tax_address")
+	if err != nil {
+		return err
+	}
+	taxSettings, err := loadMerchantTaxSettings(ctx, d)
+	if err != nil {
+		return err
+	}
+	if taxSettings.Mode == "" || taxSettings.Mode == billing.TaxModeNone {
+		quote.ApplyTax(&tax.Calculation{
+			Provider:  billing.TaxProviderNone,
+			Address:   normOverride,
+			TaxExempt: billing.TaxExemptNone,
+		})
+		return nil
+	}
+	taxInput, err := buildQuoteTaxInput(ctx, q, merchantID, customerID, quote, normOverride, opts.AllowMissingAddress)
+	if err != nil {
+		return err
+	}
+	var res *tax.Calculation
+	if d != nil && d.Pool() == nil {
+		// Inside a Postgres transaction: never invoke external TaxCalculator over the network.
+		res, err = tax.CalculateInTx(ctx, q, d.Log, taxSettings, taxInput)
+	} else {
+		var calc billing.TaxCalculator
+		if d != nil {
+			calc = d.TaxCalculator()
+		}
+		var log *slog.Logger
+		if d != nil {
+			log = d.Log
+		}
+		res, err = tax.Calculate(ctx, q, log, taxSettings, calc, taxInput)
+	}
+	if err != nil {
+		return err
+	}
+	quote.ApplyTax(res)
+	return nil
+}
+
+// PrecomputeQuoteExternalTax runs external TaxCalculator.Calculate outside any
+// Postgres transaction so write transactions never hold row locks or DB
+// connections across network I/O. Returns (nil, nil) when tax mode is not external.
+func PrecomputeQuoteExternalTax(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, quote *Quote, overrideAddr *billing.TaxAddress) (*tax.Precomputed, error) {
+	if quote == nil || quote.Refused() >= 0 || quote.Currency == "" || InMerchantUnit(quote.Currency) {
+		return nil, nil
+	}
+	taxSettings, err := loadMerchantTaxSettings(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	if taxSettings.Mode != billing.TaxModeExternal {
+		return nil, nil
+	}
+	normOverride, err := tax.NormalizeAddress(overrideAddr, "tax_address")
+	if err != nil {
+		return nil, err
+	}
+	taxInput, err := buildQuoteTaxInput(ctx, d.Gen(ctx), merchantID, customerID, quote, normOverride, false)
+	if err != nil {
+		return nil, err
+	}
+	res, err := tax.Calculate(ctx, nil, d.Log, taxSettings, d.TaxCalculator(), taxInput)
+	if err != nil {
+		return nil, err
+	}
+	return &tax.Precomputed{
+		Fingerprint: tax.InputFingerprint(taxInput),
+		Calculation: res,
+	}, nil
+}
+
+func loadMerchantTaxSettings(ctx context.Context, d *db.DB) (billing.TaxSettings, error) {
+	if d == nil {
+		return tax.DefaultSettings(), nil
+	}
+	cfg, ok, err := merchantconfig.NewStore(d).Get(ctx)
+	if err != nil {
+		return billing.TaxSettings{}, fmt.Errorf("load merchant tax settings: %w", err)
+	}
+	if !ok {
+		return tax.DefaultSettings(), nil
+	}
+	return cfg.Tax, nil
+}
+
+func buildQuoteTaxInput(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, quote *Quote, normOverride *billing.TaxAddress, allowMissingAddress bool) (tax.Input, error) {
+	var (
+		custAddr  *billing.TaxAddress
+		custTaxID *billing.TaxID
+		exempt    = billing.TaxExemptNone
+	)
+	if customerID != uuid.Nil {
+		if cust, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customerID}); err == nil {
+			custAddr = tax.ParseStoredAddress(cust.TaxAddress)
+			custTaxID = tax.TaxIDFromCustomer(cust.TaxIDType, cust.TaxIDValue)
+			if e := billing.TaxExempt(cust.TaxExempt); e.Valid() {
+				exempt = e
+			}
+		} else if !db.IsNotFound(err) {
+			return tax.Input{}, err
+		}
+	}
+	effectiveAddr := normOverride
+	if effectiveAddr == nil {
+		effectiveAddr = custAddr
+	}
+	lines := make([]tax.LineInput, 0, len(quote.Lines))
+	for i, l := range quote.Lines {
+		if l.Refusal != nil || l.Price == nil || l.Product == nil {
+			continue
+		}
+		taxable := l.Amount - l.DiscountAmount
+		if taxable < 0 {
+			taxable = 0
+		}
+		qty := 1
+		if l.Quantity != nil && *l.Quantity > 0 {
+			qty = *l.Quantity
+		}
+		lines = append(lines, tax.LineInput{
+			Position:      i,
+			ProductID:     l.Product.ID,
+			PriceID:       l.Price.PublicID,
+			TaxCode:       models.DerefStr(l.Product.TaxCode),
+			Description:   l.Product.DisplayName,
+			Quantity:      qty,
+			TaxableAmount: taxable,
+		})
+	}
+	return tax.Input{
+		MerchantID:          merchantID,
+		CustomerID:          customerID,
+		Currency:            quote.Currency,
+		Address:             effectiveAddr,
+		CustomerTaxID:       custTaxID,
+		TaxExempt:           exempt,
+		Lines:               lines,
+		AllowMissingAddress: allowMissingAddress,
+	}, nil
 }
 
 // Refused is the first refused line, -1 when every line can be bought.
@@ -93,13 +292,16 @@ func (q *Quote) Preview(options []billing.PaymentOption) (billing.Preview, error
 		subtotal = q.Total
 	}
 	out := billing.Preview{
-		Currency:       catalog.Currency(q.Currency),
-		Subtotal:       amount(subtotal, q.Currency),
-		DiscountAmount: amount(q.DiscountAmount, q.Currency),
-		Total:          amount(q.Total, q.Currency),
-		Discount:       q.Discount.Wire(&money),
-		Lines:          make([]billing.PreviewLine, 0, len(q.Lines)),
-		PaymentOptions: options,
+		Currency:           catalog.Currency(q.Currency),
+		Subtotal:           amount(subtotal, q.Currency),
+		DiscountAmount:     amount(q.DiscountAmount, q.Currency),
+		TaxAmount:          amount(q.TaxAmount, q.Currency),
+		TaxInclusiveAmount: amount(q.TaxInclusiveAmount, q.Currency),
+		Total:              amount(q.Total, q.Currency),
+		Discount:           q.Discount.Wire(&money),
+		TaxLines:           tax.WireTaxLines(&money, q.Currency, q.TaxLines),
+		Lines:              make([]billing.PreviewLine, 0, len(q.Lines)),
+		PaymentOptions:     options,
 	}
 	if out.PaymentOptions == nil {
 		out.PaymentOptions = []billing.PaymentOption{}
@@ -111,7 +313,8 @@ func (q *Quote) Preview(options []billing.PaymentOption) (billing.Preview, error
 		}
 		line := billing.PreviewLine{
 			Quantity: l.Quantity, UnitAmount: amount(l.UnitAmount, cur), Amount: amount(l.Amount, cur),
-			DiscountAmount: amount(l.DiscountAmount, cur), Ownership: l.Ownership, Refusal: l.Refusal,
+			DiscountAmount: amount(l.DiscountAmount, cur), TaxAmount: amount(l.TaxAmount, cur), TaxInclusiveAmount: amount(l.TaxInclusiveAmount, cur),
+			Ownership: l.Ownership, Refusal: l.Refusal,
 		}
 		if l.Price != nil {
 			line.PriceID, line.BillingIntervalHours, line.BillingIntervalMonths, line.AccessDurationHours = l.Price.PublicID, l.Price.BillingIntervalHours, l.Price.BillingIntervalMonths, l.Price.AccessDurationHours

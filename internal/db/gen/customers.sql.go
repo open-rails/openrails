@@ -154,7 +154,7 @@ func (q *Queries) EnsureCustomerRows(ctx context.Context, arg EnsureCustomerRows
 }
 
 const getCustomer = `-- name: GetCustomer :one
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt FROM billing.customers
 WHERE merchant_id = $1 AND id = $2
 `
 
@@ -184,6 +184,10 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Billi
 		&i.CollectionRevokedAt,
 		&i.UsageSuspendedAt,
 		&i.UsageSuspensionReason,
+		&i.TaxAddress,
+		&i.TaxIDType,
+		&i.TaxIDValue,
+		&i.TaxExempt,
 	)
 	return i, err
 }
@@ -332,7 +336,7 @@ func (q *Queries) ListCustomerPaymentSummaries(ctx context.Context, arg ListCust
 }
 
 const listCustomers = `-- name: ListCustomers :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason FROM billing.customers c
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt FROM billing.customers c
 WHERE c.merchant_id = $1
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -380,6 +384,10 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 			&i.CollectionRevokedAt,
 			&i.UsageSuspendedAt,
 			&i.UsageSuspensionReason,
+			&i.TaxAddress,
+			&i.TaxIDType,
+			&i.TaxIDValue,
+			&i.TaxExempt,
 		); err != nil {
 			return nil, err
 		}
@@ -392,7 +400,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 }
 
 const listCustomersByIDRange = `-- name: ListCustomersByIDRange :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt FROM billing.customers
 WHERE merchant_id = $1::uuid AND id BETWEEN $2::uuid AND $3::uuid
 ORDER BY created_at DESC, id DESC
 LIMIT $4::int
@@ -439,6 +447,10 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 			&i.CollectionRevokedAt,
 			&i.UsageSuspendedAt,
 			&i.UsageSuspensionReason,
+			&i.TaxAddress,
+			&i.TaxIDType,
+			&i.TaxIDValue,
+			&i.TaxExempt,
 		); err != nil {
 			return nil, err
 		}
@@ -451,7 +463,7 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 }
 
 const listCustomersByIDs = `-- name: ListCustomersByIDs :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt FROM billing.customers
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC
 `
@@ -488,6 +500,10 @@ func (q *Queries) ListCustomersByIDs(ctx context.Context, arg ListCustomersByIDs
 			&i.CollectionRevokedAt,
 			&i.UsageSuspendedAt,
 			&i.UsageSuspensionReason,
+			&i.TaxAddress,
+			&i.TaxIDType,
+			&i.TaxIDValue,
+			&i.TaxExempt,
 		); err != nil {
 			return nil, err
 		}
@@ -654,7 +670,7 @@ func (q *Queries) ListMemberCustomerIDs(ctx context.Context, arg ListMemberCusto
 }
 
 const listMemberCustomers = `-- name: ListMemberCustomers :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason FROM billing.customers c
+SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt FROM billing.customers c
 WHERE c.merchant_id = $1::uuid
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -711,6 +727,10 @@ func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustome
 			&i.CollectionRevokedAt,
 			&i.UsageSuspendedAt,
 			&i.UsageSuspensionReason,
+			&i.TaxAddress,
+			&i.TaxIDType,
+			&i.TaxIDValue,
+			&i.TaxExempt,
 		); err != nil {
 			return nil, err
 		}
@@ -911,4 +931,42 @@ func (q *Queries) SetCustomerUsageSuspension(ctx context.Context, arg SetCustome
 	var i SetCustomerUsageSuspensionRow
 	err := row.Scan(&i.PriorSuspendedAt, &i.PriorReason)
 	return i, err
+}
+
+const updateCustomerTaxDetails = `-- name: UpdateCustomerTaxDetails :exec
+UPDATE billing.customers
+SET tax_address = CASE WHEN $1::boolean THEN $2::jsonb ELSE tax_address END,
+    tax_id_type = CASE WHEN $3::boolean THEN $4::text ELSE tax_id_type END,
+    tax_id_value = CASE WHEN $3::boolean THEN $5::text ELSE tax_id_value END,
+    tax_exempt = CASE WHEN $6::boolean THEN $7::text ELSE tax_exempt END
+WHERE merchant_id = $8::uuid AND id = $9::uuid
+`
+
+type UpdateCustomerTaxDetailsParams struct {
+	SetTaxAddress bool
+	TaxAddress    []byte
+	SetTaxID      bool
+	TaxIDType     *string
+	TaxIDValue    *string
+	SetTaxExempt  bool
+	TaxExempt     string
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+}
+
+// Updates customer tax jurisdiction, tax ID, and exemption posture; each
+// field is only changed when its set_* flag is true.
+func (q *Queries) UpdateCustomerTaxDetails(ctx context.Context, arg UpdateCustomerTaxDetailsParams) error {
+	_, err := q.db.Exec(ctx, updateCustomerTaxDetails,
+		arg.SetTaxAddress,
+		arg.TaxAddress,
+		arg.SetTaxID,
+		arg.TaxIDType,
+		arg.TaxIDValue,
+		arg.SetTaxExempt,
+		arg.TaxExempt,
+		arg.MerchantID,
+		arg.CustomerID,
+	)
+	return err
 }

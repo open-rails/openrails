@@ -26,17 +26,21 @@ type PreviewParams struct {
 	CustomerID   CustomerID   `json:"customer_id"`
 	Lines        []LineParams `json:"lines"`
 	DiscountCode string       `json:"discount_code,omitempty"`
+	TaxAddress   *TaxAddress  `json:"tax_address,omitempty"`
 }
 
 // Preview prices lines as a checkout session or invoice would freeze them.
 type Preview struct {
-	Currency       catalog.Currency  `json:"currency"`
-	Subtotal       catalog.Decimal   `json:"subtotal"`
-	DiscountAmount catalog.Decimal   `json:"discount_amount"`
-	Total          catalog.Decimal   `json:"total"`
-	Discount       *DiscountSnapshot `json:"discount"`
-	Lines          []PreviewLine     `json:"lines"`
-	PaymentOptions []PaymentOption   `json:"payment_options"`
+	Currency           catalog.Currency  `json:"currency"`
+	Subtotal           catalog.Decimal   `json:"subtotal"`
+	DiscountAmount     catalog.Decimal   `json:"discount_amount"`
+	TaxAmount          catalog.Decimal   `json:"tax_amount"`
+	TaxInclusiveAmount catalog.Decimal   `json:"tax_inclusive_amount"`
+	Total              catalog.Decimal   `json:"total"`
+	Discount           *DiscountSnapshot `json:"discount"`
+	TaxLines           []TaxLine         `json:"tax_lines"`
+	Lines              []PreviewLine     `json:"lines"`
+	PaymentOptions     []PaymentOption   `json:"payment_options"`
 }
 
 // PreviewLine is one priced line, or why it cannot be bought.
@@ -48,6 +52,8 @@ type PreviewLine struct {
 	UnitAmount            catalog.Decimal   `json:"unit_amount"`
 	Amount                catalog.Decimal   `json:"amount"`
 	DiscountAmount        catalog.Decimal   `json:"discount_amount"`
+	TaxAmount             catalog.Decimal   `json:"tax_amount"`
+	TaxInclusiveAmount    catalog.Decimal   `json:"tax_inclusive_amount"`
 	Ownership             catalog.Ownership `json:"ownership"`
 	BillingIntervalHours  *int              `json:"billing_interval_hours"`
 	BillingIntervalMonths *int              `json:"billing_interval_months"`

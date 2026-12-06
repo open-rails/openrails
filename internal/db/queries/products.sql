@@ -3,7 +3,7 @@
 -- name: CreateProduct :execrows
 INSERT INTO billing.products (
     id, merchant_id, key, display_name, description, credit_grant,
-    tier_group, tier_rank, ownership, required_entitlements, entitlements, archived, created_at, updated_at
+    tier_group, tier_rank, ownership, tax_code, required_entitlements, entitlements, archived, created_at, updated_at
 ) VALUES (
     $1,
     sqlc.arg(merchant_id)::uuid,
@@ -11,6 +11,7 @@ INSERT INTO billing.products (
     NULLIF(sqlc.narg(tier_group)::text, ''),
     COALESCE(NULLIF(sqlc.arg(tier_rank)::int, 0), 0),
     sqlc.narg(ownership)::text,
+    sqlc.narg(tax_code)::text,
     sqlc.arg(required_entitlements)::text[],
     sqlc.arg(entitlements)::text[],
     sqlc.arg(archived)::boolean,
@@ -59,6 +60,7 @@ UPDATE billing.products SET
     tier_group = CASE WHEN sqlc.arg(set_tier_group)::boolean THEN NULLIF(sqlc.narg(tier_group)::text, '') ELSE tier_group END,
     tier_rank = COALESCE(sqlc.narg(tier_rank)::int, tier_rank),
     ownership = CASE WHEN sqlc.arg(set_ownership)::boolean THEN sqlc.narg(ownership)::text ELSE ownership END,
+    tax_code = CASE WHEN sqlc.arg(set_tax_code)::boolean THEN NULLIF(sqlc.narg(tax_code)::text, '') ELSE tax_code END,
     required_entitlements = CASE WHEN sqlc.arg(set_required_entitlements)::boolean THEN sqlc.arg(required_entitlements)::text[] ELSE required_entitlements END,
     entitlements = CASE WHEN sqlc.arg(set_entitlements)::boolean THEN sqlc.arg(entitlements)::text[] ELSE entitlements END,
     archived = COALESCE(sqlc.narg(archived)::boolean, archived),
@@ -71,6 +73,7 @@ WHERE products.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::
     OR (sqlc.arg(set_tier_group)::boolean AND tier_group IS DISTINCT FROM NULLIF(sqlc.narg(tier_group)::text, ''))
     OR tier_rank IS DISTINCT FROM COALESCE(sqlc.narg(tier_rank)::int, tier_rank)
     OR (sqlc.arg(set_ownership)::boolean AND ownership IS DISTINCT FROM sqlc.narg(ownership)::text)
+    OR (sqlc.arg(set_tax_code)::boolean AND tax_code IS DISTINCT FROM NULLIF(sqlc.narg(tax_code)::text, ''))
     OR (sqlc.arg(set_required_entitlements)::boolean AND required_entitlements IS DISTINCT FROM sqlc.arg(required_entitlements)::text[])
     OR (sqlc.arg(set_entitlements)::boolean AND entitlements IS DISTINCT FROM sqlc.arg(entitlements)::text[])
     OR archived IS DISTINCT FROM COALESCE(sqlc.narg(archived)::boolean, archived))
@@ -86,6 +89,7 @@ UPDATE billing.products SET
     tier_group = NULLIF(sqlc.narg(tier_group)::text, ''),
     tier_rank = sqlc.arg(tier_rank)::int,
     ownership = sqlc.narg(ownership)::text,
+    tax_code = sqlc.narg(tax_code)::text,
     required_entitlements = sqlc.arg(required_entitlements)::text[],
     entitlements = sqlc.arg(entitlements)::text[],
     archived = sqlc.arg(archived)::boolean,

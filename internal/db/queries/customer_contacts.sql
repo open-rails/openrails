@@ -35,9 +35,11 @@ WITH erased AS (
   ON CONFLICT (merchant_id, customer_id) DO UPDATE SET email = NULL, display_name = NULL, user_name = NULL,
     reported_at = GREATEST(n.reported_at, EXCLUDED.reported_at), updated_at = now()
 )
-UPDATE billing.customers SET invoice_billing_contacts = NULL, key = NULL
+UPDATE billing.customers
+SET invoice_billing_contacts = NULL, key = NULL,
+    tax_address = NULL, tax_id_type = NULL, tax_id_value = NULL
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
-  AND (invoice_billing_contacts IS NOT NULL OR key IS NOT NULL);
+  AND (invoice_billing_contacts IS NOT NULL OR key IS NOT NULL OR tax_address IS NOT NULL OR tax_id_type IS NOT NULL OR tax_id_value IS NOT NULL);
 
 -- name: EraseCustomerPaymentMethodBillingDetails :exec
 -- Clear stored cardholder billing details for the erased customer.
@@ -47,12 +49,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND billing_details IS NOT NULL;
 
 -- name: EraseCustomerInvoiceBillingContacts :exec
--- Clear billing contacts copied onto the customer's invoices while preserving
--- the usage-invoice non-null array invariant.
+-- Clear billing contacts and personal tax snapshots copied onto the customer's
+-- invoices while preserving usage-invoice non-null arrays and immutable
+-- invoice_tax_lines jurisdiction records.
 UPDATE billing.invoices
-SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END, updated_at = now()
+SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END,
+    tax_address = NULL,
+    customer_tax_id = NULL,
+    updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb;
+  AND ((billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb)
+       OR tax_address IS NOT NULL
+       OR customer_tax_id IS NOT NULL);
 
 -- name: ListErasureImportRecords :many
 -- The unmatched import records naming, in any case, the customer's kept email

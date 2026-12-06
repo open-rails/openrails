@@ -81,11 +81,11 @@ const revenueScope = `WITH scope AS (
 const (
 	// revenueLinesSQL: each bill's lines in position order, with what they
 	// sell.
-	revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, l.id, (l.amount - l.discount_amount), COALESCE('prod_' || l.product_id::text, ''),
+	revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, l.id, (l.amount - l.discount_amount - l.tax_inclusive_amount), COALESCE('prod_' || l.product_id::text, ''),
        l.service_starts_at, l.service_ends_at, l.service_ended_at, COALESCE(l.billing_interval_months, 0),
        (l.billing_interval_hours IS NOT NULL OR l.billing_interval_months IS NOT NULL OR b.period_starts_at IS NOT NULL),
        (COALESCE(jsonb_typeof(l.credit_grant), 'null') <> 'null' OR COALESCE(jsonb_typeof(pr.credit_grant), 'null') <> 'null'),
-       ((l.amount - l.discount_amount) > 0 AND l.source IS NOT DISTINCT FROM 'provider_adjustment')
+       ((l.amount - l.discount_amount - l.tax_inclusive_amount) > 0 AND l.source IS NOT DISTINCT FROM 'provider_adjustment')
 FROM bills b
 JOIN billing.invoice_lines l ON l.merchant_id = b.merchant_id AND l.invoice_id = b.id
 LEFT JOIN billing.products pr ON pr.merchant_id = l.merchant_id AND pr.id = l.product_id

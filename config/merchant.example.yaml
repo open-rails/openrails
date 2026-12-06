@@ -261,6 +261,18 @@ accounting:
   timezone: ""
   # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
   basis: ""
+# Tax configures tax calculation (none, manual tax_rates, or external TaxCalculator); a patch replaces it whole.
+tax:
+  # Mode selects none (default), manual, or external.
+  mode: ""
+  # DefaultBehavior selects exclusive (default) or inclusive.
+  default_behavior: ""
+  # RequireAddress refuses checkouts when no tax address is supplied (either on the checkout or stored on the customer) while Mode is not none.
+  require_address: false
+  # FallbackOnError selects fail_closed (default) or zero for external mode.
+  fallback_on_error: ""
+  # DefaultTaxCode is passed to an external TaxCalculator for products that do not declare their own tax_code.
+  default_tax_code: ""
 # PricingUnits are the merchant's own units (PricingUnit), at most 32.
 pricing_units:
     # Code is the unit's code: up to twelve upper-case letters or digits, starting with a letter.

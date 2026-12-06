@@ -17,6 +17,7 @@ migration 0013_customer_sessions.up.sql sha256:f83efd05e3b88e5c18e3a1ef76b874fad
 migration 0014_discounts_and_promo_codes.up.sql sha256:b660523890abe6c5ad67719f519d68ec80aaae60b411e3ce1c8e35877e0c2ce1
 migration 0015_split_collections_and_actions.up.sql sha256:c5f4bc587ad09f53dfc287d1fee473ee8ea93748eeb3f9057712aa8b085bc076
 migration 0016_credit_notes_and_draft_invoices.up.sql sha256:0ad3a8fdee8ce8bdda770b80c761739dbc6fc04867270958c2d529ed37b70a2c
+migration 0017_tax_lines_and_rates.up.sql sha256:ded0e13141b487e12c1fa8a6ad9d2b743965f1a3d77dfb54fd2d162f13f77cca
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -322,6 +323,8 @@ table billing.checkout_session_lines
   column credit_grant jsonb
   column provider_access_default boolean NOT NULL DEFAULT false
   column discount_amount bigint NOT NULL DEFAULT 0
+  column tax_amount bigint NOT NULL DEFAULT 0
+  column tax_inclusive_amount bigint NOT NULL DEFAULT 0
   constraint checkout_session_lines_access_check CHECK (((NOT provider_access_default) OR (access_duration_hours IS NULL)))
   constraint checkout_session_lines_access_duration_hours_check CHECK ((access_duration_hours > 0))
   constraint checkout_session_lines_billing_interval_hours_check CHECK ((billing_interval_hours > 0))
@@ -336,8 +339,41 @@ table billing.checkout_session_lines
   constraint checkout_session_lines_pkey PRIMARY KEY (merchant_id, checkout_session_id, "position")
   constraint checkout_session_lines_position_check CHECK ((("position" >= 0) AND ("position" < 100)))
   constraint checkout_session_lines_quantity_check CHECK ((quantity > 0))
+  constraint checkout_session_lines_tax_amount_check CHECK ((tax_amount >= 0))
+  constraint checkout_session_lines_tax_inclusive_amount_check CHECK ((tax_inclusive_amount >= 0))
   constraint checkout_session_lines_unit_amount_check CHECK ((unit_amount >= 0))
   index CREATE UNIQUE INDEX checkout_session_lines_pkey ON billing.checkout_session_lines USING btree (merchant_id, checkout_session_id, "position")
+
+table billing.checkout_session_tax_lines
+  column merchant_id uuid NOT NULL
+  column checkout_session_id uuid NOT NULL
+  column "position" integer NOT NULL
+  column line_position integer
+  column tax_rate_id uuid
+  column display_name text NOT NULL
+  column jurisdiction text
+  column tax_type text NOT NULL
+  column rate_ppm integer NOT NULL
+  column inclusive boolean NOT NULL DEFAULT false
+  column taxable_amount bigint NOT NULL
+  column tax_amount bigint NOT NULL
+  column taxability_reason text NOT NULL DEFAULT 'standard'::text
+  column provider_ref text
+  constraint checkout_session_tax_lines_display_name_check CHECK (((btrim(display_name) <> ''::text) AND (octet_length(display_name) <= 200)))
+  constraint checkout_session_tax_lines_jurisdiction_check CHECK (((jurisdiction IS NULL) OR ((btrim(jurisdiction) <> ''::text) AND (octet_length(jurisdiction) <= 128))))
+  constraint checkout_session_tax_lines_line_fkey FOREIGN KEY (merchant_id, checkout_session_id, line_position) REFERENCES billing.checkout_session_lines(merchant_id, checkout_session_id, "position") ON DELETE CASCADE
+  constraint checkout_session_tax_lines_line_position_check CHECK (((line_position IS NULL) OR ((line_position >= 0) AND (line_position < 100))))
+  constraint checkout_session_tax_lines_pkey PRIMARY KEY (merchant_id, checkout_session_id, "position")
+  constraint checkout_session_tax_lines_position_check CHECK (("position" >= 0))
+  constraint checkout_session_tax_lines_provider_ref_check CHECK (((provider_ref IS NULL) OR (provider_ref <> ''::text)))
+  constraint checkout_session_tax_lines_rate_fkey FOREIGN KEY (merchant_id, tax_rate_id) REFERENCES billing.tax_rates(merchant_id, id) ON DELETE RESTRICT
+  constraint checkout_session_tax_lines_rate_ppm_check CHECK (((rate_ppm >= 0) AND (rate_ppm <= 1000000)))
+  constraint checkout_session_tax_lines_session_fkey FOREIGN KEY (merchant_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, id) ON DELETE CASCADE
+  constraint checkout_session_tax_lines_tax_amount_check CHECK ((tax_amount >= 0))
+  constraint checkout_session_tax_lines_tax_type_check CHECK ((tax_type = ANY (ARRAY['sales_tax'::text, 'vat'::text, 'gst'::text, 'hst'::text, 'pst'::text, 'qst'::text, 'other'::text])))
+  constraint checkout_session_tax_lines_taxability_reason_check CHECK ((taxability_reason = ANY (ARRAY['standard'::text, 'zero_rated'::text, 'exempt'::text, 'reverse_charge'::text, 'not_subject_to_tax'::text])))
+  constraint checkout_session_tax_lines_taxable_amount_check CHECK ((taxable_amount >= 0))
+  index CREATE UNIQUE INDEX checkout_session_tax_lines_pkey ON billing.checkout_session_tax_lines USING btree (merchant_id, checkout_session_id, "position")
 
 table billing.checkout_sessions
   column merchant_id uuid NOT NULL
@@ -388,6 +424,13 @@ table billing.checkout_sessions
   column discount_id uuid
   column discount_code_id uuid
   column draft_discount_code text
+  column tax_amount bigint
+  column tax_inclusive_amount bigint
+  column tax_provider text
+  column tax_calculation_id text
+  column tax_address jsonb
+  column tax_exempt text
+  column customer_tax_id jsonb
   constraint checkout_sessions_attribution_affiliate_check CHECK ((attribution_affiliate <> ''::text))
   constraint checkout_sessions_attribution_campaign_check CHECK ((attribution_campaign <> ''::text))
   constraint checkout_sessions_attribution_content_check CHECK ((attribution_content <> ''::text))
@@ -400,12 +443,13 @@ table billing.checkout_sessions
   constraint checkout_sessions_collection_id_fkey FOREIGN KEY (merchant_id, collection_id) REFERENCES billing.payment_collections(merchant_id, id) ON DELETE SET NULL (collection_id) DEFERRABLE INITIALLY DEFERRED
   constraint checkout_sessions_complete_check CHECK ((((status = 'complete'::text) = (invoice_id IS NOT NULL)) AND ((status = 'complete'::text) = (completed_at IS NOT NULL))))
   constraint checkout_sessions_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint checkout_sessions_customer_tax_id_check CHECK (((customer_tax_id IS NULL) OR (jsonb_typeof(customer_tax_id) = 'object'::text)))
   constraint checkout_sessions_customer_type_check CHECK ((customer_type = ANY (ARRAY['new'::text, 'returning'::text, 'reactivated'::text])))
   constraint checkout_sessions_discount_amount_check CHECK ((discount_amount >= 0))
   constraint checkout_sessions_discount_check CHECK ((((discount_amount IS NULL) OR (discount_amount = 0) OR (discount_id IS NOT NULL)) AND ((discount_code_id IS NULL) OR (discount_id IS NOT NULL))))
   constraint checkout_sessions_discount_code_fkey FOREIGN KEY (merchant_id, discount_id, discount_code_id) REFERENCES billing.discount_codes(merchant_id, discount_id, id) ON DELETE RESTRICT
   constraint checkout_sessions_discount_fkey FOREIGN KEY (merchant_id, discount_id) REFERENCES billing.discounts(merchant_id, id) ON DELETE RESTRICT
-  constraint checkout_sessions_draft_check CHECK ((((status = 'draft'::text) = (draft_lines IS NOT NULL)) AND ((status = 'draft'::text) = (currency IS NULL)) AND ((status = 'draft'::text) = (subtotal IS NULL)) AND ((status = 'draft'::text) = (discount_amount IS NULL)) AND ((status = 'draft'::text) = (total IS NULL)) AND ((status = 'draft'::text) OR ((total = (subtotal - discount_amount)) AND (draft_discount_code IS NULL))) AND ((status <> 'draft'::text) OR ((origin = 'customer'::text) AND (idempotency_key IS NULL) AND (lines_digest IS NULL) AND (collection_id IS NULL) AND (payment_id IS NULL) AND (pay_url_secret_hash IS NULL) AND (purchase_number IS NULL) AND (discount_id IS NULL) AND (discount_code_id IS NULL)))))
+  constraint checkout_sessions_draft_check CHECK ((((status = 'draft'::text) = (draft_lines IS NOT NULL)) AND ((status = 'draft'::text) = (currency IS NULL)) AND ((status = 'draft'::text) = (subtotal IS NULL)) AND ((status = 'draft'::text) = (discount_amount IS NULL)) AND ((status = 'draft'::text) = (tax_amount IS NULL)) AND ((status = 'draft'::text) = (tax_inclusive_amount IS NULL)) AND ((status = 'draft'::text) = (tax_provider IS NULL)) AND ((status = 'draft'::text) = (tax_exempt IS NULL)) AND ((status = 'draft'::text) = (total IS NULL)) AND ((status = 'draft'::text) OR ((total = ((subtotal - discount_amount) + tax_amount)) AND (draft_discount_code IS NULL))) AND ((status <> 'draft'::text) OR ((origin = 'customer'::text) AND (idempotency_key IS NULL) AND (lines_digest IS NULL) AND (collection_id IS NULL) AND (payment_id IS NULL) AND (pay_url_secret_hash IS NULL) AND (purchase_number IS NULL) AND (discount_id IS NULL) AND (discount_code_id IS NULL) AND (tax_calculation_id IS NULL) AND (customer_tax_id IS NULL)))))
   constraint checkout_sessions_draft_discount_code_check CHECK (((draft_discount_code IS NULL) OR (((octet_length(draft_discount_code) >= 1) AND (octet_length(draft_discount_code) <= 64)) AND (draft_discount_code ~ '^[A-Za-z0-9_-]+$'::text))))
   constraint checkout_sessions_draft_lines_check CHECK (((jsonb_typeof(draft_lines) = 'array'::text) AND (jsonb_array_length(draft_lines) <= 100)))
   constraint checkout_sessions_expired_check CHECK (((status <> 'expired'::text) OR (expired_at IS NOT NULL)))
@@ -432,6 +476,12 @@ table billing.checkout_sessions
   constraint checkout_sessions_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'open'::text, 'complete'::text, 'expired'::text])))
   constraint checkout_sessions_subtotal_check CHECK ((subtotal >= 0))
   constraint checkout_sessions_success_url_check CHECK ((success_url <> ''::text))
+  constraint checkout_sessions_tax_address_check CHECK (((tax_address IS NULL) OR (jsonb_typeof(tax_address) = 'object'::text)))
+  constraint checkout_sessions_tax_amount_check CHECK ((tax_amount >= 0))
+  constraint checkout_sessions_tax_calculation_id_check CHECK ((tax_calculation_id <> ''::text))
+  constraint checkout_sessions_tax_exempt_check CHECK ((tax_exempt = ANY (ARRAY['none'::text, 'exempt'::text, 'reverse'::text])))
+  constraint checkout_sessions_tax_inclusive_amount_check CHECK ((tax_inclusive_amount >= 0))
+  constraint checkout_sessions_tax_provider_check CHECK ((tax_provider = ANY (ARRAY['none'::text, 'manual'::text, 'external'::text])))
   constraint checkout_sessions_total_check CHECK ((total >= 0))
   index CREATE INDEX checkout_sessions_completed_idx ON billing.checkout_sessions USING btree (merchant_id, completed_at) WHERE ((purchase_number IS NOT NULL) AND (completed_at IS NOT NULL))
   index CREATE INDEX checkout_sessions_created_idx ON billing.checkout_sessions USING btree (merchant_id, created_at DESC, id DESC)
@@ -461,6 +511,7 @@ table billing.credit_note_lines
   column amount bigint NOT NULL
   column tax_amount bigint NOT NULL DEFAULT 0
   column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column tax_inclusive_amount bigint NOT NULL DEFAULT 0
   constraint credit_note_lines_amount_check CHECK (((amount > 0) AND (((quantity IS NULL) AND (amount = unit_amount)) OR ((quantity IS NOT NULL) AND (amount = (unit_amount * quantity))))))
   constraint credit_note_lines_credit_note_fkey FOREIGN KEY (merchant_id, credit_note_id) REFERENCES billing.credit_notes(merchant_id, id) ON DELETE RESTRICT
   constraint credit_note_lines_credit_note_position_key UNIQUE (merchant_id, credit_note_id, "position")
@@ -471,6 +522,7 @@ table billing.credit_note_lines
   constraint credit_note_lines_position_check CHECK (("position" >= 0))
   constraint credit_note_lines_quantity_check CHECK (((quantity IS NULL) OR (quantity > 0)))
   constraint credit_note_lines_tax_amount_check CHECK ((tax_amount >= 0))
+  constraint credit_note_lines_tax_inclusive_amount_check CHECK ((tax_inclusive_amount >= 0))
   constraint credit_note_lines_type_check CHECK ((((type = 'invoice_line_item'::text) AND (invoice_line_id IS NOT NULL)) OR ((type = 'custom_line_item'::text) AND (invoice_line_id IS NULL))))
   constraint credit_note_lines_unit_amount_check CHECK ((unit_amount > 0))
   index CREATE INDEX credit_note_lines_credit_note_idx ON billing.credit_note_lines USING btree (merchant_id, credit_note_id, "position")
@@ -505,11 +557,14 @@ table billing.credit_notes
   column request_digest bytea NOT NULL
   column issued_at timestamp with time zone NOT NULL
   column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column tax_inclusive_amount bigint NOT NULL DEFAULT 0
+  column external_tax_reversal_id text
   constraint credit_notes_allocation_check CHECK (((((refund_amount + credit_amount) + applied_to_invoice_amount) + out_of_band_amount) = total))
   constraint credit_notes_applied_to_invoice_amount_check CHECK ((applied_to_invoice_amount >= 0))
   constraint credit_notes_credit_amount_check CHECK ((credit_amount >= 0))
   constraint credit_notes_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint credit_notes_customer_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE RESTRICT
+  constraint credit_notes_external_tax_reversal_id_check CHECK ((external_tax_reversal_id <> ''::text))
   constraint credit_notes_idempotency_key UNIQUE (merchant_id, idempotency_key)
   constraint credit_notes_idempotency_key_check CHECK (((octet_length(idempotency_key) >= 1) AND (octet_length(idempotency_key) <= 512)))
   constraint credit_notes_invoice_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices(merchant_id, customer_id, id) ON DELETE RESTRICT
@@ -530,6 +585,7 @@ table billing.credit_notes
   constraint credit_notes_sequence_number_check CHECK ((sequence_number >= 1))
   constraint credit_notes_subtotal_check CHECK ((subtotal > 0))
   constraint credit_notes_tax_amount_check CHECK ((tax_amount >= 0))
+  constraint credit_notes_tax_inclusive_amount_check CHECK ((tax_inclusive_amount >= 0))
   constraint credit_notes_total_check CHECK (((total > 0) AND (total = (subtotal + tax_amount))))
   constraint credit_notes_wallet_grant_check CHECK (((credit_amount > 0) = (wallet_grant_id IS NOT NULL)))
   constraint credit_notes_wallet_grant_fkey FOREIGN KEY (merchant_id, customer_id, currency, wallet_grant_id) REFERENCES billing.wallet_grants(merchant_id, customer_id, currency, id) ON DELETE RESTRICT
@@ -543,7 +599,7 @@ table billing.credit_notes
   index CREATE INDEX credit_notes_refund_payment_idx ON billing.credit_notes USING btree (merchant_id, refund_payment_id) WHERE (refund_payment_id IS NOT NULL)
   index CREATE UNIQUE INDEX credit_notes_sequence_key ON billing.credit_notes USING btree (merchant_id, sequence_number)
   index CREATE INDEX credit_notes_wallet_grant_idx ON billing.credit_notes USING btree (merchant_id, wallet_grant_id) WHERE (wallet_grant_id IS NOT NULL)
-  trigger CREATE TRIGGER immutable_credit_notes BEFORE DELETE OR UPDATE ON billing.credit_notes FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+  trigger CREATE TRIGGER immutable_credit_notes BEFORE DELETE OR UPDATE ON billing.credit_notes FOR EACH ROW EXECUTE FUNCTION billing.guard_credit_note_immutability()
   trigger CREATE TRIGGER immutable_credit_notes_truncate BEFORE TRUNCATE ON billing.credit_notes FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
 table billing.custodians
@@ -628,6 +684,10 @@ table billing.customers
   column collection_revoked_at timestamp with time zone
   column usage_suspended_at timestamp with time zone
   column usage_suspension_reason text
+  column tax_address jsonb
+  column tax_id_type text
+  column tax_id_value text
+  column tax_exempt text NOT NULL DEFAULT 'none'::text
   constraint customers_id_default_payment_method_id_fkey FOREIGN KEY (merchant_id, id, default_payment_method_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id) ON DELETE SET NULL (default_payment_method_id) DEFERRABLE INITIALLY DEFERRED
   constraint customers_invoice_collection_method_check CHECK ((invoice_collection_method = ANY (ARRAY['charge_automatically'::text, 'send_invoice'::text])))
   constraint customers_invoice_memo_check CHECK ((invoice_memo <> ''::text))
@@ -640,6 +700,11 @@ table billing.customers
   constraint customers_low_balance_amounts_check CHECK (((jsonb_typeof(low_balance_amounts) = 'object'::text) AND (NOT jsonb_path_exists(low_balance_amounts, 'strict $.keyvalue()?(((!(@."key" like_regex "^[A-Z0-9]{3,12}$") || @."value".type() != "number") || !(@."value".string() like_regex "^[0-9]+$")) || @."value" > 9223372036854775807)'::jsonpath))))
   constraint customers_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint customers_pkey PRIMARY KEY (merchant_id, id)
+  constraint customers_tax_address_check CHECK (((tax_address IS NULL) OR (jsonb_typeof(tax_address) = 'object'::text)))
+  constraint customers_tax_exempt_check CHECK ((tax_exempt = ANY (ARRAY['none'::text, 'exempt'::text, 'reverse'::text])))
+  constraint customers_tax_id_pair_check CHECK (((tax_id_type IS NULL) = (tax_id_value IS NULL)))
+  constraint customers_tax_id_type_check CHECK (((btrim(tax_id_type) = tax_id_type) AND ((octet_length(tax_id_type) >= 1) AND (octet_length(tax_id_type) <= 64))))
+  constraint customers_tax_id_value_check CHECK (((btrim(tax_id_value) = tax_id_value) AND ((octet_length(tax_id_value) >= 1) AND (octet_length(tax_id_value) <= 128))))
   constraint customers_usage_suspension_check CHECK (((usage_suspended_at IS NULL) = (usage_suspension_reason IS NULL)))
   constraint customers_usage_suspension_reason_check CHECK ((usage_suspension_reason <> ''::text))
   index CREATE INDEX customers_id_idx ON billing.customers USING btree (id, merchant_id)
@@ -1190,6 +1255,8 @@ table billing.invoice_lines
   column running_charge_id uuid
   column credit bigint
   column discount_amount bigint NOT NULL DEFAULT 0
+  column tax_amount bigint NOT NULL DEFAULT 0
+  column tax_inclusive_amount bigint NOT NULL DEFAULT 0
   constraint invoice_lines_access_duration_hours_check CHECK ((access_duration_hours > 0))
   constraint invoice_lines_amount_check CHECK ((((NOT provider_amount) AND (unit_amount >= 0) AND (amount = (unit_amount * COALESCE(quantity, 1)))) OR (provider_amount AND ((amount >= 0) OR (source = 'provider_adjustment'::text))) OR ((metered_quantity IS NOT NULL) AND (NOT provider_amount) AND (amount = unit_amount)) OR ((source = ANY (ARRAY['price_drop'::text, 'forgiven'::text])) AND (NOT provider_amount) AND (quantity IS NULL) AND (amount = unit_amount))))
   constraint invoice_lines_billing_interval_hours_check CHECK ((billing_interval_hours > 0))
@@ -1216,6 +1283,8 @@ table billing.invoice_lines
   constraint invoice_lines_service_check CHECK ((((service_starts_at IS NULL) = (service_ends_at IS NULL)) AND (service_ends_at >= service_starts_at) AND ((service_ended_at IS NULL) OR (service_starts_at IS NOT NULL))))
   constraint invoice_lines_source_check CHECK ((((source IS NULL) = ((product_id IS NOT NULL) AND (ownership IS NOT NULL))) AND ((source IS NULL) OR (price_id IS NULL) OR (metered_quantity IS NOT NULL)) AND (source <> ''::text) AND (("position" < 100) OR (source IS NOT NULL))))
   constraint invoice_lines_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id)
+  constraint invoice_lines_tax_amount_check CHECK ((tax_amount >= 0))
+  constraint invoice_lines_tax_inclusive_amount_check CHECK ((tax_inclusive_amount >= 0))
   constraint invoice_lines_usage_check CHECK ((((metered_quantity IS NOT NULL) = (source ~~ 'metered:%'::text)) AND ((metered_quantity IS NULL) OR ((price_id IS NOT NULL) AND (period_starts_at IS NOT NULL))) AND ((cell IS NULL) OR (metered_quantity IS NOT NULL)) AND ((running_charge_id IS NOT NULL) = ((source = 'running_charge'::text) AND (period_starts_at IS NOT NULL))) AND ((period_starts_at IS NULL) = ((metered_quantity IS NULL) AND (running_charge_id IS NULL))) AND ((period_starts_at IS NULL) = (period_ends_at IS NULL)) AND (period_ends_at > period_starts_at)))
   index CREATE UNIQUE INDEX invoice_lines_chargeback_key ON billing.invoice_lines USING btree (merchant_id, invoice_id) WHERE (source = 'chargeback'::text)
   index CREATE UNIQUE INDEX invoice_lines_invoice_id_position_key ON billing.invoice_lines USING btree (merchant_id, invoice_id, "position")
@@ -1229,6 +1298,45 @@ table billing.invoice_lines
   index CREATE INDEX invoice_lines_subscription_id_idx ON billing.invoice_lines USING btree (merchant_id, subscription_id) WHERE (subscription_id IS NOT NULL)
   index CREATE INDEX invoice_lines_usage_period_idx ON billing.invoice_lines USING btree (merchant_id, customer_id, period_starts_at) WHERE (metered_quantity IS NOT NULL)
   trigger CREATE TRIGGER guard_invoice_line_service BEFORE UPDATE OF service_starts_at, service_ends_at, service_ended_at ON billing.invoice_lines FOR EACH ROW EXECUTE FUNCTION billing.guard_invoice_line_service()
+
+table billing.invoice_tax_lines
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column invoice_id uuid NOT NULL
+  column "position" integer NOT NULL
+  column invoice_line_id uuid
+  column tax_rate_id uuid
+  column display_name text NOT NULL
+  column jurisdiction text
+  column tax_type text NOT NULL
+  column rate_ppm integer NOT NULL
+  column inclusive boolean NOT NULL DEFAULT false
+  column taxable_amount bigint NOT NULL
+  column tax_amount bigint NOT NULL
+  column taxability_reason text NOT NULL DEFAULT 'standard'::text
+  column provider_ref text
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint invoice_tax_lines_display_name_check CHECK (((btrim(display_name) <> ''::text) AND (octet_length(display_name) <= 200)))
+  constraint invoice_tax_lines_invoice_fkey FOREIGN KEY (merchant_id, invoice_id) REFERENCES billing.invoices(merchant_id, id) ON DELETE RESTRICT
+  constraint invoice_tax_lines_invoice_line_fkey FOREIGN KEY (merchant_id, invoice_line_id) REFERENCES billing.invoice_lines(merchant_id, id) ON DELETE RESTRICT
+  constraint invoice_tax_lines_invoice_position_key UNIQUE (merchant_id, invoice_id, "position")
+  constraint invoice_tax_lines_jurisdiction_check CHECK (((jurisdiction IS NULL) OR ((btrim(jurisdiction) <> ''::text) AND (octet_length(jurisdiction) <= 128))))
+  constraint invoice_tax_lines_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint invoice_tax_lines_pkey PRIMARY KEY (merchant_id, id)
+  constraint invoice_tax_lines_position_check CHECK (("position" >= 0))
+  constraint invoice_tax_lines_provider_ref_check CHECK (((provider_ref IS NULL) OR (provider_ref <> ''::text)))
+  constraint invoice_tax_lines_rate_fkey FOREIGN KEY (merchant_id, tax_rate_id) REFERENCES billing.tax_rates(merchant_id, id) ON DELETE RESTRICT
+  constraint invoice_tax_lines_rate_ppm_check CHECK (((rate_ppm >= 0) AND (rate_ppm <= 1000000)))
+  constraint invoice_tax_lines_tax_amount_check CHECK ((tax_amount >= 0))
+  constraint invoice_tax_lines_tax_type_check CHECK ((tax_type = ANY (ARRAY['sales_tax'::text, 'vat'::text, 'gst'::text, 'hst'::text, 'pst'::text, 'qst'::text, 'other'::text])))
+  constraint invoice_tax_lines_taxability_reason_check CHECK ((taxability_reason = ANY (ARRAY['standard'::text, 'zero_rated'::text, 'exempt'::text, 'reverse_charge'::text, 'not_subject_to_tax'::text])))
+  constraint invoice_tax_lines_taxable_amount_check CHECK ((taxable_amount >= 0))
+  index CREATE INDEX invoice_tax_lines_invoice_idx ON billing.invoice_tax_lines USING btree (merchant_id, invoice_id, "position")
+  index CREATE INDEX invoice_tax_lines_invoice_line_idx ON billing.invoice_tax_lines USING btree (merchant_id, invoice_line_id) WHERE (invoice_line_id IS NOT NULL)
+  index CREATE UNIQUE INDEX invoice_tax_lines_invoice_position_key ON billing.invoice_tax_lines USING btree (merchant_id, invoice_id, "position")
+  index CREATE UNIQUE INDEX invoice_tax_lines_pkey ON billing.invoice_tax_lines USING btree (merchant_id, id)
+  trigger CREATE TRIGGER immutable_invoice_tax_lines BEFORE DELETE OR UPDATE ON billing.invoice_tax_lines FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+  trigger CREATE TRIGGER immutable_invoice_tax_lines_truncate BEFORE TRUNCATE ON billing.invoice_tax_lines FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
 table billing.invoices
   column merchant_id uuid NOT NULL
@@ -1290,8 +1398,17 @@ table billing.invoices
   column finalized_at timestamp with time zone
   column metadata jsonb
   column credited_amount bigint NOT NULL DEFAULT 0
+  column tax_amount bigint NOT NULL DEFAULT 0
+  column tax_inclusive_amount bigint NOT NULL DEFAULT 0
+  column tax_provider text NOT NULL DEFAULT 'none'::text
+  column tax_calculation_id text
+  column external_tax_transaction_id text
+  column external_tax_void_reversal_id text
+  column tax_address jsonb
+  column tax_exempt text NOT NULL DEFAULT 'none'::text
+  column customer_tax_id jsonb
   constraint invoices_billing_contacts_check CHECK ((jsonb_typeof(billing_contacts) = 'array'::text))
-  constraint invoices_breakdown_check CHECK ((((subtotal >= 0) OR (origin = 'usage'::text)) AND (total = (subtotal - discount_amount))))
+  constraint invoices_breakdown_check CHECK ((((subtotal >= 0) OR (origin = 'usage'::text)) AND (total = ((subtotal - discount_amount) + tax_amount))))
   constraint invoices_cancel_url_check CHECK ((cancel_url <> ''::text))
   constraint invoices_checkout_session_check CHECK (((checkout_session_id IS NULL) OR (origin = ANY (ARRAY['checkout'::text, 'subscription'::text]))))
   constraint invoices_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED
@@ -1302,12 +1419,15 @@ table billing.invoices
   constraint invoices_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint invoices_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint invoices_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
+  constraint invoices_customer_tax_id_check CHECK (((customer_tax_id IS NULL) OR (jsonb_typeof(customer_tax_id) = 'object'::text)))
   constraint invoices_discount_amount_check CHECK ((discount_amount >= 0))
   constraint invoices_discount_check CHECK ((((discount_amount = 0) OR (discount_id IS NOT NULL)) AND ((discount_code_id IS NULL) OR (discount_id IS NOT NULL)) AND ((discount_snapshot IS NULL) OR (discount_id IS NOT NULL))))
   constraint invoices_discount_code_fkey FOREIGN KEY (merchant_id, discount_id, discount_code_id) REFERENCES billing.discount_codes(merchant_id, discount_id, id) ON DELETE RESTRICT
   constraint invoices_discount_fkey FOREIGN KEY (merchant_id, discount_id) REFERENCES billing.discounts(merchant_id, id) ON DELETE RESTRICT
   constraint invoices_discount_snapshot_check CHECK (((discount_snapshot IS NULL) OR (jsonb_typeof(discount_snapshot) = 'object'::text)))
   constraint invoices_dunning_check CHECK ((((dunning_declines IS NOT NULL) = ((origin = 'usage'::text) OR ((origin = 'merchant'::text) AND (collection_owner = 'engine'::text) AND (collection_method = 'charge_automatically'::text)) OR ((origin = 'subscription'::text) AND (subscription_bill_kind = 'renewal'::text) AND (collection_owner = ANY (ARRAY['engine'::text, 'nmi_schedule'::text]))))) AND ((dunning_declines IS NULL) = (dunning_transient_declines IS NULL)) AND (dunning_declines >= 0) AND (dunning_transient_declines >= 0) AND ((dunning_declines IS NOT NULL) OR (num_nonnulls(next_collection_attempt_at, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at) = 0)) AND (dunning_wait = ANY (ARRAY['payment_method'::text, 'advice'::text, 'held'::text, 'provider'::text])) AND ((dunning_wait IS NULL) OR (next_collection_attempt_at IS NULL)) AND ((dunning_wait IS NOT NULL) OR (dunning_ends_at IS NULL)) AND ((dunning_wait <> 'advice'::text) OR (dunning_advised_at IS NOT NULL)) AND ((dunning_wait IS NULL) OR (dunning_ends_at IS NOT NULL) OR ((dunning_wait = 'payment_method'::text) AND (origin = ANY (ARRAY['usage'::text, 'merchant'::text])))) AND ((dunning_wait <> ALL (ARRAY['advice'::text, 'held'::text, 'provider'::text])) OR (origin = 'subscription'::text)) AND ((dunning_wait <> 'provider'::text) OR (collection_owner = 'nmi_schedule'::text)) AND ((dunning_resumed_at IS NULL) OR (collection_owner = 'nmi_schedule'::text))))
+  constraint invoices_external_tax_transaction_id_check CHECK ((external_tax_transaction_id <> ''::text))
+  constraint invoices_external_tax_void_reversal_id_check CHECK ((external_tax_void_reversal_id <> ''::text))
   constraint invoices_idempotency_key_check CHECK (((octet_length(idempotency_key) >= 1) AND (octet_length(idempotency_key) <= 512)))
   constraint invoices_memo_check CHECK ((memo <> ''::text))
   constraint invoices_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
@@ -1332,7 +1452,13 @@ table billing.invoices
   constraint invoices_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id)
   constraint invoices_succeeded_check CHECK (((payment_status = 'succeeded'::text) = ((status = 'paid'::text) OR (payment_id IS NOT NULL))))
   constraint invoices_success_url_check CHECK ((success_url <> ''::text))
+  constraint invoices_tax_address_check CHECK (((tax_address IS NULL) OR (jsonb_typeof(tax_address) = 'object'::text)))
+  constraint invoices_tax_amount_check CHECK ((tax_amount >= 0))
+  constraint invoices_tax_calculation_id_check CHECK ((tax_calculation_id <> ''::text))
   constraint invoices_tax_check CHECK ((jsonb_typeof(tax) = 'object'::text))
+  constraint invoices_tax_exempt_check CHECK ((tax_exempt = ANY (ARRAY['none'::text, 'exempt'::text, 'reverse'::text])))
+  constraint invoices_tax_inclusive_amount_check CHECK ((tax_inclusive_amount >= 0))
+  constraint invoices_tax_provider_check CHECK ((tax_provider = ANY (ARRAY['none'::text, 'manual'::text, 'external'::text])))
   constraint invoices_total_check CHECK (((total >= 0) OR (origin = 'usage'::text)))
   constraint invoices_uncollectible_check CHECK ((((status = 'uncollectible'::text) = (uncollectible_at IS NOT NULL)) AND ((status <> 'uncollectible'::text) OR (origin = 'usage'::text))))
   constraint invoices_usage_check CHECK ((((origin = 'usage'::text) = ((amount_paid IS NOT NULL) AND (tax IS NOT NULL) AND (billing_contacts IS NOT NULL))) AND ((amount_paid IS NULL) OR ((amount_paid + credited_amount) <= total)) AND ((status <> 'paid'::text) OR (amount_paid IS NULL) OR ((amount_paid + credited_amount) = total)) AND ((status <> 'draft'::text) OR ((origin = ANY (ARRAY['usage'::text, 'merchant'::text])) AND (number IS NULL) AND (finalized_at IS NULL) AND (next_collection_attempt_at IS NULL) AND (pay_url_secret_hash IS NULL) AND (credited_amount = 0))) AND ((status = 'draft'::text) OR (finalized_at IS NOT NULL))))
@@ -1455,7 +1581,7 @@ table billing.merchant_config_changes
   constraint merchant_config_changes_changes_check CHECK (((jsonb_typeof(changes) = 'object'::text) AND (jsonb_typeof((changes -> 'version'::text)) = 'number'::text) AND (octet_length((changes)::text) <= 262144)))
   constraint merchant_config_changes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint merchant_config_changes_object_id_check CHECK (((octet_length(object_id) >= 1) AND (octet_length(object_id) <= 512)))
-  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'webhook_endpoint'::text, 'discount'::text, 'discount_code'::text])))
+  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'webhook_endpoint'::text, 'discount'::text, 'discount_code'::text, 'tax_rate'::text])))
   constraint merchant_config_changes_pkey PRIMARY KEY (merchant_id, id)
   constraint merchant_config_changes_reason_check CHECK (((octet_length(reason) >= 1) AND (octet_length(reason) <= 1024)))
   constraint merchant_config_changes_request_id_check CHECK (((octet_length(request_id) >= 1) AND (octet_length(request_id) <= 128)))
@@ -1840,8 +1966,12 @@ table billing.payments
   column receivable_change bigint
   column receivable_change_at timestamp with time zone
   column recovery_held bigint
+  column tax_reversed_amount bigint
+  column external_tax_reversal_id text
   constraint payments_channel_check CHECK ((channel = ANY (ARRAY['rail'::text, 'manual'::text])))
   constraint payments_channel_psp_check CHECK ( CASE WHEN (channel = 'rail'::text) THEN ((rail IS NOT NULL) AND (psp_id IS NOT NULL)) ELSE ((rail IS NULL) AND (psp_id IS NULL)) END)
+  constraint payments_check CHECK (((tax_reversed_amount IS NULL) OR ((reversal_kind = 'refund'::text) AND (tax_reversed_amount >= 0))))
+  constraint payments_check1 CHECK (((external_tax_reversal_id IS NULL) OR ((reversal_kind = 'refund'::text) AND (external_tax_reversal_id <> ''::text))))
   constraint payments_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id)
   constraint payments_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint payments_customer_id_currency_id_key UNIQUE (merchant_id, customer_id, currency, id)
@@ -2078,6 +2208,7 @@ table billing.products
   column deleted_at timestamp with time zone
   column required_entitlements text[] COLLATE "C" NOT NULL DEFAULT '{}'::text[]
   column entitlements text[] COLLATE "C" NOT NULL DEFAULT '{}'::text[]
+  column tax_code text
   constraint products_credit_grant_check CHECK (((credit_grant IS NULL) OR ((jsonb_typeof(credit_grant) = 'object'::text) AND COALESCE(((credit_grant ->> 'currency'::text) ~ '^[A-Z0-9]{3,12}$'::text), false) AND COALESCE(((((credit_grant ->> 'expires_after_days'::text))::integer >= 1) AND (((credit_grant ->> 'expires_after_days'::text))::integer <= 36500)), false) AND ((COALESCE((((credit_grant ->> 'amount'::text))::bigint > 0), false) AND (NOT COALESCE(((credit_grant ->> 'from_payment'::text))::boolean, false))) OR ((NOT (credit_grant ? 'amount'::text)) AND COALESCE(((credit_grant ->> 'from_payment'::text))::boolean, false))))))
   constraint products_deleted_archived_check CHECK (((deleted_at IS NULL) OR archived))
   constraint products_entitlements_check CHECK (((cardinality(entitlements) <= 10000) AND billing.entitlement_keys_valid(entitlements)))
@@ -2087,6 +2218,7 @@ table billing.products
   constraint products_pkey PRIMARY KEY (merchant_id, id)
   constraint products_required_entitlements_check CHECK (((cardinality(required_entitlements) <= 100) AND (array_position(required_entitlements, NULL::text) IS NULL)))
   constraint products_revision_check CHECK ((revision >= 1))
+  constraint products_tax_code_check CHECK (((btrim(tax_code) = tax_code) AND ((octet_length(tax_code) >= 1) AND (octet_length(tax_code) <= 64))))
   constraint products_tier_group_check CHECK (((char_length(tier_group) >= 1) AND (char_length(tier_group) <= 100)))
   index CREATE INDEX products_created_at_id_idx ON billing.products USING btree (merchant_id, created_at DESC, id DESC)
   index CREATE INDEX products_entitlements_idx ON billing.products USING gin (entitlements) WITH (fastupdate=off)
@@ -2560,6 +2692,36 @@ table billing.subscriptions
   index CREATE INDEX subscriptions_unknown_terms_idx ON billing.subscriptions USING btree (merchant_id, psp_id, started_at) WHERE ((deleted_at IS NULL) AND ((price_id IS NULL) OR (started_at IS NULL)))
   trigger CREATE TRIGGER subscriptions_collection_policy_immutable BEFORE UPDATE OF collection_policy ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.preserve_subscription_collection_policy()
 
+table billing.tax_rates
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column display_name text NOT NULL
+  column jurisdiction text
+  column country text NOT NULL
+  column state text
+  column postal_code_prefix text
+  column tax_type text NOT NULL
+  column rate_ppm integer NOT NULL
+  column inclusive boolean NOT NULL DEFAULT false
+  column active boolean NOT NULL DEFAULT true
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint tax_rates_country_check CHECK ((country ~ '^[A-Z]{2}$'::text))
+  constraint tax_rates_display_name_check CHECK (((btrim(display_name) <> ''::text) AND ((octet_length(display_name) >= 1) AND (octet_length(display_name) <= 200))))
+  constraint tax_rates_jurisdiction_check CHECK (((jurisdiction IS NULL) OR ((btrim(jurisdiction) <> ''::text) AND ((octet_length(jurisdiction) >= 1) AND (octet_length(jurisdiction) <= 128)))))
+  constraint tax_rates_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint tax_rates_pkey PRIMARY KEY (merchant_id, id)
+  constraint tax_rates_postal_code_prefix_check CHECK (((postal_code_prefix IS NULL) OR ((btrim(postal_code_prefix) = postal_code_prefix) AND ((octet_length(postal_code_prefix) >= 1) AND (octet_length(postal_code_prefix) <= 32)))))
+  constraint tax_rates_rate_ppm_check CHECK (((rate_ppm >= 0) AND (rate_ppm <= 1000000)))
+  constraint tax_rates_state_check CHECK (((state IS NULL) OR ((btrim(state) = state) AND ((octet_length(state) >= 1) AND (octet_length(state) <= 32)))))
+  constraint tax_rates_tax_type_check CHECK ((tax_type = ANY (ARRAY['sales_tax'::text, 'vat'::text, 'gst'::text, 'hst'::text, 'pst'::text, 'qst'::text, 'other'::text])))
+  index CREATE UNIQUE INDEX tax_rates_active_scope_key ON billing.tax_rates USING btree (merchant_id, country, state, postal_code_prefix, tax_type) NULLS NOT DISTINCT WHERE active
+  index CREATE INDEX tax_rates_created_idx ON billing.tax_rates USING btree (merchant_id, created_at DESC, id DESC)
+  index CREATE INDEX tax_rates_lookup_idx ON billing.tax_rates USING btree (merchant_id, country, state) WHERE active
+  index CREATE UNIQUE INDEX tax_rates_pkey ON billing.tax_rates USING btree (merchant_id, id)
+  trigger CREATE TRIGGER immutable_tax_rates BEFORE DELETE OR UPDATE ON billing.tax_rates FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('display_name', 'active', 'updated_at')
+  trigger CREATE TRIGGER immutable_tax_rates_truncate BEFORE TRUNCATE ON billing.tax_rates FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
 table billing.usage_accounts
   column merchant_id uuid NOT NULL
   column customer_id uuid NOT NULL
@@ -2925,6 +3087,25 @@ function billing.guard_billing_fact_columns()
   END;
   $function$
 
+function billing.guard_credit_note_immutability()
+  CREATE OR REPLACE FUNCTION billing.guard_credit_note_immutability()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  BEGIN
+      IF TG_OP = 'DELETE' THEN
+          RAISE EXCEPTION 'immutable billing facts in % cannot be modified', TG_TABLE_NAME USING ERRCODE = '23514';
+      END IF;
+      IF OLD.external_tax_reversal_id IS NULL
+         AND NEW.external_tax_reversal_id IS NOT NULL
+         AND (to_jsonb(NEW) - 'external_tax_reversal_id') IS NOT DISTINCT FROM (to_jsonb(OLD) - 'external_tax_reversal_id') THEN
+          RETURN NEW;
+      END IF;
+      RAISE EXCEPTION 'immutable billing facts in % cannot be modified', TG_TABLE_NAME USING ERRCODE = '23514';
+  END;
+  $function$
+
 function billing.guard_destructive_action_state()
   CREATE OR REPLACE FUNCTION billing.guard_destructive_action_state()
    RETURNS trigger
@@ -2991,7 +3172,13 @@ function billing.guard_finalized_invoice_facts()
           IF NEW.number IS DISTINCT FROM OLD.number
              OR NEW.finalized_at IS DISTINCT FROM OLD.finalized_at
              OR NEW.currency IS DISTINCT FROM OLD.currency
-             OR NEW.discount_amount IS DISTINCT FROM OLD.discount_amount THEN
+             OR NEW.discount_amount IS DISTINCT FROM OLD.discount_amount
+             OR NEW.tax_amount IS DISTINCT FROM OLD.tax_amount
+             OR NEW.tax_inclusive_amount IS DISTINCT FROM OLD.tax_inclusive_amount
+             OR NEW.tax_provider IS DISTINCT FROM OLD.tax_provider
+             OR NEW.tax_calculation_id IS DISTINCT FROM OLD.tax_calculation_id
+             OR (OLD.external_tax_transaction_id IS NOT NULL AND NEW.external_tax_transaction_id IS DISTINCT FROM OLD.external_tax_transaction_id)
+             OR (OLD.external_tax_void_reversal_id IS NOT NULL AND NEW.external_tax_void_reversal_id IS DISTINCT FROM OLD.external_tax_void_reversal_id) THEN
               RAISE EXCEPTION 'immutable facts of finalized invoice cannot be modified' USING ERRCODE = '23514';
           END IF;
           IF NEW.subtotal IS DISTINCT FROM OLD.subtotal OR NEW.total IS DISTINCT FROM OLD.total THEN

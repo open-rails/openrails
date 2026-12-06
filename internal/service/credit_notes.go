@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/creditnotes"
@@ -31,6 +32,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -284,7 +286,7 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 	)
 
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		txDB := db.NewWithPgxTx(s.Log, tx)
+		txDB := s.rt.DB.NewWithPgxTx(tx)
 		q := txDB.Gen(ctx)
 
 		// Units lock MUST precede LockCustomerForSpend if minting a merchant unit grant.
@@ -397,7 +399,21 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 		var refundPaymentID, refundActionID *uuid.UUID
 		if computed.RefundAmount > 0 {
 			paymentService := payments.NewPaymentService(txDB, s.rt.Clock)
-			prep, err := s.prepareRefund(ctx, txDB, paymentService, refundTargetID, refundReq, refundKey)
+			var refundTaxOverride *int64
+			cnTotalTax := computed.TaxAmount + computed.TaxInclusiveAmount
+			if cnTotalTax > 0 {
+				var t int64
+				if computed.RefundAmount == computed.Total {
+					t = min(computed.RefundAmount, cnTotalTax)
+				} else {
+					t = min(computed.RefundAmount, tax.ProRataGrossTaxReversal(
+						computed.RefundAmount, computed.Total, cnTotalTax, 0, cnTotalTax,
+						tax.MinorUnitStep(computed.Currency),
+					))
+				}
+				refundTaxOverride = &t
+			}
+			prep, err := s.prepareRefund(ctx, txDB, paymentService, refundTargetID, refundReq, refundKey, refundTaxOverride)
 			if err != nil {
 				return err
 			}
@@ -420,6 +436,7 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 			Currency:               computed.Currency,
 			Subtotal:               computed.Subtotal,
 			TaxAmount:              computed.TaxAmount,
+			TaxInclusiveAmount:     computed.TaxInclusiveAmount,
 			Total:                  computed.Total,
 			RefundAmount:           computed.RefundAmount,
 			CreditAmount:           computed.CreditAmount,
@@ -441,23 +458,35 @@ func (s *Service) CreateCreditNote(ctx context.Context, idempotencyKey string, p
 		lines := make([]gen.BillingCreditNoteLine, 0, len(computed.Lines))
 		for _, cl := range computed.Lines {
 			lineRow, err := q.CreateCreditNoteLine(ctx, gen.CreateCreditNoteLineParams{
-				MerchantID:    mid.UUID(),
-				ID:            uuidutil.NewV7(),
-				CreditNoteID:  row.ID,
-				Position:      cl.Position,
-				Type:          string(cl.Type),
-				InvoiceLineID: cl.InvoiceLineID,
-				Description:   cl.Description,
-				Quantity:      cl.Quantity,
-				UnitAmount:    cl.UnitAmount,
-				Amount:        cl.Amount,
-				TaxAmount:     cl.TaxAmount,
-				Now:           now,
+				MerchantID:         mid.UUID(),
+				ID:                 uuidutil.NewV7(),
+				CreditNoteID:       row.ID,
+				Position:           cl.Position,
+				Type:               string(cl.Type),
+				InvoiceLineID:      cl.InvoiceLineID,
+				Description:        cl.Description,
+				Quantity:           cl.Quantity,
+				UnitAmount:         cl.UnitAmount,
+				Amount:             cl.Amount,
+				TaxAmount:          cl.TaxAmount,
+				TaxInclusiveAmount: cl.TaxInclusiveAmount,
+				Now:                now,
 			})
 			if err != nil {
 				return err
 			}
 			lines = append(lines, lineRow)
+		}
+
+		if state.Invoice.TaxProvider == string(billing.TaxProviderExternal) {
+			cnIDCopy := row.ID
+			if err := jobargs.QueueTaxReverse(ctx, q, jobargs.TaxReverseArgs{
+				MerchantID:   mid.UUID(),
+				InvoiceID:    state.Invoice.ID,
+				CreditNoteID: &cnIDCopy,
+			}); err != nil {
+				return err
+			}
 		}
 
 		// 5. Emit credit_note.created host event.
@@ -602,9 +631,34 @@ func (s *Service) loadCreditNoteInvoiceState(ctx context.Context, q *gen.Queries
 		return creditnotes.InvoiceState{}, err
 	}
 	priorLineCredited := make(map[uuid.UUID]int64, len(lineSums))
+	priorLineTaxCredited := make(map[uuid.UUID]int64, len(lineSums))
+	priorLineTaxInclCredited := make(map[uuid.UUID]int64, len(lineSums))
 	for _, ls := range lineSums {
 		priorLineCredited[ls.InvoiceLineID] = ls.CreditedAmount
+		priorLineTaxCredited[ls.InvoiceLineID] = ls.CreditedTaxAmount
+		priorLineTaxInclCredited[ls.InvoiceLineID] = ls.CreditedTaxInclusiveAmount
 	}
+	taxSums, err := q.SumInvoiceTaxReversed(ctx, gen.SumInvoiceTaxReversedParams{MerchantID: merchantID, InvoiceID: invoiceID})
+	if err != nil {
+		return creditnotes.InvoiceState{}, err
+	}
+	var standaloneExclTax, standaloneInclTax int64
+	if taxSums.StandaloneRefundTaxReversed > 0 {
+		switch {
+		case inv.TaxAmount > 0 && inv.TaxInclusiveAmount == 0:
+			standaloneExclTax = min(taxSums.StandaloneRefundTaxReversed, max(inv.TaxAmount-taxSums.CnTaxReversed, 0))
+		case inv.TaxAmount == 0 && inv.TaxInclusiveAmount > 0:
+			standaloneInclTax = min(taxSums.StandaloneRefundTaxReversed, max(inv.TaxInclusiveAmount-taxSums.CnTaxInclusiveReversed, 0))
+		case inv.TaxAmount > 0 && inv.TaxInclusiveAmount > 0:
+			invTotalTax := inv.TaxAmount + inv.TaxInclusiveAmount
+			standaloneExclTax = tax.ProRataGrossTaxReversal(
+				taxSums.StandaloneRefundTaxReversed, invTotalTax, inv.TaxAmount, 0,
+				max(inv.TaxAmount-taxSums.CnTaxReversed, 0), tax.MinorUnitStep(inv.Currency),
+			)
+			standaloneInclTax = min(max(taxSums.StandaloneRefundTaxReversed-standaloneExclTax, 0), max(inv.TaxInclusiveAmount-taxSums.CnTaxInclusiveReversed, 0))
+		}
+	}
+	priorNetCredited := max(priorCNTotal-taxSums.CnTaxReversed, 0) + max(standaloneRefunded-standaloneExclTax, 0)
 	refundablePayments, err := q.ListInvoiceRefundablePayments(ctx, gen.ListInvoiceRefundablePaymentsParams{MerchantID: merchantID, InvoiceID: invoiceID})
 	if err != nil {
 		return creditnotes.InvoiceState{}, err
@@ -624,15 +678,20 @@ func (s *Service) loadCreditNoteInvoiceState(ctx context.Context, q *gen.Queries
 		}
 	}
 	return creditnotes.InvoiceState{
-		Invoice:            inv,
-		Lines:              lines,
-		PriorCNTotal:       priorCNTotal,
-		StandaloneRefunded: standaloneRefunded,
-		PriorLineCredited:  priorLineCredited,
-		RefundablePayments: refundablePayments,
-		InvoiceAmountDue:   due,
-		Reg:                reg,
-		Now:                s.now(),
+		Invoice:                          inv,
+		Lines:                            lines,
+		PriorCNTotal:                     priorCNTotal,
+		PriorNetCredited:                 priorNetCredited,
+		PriorInvoiceTaxExclusiveReversed: taxSums.CnTaxReversed + standaloneExclTax,
+		PriorInvoiceTaxInclusiveReversed: taxSums.CnTaxInclusiveReversed + standaloneInclTax,
+		StandaloneRefunded:               standaloneRefunded,
+		PriorLineCredited:                priorLineCredited,
+		PriorLineTaxCredited:             priorLineTaxCredited,
+		PriorLineTaxInclusiveCredited:    priorLineTaxInclCredited,
+		RefundablePayments:               refundablePayments,
+		InvoiceAmountDue:                 due,
+		Reg:                              reg,
+		Now:                              s.now(),
 	}, nil
 }
 

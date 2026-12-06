@@ -50,6 +50,8 @@ var kinds = map[string]time.Duration{
 	eventnotice.Kind:                     DefaultTimeout,
 	jobargs.KindWebhookDispatch:          DefaultTimeout,
 	jobargs.KindWebhookDeliver:           DefaultTimeout,
+	jobargs.KindTaxCommit:                DefaultTimeout,
+	jobargs.KindTaxReverse:               DefaultTimeout,
 	jobargs.KindProviderOperation:        DefaultTimeout,
 	payments.KindStoredCardRefresh:       DefaultTimeout,
 	webhooks.KindNMICardUpdate:           DefaultTimeout,

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -53,6 +55,7 @@ type CreateInput struct {
 	Draft         uuid.UUID
 	DraftRevision int64
 	DiscountCode  string
+	TaxAddress    *billing.TaxAddress
 	ExpectedTotal *catalog.Decimal
 	CheckPayment  func(context.Context, *invoices.Quote) error
 	Key           string
@@ -67,6 +70,7 @@ type CreateInput struct {
 type Session struct {
 	gen.BillingCheckoutSession
 	Lines            []gen.BillingCheckoutSessionLine
+	TaxLines         []gen.BillingCheckoutSessionTaxLine
 	DraftLines       []billing.LineParams
 	DiscountSnapshot *models.DiscountSnapshot
 	priceReferences  map[uuid.UUID]billing.PriceID
@@ -77,8 +81,19 @@ type Session struct {
 func (s *Session) IsDraft() bool { return s.Status == string(billing.CheckoutSessionDraft) }
 
 // Preview prices the same lines as Create, applying an optional promo code
-// without reserving a redemption.
-func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string) (*invoices.Quote, error) {
+// (without reserving a redemption) and tax calculation (discount before tax).
+func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress) (*invoices.Quote, error) {
+	return s.previewWithOptions(ctx, customer, lines, discountCode, taxAddress, invoices.QuoteTaxOptions{})
+}
+
+// PreviewDraft prices a customer's draft cart while tolerating a missing tax
+// address even when the merchant sets tax.require_address=true, so cart CRUD
+// succeeds before the address is entered.
+func (s *Service) PreviewDraft(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress) (*invoices.Quote, error) {
+	return s.previewWithOptions(ctx, customer, lines, discountCode, taxAddress, invoices.QuoteTaxOptions{AllowMissingAddress: true})
+}
+
+func (s *Service) previewWithOptions(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string, taxAddress *billing.TaxAddress, taxOpts invoices.QuoteTaxOptions) (*invoices.Quote, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -95,6 +110,9 @@ func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billi
 			return nil, err
 		}
 		quote.ApplyDiscount(applied)
+	}
+	if err := invoices.CalculateQuoteTaxWithOptions(ctx, s.deps.db, q, mid.UUID(), customer, quote, taxAddress, taxOpts); err != nil {
+		return nil, err
 	}
 	return quote, nil
 }
@@ -137,11 +155,23 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	var id uuid.UUID
 	var found bool
 	var expiredAttempt *uuid.UUID
-	for range 2 {
-		id, found, expiredAttempt, err = s.create(ctx, mid.UUID(), in)
-		if !errors.Is(err, errRaced) {
-			break
+	for attempt := range 2 {
+		attemptCtx := ctx
+		pre, perr := s.precomputeExternalTax(ctx, mid.UUID(), in)
+		if perr != nil {
+			return nil, false, perr
 		}
+		if pre != nil {
+			attemptCtx = tax.WithPrecomputed(ctx, pre)
+		}
+		id, found, expiredAttempt, err = s.create(attemptCtx, mid.UUID(), in)
+		if errors.Is(err, errRaced) || errors.Is(err, tax.ErrExternalRecalcNeeded) {
+			if attempt == 1 && errors.Is(err, tax.ErrExternalRecalcNeeded) {
+				return nil, false, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Checkout tax inputs changed concurrently; retry the request.")
+			}
+			continue
+		}
+		break
 	}
 	if err != nil {
 		return nil, false, err
@@ -151,9 +181,69 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, e
 	return session, found, err
 }
 
+// precomputeExternalTax evaluates external TaxCalculator.Calculate outside any
+// Postgres transaction so write transactions never hold row locks or DB
+// connections across network I/O. Returns (nil, nil) when tax mode is not
+// external or when the request will replay an existing session.
+func (s *Service) precomputeExternalTax(ctx context.Context, merchantID uuid.UUID, in CreateInput) (*tax.Precomputed, error) {
+	q := s.deps.db.Gen(ctx)
+	if in.Key != "" {
+		if _, err := q.GetCheckoutSessionByKey(ctx, gen.GetCheckoutSessionByKeyParams{MerchantID: merchantID, IdempotencyKey: in.Key}); err == nil {
+			return nil, nil
+		} else if !db.IsNotFound(err) {
+			return nil, err
+		}
+	}
+	now := s.now()
+	if len(in.LinesDigest) > 0 {
+		if prior, err := q.GetOpenCheckoutSessionByLines(ctx, gen.GetOpenCheckoutSessionByLinesParams{
+			MerchantID: merchantID, CustomerID: in.CustomerID, LinesDigest: in.LinesDigest,
+		}); err == nil && (prior.ExpiresAt.After(now) || prior.PaymentStatus == string(billing.PaymentIntentProcessing)) {
+			return nil, nil
+		} else if err != nil && !db.IsNotFound(err) {
+			return nil, err
+		}
+	}
+	lines := in.Lines
+	discountCode := in.DiscountCode
+	taxAddr := in.TaxAddress
+	if in.Draft != uuid.Nil {
+		draft, err := s.Get(ctx, billing.CheckoutSessionID(in.Draft), in.CustomerID)
+		if err != nil {
+			return nil, nil
+		}
+		if !draft.IsDraft() {
+			return nil, nil
+		}
+		lines = draft.DraftLines
+		if discountCode == "" {
+			discountCode = models.DerefStr(draft.DraftDiscountCode)
+		}
+		if taxAddr == nil {
+			taxAddr = tax.ParseStoredAddress(draft.TaxAddress)
+		}
+	}
+	if len(lines) == 0 {
+		return nil, nil
+	}
+	quote, err := s.deps.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, now)
+	if err != nil || quote.Refused() >= 0 || quote.Currency == "" {
+		return nil, nil
+	}
+	if discountCode != "" {
+		applied, err := discounts.ValidateAndPrice(ctx, q, merchantID, in.CustomerID, discountCode, quote.Currency, discountCandidates(quote), now, false)
+		if err != nil {
+			return nil, nil
+		}
+		quote.ApplyDiscount(applied)
+	}
+	return invoices.PrecomputeQuoteExternalTax(ctx, s.deps.db, merchantID, in.CustomerID, quote, taxAddr)
+}
+
 func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInput) (id uuid.UUID, found bool, expiredAttempt *uuid.UUID, err error) {
 	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
+		txDB := s.deps.db.NewWithPgxTx(tx)
+		q := txDB.Gen(ctx)
 		if err := db.EnsureCustomerRowQ(ctx, q, merchantID, in.CustomerID); err != nil {
 			return err
 		}
@@ -209,17 +299,22 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		}
 		lines := in.Lines
 		discountCode := in.DiscountCode
+		taxAddr := in.TaxAddress
 		if in.Draft != uuid.Nil {
 			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: FreezeFailpointKind, Operation: in.Draft}); err != nil {
 				return err
 			}
 			var draftCode string
+			var draftAddr *billing.TaxAddress
 			var err error
-			if lines, draftCode, err = lockDraft(ctx, q, merchantID, in, now); err != nil {
+			if lines, draftCode, draftAddr, err = lockDraft(ctx, q, merchantID, in, now); err != nil {
 				return err
 			}
 			if discountCode == "" {
 				discountCode = draftCode
+			}
+			if taxAddr == nil {
+				taxAddr = draftAddr
 			}
 		}
 		quote, err := s.deps.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, now)
@@ -256,6 +351,9 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			}
 			quote.ApplyDiscount(applied)
 		}
+		if err := invoices.CalculateQuoteTax(ctx, txDB, q, merchantID, in.CustomerID, quote, taxAddr); err != nil {
+			return err
+		}
 		if in.ExpectedTotal != nil {
 			want, perr := moneyutil.ParseWire(quote.Reg, quote.Currency, *in.ExpectedTotal)
 			if perr != nil {
@@ -289,9 +387,29 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 				return err
 			}
 		}
+		taxProvider := string(quote.TaxProvider)
+		if taxProvider == "" {
+			taxProvider = string(billing.TaxProviderNone)
+		}
+		taxExempt := string(quote.TaxExempt)
+		if taxExempt == "" {
+			taxExempt = string(billing.TaxExemptNone)
+		}
+		taxAddrRaw, err := tax.MarshalOptionalJSON(quote.TaxAddress)
+		if err != nil {
+			return err
+		}
+		custTaxIDRaw, err := tax.MarshalOptionalJSON(quote.CustomerTaxID)
+		if err != nil {
+			return err
+		}
 		params := gen.CreateCheckoutSessionParams{
 			MerchantID: merchantID, CustomerID: in.CustomerID, Origin: string(in.Origin), Currency: quote.Currency,
-			Subtotal: quote.Subtotal, DiscountAmount: quote.DiscountAmount, Total: quote.Total,
+			Subtotal: quote.Subtotal, DiscountAmount: quote.DiscountAmount,
+			TaxAmount: quote.TaxAmount, TaxInclusiveAmount: quote.TaxInclusiveAmount,
+			TaxProvider: taxProvider, TaxCalculationID: quote.TaxCalculationID,
+			TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+			Total:         quote.Total,
 			RequestDigest: in.Digest, LinesDigest: in.LinesDigest, Now: now, ExpiresAt: now.Add(lifetime),
 		}
 		if applied != nil {
@@ -352,7 +470,8 @@ func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSess
 		p := gen.CreateCheckoutSessionLineParams{
 			MerchantID: row.MerchantID, CheckoutSessionID: row.ID, Position: int32(i),
 			PriceID: line.Price.ID, ProductID: line.Product.ID, Description: line.Product.DisplayName,
-			UnitAmount: line.UnitAmount, Amount: line.Amount, DiscountAmount: line.DiscountAmount, Ownership: string(line.Ownership),
+			UnitAmount: line.UnitAmount, Amount: line.Amount, DiscountAmount: line.DiscountAmount,
+			TaxAmount: line.TaxAmount, TaxInclusiveAmount: line.TaxInclusiveAmount, Ownership: string(line.Ownership),
 			ProviderAccessDefault: line.Price.ProviderAccessDefault,
 		}
 		if line.ClaimKey != "" {
@@ -381,6 +500,31 @@ func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSess
 			}
 		}
 		if err := q.CreateCheckoutSessionLine(ctx, p); err != nil {
+			return err
+		}
+	}
+	for _, tl := range quote.TaxLines {
+		var lp *int32
+		if tl.LinePosition != nil {
+			v := int32(*tl.LinePosition)
+			lp = &v
+		}
+		if err := q.CreateCheckoutSessionTaxLine(ctx, gen.CreateCheckoutSessionTaxLineParams{
+			MerchantID:        row.MerchantID,
+			CheckoutSessionID: row.ID,
+			Position:          int32(tl.Position),
+			LinePosition:      lp,
+			TaxRateID:         tl.TaxRateID,
+			DisplayName:       tl.DisplayName,
+			Jurisdiction:      tl.Jurisdiction,
+			TaxType:           string(tl.TaxType),
+			RatePpm:           int32(tl.RatePPM),
+			Inclusive:         tl.Inclusive,
+			TaxableAmount:     tl.TaxableAmount,
+			TaxAmount:         tl.TaxAmount,
+			TaxabilityReason:  string(tl.TaxabilityReason),
+			ProviderRef:       tl.ProviderRef,
+		}); err != nil {
 			return err
 		}
 	}
@@ -437,7 +581,14 @@ func (s *Service) session(ctx context.Context, q *gen.Queries, row gen.BillingCh
 	if err != nil {
 		return nil, err
 	}
-	return &Session{BillingCheckoutSession: asOf(row, s.now()), Lines: lines, DiscountSnapshot: snap, priceReferences: refs, Reg: reg}, nil
+	var taxLines []gen.BillingCheckoutSessionTaxLine
+	if row.TaxProvider != nil && *row.TaxProvider != string(billing.TaxProviderNone) {
+		taxLines, err = q.ListCheckoutSessionTaxLines(ctx, gen.ListCheckoutSessionTaxLinesParams{MerchantID: row.MerchantID, Ids: []uuid.UUID{row.ID}})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &Session{BillingCheckoutSession: asOf(row, s.now()), Lines: lines, TaxLines: taxLines, DiscountSnapshot: snap, priceReferences: refs, Reg: reg}, nil
 }
 
 func asOf(row gen.BillingCheckoutSession, now time.Time) gen.BillingCheckoutSession {
@@ -521,10 +672,22 @@ func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListPa
 	if err != nil {
 		return page, err
 	}
+	taxBySession := make(map[uuid.UUID][]gen.BillingCheckoutSessionTaxLine, len(ids))
+	if slices.ContainsFunc(cut.Items, func(r gen.BillingCheckoutSession) bool {
+		return r.TaxProvider != nil && *r.TaxProvider != string(billing.TaxProviderNone)
+	}) {
+		taxRows, err := q.ListCheckoutSessionTaxLines(ctx, gen.ListCheckoutSessionTaxLinesParams{MerchantID: mid.UUID(), Ids: ids})
+		if err != nil {
+			return page, err
+		}
+		for _, tl := range taxRows {
+			taxBySession[tl.CheckoutSessionID] = append(taxBySession[tl.CheckoutSessionID], tl)
+		}
+	}
 	page.HasMore = cut.HasMore
 	page.Next = cut.Next
 	for _, row := range cut.Items {
-		s := Session{BillingCheckoutSession: asOf(row, now), Lines: bySession[row.ID], DiscountSnapshot: snapshots[row.ID], priceReferences: refs, Reg: reg}
+		s := Session{BillingCheckoutSession: asOf(row, now), Lines: bySession[row.ID], TaxLines: taxBySession[row.ID], DiscountSnapshot: snapshots[row.ID], priceReferences: refs, Reg: reg}
 		view, err := s.View()
 		if err != nil {
 			return page, err
@@ -684,18 +847,24 @@ func (s *Session) View() (billing.CheckoutSession, error) {
 	cur := models.DerefStr(s.Currency)
 	money := moneyutil.Wire{Reg: s.Reg}
 	// A draft names no currency until it is frozen: its amounts are zero.
-	subtotal, discountAmt, total := catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0")
+	subtotal, discountAmt, taxAmt, taxInclAmt, total := catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0")
 	if cur != "" {
 		subtotal = money.Amount(models.DerefInt64(s.Subtotal), cur)
 		discountAmt = money.Amount(models.DerefInt64(s.DiscountAmount), cur)
+		taxAmt = money.Amount(models.DerefInt64(s.TaxAmount), cur)
+		taxInclAmt = money.Amount(models.DerefInt64(s.TaxInclusiveAmount), cur)
 		total = money.Amount(models.DerefInt64(s.Total), cur)
 	}
+	taxLines := tax.WireCheckoutTaxLines(&money, cur, s.TaxLines)
 	out := billing.CheckoutSession{
 		ID: billing.CheckoutSessionID(s.ID), CustomerID: billing.CustomerID(s.CustomerID),
 		Origin: billing.CheckoutSessionOrigin(s.Origin), Status: billing.CheckoutSessionStatus(s.Status), Revision: s.Revision,
-		Currency: catalog.Currency(cur), Subtotal: subtotal, DiscountAmount: discountAmt, Total: total,
-		Discount:  s.DiscountSnapshot.Wire(&money),
-		CreatedAt: s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
+		Currency: catalog.Currency(cur), Subtotal: subtotal, DiscountAmount: discountAmt,
+		TaxAmount: taxAmt, TaxInclusiveAmount: taxInclAmt, Total: total,
+		TaxAddress: tax.ParseStoredAddress(s.TaxAddress),
+		TaxLines:   taxLines,
+		Discount:   s.DiscountSnapshot.Wire(&money),
+		CreatedAt:  s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
 		Payment:        billing.PaymentState{Status: billing.PaymentIntentStatus(s.PaymentStatus)},
 		PaymentOptions: []billing.PaymentOption{}, Lines: make([]billing.CheckoutSessionLine, 0, len(s.Lines)),
 	}
@@ -727,6 +896,8 @@ func (s *Session) View() (billing.CheckoutSession, error) {
 			PriceID: s.priceReferences[line.PriceID], ProductID: billing.ProductID(line.ProductID),
 			Description: line.Description, Quantity: asInt(line.Quantity), UnitAmount: money.Amount(line.UnitAmount, cur), Amount: money.Amount(line.Amount, cur),
 			DiscountAmount:       money.Amount(line.DiscountAmount, cur),
+			TaxAmount:            money.Amount(line.TaxAmount, cur),
+			TaxInclusiveAmount:   money.Amount(line.TaxInclusiveAmount, cur),
 			BillingIntervalHours: asInt(line.BillingIntervalHours), BillingIntervalMonths: asInt(line.BillingIntervalMonths),
 			AccessDurationHours: asInt(line.AccessDurationHours),
 		})

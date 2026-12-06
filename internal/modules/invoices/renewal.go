@@ -16,7 +16,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/modules/discounts"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/servicelog"
@@ -39,14 +41,22 @@ type Renewal struct {
 	ProductID      uuid.UUID
 	Description    string
 	// Quantity is the seats of a per-seat price; Amount is the period's
-	// net total (Subtotal - DiscountAmount).
+	// total (Subtotal - DiscountAmount + TaxAmount).
 	Quantity              *int
 	Subtotal              int64
 	DiscountAmount        int64
+	TaxAmount             int64
+	TaxInclusiveAmount    int64
 	Amount                int64
 	DiscountID            *uuid.UUID
 	DiscountCodeID        *uuid.UUID
 	DiscountSnapshot      *models.DiscountSnapshot
+	TaxProvider           billing.TaxProvider
+	TaxCalculationID      *string
+	TaxAddress            *billing.TaxAddress
+	TaxExempt             billing.TaxExempt
+	CustomerTaxID         *billing.TaxID
+	TaxLines              []tax.CalculatedTaxLine
 	Currency              string
 	PeriodStart           time.Time
 	PeriodEnd             time.Time
@@ -91,7 +101,7 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		return gen.BillingInvoice{}, err
 	}
 	subtotal := r.Subtotal
-	if subtotal == 0 && r.DiscountAmount == 0 {
+	if subtotal == 0 && r.DiscountAmount == 0 && r.TaxAmount == 0 {
 		subtotal = r.Amount
 	}
 	var discountSnap []byte
@@ -101,9 +111,29 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 			return gen.BillingInvoice{}, err
 		}
 	}
+	taxProvider := string(r.TaxProvider)
+	if taxProvider == "" {
+		taxProvider = string(billing.TaxProviderNone)
+	}
+	taxExempt := string(r.TaxExempt)
+	if taxExempt == "" {
+		taxExempt = string(billing.TaxExemptNone)
+	}
+	taxAddrRaw, err := tax.MarshalOptionalJSON(r.TaxAddress)
+	if err != nil {
+		return gen.BillingInvoice{}, err
+	}
+	custTaxIDRaw, err := tax.MarshalOptionalJSON(r.CustomerTaxID)
+	if err != nil {
+		return gen.BillingInvoice{}, err
+	}
 	n, err := q.CreateRenewalInvoice(ctx, gen.CreateRenewalInvoiceParams{
 		MerchantID: merchantID, ID: id, CustomerID: r.CustomerID, Currency: r.Currency,
-		Subtotal: subtotal, DiscountAmount: r.DiscountAmount, Total: r.Amount,
+		Subtotal: subtotal, DiscountAmount: r.DiscountAmount,
+		TaxAmount: r.TaxAmount, TaxInclusiveAmount: r.TaxInclusiveAmount,
+		TaxProvider: taxProvider, TaxCalculationID: r.TaxCalculationID,
+		TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+		Total:      r.Amount,
 		DiscountID: r.DiscountID, DiscountCodeID: r.DiscountCodeID, DiscountSnapshot: discountSnap,
 		Number: number, SubscriptionID: r.SubscriptionID, PeriodStartsAt: start, PeriodEndsAt: r.PeriodEnd.UTC(),
 		DueAt: start, Now: now, CollectionMethod: r.method(),
@@ -157,11 +187,22 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		line := uuidutil.NewV7()
 		if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{MerchantID: merchantID, ID: line, InvoiceID: id, CustomerID: r.CustomerID, Position: 0,
 			PriceID: r.PriceID, ProductID: r.ProductID, Description: r.Description, Quantity: quantity, UnitAmount: unit, Amount: subtotal, DiscountAmount: r.DiscountAmount,
+			TaxAmount: r.TaxAmount, TaxInclusiveAmount: r.TaxInclusiveAmount,
 			Ownership: string(catalog.OwnershipUnique), ClaimKey: &claim, BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, CreditGrant: credit, Now: now}); err != nil {
 			return gen.BillingInvoice{}, err
 		}
 		if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: merchantID, ID: line, SubscriptionID: &r.SubscriptionID}); err != nil {
 			return gen.BillingInvoice{}, err
+		}
+		if len(r.TaxLines) > 0 {
+			if err := insertInvoiceTaxLines(ctx, q, merchantID, id, []uuid.UUID{line}, r.TaxLines, now); err != nil {
+				return gen.BillingInvoice{}, err
+			}
+		}
+		if taxProvider == string(billing.TaxProviderExternal) {
+			if err := jobargs.QueueTaxCommit(ctx, q, merchantID, id); err != nil {
+				return gen.BillingInvoice{}, err
+			}
 		}
 	}
 	invoice, err := q.GetRenewalInvoice(ctx, gen.GetRenewalInvoiceParams{MerchantID: merchantID, SubscriptionID: r.SubscriptionID, PeriodStartsAt: start})

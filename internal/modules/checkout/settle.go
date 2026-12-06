@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -209,6 +210,16 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
 	}); err != nil {
 		return "", err
+	}
+	if err := q.CopyCheckoutInvoiceTaxLines(ctx, gen.CopyCheckoutInvoiceTaxLinesParams{
+		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Now: now,
+	}); err != nil {
+		return "", err
+	}
+	if row.TaxProvider != nil && *row.TaxProvider == string(billing.TaxProviderExternal) {
+		if err := jobargs.QueueTaxCommit(ctx, q, row.MerchantID, id); err != nil {
+			return "", err
+		}
 	}
 	createdInvoice := gen.BillingInvoice{
 		MerchantID:    row.MerchantID,

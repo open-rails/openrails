@@ -39,6 +39,7 @@ type runtimeBinding struct {
 	notices  NoticeDestinations
 	events   *eventstore.Store
 	usage    UsageLedger
+	taxCalc  billing.TaxCalculator
 }
 
 // NoticeDestinations say whether a merchant's customers of an issuer have a
@@ -160,6 +161,30 @@ func (d *DB) MerchantConfig() MerchantConfig {
 	d.river.mu.RLock()
 	defer d.river.mu.RUnlock()
 	return d.river.config
+}
+
+// SetTaxCalculator binds the host-supplied external TaxCalculator to d and
+// every transaction handle derived from it.
+func (d *DB) SetTaxCalculator(calc billing.TaxCalculator) {
+	if d == nil {
+		return
+	}
+	if d.river == nil {
+		d.river = &runtimeBinding{}
+	}
+	d.river.mu.Lock()
+	defer d.river.mu.Unlock()
+	d.river.taxCalc = calc
+}
+
+// TaxCalculator returns the bound external TaxCalculator, or nil when none is wired.
+func (d *DB) TaxCalculator() billing.TaxCalculator {
+	if d == nil || d.river == nil {
+		return nil
+	}
+	d.river.mu.RLock()
+	defer d.river.mu.RUnlock()
+	return d.river.taxCalc
 }
 
 // MerchantConfigOf is the merchant configuration bound to the DB q runs on,

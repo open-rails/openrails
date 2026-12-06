@@ -55,7 +55,7 @@ func fundCreditLine(ctx context.Context, d *db.DB, line gen.BillingInvoiceLine, 
 	expires := now.AddDate(0, 0, credit.ExpiresAfterDays)
 	_, err = fundPurchasedCredit(ctx, d, clock, purchasedCreditParams{
 		CustomerID: billing.CustomerID(line.CustomerID), PaymentID: paymentID, ProductID: models.DerefUUID(line.ProductID), InvoiceLineID: line.ID,
-		Amount: credit.Amount * quantity, PaidAmount: line.Amount - line.DiscountAmount, Currency: credit.Currency, StartsAt: now, ExpiresAt: &expires,
+		Amount: credit.Amount * quantity, PaidAmount: line.Amount - line.DiscountAmount - line.TaxInclusiveAmount, Currency: credit.Currency, StartsAt: now, ExpiresAt: &expires,
 		Description: line.Description,
 	})
 	return err

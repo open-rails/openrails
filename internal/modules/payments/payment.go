@@ -298,6 +298,10 @@ func (s *PaymentService) refundLocked(ctx context.Context, originalPaymentID uui
 }
 
 func (s *PaymentService) ReserveRefund(ctx context.Context, originalPaymentID uuid.UUID, reservationTransactionID string, amount int64, reason billing.RefundReason, metadata map[string]any) (*models.Payment, error) {
+	return s.ReserveRefundWithTax(ctx, originalPaymentID, reservationTransactionID, amount, reason, metadata, nil)
+}
+
+func (s *PaymentService) ReserveRefundWithTax(ctx context.Context, originalPaymentID uuid.UUID, reservationTransactionID string, amount int64, reason billing.RefundReason, metadata map[string]any, taxReversedAmount *int64) (*models.Payment, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -316,7 +320,7 @@ func (s *PaymentService) ReserveRefund(ctx context.Context, originalPaymentID uu
 		if _, err := d.Gen(ctx).LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: mid.UUID(), PaymentID: originalPaymentID}); err != nil {
 			return err
 		}
-		if reservation, err = scoped.reserveRefundLocked(ctx, originalPaymentID, reservationTransactionID, amount, reason, metadata); err != nil {
+		if reservation, err = scoped.reserveRefundLocked(ctx, originalPaymentID, reservationTransactionID, amount, reason, metadata, taxReversedAmount); err != nil {
 			return err
 		}
 		return nil
@@ -324,7 +328,7 @@ func (s *PaymentService) ReserveRefund(ctx context.Context, originalPaymentID uu
 	return reservation, err
 }
 
-func (s *PaymentService) reserveRefundLocked(ctx context.Context, originalPaymentID uuid.UUID, reservationTransactionID string, amount int64, reason billing.RefundReason, metadata map[string]any) (*models.Payment, error) {
+func (s *PaymentService) reserveRefundLocked(ctx context.Context, originalPaymentID uuid.UUID, reservationTransactionID string, amount int64, reason billing.RefundReason, metadata map[string]any, taxReversedAmount *int64) (*models.Payment, error) {
 	orig, err := s.GetByID(ctx, originalPaymentID)
 	if err != nil {
 		return nil, err
@@ -351,18 +355,19 @@ func (s *PaymentService) reserveRefundLocked(ctx context.Context, originalPaymen
 		}(),
 		Rail: orig.Rail,
 		// Same account as the charge it reverses.
-		PspID:         orig.PspID,
-		TransactionID: reservationTransactionID,
-		Amount:        -amount,
-		Currency:      orig.Currency,
-		CardBrand:     orig.CardBrand,
-		CardLast4:     orig.CardLast4,
-		Status:        PaymentStatusPendingValue,
-		ReversalKind:  &kind,
-		RefundReason:  refundReasonOf(kind, reason),
-		Metadata:      metadata,
-		OccurredAt:    now,
-		CreatedAt:     now,
+		PspID:             orig.PspID,
+		TransactionID:     reservationTransactionID,
+		Amount:            -amount,
+		Currency:          orig.Currency,
+		CardBrand:         orig.CardBrand,
+		CardLast4:         orig.CardLast4,
+		Status:            PaymentStatusPendingValue,
+		ReversalKind:      &kind,
+		RefundReason:      refundReasonOf(kind, reason),
+		TaxReversedAmount: taxReversedAmount,
+		Metadata:          metadata,
+		OccurredAt:        now,
+		CreatedAt:         now,
 	}
 	if err := s.Create(ctx, refund); err != nil {
 		return nil, err

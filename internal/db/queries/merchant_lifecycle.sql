@@ -20,6 +20,29 @@ SELECT count(*) FROM billing.checkout_sessions WHERE merchant_id = $1;
 -- Hold parent locks while counting the deleted lines and removing their sessions.
 SELECT id FROM billing.checkout_sessions WHERE merchant_id = $1 ORDER BY id FOR UPDATE;
 
+-- name: CountMerchantRowsCheckoutSessionTaxLines :one
+-- The inventory counts only tax lines whose checkout will be deleted.
+SELECT count(*) FROM billing.checkout_session_tax_lines l
+JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.checkout_session_id
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
+  );
+
+-- name: PurgeMerchantRowsCheckoutSessionTaxLines :execrows
+DELETE FROM billing.checkout_session_tax_lines l USING billing.checkout_sessions s
+WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
+  AND s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
+  );
+
 -- name: CountMerchantRowsCheckoutSessionLines :one
 -- The inventory counts only lines whose checkout will be deleted.
 SELECT count(*) FROM billing.checkout_session_lines l
@@ -59,7 +82,7 @@ WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
 UPDATE billing.checkout_sessions
 SET payment_method_id = NULL, last_payment_error = NULL,
     idempotency_key = NULL, request_digest = NULL, lines_digest = NULL,
-    draft_discount_code = NULL,
+    draft_discount_code = NULL, tax_address = NULL, customer_tax_id = NULL,
     pay_url_secret_hash = NULL, success_url = NULL, cancel_url = NULL,
     saved_payment_methods = NULL, embedded = NULL,
     customer_type = NULL, purchase_number = NULL, opened_at = NULL, submitted_at = NULL,
@@ -208,14 +231,32 @@ SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND key IS NOT NUL
 -- id: it goes with the merchant's personal data.
 UPDATE billing.customers SET key = NULL WHERE merchant_id = $1 AND key IS NOT NULL;
 
+-- name: CountMerchantRowsCustomerTaxDetails :one
+SELECT count(*) FROM billing.customers
+WHERE merchant_id = $1 AND (tax_address IS NOT NULL OR tax_id_type IS NOT NULL OR tax_id_value IS NOT NULL);
+
+-- name: PurgeMerchantRowsCustomerTaxDetails :exec
+UPDATE billing.customers
+SET tax_address = NULL, tax_id_type = NULL, tax_id_value = NULL
+WHERE merchant_id = $1 AND (tax_address IS NOT NULL OR tax_id_type IS NOT NULL OR tax_id_value IS NOT NULL);
+
 -- name: CountMerchantRowsInvoiceBillingContacts :one
 SELECT count(*) FROM billing.invoices
-WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb;
+WHERE merchant_id = $1
+  AND ((billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb)
+       OR tax_address IS NOT NULL
+       OR customer_tax_id IS NOT NULL);
 
 -- name: PurgeMerchantRowsInvoiceBillingContacts :exec
 UPDATE billing.invoices
-SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END, updated_at = now()
-WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb;
+SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END,
+    tax_address = NULL,
+    customer_tax_id = NULL,
+    updated_at = now()
+WHERE merchant_id = $1
+  AND ((billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb)
+       OR tax_address IS NOT NULL
+       OR customer_tax_id IS NOT NULL);
 
 -- name: CountMerchantRowsImportRecordContacts :one
 -- The imported records holding personal data: facts beyond their refs, a

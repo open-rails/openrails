@@ -2,11 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/tax"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // The customer's draft checkout session is their cart: lines kept across the
@@ -78,6 +81,25 @@ func (s *Service) SetDraftDiscount(ctx context.Context, actor InvoiceActor, code
 	return s.checkoutView(ctx, session, &actor)
 }
 
+// SetDraftTaxAddress sets or clears (when addr == nil) the tax address on the
+// customer's draft checkout.
+func (s *Service) SetDraftTaxAddress(ctx context.Context, actor InvoiceActor, addr *billing.TaxAddress) (*billing.CheckoutSession, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	id, err := s.rt.Checkouts.SetDraftTaxAddress(ctx, actor.Customer.UUID(), addr)
+	if err != nil {
+		return nil, err
+	}
+	session, err := s.rt.Checkouts.Get(ctx, billing.CheckoutSessionID(id), actor.Customer.UUID())
+	if err != nil {
+		return nil, err
+	}
+	return s.checkoutView(ctx, session, &actor)
+}
+
 // draftView prices a draft as a preview: a line whose price is gone keeps its
 // price id, refused. Staff (no actor) read it without payment options, as
 // they read an open session.
@@ -89,19 +111,20 @@ func (s *Service) draftView(ctx context.Context, draft *checkout.Session, actor 
 	if len(draft.DraftLines) == 0 {
 		return &view, nil
 	}
-	quote, err := s.rt.Checkouts.Preview(ctx, draft.CustomerID, draft.DraftLines, models.DerefStr(draft.DraftDiscountCode))
-	if err != nil && draft.DraftDiscountCode != nil {
+	draftAddr := tax.ParseStoredAddress(draft.TaxAddress)
+	quote, err := s.rt.Checkouts.PreviewDraft(ctx, draft.CustomerID, draft.DraftLines, models.DerefStr(draft.DraftDiscountCode), draftAddr)
+	if err != nil && draft.DraftDiscountCode != nil && isDraftDiscountError(err) {
 		// If a previously saved draft discount code became invalid or no longer
 		// applies after cart edits, price the draft without it so the customer
 		// can still view and edit their cart.
-		quote, err = s.rt.Checkouts.Preview(ctx, draft.CustomerID, draft.DraftLines, "")
+		quote, err = s.rt.Checkouts.PreviewDraft(ctx, draft.CustomerID, draft.DraftLines, "", draftAddr)
 	}
 	if err != nil {
 		return nil, err
 	}
 	var options []billing.PaymentOption
 	if actor != nil && quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
-		if options, err = s.invoiceOptions(ctx, draft.CustomerID, actor, quote.Prices(), quote.Products(), nil, quote.DiscountAmount > 0); err != nil {
+		if options, err = s.invoiceOptions(ctx, draft.CustomerID, actor, quote.Prices(), quote.Products(), nil, quote.DiscountAmount > 0 || quote.TaxAmount > 0); err != nil {
 			return nil, err
 		}
 	}
@@ -109,16 +132,36 @@ func (s *Service) draftView(ctx context.Context, draft *checkout.Session, actor 
 	if err != nil {
 		return nil, err
 	}
-	view.Currency, view.Subtotal, view.DiscountAmount, view.Total, view.Discount, view.PaymentOptions = preview.Currency, preview.Subtotal, preview.DiscountAmount, preview.Total, preview.Discount, preview.PaymentOptions
+	view.Currency, view.Subtotal, view.DiscountAmount = preview.Currency, preview.Subtotal, preview.DiscountAmount
+	view.TaxAmount, view.TaxInclusiveAmount, view.TaxLines = preview.TaxAmount, preview.TaxInclusiveAmount, preview.TaxLines
+	view.Total, view.Discount, view.PaymentOptions = preview.Total, preview.Discount, preview.PaymentOptions
 	for i, line := range preview.Lines {
 		if line.PriceID.IsZero() {
 			line.PriceID = draft.DraftLines[i].PriceID
 		}
 		view.Lines = append(view.Lines, billing.CheckoutSessionLine{
 			PriceID: line.PriceID, ProductID: line.ProductID, Description: line.Description, Quantity: line.Quantity,
-			UnitAmount: line.UnitAmount, Amount: line.Amount, DiscountAmount: line.DiscountAmount, BillingIntervalHours: line.BillingIntervalHours,
-			BillingIntervalMonths: line.BillingIntervalMonths, AccessDurationHours: line.AccessDurationHours, Refusal: line.Refusal,
+			UnitAmount: line.UnitAmount, Amount: line.Amount, DiscountAmount: line.DiscountAmount,
+			TaxAmount: line.TaxAmount, TaxInclusiveAmount: line.TaxInclusiveAmount,
+			BillingIntervalHours: line.BillingIntervalHours, BillingIntervalMonths: line.BillingIntervalMonths,
+			AccessDurationHours: line.AccessDurationHours, Refusal: line.Refusal,
 		})
 	}
 	return &view, nil
+}
+
+func isDraftDiscountError(err error) bool {
+	var ae *apperr.Error
+	if !errors.As(err, &ae) {
+		return false
+	}
+	switch ae.Code {
+	case billing.CodeDiscountInvalid,
+		billing.CodeDiscountExpired,
+		billing.CodeDiscountExhausted,
+		billing.CodeDiscountNotApplicable:
+		return true
+	default:
+		return false
+	}
 }

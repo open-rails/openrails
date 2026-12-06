@@ -111,6 +111,7 @@ func paymentInsertParams(p *models.Payment, now time.Time) (gen.CreatePaymentPar
 		CustomerID:        p.CustomerID,
 		ReversalKind:      p.ReversalKind,
 		RefundReason:      refundReason(p),
+		TaxReversedAmount: p.TaxReversedAmount,
 		PaymentMethodID:   p.PaymentMethodID,
 		TokenType:         p.TokenType,
 		InvoiceID:         p.InvoiceID,

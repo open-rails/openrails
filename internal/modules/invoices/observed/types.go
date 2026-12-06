@@ -76,6 +76,7 @@ type Line struct {
 	Quantity                                                         *int
 	UnitAmount, Amount                                               int64
 	DiscountAmount                                                   int64 `json:"discount_amount,omitempty"`
+	TaxAmount                                                        int64 `json:"tax_amount,omitempty"`
 	Source                                                           string
 	BillingIntervalHours, BillingIntervalMonths, AccessDurationHours *int
 	Ownership, ClaimKey                                              string

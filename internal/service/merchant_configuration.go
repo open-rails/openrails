@@ -322,6 +322,9 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	if patch.Accounting != nil {
 		current.Accounting = patch.Accounting
 	}
+	if patch.Tax != nil {
+		current.Tax = patch.Tax
+	}
 	if patch.BalanceNotices != nil {
 		current.BalanceNotices = patch.BalanceNotices
 	}

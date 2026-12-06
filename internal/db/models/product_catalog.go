@@ -37,6 +37,8 @@ type Product struct {
 	TierRank  int     `json:"tier_rank"`
 	// Ownership is the declared rule, "" when derived.
 	Ownership catalog.Ownership `json:"ownership,omitempty"`
+	// TaxCode is an optional vendor-neutral tax category code.
+	TaxCode *string `json:"tax_code,omitempty"`
 
 	// Archived: retired. Not purchasable, hidden from the public catalog, but
 	// existing subscriptions are grandfathered and bill indefinitely.
@@ -400,7 +402,7 @@ func (p *Product) View(reg currency.Registry) (billing.Product, error) {
 	v := billing.Product{Revision: p.Revision,
 		ID: billing.ProductID(p.ID), Key: p.Key,
 		DisplayName: p.DisplayName, Description: p.Description, Entitlements: names, RequiredEntitlements: required,
-		TierGroup: p.TierGroup, TierRank: p.TierRank, Archived: p.Archived,
+		TierGroup: p.TierGroup, TierRank: p.TierRank, TaxCode: p.TaxCode, Archived: p.Archived,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 	if p.Ownership != "" {

@@ -47,6 +47,9 @@ type (
 	// CreditNoteID names one immutable credit note; CreditNoteLineID one of its lines.
 	CreditNoteID     uuid.UUID
 	CreditNoteLineID uuid.UUID
+	// TaxRateID names one manual tax rate; InvoiceTaxLineID one immutable invoice tax line.
+	TaxRateID        uuid.UUID
+	InvoiceTaxLineID uuid.UUID
 )
 
 const (
@@ -68,6 +71,8 @@ const (
 	subscriptionDiscountIDPrefix = "sds_"
 	creditNoteIDPrefix           = "cn_"
 	creditNoteLineIDPrefix       = "cnl_"
+	taxRateIDPrefix              = "txr_"
+	invoiceTaxLineIDPrefix       = "itl_"
 )
 
 // MerchantID is the merchant's own UUID (billing.merchants.id, never an
@@ -159,6 +164,14 @@ func ParseCreditNoteLineID(s string) (CreditNoteLineID, error) {
 	u, err := parsePrefixedID("credit note line", creditNoteLineIDPrefix, s)
 	return CreditNoteLineID(u), err
 }
+func ParseTaxRateID(s string) (TaxRateID, error) {
+	u, err := parsePrefixedID("tax rate", taxRateIDPrefix, s)
+	return TaxRateID(u), err
+}
+func ParseInvoiceTaxLineID(s string) (InvoiceTaxLineID, error) {
+	u, err := parsePrefixedID("invoice tax line", invoiceTaxLineIDPrefix, s)
+	return InvoiceTaxLineID(u), err
+}
 
 // ParseCustomerID reads the plain UUID spelling of a customer id.
 func ParseCustomerID(s string) (CustomerID, error) {
@@ -184,6 +197,8 @@ func (id DiscountCodeID) UUID() uuid.UUID         { return uuid.UUID(id) }
 func (id SubscriptionDiscountID) UUID() uuid.UUID { return uuid.UUID(id) }
 func (id CreditNoteID) UUID() uuid.UUID           { return uuid.UUID(id) }
 func (id CreditNoteLineID) UUID() uuid.UUID       { return uuid.UUID(id) }
+func (id TaxRateID) UUID() uuid.UUID              { return uuid.UUID(id) }
+func (id InvoiceTaxLineID) UUID() uuid.UUID       { return uuid.UUID(id) }
 
 func (id CustomerID) IsZero() bool             { return uuid.UUID(id) == uuid.Nil }
 func (id ProductID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
@@ -203,6 +218,8 @@ func (id DiscountCodeID) IsZero() bool         { return uuid.UUID(id) == uuid.Ni
 func (id SubscriptionDiscountID) IsZero() bool { return uuid.UUID(id) == uuid.Nil }
 func (id CreditNoteID) IsZero() bool           { return uuid.UUID(id) == uuid.Nil }
 func (id CreditNoteLineID) IsZero() bool       { return uuid.UUID(id) == uuid.Nil }
+func (id TaxRateID) IsZero() bool              { return uuid.UUID(id) == uuid.Nil }
+func (id InvoiceTaxLineID) IsZero() bool       { return uuid.UUID(id) == uuid.Nil }
 
 // String is the wire spelling; the zero id is "".
 func (id CustomerID) String() string { return formatPrefixedID("", uuid.UUID(id)) }
@@ -245,6 +262,12 @@ func (id CreditNoteID) String() string {
 func (id CreditNoteLineID) String() string {
 	return formatPrefixedID(creditNoteLineIDPrefix, uuid.UUID(id))
 }
+func (id TaxRateID) String() string {
+	return formatPrefixedID(taxRateIDPrefix, uuid.UUID(id))
+}
+func (id InvoiceTaxLineID) String() string {
+	return formatPrefixedID(invoiceTaxLineIDPrefix, uuid.UUID(id))
+}
 
 func (id CustomerID) MarshalText() ([]byte, error)             { return []byte(id.String()), nil }
 func (id ProductID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
@@ -264,6 +287,8 @@ func (id DiscountCodeID) MarshalText() ([]byte, error)         { return []byte(i
 func (id SubscriptionDiscountID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
 func (id CreditNoteID) MarshalText() ([]byte, error)           { return []byte(id.String()), nil }
 func (id CreditNoteLineID) MarshalText() ([]byte, error)       { return []byte(id.String()), nil }
+func (id TaxRateID) MarshalText() ([]byte, error)              { return []byte(id.String()), nil }
+func (id InvoiceTaxLineID) MarshalText() ([]byte, error)       { return []byte(id.String()), nil }
 
 func (id *CustomerID) UnmarshalText(text []byte) error {
 	parsed, err := ParseCustomerID(string(text))
@@ -353,6 +378,16 @@ func (id *CreditNoteID) UnmarshalText(text []byte) error {
 }
 func (id *CreditNoteLineID) UnmarshalText(text []byte) error {
 	parsed, err := ParseCreditNoteLineID(string(text))
+	*id = parsed
+	return err
+}
+func (id *TaxRateID) UnmarshalText(text []byte) error {
+	parsed, err := ParseTaxRateID(string(text))
+	*id = parsed
+	return err
+}
+func (id *InvoiceTaxLineID) UnmarshalText(text []byte) error {
+	parsed, err := ParseInvoiceTaxLineID(string(text))
 	*id = parsed
 	return err
 }

@@ -93,6 +93,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	customerSession := billing.CustomerSessionID(uuid.New())
 	discount := billing.DiscountID(uuid.New())
 	discountCode := billing.DiscountCodeID(uuid.New())
+	taxRate := billing.TaxRateID(uuid.New())
 	price, _ := billing.ParsePriceID("pro:monthly:v1")
 	rev := int64(3)
 	for _, c := range []struct {
@@ -432,6 +433,21 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		}},
 		{"PATCH /v1/discount-codes/{id}", "/v1/discount-codes/" + discountCode.String(), "", billing.UpdateDiscountCodeParams{Status: billing.DiscountCodeStatusInactive}, func(c *Client) error {
 			_, err := c.Discounts().UpdateCode(ctx, discountCode, billing.UpdateDiscountCodeParams{Status: billing.DiscountCodeStatusInactive})
+			return err
+		}},
+		{"POST /v1/tax-rates", "/v1/tax-rates", "", billing.CreateTaxRateParams{DisplayName: "NY Sales Tax", Country: "US", State: new("NY"), TaxType: billing.TaxTypeSalesTax, RatePPM: 88750}, func(c *Client) error {
+			_, err := c.TaxRates().Create(ctx, billing.CreateTaxRateParams{DisplayName: "NY Sales Tax", Country: "US", State: new("NY"), TaxType: billing.TaxTypeSalesTax, RatePPM: 88750})
+			return err
+		}},
+		{"GET /v1/tax-rates", "/v1/tax-rates", "", billing.TaxRateListParams{Country: "US", Active: new(true)}, func(c *Client) error {
+			return drain(c.TaxRates().List(ctx, billing.TaxRateListParams{Country: "US", Active: new(true)}))
+		}},
+		{"GET /v1/tax-rates/{id}", "/v1/tax-rates/" + taxRate.String(), "", nil, func(c *Client) error {
+			_, err := c.TaxRates().Get(ctx, taxRate)
+			return err
+		}},
+		{"PATCH /v1/tax-rates/{id}", "/v1/tax-rates/" + taxRate.String(), "", billing.UpdateTaxRateParams{Active: new(false)}, func(c *Client) error {
+			_, err := c.TaxRates().Update(ctx, taxRate, billing.UpdateTaxRateParams{Active: new(false)})
 			return err
 		}},
 		{"GET /v1/events", "/v1/events", "", billing.EventListParams{Cursor: "c", Limit: 10}, func(c *Client) error {

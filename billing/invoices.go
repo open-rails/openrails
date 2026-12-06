@@ -75,6 +75,9 @@ type CreateInvoiceParams struct {
 	DueAt *time.Time `json:"due_at,omitempty"`
 	// Metadata holds optional merchant key-value pairs on the invoice.
 	Metadata map[string]string `json:"metadata,omitempty"`
+	// TaxAddress optionally overrides the customer's stored tax address when
+	// calculating tax for this invoice.
+	TaxAddress *TaxAddress `json:"tax_address,omitempty"`
 }
 
 // UpdateInvoiceParams updates an editable draft merchant invoice
@@ -161,17 +164,23 @@ type Invoice struct {
 	// open or paid) and kept through every later transition; null on a draft.
 	// Each merchant numbers its own invoices from 1, consecutively in the order
 	// they were finalized.
-	Number         *int64           `json:"number"`
-	Currency       catalog.Currency `json:"currency"`
-	Subtotal       catalog.Decimal  `json:"subtotal"`
-	DiscountAmount catalog.Decimal  `json:"discount_amount"`
-	Total          catalog.Decimal  `json:"total"`
+	Number             *int64           `json:"number"`
+	Currency           catalog.Currency `json:"currency"`
+	Subtotal           catalog.Decimal  `json:"subtotal"`
+	DiscountAmount     catalog.Decimal  `json:"discount_amount"`
+	TaxAmount          catalog.Decimal  `json:"tax_amount"`
+	TaxInclusiveAmount catalog.Decimal  `json:"tax_inclusive_amount"`
+	Total              catalog.Decimal  `json:"total"`
 	// CreditedAmount is the cumulative applied_to_invoice_amount from credit
 	// notes reducing what is due on this invoice without mutating Total.
 	CreditedAmount catalog.Decimal `json:"credited_amount"`
 	// AmountDue is what remains owed on this invoice (0 when paid or void).
-	AmountDue catalog.Decimal   `json:"amount_due"`
-	Discount  *DiscountSnapshot `json:"discount"`
+	AmountDue     catalog.Decimal   `json:"amount_due"`
+	Discount      *DiscountSnapshot `json:"discount"`
+	TaxAddress    *TaxAddress       `json:"tax_address"`
+	TaxExempt     TaxExempt         `json:"tax_exempt"`
+	CustomerTaxID *TaxID            `json:"customer_tax_id"`
+	TaxLines      []TaxLine         `json:"tax_lines"`
 	// DueAt is when the invoice is due, if set.
 	DueAt *time.Time `json:"due_at"`
 	// Memo is an optional merchant memo attached to the invoice.
@@ -268,11 +277,13 @@ type InvoiceLine struct {
 	Source      *string    `json:"source"`
 	Description string     `json:"description"`
 	// Quantity is null on a recurring line of a price without seats.
-	Quantity       *int               `json:"quantity"`
-	UnitAmount     catalog.Decimal    `json:"unit_amount"`
-	Amount         catalog.Decimal    `json:"amount"`
-	DiscountAmount catalog.Decimal    `json:"discount_amount"`
-	Ownership      *catalog.Ownership `json:"ownership"`
+	Quantity           *int               `json:"quantity"`
+	UnitAmount         catalog.Decimal    `json:"unit_amount"`
+	Amount             catalog.Decimal    `json:"amount"`
+	DiscountAmount     catalog.Decimal    `json:"discount_amount"`
+	TaxAmount          catalog.Decimal    `json:"tax_amount"`
+	TaxInclusiveAmount catalog.Decimal    `json:"tax_inclusive_amount"`
+	Ownership          *catalog.Ownership `json:"ownership"`
 	// BillingIntervalHours is set on a recurring line, whose subscription
 	// renews every interval (for Quantity seats on a per-seat price).
 	BillingIntervalHours  *int                `json:"billing_interval_hours"`

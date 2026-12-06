@@ -107,11 +107,14 @@ var operationShapes = func() map[string]shape {
 	})
 	nonexecution := keys("submitted_at code reason").with(map[string]shape{"binding": binding})
 	rebillDecline := keys("declined_at response_code provider_reference issuer_code issuer_text card_bin response_text").with(map[string]shape{"binding": binding})
-	renewal := keys("psp_id subscription_id customer_id from_price_id from_product_id price_id product_id product_name quantity amount:amount subtotal:amount discount_amount:amount currency " +
+	renewal := keys("psp_id subscription_id customer_id from_price_id from_product_id price_id product_id product_name quantity amount:amount subtotal:amount discount_amount:amount tax_amount:amount tax_inclusive_amount:amount currency " +
 		"period_start period_end access_duration_hours provider_access_default scheduled_change_at price_migration_id recurring_interval_months calendar_anchor " +
-		"calendar_access_default subscription_discount_id discount_id discount_code_id").with(map[string]shape{
+		"calendar_access_default subscription_discount_id discount_id discount_code_id tax_provider tax_calculation_id tax_exempt").with(map[string]shape{
 		"credit_grant":      keys("amount:amount currency expires_after_days starts_at expires_at"),
 		"discount_snapshot": keys("discount_id discount_code_id code name kind percent_bps amount:amount currency duration duration_cycles"),
+		"tax_address":       keys("country state postal_code city line1"),
+		"customer_tax_id":   keys("type value"),
+		"tax_lines":         keys("position line_position tax_rate_id display_name jurisdiction tax_type rate_ppm inclusive taxable_amount:amount tax_amount:amount taxability_reason provider_ref"),
 	})
 	refundPayload := keys("original_payment_id reservation_id amount_cents:amount currency reason refund_reason revoke_access provider_target provider_transaction_id")
 	refundEvidence := keys("provider_refund_id refund_status recovered_receipt verified_existing destructive_no_effect status_code response_code failure_reason").

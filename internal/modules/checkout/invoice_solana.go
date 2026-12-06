@@ -69,13 +69,13 @@ func (s *Collector) paySolana(ctx context.Context, in InvoicePayInput, target pa
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	options = FilterDiscountedOptions(options, target.discountAmount > 0 || target.creditedAmount > 0, in.Prices)
+	options = FilterDiscountedOptions(options, target.discountAmount > 0 || target.taxAmount > 0 || target.creditedAmount > 0, in.Prices)
 	option, err := SolanaOption(options, in.Solana.PSPID)
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
 	if target.recurring {
-		if len(in.Prices) != 1 || target.discountAmount > 0 || target.creditedAmount > 0 {
+		if len(in.Prices) != 1 || target.discountAmount > 0 || target.taxAmount > 0 || target.creditedAmount > 0 {
 			return InvoiceCharge{}, invoices.ErrOptionMissing
 		}
 		return InvoiceCharge{}, s.startSolanaSubscribe(ctx, target, attemptID, option.PSPID, token, in.Prices[0], uuid.Nil)

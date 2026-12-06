@@ -246,6 +246,22 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}); err != nil {
 		return fmt.Errorf("add webhook deliver worker: %w", err)
 	}
+	if err := addWorker(workers, &riverjobs.TaxCommitWorker{
+		DB:         r.DB,
+		Clock:      clock,
+		Calculator: r.TaxCalculator,
+		Log:        r.Log,
+	}); err != nil {
+		return fmt.Errorf("add tax commit worker: %w", err)
+	}
+	if err := addWorker(workers, &riverjobs.TaxReverseWorker{
+		DB:         r.DB,
+		Clock:      clock,
+		Calculator: r.TaxCalculator,
+		Log:        r.Log,
+	}); err != nil {
+		return fmt.Errorf("add tax reverse worker: %w", err)
+	}
 	if err := addWorker(workers, &riverjobs.ContactErasureWorker{Eraser: erasure.Eraser{DB: r.DB, Admissions: r.DestructiveAdmissions, Recipients: r.Recipients, Clock: r.Clock}}); err != nil {
 		return fmt.Errorf("add contact erasure worker: %w", err)
 	}

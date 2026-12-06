@@ -27,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -117,6 +118,7 @@ func (s *Service) now() time.Time {
 type Invoice struct {
 	gen.BillingInvoice
 	Lines           []gen.BillingInvoiceLine
+	TaxLines        []gen.BillingInvoiceTaxLine
 	PriceReferences map[uuid.UUID]billing.PriceID
 	// Reg holds the merchant's units when the invoice is in one.
 	Reg currency.Registry
@@ -180,12 +182,22 @@ func (o *Invoice) AmountDue() int64 {
 // the caller's: they come from the live attempt and the routing.
 func (o *Invoice) View(nextAction *billing.NextAction, options []billing.PaymentOption) (billing.Invoice, error) {
 	money := moneyutil.Wire{Reg: o.Reg}
+	taxExempt := billing.TaxExempt(o.TaxExempt)
+	if taxExempt == "" {
+		taxExempt = billing.TaxExemptNone
+	}
 	out := billing.Invoice{
 		ID: billing.InvoiceID(o.ID), CustomerID: billing.CustomerID(o.CustomerID), Origin: billing.InvoiceOrigin(o.Origin),
 		Status: billing.InvoiceStatus(o.Status), Number: o.Number, Currency: catalog.Currency(o.Currency),
-		Subtotal: money.Amount(o.Subtotal, o.Currency), DiscountAmount: money.Amount(o.DiscountAmount, o.Currency), Total: money.Amount(o.Total, o.Currency),
+		Subtotal: money.Amount(o.Subtotal, o.Currency), DiscountAmount: money.Amount(o.DiscountAmount, o.Currency),
+		TaxAmount: money.Amount(o.TaxAmount, o.Currency), TaxInclusiveAmount: money.Amount(o.TaxInclusiveAmount, o.Currency),
+		Total:          money.Amount(o.Total, o.Currency),
 		CreditedAmount: money.Amount(o.CreditedAmount, o.Currency), AmountDue: money.Amount(o.AmountDue(), o.Currency),
-		DueAt: o.DueAt, Memo: o.Memo,
+		TaxAddress:    tax.ParseStoredAddress(o.TaxAddress),
+		TaxExempt:     taxExempt,
+		CustomerTaxID: tax.ParseStoredTaxID(o.CustomerTaxID),
+		TaxLines:      tax.WireInvoiceTaxLines(&money, o.Currency, o.TaxLines),
+		DueAt:         o.DueAt, Memo: o.Memo,
 		CollectionOwner: billing.InvoiceCollectionOwner(o.CollectionOwner), CollectionMethod: billing.InvoiceCollectionMethod(o.CollectionMethod),
 		Lines: make([]billing.InvoiceLine, 0, len(o.Lines)), PaymentOptions: []billing.PaymentOption{},
 		Payment:     billing.PaymentState{Status: billing.PaymentIntentStatus(o.PaymentStatus)},
@@ -247,6 +259,7 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 	}
 	for _, l := range o.Lines {
 		line := billing.InvoiceLine{ID: billing.InvoiceLineID(l.ID), Description: l.Description, Quantity: intPtr(l.Quantity), UnitAmount: money.Amount(l.UnitAmount, o.Currency), Amount: money.Amount(l.Amount, o.Currency), DiscountAmount: money.Amount(l.DiscountAmount, o.Currency),
+			TaxAmount: money.Amount(l.TaxAmount, o.Currency), TaxInclusiveAmount: money.Amount(l.TaxInclusiveAmount, o.Currency),
 			BillingIntervalHours: intPtr(l.BillingIntervalHours), BillingIntervalMonths: intPtr(l.BillingIntervalMonths), AccessDurationHours: intPtr(l.AccessDurationHours), Source: l.Source}
 		if l.ProductID != nil && l.Ownership != nil {
 			product, ownership := billing.ProductID(*l.ProductID), catalog.Ownership(*l.Ownership)

@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -270,9 +271,9 @@ func (s *Service) ExecuteRefund(ctx context.Context, paymentID uuid.UUID, req bi
 		if err := q.LockAdminRefund(ctx, adminRefundLockKey(paymentID.String())); err != nil {
 			return fmt.Errorf("lock refund: %w", err)
 		}
-		txDB := db.NewWithPgxTx(s.Log, tx)
+		txDB := s.rt.DB.NewWithPgxTx(tx)
 		paymentService := payments.NewPaymentService(txDB, s.rt.Clock)
-		result, err := s.prepareRefund(ctx, txDB, paymentService, paymentID, req, idempotencyKey)
+		result, err := s.prepareRefund(ctx, txDB, paymentService, paymentID, req, idempotencyKey, nil)
 		if err != nil {
 			return err
 		}
@@ -378,7 +379,7 @@ func refundAmountCents(currency string, amountNative int64) (moneyutil.Cents, er
 	return cents, nil
 }
 
-func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService *payments.PaymentService, paymentID uuid.UUID, req billing.RefundPaymentParams, idempotencyKey string) (*adminRefundPrepared, error) {
+func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService *payments.PaymentService, paymentID uuid.UUID, req billing.RefundPaymentParams, idempotencyKey string, taxReversedOverride *int64) (*adminRefundPrepared, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -455,8 +456,30 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		stripeRefundTargetID = refundTargetID
 	}
 
+	taxReversed := taxReversedOverride
+	if taxReversed == nil && payment.InvoiceID != nil {
+		inv, err := txDB.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: *payment.InvoiceID})
+		if err != nil && !db.IsNotFound(err) {
+			return nil, fmt.Errorf("load invoice for refund tax reversal: %w", err)
+		}
+		if err == nil {
+			invTaxTotal := inv.TaxAmount + inv.TaxInclusiveAmount
+			if invTaxTotal > 0 {
+				sums, err := txDB.Gen(ctx).SumInvoiceTaxReversed(ctx, gen.SumInvoiceTaxReversedParams{MerchantID: mid.UUID(), InvoiceID: inv.ID})
+				if err != nil {
+					return nil, fmt.Errorf("sum invoice tax reversed: %w", err)
+				}
+				priorTaxReversed := sums.CnTaxReversed + sums.CnTaxInclusiveReversed + sums.StandaloneRefundTaxReversed
+				priorGrossReversed := sums.CnGrossReversed + sums.StandaloneRefundGross
+				remTax := max(invTaxTotal-priorTaxReversed, 0)
+				rev := tax.ProRataGrossTaxReversal(amount, inv.Total, invTaxTotal, priorGrossReversed, remTax, tax.MinorUnitStep(inv.Currency))
+				taxReversed = &rev
+			}
+		}
+	}
+
 	reservationMetadata := adminRefundMetadata(idempotencyKey, req, amount, "pending", "")
-	reservation, err := paymentService.ReserveRefund(ctx, paymentID, adminRefundReservationTransactionID(paymentID, idempotencyKey), amount, adminRefundReason(req), reservationMetadata)
+	reservation, err := paymentService.ReserveRefundWithTax(ctx, paymentID, adminRefundReservationTransactionID(paymentID, idempotencyKey), amount, adminRefundReason(req), reservationMetadata, taxReversed)
 	if err != nil {
 		return nil, fmt.Errorf("reserve refund: %w", err)
 	}
@@ -887,6 +910,10 @@ func PaymentRefunded(p *models.Payment, amountRefunded int64) (billing.Payment, 
 	if p.RefundReason != nil {
 		reason := billing.RefundReason(*p.RefundReason)
 		out.RefundReason = &reason
+	}
+	if p.TaxReversedAmount != nil {
+		amt := money.Amount(*p.TaxReversedAmount, p.Currency)
+		out.TaxReversedAmount = &amt
 	}
 	if p.RefundedPaymentID != nil {
 		original := billing.PaymentID(*p.RefundedPaymentID)

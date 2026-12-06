@@ -424,6 +424,9 @@ type MerchantSettings struct {
 	// Accounting is how the merchant's books are dated; a patch replaces it
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
+	// Tax configures tax calculation (none, manual tax_rates, or external
+	// TaxCalculator); a patch replaces it whole.
+	Tax *TaxSettings `json:"tax,omitempty"`
 	// PricingUnits are the merchant's own units (PricingUnit), at most 32.
 	// They join the currency registry for this merchant alone: credit balances,
 	// credit grants and prices may count them; receivables and the money

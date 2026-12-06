@@ -69,8 +69,12 @@ type CheckoutSession struct {
 	Currency            catalog.Currency      `json:"currency"`
 	Subtotal            catalog.Decimal       `json:"subtotal"`
 	DiscountAmount      catalog.Decimal       `json:"discount_amount"`
+	TaxAmount           catalog.Decimal       `json:"tax_amount"`
+	TaxInclusiveAmount  catalog.Decimal       `json:"tax_inclusive_amount"`
 	Total               catalog.Decimal       `json:"total"`
 	Discount            *DiscountSnapshot     `json:"discount"`
+	TaxAddress          *TaxAddress           `json:"tax_address"`
+	TaxLines            []TaxLine             `json:"tax_lines"`
 	Lines               []CheckoutSessionLine `json:"lines"`
 	Payment             PaymentState          `json:"payment"`
 	PaymentOptions      []PaymentOption       `json:"payment_options"`
@@ -101,6 +105,8 @@ type CheckoutSessionLine struct {
 	UnitAmount            catalog.Decimal `json:"unit_amount"`
 	Amount                catalog.Decimal `json:"amount"`
 	DiscountAmount        catalog.Decimal `json:"discount_amount"`
+	TaxAmount             catalog.Decimal `json:"tax_amount"`
+	TaxInclusiveAmount    catalog.Decimal `json:"tax_inclusive_amount"`
 	BillingIntervalHours  *int            `json:"billing_interval_hours"`
 	BillingIntervalMonths *int            `json:"billing_interval_months"`
 	AccessDurationHours   *int            `json:"access_duration_hours"`
@@ -112,6 +118,7 @@ type CreateCheckoutSessionParams struct {
 	CustomerID    CustomerID            `json:"customer_id"`
 	Lines         []LineParams          `json:"lines"`
 	DiscountCode  string                `json:"discount_code,omitempty"`
+	TaxAddress    *TaxAddress           `json:"tax_address,omitempty"`
 	ExpectedTotal *catalog.Decimal      `json:"expected_total,omitempty"`
 	PayURL        *CheckoutPayURLParams `json:"pay_url,omitempty"`
 	Attribution   *Attribution          `json:"attribution,omitempty"`
@@ -136,6 +143,7 @@ type CreateMyCheckoutSessionParams struct {
 	DraftID          CheckoutSessionID       `json:"draft_id,omitzero"`
 	ExpectedRevision *int64                  `json:"expected_revision,omitempty"`
 	DiscountCode     string                  `json:"discount_code,omitempty"`
+	TaxAddress       *TaxAddress             `json:"tax_address,omitempty"`
 	ExpectedTotal    *catalog.Decimal        `json:"expected_total,omitempty"`
 	Payment          *PaymentParams          `json:"payment,omitempty"`
 	Reusable         *bool                   `json:"reusable,omitempty"`
@@ -158,6 +166,7 @@ type CheckoutSessionListParams struct {
 type PreviewMyCheckoutSessionParams struct {
 	Lines        []LineParams `json:"lines"`
 	DiscountCode string       `json:"discount_code,omitempty"`
+	TaxAddress   *TaxAddress  `json:"tax_address,omitempty"`
 }
 
 // SetDraftLineParams puts a price in the customer's draft, or changes its

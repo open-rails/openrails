@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -125,14 +126,15 @@ func RequestDigest(params billing.CreateCreditNoteParams) []byte {
 
 // ComputedLine is one validated, priced credit note line in native units.
 type ComputedLine struct {
-	Position      int32
-	Type          billing.CreditNoteLineType
-	InvoiceLineID *uuid.UUID
-	Description   string
-	Quantity      *int32
-	UnitAmount    int64
-	Amount        int64
-	TaxAmount     int64
+	Position           int32
+	Type               billing.CreditNoteLineType
+	InvoiceLineID      *uuid.UUID
+	Description        string
+	Quantity           *int32
+	UnitAmount         int64
+	Amount             int64
+	TaxAmount          int64
+	TaxInclusiveAmount int64
 }
 
 // ComputedCreditNote is the validated, priced plan for a credit note.
@@ -143,6 +145,7 @@ type ComputedCreditNote struct {
 	Currency               string
 	Subtotal               int64
 	TaxAmount              int64
+	TaxInclusiveAmount     int64
 	Total                  int64
 	RefundAmount           int64
 	CreditAmount           int64
@@ -159,15 +162,20 @@ type ComputedCreditNote struct {
 
 // InvoiceState holds the authoritative DB state of the invoice being credited.
 type InvoiceState struct {
-	Invoice            gen.BillingInvoice
-	Lines              []gen.BillingInvoiceLine
-	PriorCNTotal       int64
-	StandaloneRefunded int64
-	PriorLineCredited  map[uuid.UUID]int64
-	RefundablePayments []gen.ListInvoiceRefundablePaymentsRow
-	InvoiceAmountDue   int64
-	Reg                currency.Registry
-	Now                time.Time
+	Invoice                          gen.BillingInvoice
+	Lines                            []gen.BillingInvoiceLine
+	PriorCNTotal                     int64
+	PriorNetCredited                 int64
+	PriorInvoiceTaxExclusiveReversed int64
+	PriorInvoiceTaxInclusiveReversed int64
+	StandaloneRefunded               int64
+	PriorLineCredited                map[uuid.UUID]int64
+	PriorLineTaxCredited             map[uuid.UUID]int64
+	PriorLineTaxInclusiveCredited    map[uuid.UUID]int64
+	RefundablePayments               []gen.ListInvoiceRefundablePaymentsRow
+	InvoiceAmountDue                 int64
+	Reg                              currency.Registry
+	Now                              time.Time
 }
 
 // Compute validates params against the authoritative invoice state and computes
@@ -199,7 +207,11 @@ func Compute(params billing.CreateCreditNoteParams, st InvoiceState) (*ComputedC
 
 	computedLines := make([]ComputedLine, 0, len(params.Lines))
 	lineTotals := make(map[uuid.UUID]int64)
-	var subtotal, taxTotal int64
+	lineTaxTotals := make(map[uuid.UUID]int64)
+	lineTaxInclTotals := make(map[uuid.UUID]int64)
+	taxStep := tax.MinorUnitStep(inv.Currency)
+	invNetSubtotal := max(inv.Subtotal-inv.DiscountAmount, 0)
+	var subtotal, taxTotal, taxInclusiveTotal int64
 
 	for i, lp := range params.Lines {
 		prefix := fmt.Sprintf("lines[%d]", i)
@@ -280,16 +292,57 @@ func Compute(params billing.CreateCreditNoteParams, st InvoiceState) (*ComputedC
 			return nil, err
 		}
 
-		if lineType == billing.CreditNoteLineInvoiceLineItem {
-			lineNet := il.Amount - il.DiscountAmount
-			if lineNet < 0 {
-				lineNet = 0
+		invRemExclTax := max(inv.TaxAmount-st.PriorInvoiceTaxExclusiveReversed-taxTotal, 0)
+		invRemInclTax := max(inv.TaxInclusiveAmount-st.PriorInvoiceTaxInclusiveReversed-taxInclusiveTotal, 0)
+		var lineTaxIncl int64
+
+		if lp.TaxAmount != nil {
+			if lineTax > 0 && inv.TaxAmount == 0 {
+				return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "tax_amount cannot be positive on an invoice with no exclusive tax").WithParam(prefix + ".tax_amount")
 			}
+			if lineTax > invRemExclTax {
+				return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "line tax_amount exceeds remaining reversible tax on the invoice").WithParam(prefix + ".tax_amount")
+			}
+		}
+
+		if lineType == billing.CreditNoteLineInvoiceLineItem {
+			lineNet := max(il.Amount-il.DiscountAmount, 0)
 			prior := st.PriorLineCredited[il.ID] + lineTotals[il.ID]
 			if lineAmount > lineNet-prior {
 				return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "line credit amount exceeds remaining creditable net amount on invoice line").WithParam(prefix)
 			}
+			lineRemTax := max(il.TaxAmount-st.PriorLineTaxCredited[il.ID]-lineTaxTotals[il.ID], 0)
+			if lp.TaxAmount != nil && il.TaxAmount > 0 && lineTax > lineRemTax {
+				return nil, apperr.New(http.StatusConflict, billing.CodeCreditNoteExceedsInvoice, "line tax_amount exceeds remaining reversible tax on invoice line").WithParam(prefix + ".tax_amount")
+			}
+			if lp.TaxAmount == nil && inv.TaxAmount > 0 {
+				if il.TaxAmount > 0 {
+					exhausting := lineAmount == lineNet-prior || (invNetSubtotal > 0 && st.PriorNetCredited+subtotal+lineAmount >= invNetSubtotal)
+					lineTax = tax.ProRataLineTaxReversal(lineAmount, lineNet, il.TaxAmount, lineRemTax, invRemExclTax, exhausting, taxStep)
+				} else if invNetSubtotal > 0 {
+					// Invoice-level external tax with zero per-line breakdown: prorate at invoice level.
+					lineTax = tax.ProRataCustomLineTaxReversal(lineAmount, invNetSubtotal, inv.TaxAmount, st.PriorNetCredited+subtotal, invRemExclTax, taxStep)
+				}
+			}
+			if inv.TaxInclusiveAmount > 0 && invRemInclTax > 0 {
+				if il.TaxInclusiveAmount > 0 {
+					lineRemInclTax := max(il.TaxInclusiveAmount-st.PriorLineTaxInclusiveCredited[il.ID]-lineTaxInclTotals[il.ID], 0)
+					exhaustingIncl := lineAmount == lineNet-prior || (inv.Total > 0 && st.PriorCNTotal+st.StandaloneRefunded+subtotal+lineAmount >= inv.Total)
+					lineTaxIncl = tax.ProRataLineTaxReversal(lineAmount, lineNet, il.TaxInclusiveAmount, lineRemInclTax, invRemInclTax, exhaustingIncl, taxStep)
+				} else if inv.Total > 0 {
+					lineTaxIncl = tax.ProRataGrossTaxReversal(lineAmount, inv.Total, inv.TaxInclusiveAmount, st.PriorCNTotal+st.StandaloneRefunded+subtotal, invRemInclTax, taxStep)
+				}
+			}
 			lineTotals[il.ID] += lineAmount
+			lineTaxTotals[il.ID] += lineTax
+			lineTaxInclTotals[il.ID] += lineTaxIncl
+		} else {
+			if lp.TaxAmount == nil && inv.TaxAmount > 0 && invNetSubtotal > 0 {
+				lineTax = tax.ProRataCustomLineTaxReversal(lineAmount, invNetSubtotal, inv.TaxAmount, st.PriorNetCredited+subtotal, invRemExclTax, taxStep)
+			}
+			if inv.TaxInclusiveAmount > 0 && invRemInclTax > 0 && inv.Total > 0 {
+				lineTaxIncl = tax.ProRataGrossTaxReversal(lineAmount, inv.Total, inv.TaxInclusiveAmount, st.PriorCNTotal+st.StandaloneRefunded+subtotal, invRemInclTax, taxStep)
+			}
 		}
 
 		if subtotal > math.MaxInt64-lineAmount {
@@ -300,16 +353,21 @@ func Compute(params billing.CreateCreditNoteParams, st InvoiceState) (*ComputedC
 			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note tax_amount overflows").WithParam("lines")
 		}
 		taxTotal += lineTax
+		if taxInclusiveTotal > math.MaxInt64-lineTaxIncl {
+			return nil, apperr.New(http.StatusBadRequest, billing.CodeCreditNoteInvalid, "credit note tax_inclusive_amount overflows").WithParam("lines")
+		}
+		taxInclusiveTotal += lineTaxIncl
 
 		computedLines = append(computedLines, ComputedLine{
-			Position:      int32(i),
-			Type:          lineType,
-			InvoiceLineID: ilID,
-			Description:   *descPtr,
-			Quantity:      qty,
-			UnitAmount:    unitAmount,
-			Amount:        lineAmount,
-			TaxAmount:     lineTax,
+			Position:           int32(i),
+			Type:               lineType,
+			InvoiceLineID:      ilID,
+			Description:        *descPtr,
+			Quantity:           qty,
+			UnitAmount:         unitAmount,
+			Amount:             lineAmount,
+			TaxAmount:          lineTax,
+			TaxInclusiveAmount: lineTaxIncl,
 		})
 	}
 
@@ -431,6 +489,7 @@ func Compute(params billing.CreateCreditNoteParams, st InvoiceState) (*ComputedC
 		Currency:               inv.Currency,
 		Subtotal:               subtotal,
 		TaxAmount:              taxTotal,
+		TaxInclusiveAmount:     taxInclusiveTotal,
 		Total:                  total,
 		RefundAmount:           refundAmt,
 		CreditAmount:           creditAmt,
@@ -576,6 +635,7 @@ func View(reg currency.Registry, row gen.BillingCreditNote, lines []gen.BillingC
 		Currency:               catalog.Currency(row.Currency),
 		Subtotal:               money.Amount(row.Subtotal, row.Currency),
 		TaxAmount:              money.Amount(row.TaxAmount, row.Currency),
+		TaxInclusiveAmount:     money.Amount(row.TaxInclusiveAmount, row.Currency),
 		Total:                  money.Amount(row.Total, row.Currency),
 		RefundAmount:           money.Amount(row.RefundAmount, row.Currency),
 		CreditAmount:           money.Amount(row.CreditAmount, row.Currency),
@@ -602,13 +662,14 @@ func View(reg currency.Registry, row gen.BillingCreditNote, lines []gen.BillingC
 	}
 	for _, l := range lines {
 		wl := billing.CreditNoteLine{
-			ID:          billing.CreditNoteLineID(l.ID),
-			Position:    int(l.Position),
-			Type:        billing.CreditNoteLineType(l.Type),
-			Description: l.Description,
-			UnitAmount:  money.Amount(l.UnitAmount, row.Currency),
-			Amount:      money.Amount(l.Amount, row.Currency),
-			TaxAmount:   money.Amount(l.TaxAmount, row.Currency),
+			ID:                 billing.CreditNoteLineID(l.ID),
+			Position:           int(l.Position),
+			Type:               billing.CreditNoteLineType(l.Type),
+			Description:        l.Description,
+			UnitAmount:         money.Amount(l.UnitAmount, row.Currency),
+			Amount:             money.Amount(l.Amount, row.Currency),
+			TaxAmount:          money.Amount(l.TaxAmount, row.Currency),
+			TaxInclusiveAmount: money.Amount(l.TaxInclusiveAmount, row.Currency),
 		}
 		if l.InvoiceLineID != nil {
 			id := billing.InvoiceLineID(*l.InvoiceLineID)
@@ -633,6 +694,7 @@ func PreviewView(reg currency.Registry, c *ComputedCreditNote) (billing.CreditNo
 		Currency:               catalog.Currency(c.Currency),
 		Subtotal:               money.Amount(c.Subtotal, c.Currency),
 		TaxAmount:              money.Amount(c.TaxAmount, c.Currency),
+		TaxInclusiveAmount:     money.Amount(c.TaxInclusiveAmount, c.Currency),
 		Total:                  money.Amount(c.Total, c.Currency),
 		RefundAmount:           money.Amount(c.RefundAmount, c.Currency),
 		CreditAmount:           money.Amount(c.CreditAmount, c.Currency),
@@ -645,12 +707,13 @@ func PreviewView(reg currency.Registry, c *ComputedCreditNote) (billing.CreditNo
 	}
 	for _, l := range c.Lines {
 		wl := billing.CreditNoteLine{
-			Position:    int(l.Position),
-			Type:        l.Type,
-			Description: l.Description,
-			UnitAmount:  money.Amount(l.UnitAmount, c.Currency),
-			Amount:      money.Amount(l.Amount, c.Currency),
-			TaxAmount:   money.Amount(l.TaxAmount, c.Currency),
+			Position:           int(l.Position),
+			Type:               l.Type,
+			Description:        l.Description,
+			UnitAmount:         money.Amount(l.UnitAmount, c.Currency),
+			Amount:             money.Amount(l.Amount, c.Currency),
+			TaxAmount:          money.Amount(l.TaxAmount, c.Currency),
+			TaxInclusiveAmount: money.Amount(l.TaxInclusiveAmount, c.Currency),
 		}
 		if l.InvoiceLineID != nil {
 			id := billing.InvoiceLineID(*l.InvoiceLineID)

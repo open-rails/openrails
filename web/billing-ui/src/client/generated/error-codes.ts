@@ -177,6 +177,9 @@ export type OpenRailsErrorCode =
   | "subscription_not_active"
   | "subscription_paid_through"
   | "subscription_resumable"
+  | "tax_address_required"
+  | "tax_calculation_failed"
+  | "tax_rate_conflict"
   | "too_many_buckets"
   | "total_changed"
   | "unknown_field"
@@ -373,6 +376,9 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   subscription_not_active: { status: 409, type: "invalid_request_error", meaning: "The subscription is not active." },
   subscription_paid_through: { status: 409, type: "invalid_request_error", meaning: "A canceled subscription to this product is still paid; buy again once its paid period ends." },
   subscription_resumable: { status: 409, type: "invalid_request_error", meaning: "A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again." },
+  tax_address_required: { status: 400, type: "invalid_request_error", meaning: "A tax address is required by the merchant's tax settings before pricing or freezing this checkout." },
+  tax_calculation_failed: { status: 503, type: "api_error", meaning: "External tax calculation failed and the merchant's tax fallback policy is fail_closed." },
+  tax_rate_conflict: { status: 409, type: "invalid_request_error", meaning: "An active manual tax rate already exists for this country, state, postal code prefix, and tax type." },
   too_many_buckets: { status: 400, type: "invalid_request_error", meaning: "The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval." },
   total_changed: { status: 409, type: "invalid_request_error", meaning: "The total changed. Preview it again." },
   unknown_field: { status: 400, type: "invalid_request_error", meaning: "The JSON body names a field the route does not accept; param is the field." },
