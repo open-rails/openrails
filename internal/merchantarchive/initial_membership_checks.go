@@ -142,7 +142,7 @@ func validateInitialEnrollmentReference(ctx context.Context, q *gen.Queries, op 
 		}
 		return nil
 	}
-	if p.Terms.Adds != nil {
+	if p.Terms.Adds != nil || p.Terms.ItemChange != nil {
 		return nil
 	}
 	if p.Upgrade() {

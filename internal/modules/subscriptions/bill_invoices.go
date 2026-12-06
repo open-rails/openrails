@@ -98,9 +98,67 @@ func renewalBill(ctx context.Context, d *db.DB, params *RenewMembershipParams, s
 		h := int(t.PeriodEnd.Sub(t.PeriodStart) / time.Hour)
 		interval = &h
 	}
-	b := observed.Bill{PSPID: renewalPaymentPSPID(params, sub), CustomerID: t.CustomerID, SubscriptionID: &t.SubscriptionID, Owner: string(sub.CollectionPolicy), Kind: "renewal", SourceKind: "accepted_renewal", SourceKey: t.SubscriptionID.String() + ":" + boundary.UTC().Format(time.RFC3339Nano), Currency: t.Currency, Total: t.Amount, PeriodStart: t.PeriodStart, PeriodEnd: t.PeriodEnd, DueAt: boundary, Payment: p, Lines: []observed.Line{{PriceID: &t.PriceID, ProductID: &t.ProductID, Description: t.ProductName, Quantity: t.Quantity, UnitAmount: t.UnitAmount(), Amount: t.GrossAmount(), DiscountAmount: t.DiscountAmount, TaxAmount: t.TaxAmount, BillingIntervalHours: interval, BillingIntervalMonths: t.RecurringIntervalMonths, AccessDurationHours: t.AccessDurationHours, ProviderAccessDefault: t.ProviderAccessDefault}}}
-	if b.Lines[0].Description == "" {
-		b.Lines[0].Description = "Subscription renewal"
+	var lines []observed.Line
+	if len(t.Items) > 0 {
+		lines = make([]observed.Line, 0, len(t.Items))
+		for _, item := range t.Items {
+			desc := item.Description
+			if desc == "" {
+				desc = item.ProductName
+			}
+			if desc == "" {
+				desc = "Subscription renewal"
+			}
+			itemID := item.SubscriptionItemID
+			priceID := item.PriceID
+			productID := item.ProductID
+			lines = append(lines, observed.Line{
+				SubscriptionItemID:    &itemID,
+				PriceID:               &priceID,
+				ProductID:             &productID,
+				Description:           desc,
+				Quantity:              CloneQuantity(item.Quantity),
+				UnitAmount:            item.UnitAmount,
+				Amount:                item.Amount,
+				DiscountAmount:        item.DiscountAmount,
+				TaxAmount:             item.TaxAmount,
+				TaxInclusiveAmount:    item.TaxInclusiveAmount,
+				BillingIntervalHours:  interval,
+				BillingIntervalMonths: t.RecurringIntervalMonths,
+				AccessDurationHours:   item.AccessDurationHours,
+				ProviderAccessDefault: item.ProviderAccessDefault,
+			})
+		}
+	} else {
+		desc := t.ProductName
+		if desc == "" {
+			desc = "Subscription renewal"
+		}
+		lines = []observed.Line{{PriceID: &t.PriceID, ProductID: &t.ProductID, Description: desc, Quantity: t.Quantity, UnitAmount: t.UnitAmount(), Amount: t.GrossAmount(), DiscountAmount: t.DiscountAmount, TaxAmount: t.TaxAmount, TaxInclusiveAmount: t.TaxInclusiveAmount, BillingIntervalHours: interval, BillingIntervalMonths: t.RecurringIntervalMonths, AccessDurationHours: t.AccessDurationHours, ProviderAccessDefault: t.ProviderAccessDefault}}
+	}
+	b := observed.Bill{
+		PSPID:              renewalPaymentPSPID(params, sub),
+		CustomerID:         t.CustomerID,
+		SubscriptionID:     &t.SubscriptionID,
+		Owner:              string(sub.CollectionPolicy),
+		Kind:               "renewal",
+		SourceKind:         "accepted_renewal",
+		SourceKey:          t.SubscriptionID.String() + ":" + boundary.UTC().Format(time.RFC3339Nano),
+		Currency:           t.Currency,
+		Total:              t.Amount,
+		TaxAmount:          t.TaxAmount,
+		TaxInclusiveAmount: t.TaxInclusiveAmount,
+		TaxProvider:        t.TaxProvider,
+		TaxCalculationID:   t.TaxCalculationID,
+		TaxAddress:         t.TaxAddress,
+		TaxExempt:          t.TaxExempt,
+		CustomerTaxID:      t.CustomerTaxID,
+		TaxLines:           t.TaxLines,
+		PeriodStart:        t.PeriodStart,
+		PeriodEnd:          t.PeriodEnd,
+		DueAt:              boundary,
+		Payment:            p,
+		Lines:              lines,
 	}
 	if err == nil {
 		b.ExistingInvoiceID = &invoice.ID

@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -149,8 +150,20 @@ func (s *SubscriptionLifecycleService) resizeAccess(ctx context.Context, txDB *d
 		return err
 	}
 	ent := s.newLifecycleEntitlementService(txDB)
-	if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, at, models.AccessRevokeSuperseded, models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
-		return err
+	subIDStr := sub.ID.String()
+	asOf := at.UTC()
+	for _, src := range []models.AccessSourceType{models.AccessSourceSubscription, models.AccessSourceGrace} {
+		st := src
+		if err := ent.RevokeAccess(ctx, entitlements.RevokeAccessParams{
+			UserID:     sub.CustomerID.String(),
+			ProductID:  sub.ProductID,
+			SourceType: &st,
+			SourceID:   &subIDStr,
+			Reason:     models.AccessRevokeSuperseded,
+			AsOf:       &asOf,
+		}); err != nil {
+			return err
+		}
 	}
 	if !live {
 		return nil
@@ -161,6 +174,12 @@ func (s *SubscriptionLifecycleService) resizeAccess(ctx context.Context, txDB *d
 		return fmt.Errorf("resize access of %s: %w", sub.ID, err)
 	}
 	if sub.CurrentPeriodStartsAt != nil && sub.CurrentPeriodEndsAt != nil {
+		if primary, err := txDB.Gen(ctx).GetPrimarySubscriptionItem(ctx, gen.GetPrimarySubscriptionItemParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+		}); err == nil {
+			return pushItemRenewalGrace(ctx, txDB, ent, sub, primary, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)
+		}
 		return pushRenewalGrace(ctx, txDB, ent, sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)
 	}
 	return nil

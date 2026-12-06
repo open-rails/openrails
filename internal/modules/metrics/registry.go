@@ -1179,24 +1179,26 @@ const trailingBase = `(s.subs + COALESCE(SUM(ev.logo_delta) FILTER (WHERE ev.kin
 // renewal off as scheduled.
 const decidedBefore = `COALESCE(ev.decided_at < w.starts_at, false)`
 
-// renewalsFrom is each renewal still ahead of a live subscription: at its
-// period's end and every cycle after it until the range's end (@to), its
-// price's cycle as mrrhistory.PriceCycle reads it, d.k counting them from 0,
-// each with the scheduled change, or the price migration's move, in force at
-// it.
+// renewalsFrom is each renewal still ahead of a live subscription's recurring
+// items: at its period's end and every cycle after it until the range's end
+// (@to), its primary price's cycle as mrrhistory.PriceCycle reads it, d.k
+// counting them from 0, each item with the scheduled change, scheduled
+// removal, or primary price migration move in force at it.
 var renewalsFrom = `billing.subscriptions s
 		JOIN mrr_now sm ON sm.subscription_id = s.id
-		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-		CROSS JOIN LATERAL ` + mrrhistory.PriceCycleSQL("pr") + ` cy
+		JOIN billing.prices ppr ON ppr.merchant_id = s.merchant_id AND ppr.id = s.price_id
+		JOIN billing.subscription_items si ON si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL AND si.price_id IS NOT NULL
+		JOIN billing.prices pr ON pr.merchant_id = si.merchant_id AND pr.id = si.price_id
+		CROSS JOIN LATERAL ` + mrrhistory.PriceCycleSQL("ppr") + ` cy
 		CROSS JOIN LATERAL generate_series(0, CASE
 			WHEN cy.months > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.months * 2419200))::integer
 			WHEN cy.hours > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.hours * 3600))::integer
 			ELSE 0 END) AS g(k)
 		CROSS JOIN LATERAL (SELECT g.k, CASE WHEN cy.months > 0 THEN ((s.current_period_ends_at AT TIME ZONE 'UTC') + make_interval(months => cy.months * g.k)) AT TIME ZONE 'UTC'
 			ELSE s.current_period_ends_at + make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
-		LEFT JOIN LATERAL (SELECT s.pending_price_id AS price_id, s.pending_quantity AS quantity WHERE s.pending_effective_at <= d.due_at) sc ON true
-		LEFT JOIN LATERAL ` + mrrhistory.MigrationMoveOfS + ` mv ON mv.effective_at <= d.due_at
-		LEFT JOIN billing.prices np ON np.merchant_id = s.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`
+		LEFT JOIN LATERAL (SELECT si.pending_price_id AS price_id, si.pending_quantity AS quantity, si.pending_remove AS removed WHERE si.pending_effective_at <= d.due_at) sc ON true
+		LEFT JOIN LATERAL ` + mrrhistory.MigrationMoveOfS + ` mv ON si.is_primary AND mv.effective_at <= d.due_at
+		LEFT JOIN billing.prices np ON np.merchant_id = si.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`
 
 // monthSeconds is a month's seconds, 30.4375 days: a forecast's month.
 const monthSeconds = "2629800.0"
@@ -1205,11 +1207,11 @@ const monthSeconds = "2629800.0"
 // query's instant and whose MRR has not ended by it.
 const renewalsWhere = `s.deleted_at IS NULL AND sm.mrr > 0 AND s.current_period_ends_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)`
 
-// renewalNet is what a renewal will charge as scheduled: none at or after a
-// scheduled end, a scheduled change's or migration move's price and seats
-// where it applies.
-const renewalNet = `CASE WHEN sm.ends_at IS NOT NULL AND d.due_at >= sm.ends_at THEN 0
-		ELSE COALESCE(np.amount, pr.amount) * greatest(COALESCE(sc.quantity, mv.quantity, s.quantity), 1) END`
+// renewalNet is what a renewal item will charge as scheduled: none at or after
+// a scheduled subscription end or item removal, else a scheduled change's or
+// migration move's price and seats where it applies.
+const renewalNet = `CASE WHEN (sm.ends_at IS NOT NULL AND d.due_at >= sm.ends_at) OR COALESCE(sc.removed, false) THEN 0
+		ELSE COALESCE(np.amount, pr.amount) * CASE WHEN np.id IS NOT NULL AND np.quantity IS NULL THEN 1 ELSE greatest(COALESCE(sc.quantity, mv.quantity, si.quantity), 1) END END`
 
 // UnitMoney marks a measure whose cells are MoneyCell values: exact native
 // units of the row's currency (the registry scale, not always millionths).
@@ -1424,12 +1426,12 @@ var declared = []Measure{
 	{Name: "renewals_due", Class: ClassAdditive, Family: FamRenewalsDue, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "what existing subscribers' renewals in the range would charge at their current price, after the query's instant: each live subscription adding MRR whose period ends after it, at its period's end (a provider-run one's as its provider's schedule reports it) and each cycle after, its price's amount times its seats, before scheduled cancels and changes (scheduled_renewal_loss) and expected ones (expected_renewal_loss); read with range.next",
 		Formula:     "SUM(price amount × seats) over each renewal of a live subscription in the range",
-		Expr:        `COALESCE(SUM(pr.amount * greatest(s.quantity, 1)), 0)::bigint`,
+		Expr:        `COALESCE(SUM(pr.amount * greatest(si.quantity, 1)), 0)::bigint`,
 		Dims:        []string{"currency", "rail", "psp", "product_id", "product_group", "price_id"}},
 	{Name: "scheduled_renewal_loss", Class: ClassAdditive, Family: FamRenewalsDue, Money: true, Unit: UnitMoney, Direction: DownIsGood,
 		Description: "what cancels and changes already scheduled take off renewals_due: a renewal at or after a scheduled end in full, one a scheduled change applies to by its current amount less the change's (an upgrade subtracts); read with range.next",
 		Formula:     "SUM(amount of renewals at or after a scheduled end) + SUM(current - scheduled amount at renewals a scheduled change applies to)",
-		Expr:        `COALESCE(SUM(pr.amount * greatest(s.quantity, 1) - ` + renewalNet + `), 0)::bigint`,
+		Expr:        `COALESCE(SUM(pr.amount * greatest(si.quantity, 1) - ` + renewalNet + `), 0)::bigint`,
 		Dims:        []string{"currency", "rail", "psp", "product_id", "product_group", "price_id"}},
 	{Name: "prior_base", Class: ClassSnapshot, Family: FamMRRTrailing, Unit: "count", Internal: true, Prior: true,
 		Expr: trailingBase + ` + COALESCE(SUM(ev.logo_delta) FILTER (WHERE ev.kind = 'churn' AND ` + decidedBefore + `), 0)::bigint`, Dims: []string{"currency", "product_id", "product_group"}},

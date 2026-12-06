@@ -248,12 +248,18 @@ const (
 
 // Subscription codes.
 const (
-	CodeSubscriptionNotActive    ErrorCode = "subscription_not_active"
-	CodeCancelUnsupportedOnRail  ErrorCode = "cancel_unsupported_on_rail"
-	CodeRebillTermsCommitted     ErrorCode = "rebill_terms_committed"
-	CodeCustomerEmailRequired    ErrorCode = "customer_email_required"
-	CodeSolanaTransactionRefused ErrorCode = "solana_transaction_refused"
-	CodeSolanaRPCUnavailable     ErrorCode = "solana_rpc_unavailable"
+	CodeSubscriptionNotActive                  ErrorCode = "subscription_not_active"
+	CodeCancelUnsupportedOnRail                ErrorCode = "cancel_unsupported_on_rail"
+	CodeRebillTermsCommitted                   ErrorCode = "rebill_terms_committed"
+	CodeCustomerEmailRequired                  ErrorCode = "customer_email_required"
+	CodeSolanaTransactionRefused               ErrorCode = "solana_transaction_refused"
+	CodeSolanaRPCUnavailable                   ErrorCode = "solana_rpc_unavailable"
+	CodeSubscriptionItemNotFound               ErrorCode = "subscription_item_not_found"
+	CodeSubscriptionMultiItemUnsupportedOnRail ErrorCode = "subscription_multi_item_unsupported_on_rail"
+	CodeSubscriptionItemCadenceMismatch        ErrorCode = "subscription_item_cadence_mismatch"
+	CodeSubscriptionItemCannotRemovePrimary    ErrorCode = "subscription_item_cannot_remove_primary"
+	CodeSubscriptionItemLimitExceeded          ErrorCode = "subscription_item_limit_exceeded"
+	CodeSubscriptionItemCreditUnsupported      ErrorCode = "subscription_item_credit_unsupported"
 )
 
 // Credit and customer codes.
@@ -468,6 +474,12 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePriceMigrationInProgress, 409, invalid, "A live price migration already moves these prices' subscribers; cancel it first."},
 	{CodePriceChangeCurrencyMismatch, 422, invalid, "The target price must be in the subscription's currency."},
 	{CodePriceChangeTargetArchived, 422, invalid, "The target price is archived."},
+	{CodeSubscriptionItemNotFound, 404, invalid, "The addressed subscription item does not exist on this subscription."},
+	{CodeSubscriptionMultiItemUnsupportedOnRail, 409, invalid, "This subscription's rail or collection policy does not support multi-item mutations."},
+	{CodeSubscriptionItemCadenceMismatch, 409, invalid, "The item's billing cadence must match the subscription's primary item."},
+	{CodeSubscriptionItemCannotRemovePrimary, 409, invalid, "The subscription's primary item cannot be removed; cancel the subscription or change its base plan instead."},
+	{CodeSubscriptionItemLimitExceeded, 409, invalid, "The subscription has reached the maximum number of live recurring items."},
+	{CodeSubscriptionItemCreditUnsupported, 409, invalid, "Credit-granting products cannot be added or updated as subscription add-on items."},
 
 	// Collection.
 	{CodeDefaultPaymentMethodRequired, 400, invalid, "The customer has no default card."},

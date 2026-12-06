@@ -240,3 +240,73 @@ func (q *Queries) GetPaidRunwaySubscription(ctx context.Context, arg GetPaidRunw
 	)
 	return i, err
 }
+
+const getUnresolvedSubscriptionInitialMembership = `-- name: GetUnresolvedSubscriptionInitialMembership :one
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
+WHERE merchant_id = $1::uuid
+  AND intent_type = 'initial_membership'
+  AND subscription_id = $2::uuid
+  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+ORDER BY created_at
+LIMIT 1
+`
+
+type GetUnresolvedSubscriptionInitialMembershipParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// Any unresolved initial_membership action targeting this subscription (tier
+// upgrade, seat increase, or mid-cycle item mutation) blocks renewals and
+// concurrent mutations until it settles.
+func (q *Queries) GetUnresolvedSubscriptionInitialMembership(ctx context.Context, arg GetUnresolvedSubscriptionInitialMembershipParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, getUnresolvedSubscriptionInitialMembership, arg.MerchantID, arg.SubscriptionID)
+	var i BillingAction
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.Rail,
+		&i.IntentType,
+		&i.SubscriptionID,
+		&i.PaymentID,
+		&i.PriceID,
+		&i.PaymentMethodID,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.Amount,
+		&i.Currency,
+		&i.Payload,
+		&i.IdempotencyKey,
+		&i.Status,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LeaseExpiresAt,
+		&i.Origin,
+		&i.OriginReason,
+		&i.Actor,
+		&i.LastFailureReason,
+		&i.ExpiresAt,
+		&i.ResultEvidence,
+		&i.CreatedAt,
+		&i.ExecutedAt,
+		&i.UpdatedAt,
+		&i.PspID,
+		&i.CustodianID,
+		&i.Subject,
+		&i.Credential,
+		&i.DestructiveActionID,
+		&i.SentAttempt,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
+		&i.ApprovalReason,
+		&i.CanceledAt,
+		&i.CanceledBy,
+		&i.CancelReason,
+		&i.AdmittedAt,
+		&i.BlockedBy,
+		&i.ClaimToken,
+		&i.Irreversible,
+		&i.Category,
+	)
+	return i, err
+}

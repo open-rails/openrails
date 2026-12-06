@@ -206,6 +206,97 @@ func (q *Queries) GetSubscriptionItem(ctx context.Context, arg GetSubscriptionIt
 	return i, err
 }
 
+const hasCustomerLiveSubscriptionItemConflict = `-- name: HasCustomerLiveSubscriptionItemConflict :one
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.subscription_items i
+    WHERE i.merchant_id = $1::uuid
+      AND i.customer_id = $2::uuid
+      AND i.subscription_live_engine
+      AND i.removed_at IS NULL
+      AND ($3::uuid IS NULL OR i.id <> $3::uuid)
+      AND (
+          i.product_id = $4::uuid
+          OR ($5::text IS NOT NULL AND i.tier_group = $5::text)
+      )
+)::boolean
+`
+
+type HasCustomerLiveSubscriptionItemConflictParams struct {
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+	ExcludeItemID *uuid.UUID
+	ProductID     uuid.UUID
+	TierGroup     *string
+}
+
+func (q *Queries) HasCustomerLiveSubscriptionItemConflict(ctx context.Context, arg HasCustomerLiveSubscriptionItemConflictParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasCustomerLiveSubscriptionItemConflict,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ExcludeItemID,
+		arg.ProductID,
+		arg.TierGroup,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const insertSubscriptionItemChange = `-- name: InsertSubscriptionItemChange :exec
+INSERT INTO billing.subscription_changes (
+    merchant_id, subscription_id, subscription_item_id, kind, occurred_at,
+    decision, origin, actor, executor, operation_id,
+    from_price_id, to_price_id, to_quantity, to_due_at, reason
+) VALUES (
+    $1::uuid, $2::uuid, $3::uuid,
+    $4::text, $5::timestamptz,
+    $6::text, $7::text, $8::text,
+    $9::text, $10::uuid,
+    $11::uuid, $12::uuid,
+    $13::int, $14::timestamptz, $15::text
+)
+`
+
+type InsertSubscriptionItemChangeParams struct {
+	MerchantID         uuid.UUID
+	SubscriptionID     uuid.UUID
+	SubscriptionItemID uuid.UUID
+	Kind               string
+	OccurredAt         time.Time
+	Decision           *string
+	Origin             *string
+	Actor              *string
+	Executor           *string
+	OperationID        *uuid.UUID
+	FromPriceID        *uuid.UUID
+	ToPriceID          *uuid.UUID
+	ToQuantity         *int32
+	ToDueAt            *time.Time
+	Reason             *string
+}
+
+func (q *Queries) InsertSubscriptionItemChange(ctx context.Context, arg InsertSubscriptionItemChangeParams) error {
+	_, err := q.db.Exec(ctx, insertSubscriptionItemChange,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.SubscriptionItemID,
+		arg.Kind,
+		arg.OccurredAt,
+		arg.Decision,
+		arg.Origin,
+		arg.Actor,
+		arg.Executor,
+		arg.OperationID,
+		arg.FromPriceID,
+		arg.ToPriceID,
+		arg.ToQuantity,
+		arg.ToDueAt,
+		arg.Reason,
+	)
+	return err
+}
+
 const listLiveSubscriptionItems = `-- name: ListLiveSubscriptionItems :many
 SELECT merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, tier_group, quantity, access_duration_hours_snapshot, provider_access_default_snapshot, rail_item_id, pending_price_id, pending_quantity, pending_remove, pending_effective_at, pending_at, subscription_live_engine, created_at, updated_at, removed_at FROM billing.subscription_items
 WHERE merchant_id = $1::uuid

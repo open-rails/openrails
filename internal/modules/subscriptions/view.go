@@ -75,7 +75,7 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 	if len(sub.Items) > 0 {
 		out.Items = make([]billing.SubscriptionItem, 0, len(sub.Items))
 		for i := range sub.Items {
-			iv, err := subscriptionItemView(&sub.Items[i])
+			iv, err := SubscriptionItemView(&sub.Items[i])
 			if err != nil {
 				return out, err
 			}
@@ -85,7 +85,8 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 	return out, nil
 }
 
-func subscriptionItemView(item *models.SubscriptionItem) (billing.SubscriptionItem, error) {
+// SubscriptionItemView projects one recurring subscription item onto its wire DTO.
+func SubscriptionItemView(item *models.SubscriptionItem) (billing.SubscriptionItem, error) {
 	var priceID *billing.PriceID
 	if item.Price != nil {
 		id := item.Price.PublicID

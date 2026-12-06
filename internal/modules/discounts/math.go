@@ -184,29 +184,52 @@ func Allocate(currency string, lines []LineTarget, terms Terms) (Allocation, err
 // renewal invoice using the frozen subscription_discounts terms. It returns
 // (0, false) if a fixed discount's currency does not match the renewal currency.
 func ComputeRenewalDiscount(subtotal int64, currency string, sd gen.BillingSubscriptionDiscount) (int64, bool, error) {
+	alloc, applied, err := ComputeRenewalDiscountLines(currency, []LineTarget{{Amount: subtotal}}, sd, nil, nil)
+	if err != nil || !applied {
+		return 0, false, err
+	}
+	return alloc.DiscountAmount, true, nil
+}
+
+// ComputeRenewalDiscountLines allocates a subscription's frozen recurring
+// discount across one or more renewal lines using deterministic largest-
+// remainder rounding so sum(LineDiscounts) == DiscountAmount. When
+// appliesToProductIDs or appliesToPriceIDs are non-empty, only matching lines
+// are eligible; zero eligible lines returns (Allocation{}, false, nil).
+func ComputeRenewalDiscountLines(currency string, lines []LineTarget, sd gen.BillingSubscriptionDiscount, appliesToProductIDs, appliesToPriceIDs []uuid.UUID) (Allocation, bool, error) {
+	if len(lines) == 0 {
+		return Allocation{}, false, nil
+	}
+	var subtotal int64
+	for _, l := range lines {
+		subtotal += l.Amount
+	}
 	if subtotal <= 0 {
-		return 0, false, nil
+		return Allocation{}, false, nil
 	}
 	terms := Terms{
-		Kind:     billing.DiscountKind(sd.Kind),
-		Amount:   sd.Amount,
-		Currency: sd.Currency,
+		Kind:                billing.DiscountKind(sd.Kind),
+		Amount:              sd.Amount,
+		Currency:            sd.Currency,
+		AppliesToProductIDs: appliesToProductIDs,
+		AppliesToPriceIDs:   appliesToPriceIDs,
 	}
 	if sd.PercentBps != nil {
 		bps := int(*sd.PercentBps)
 		terms.PercentBps = &bps
 	}
 	if terms.Kind == billing.DiscountKindFixed && (terms.Currency == nil || !strings.EqualFold(*terms.Currency, currency)) {
-		return 0, false, nil
+		return Allocation{}, false, nil
 	}
-	alloc, err := Allocate(currency, []LineTarget{{Amount: subtotal}}, terms)
+	alloc, err := Allocate(currency, lines, terms)
 	if err != nil {
-		if errors.Is(err, ErrNotApplicable) {
-			return 0, false, nil
+		var ae *apperr.Error
+		if errors.Is(err, ErrNotApplicable) || (errors.As(err, &ae) && ae.Code == billing.CodeDiscountNotApplicable) {
+			return Allocation{}, false, nil
 		}
-		return 0, false, err
+		return Allocation{}, false, err
 	}
-	return alloc.DiscountAmount, true, nil
+	return alloc, true, nil
 }
 
 // quantizationStep returns the minor-unit step for registered fiat currencies

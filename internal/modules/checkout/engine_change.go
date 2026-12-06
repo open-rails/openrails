@@ -263,6 +263,12 @@ func (s *Collector) enqueueEngineChange(ctx context.Context, req *SubscriptionCh
 	reason := "customer tier upgrade"
 	if terms.Adds != nil {
 		reason = "customer seat increase"
+	} else if terms.ItemChange != nil {
+		if terms.ItemChange.Action == subscriptions.ItemMutationAdd {
+			reason = "customer add subscription item"
+		} else {
+			reason = "customer update subscription item"
+		}
 	}
 	database := s.deps.db
 	var operation gen.BillingAction

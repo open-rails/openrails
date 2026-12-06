@@ -188,7 +188,7 @@ func (s *SubscriptionLifecycleService) CreateMembershipTx(ctx context.Context, t
 		if err := terms.Validate(); err != nil {
 			return nil, nil, err
 		}
-		if terms.Replaces != nil || terms.Adds != nil {
+		if terms.Replaces != nil || terms.Adds != nil || terms.ItemChange != nil {
 			return nil, nil, errors.New("in-place engine changes cannot create a new membership")
 		}
 		if terms.Rail != "" && terms.Rail != params.Rail {
@@ -1088,13 +1088,28 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			}
 			fromProductName = previous.DisplayName
 		}
+		var resizedProductIDs []uuid.UUID
+		if params.Prepared != nil {
+			for _, item := range params.Prepared.Items {
+				if item.IsPrimary {
+					continue
+				}
+				if !SameQuantity(item.Quantity, item.FromQuantity) || item.ProductID != item.FromProductID {
+					resizedProductIDs = append(resizedProductIDs, item.FromProductID)
+					if item.ProductID != item.FromProductID {
+						resizedProductIDs = append(resizedProductIDs, item.ProductID)
+					}
+				}
+			}
+		}
 		notification, err := s.applyRenewalEffects(ctx, db, subscription, renewalEffects{
 			PeriodStart: periodStartsAt, PeriodEnd: periodEndsAt,
 			Amount: amount, Currency: catalogwire.Currency(currency),
 			Downgrade: applyingDowngrade, ProductName: productName,
 			FromProductID: fromProductID, FromProductName: fromProductName,
 			PreserveLifecycle: preserveLifecycle, Reinstate: params.AllowTerminalReactivation, KeepCanceled: params.KeepCanceled,
-			SeatsChanged: !SameQuantity(subscription.Quantity, fromQuantity),
+			SeatsChanged:      !SameQuantity(subscription.Quantity, fromQuantity),
+			ResizedProductIDs: resizedProductIDs,
 		})
 		if err != nil {
 			return err
@@ -1610,6 +1625,16 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 		sub.CanceledAt = &canceledAt
 	}
 
+	if err := dropPendingChange(ctx, dbb, sub, now); err != nil {
+		return fmt.Errorf("apply local cancellation: clear pending change %s: %w", sub.ID, err)
+	}
+	if err := dbb.Gen(ctx).ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+		UpdatedAt:      now,
+	}); err != nil {
+		return fmt.Errorf("apply local cancellation: clear pending items %s: %w", sub.ID, err)
+	}
 	if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
 		return fmt.Errorf("apply local cancellation: update subscription %s: %w", sub.ID, err)
 	}
@@ -2300,17 +2325,51 @@ func pspIDOf(subscription *models.Subscription) *uuid.UUID {
 // dunningAccess applies the merchant's policy through an explicit grace grant.
 // It never changes the expiry of purchased access.
 func dunningAccess(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, now time.Time) error {
-	if sub.CurrentPeriodEndsAt == nil || !accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
+	if sub.CurrentPeriodEndsAt == nil {
 		return nil
 	}
 	policy, err := DunningPolicy(ctx, d)
 	if err != nil {
 		return err
 	}
-	if policy.SuspendAccess || sub.CurrentPeriodEndsAt == nil {
+	if policy.SuspendAccess {
 		if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, models.AccessRevokeDunning, models.AccessSourceGrace); err != nil {
 			return fmt.Errorf("end renewal grace for %s: %w", sub.ID, err)
 		}
+		return nil
+	}
+	liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("load live items for dunning access %s: %w", sub.ID, err)
+	}
+	if len(liveItems) > 0 {
+		for _, item := range liveItems {
+			if !itemAccessMatchesBillingPeriod(sub, item, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
+				continue
+			}
+			end := itemAccessEnd(sub, item, sub.CurrentPeriodStartsAt)
+			if end == nil {
+				continue
+			}
+			start := *end
+			if _, err := ent.PushAccess(ctx, entitlements.PushAccessParams{
+				UserID:     sub.CustomerID.String(),
+				ProductID:  item.ProductID,
+				NotBefore:  &start,
+				Indefinite: true,
+				SourceType: models.AccessSourceGrace,
+				SourceID:   sub.ID.String(),
+				Quantity:   models.DerefIntPtr(item.Quantity),
+			}); err != nil {
+				return fmt.Errorf("keep item %s access through dunning for %s: %w", item.ID, sub.ID, err)
+			}
+		}
+		return nil
+	}
+	if !accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
 		return nil
 	}
 	start := *subscriptionAccessEnd(sub, sub.CurrentPeriodStartsAt)

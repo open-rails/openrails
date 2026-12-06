@@ -198,7 +198,20 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, at, models.AccessRevokeSuperseded, models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
 		return nil, err
 	}
-	if _, err := ent.PushAccess(ctx, subscriptionAccessForPeriod(sub, at, sub.CurrentPeriodEndsAt)); err != nil {
+	liveItems, err := txDB.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(liveItems) > 0 {
+		for _, item := range liveItems {
+			if _, err := ent.PushAccess(ctx, itemAccessForPeriod(sub, item, at, sub.CurrentPeriodEndsAt)); err != nil {
+				return nil, err
+			}
+		}
+	} else if _, err := ent.PushAccess(ctx, subscriptionAccessForPeriod(sub, at, sub.CurrentPeriodEndsAt)); err != nil {
 		return nil, err
 	}
 	if err := s.EnsureRenewalGrace(ctx, txDB, sub); err != nil {

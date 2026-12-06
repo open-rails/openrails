@@ -174,6 +174,12 @@ export type OpenRailsErrorCode =
   | "subscription_change_requires_linked_plan"
   | "subscription_change_target_inactive"
   | "subscription_change_unsupported_on_rail"
+  | "subscription_item_cadence_mismatch"
+  | "subscription_item_cannot_remove_primary"
+  | "subscription_item_credit_unsupported"
+  | "subscription_item_limit_exceeded"
+  | "subscription_item_not_found"
+  | "subscription_multi_item_unsupported_on_rail"
   | "subscription_not_active"
   | "subscription_paid_through"
   | "subscription_resumable"
@@ -378,6 +384,12 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   subscription_change_requires_linked_plan: { status: 409, type: "invalid_request_error", meaning: "The target price has no plan on the subscription's PSP that this change can use." },
   subscription_change_target_inactive: { status: 422, type: "invalid_request_error", meaning: "The target price or its product is archived." },
   subscription_change_unsupported_on_rail: { status: 400, type: "invalid_request_error", meaning: "The subscription's rail cannot make this change." },
+  subscription_item_cadence_mismatch: { status: 409, type: "invalid_request_error", meaning: "The item's billing cadence must match the subscription's primary item." },
+  subscription_item_cannot_remove_primary: { status: 409, type: "invalid_request_error", meaning: "The subscription's primary item cannot be removed; cancel the subscription or change its base plan instead." },
+  subscription_item_credit_unsupported: { status: 409, type: "invalid_request_error", meaning: "Credit-granting products cannot be added or updated as subscription add-on items." },
+  subscription_item_limit_exceeded: { status: 409, type: "invalid_request_error", meaning: "The subscription has reached the maximum number of live recurring items." },
+  subscription_item_not_found: { status: 404, type: "invalid_request_error", meaning: "The addressed subscription item does not exist on this subscription." },
+  subscription_multi_item_unsupported_on_rail: { status: 409, type: "invalid_request_error", meaning: "This subscription's rail or collection policy does not support multi-item mutations." },
   subscription_not_active: { status: 409, type: "invalid_request_error", meaning: "The subscription is not active." },
   subscription_paid_through: { status: 409, type: "invalid_request_error", meaning: "A canceled subscription to this product is still paid; buy again once its paid period ends." },
   subscription_resumable: { status: 409, type: "invalid_request_error", meaning: "A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again." },

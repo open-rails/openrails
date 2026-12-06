@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -73,19 +75,72 @@ func (s *Store) enqueueInitialMembership(ctx context.Context, p EnqueueParams) (
 				return errors.New("engine change must name the membership it changes")
 			}
 			lock := subscriptions.LockReplacedMembership
-			if !terms.Upgrade() {
+			if terms.Terms.ItemChange != nil {
+				lock = subscriptions.LockItemMutationSubscription
+			} else if !terms.Upgrade() {
 				lock = subscriptions.LockSeatMembership
 			}
 			if _, err := lock(ctx, d, terms.Terms, models.Rail(p.Provider), true); err != nil {
 				return err
 			}
+			if _, err := d.Gen(ctx).GetUnresolvedSubscriptionInitialMembership(ctx, gen.GetUnresolvedSubscriptionInitialMembershipParams{
+				MerchantID:     p.MerchantID,
+				SubscriptionID: changed,
+			}); err == nil {
+				return apperr.New(http.StatusConflict, billing.CodeSubscriptionChangeInFlight, "another change is already in flight for this subscription")
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 		}
-		slot := MembershipSlot{MerchantID: p.MerchantID, CustomerID: customer, ProductID: terms.Terms.ProductID, At: terms.Terms.AcceptedAt}
-		if change {
-			slot.Changes = &changed
-		}
-		if err := slot.Refuse(ctx, d.Gen(ctx)); err != nil {
-			return err
+		if mut := terms.Terms.ItemChange; mut != nil {
+			if mut.Action == subscriptions.ItemMutationAdd {
+				liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+					MerchantID:     p.MerchantID,
+					SubscriptionID: changed,
+				})
+				if err != nil {
+					return err
+				}
+				if len(liveItems) >= billing.MaxSubscriptionItems {
+					return subscriptions.ErrSubscriptionItemLimitExceeded
+				}
+			}
+			if err := subscriptions.RecheckItemTaxProfile(ctx, d.Gen(ctx), p.MerchantID, changed, customer, mut); err != nil {
+				return err
+			}
+			var excludeItem *uuid.UUID
+			if mut.Action == subscriptions.ItemMutationUpdate {
+				id := mut.ItemID
+				excludeItem = &id
+			}
+			conflict, err := d.Gen(ctx).HasCustomerLiveSubscriptionItemConflict(ctx, gen.HasCustomerLiveSubscriptionItemConflictParams{
+				MerchantID:    p.MerchantID,
+				CustomerID:    customer,
+				ExcludeItemID: excludeItem,
+				ProductID:     terms.Terms.ProductID,
+				TierGroup:     mut.TierGroup,
+			})
+			if err != nil {
+				return err
+			}
+			if conflict {
+				return apperr.New(http.StatusConflict, billing.CodeAlreadyOwned, "customer already holds this product or another product in its tier group")
+			}
+			sameProductUpdate := mut.Action == subscriptions.ItemMutationUpdate && mut.FromProductID != nil && *mut.FromProductID == terms.Terms.ProductID
+			if !sameProductUpdate {
+				slot := MembershipSlot{MerchantID: p.MerchantID, CustomerID: customer, ProductID: terms.Terms.ProductID, At: terms.Terms.AcceptedAt}
+				if err := slot.Refuse(ctx, d.Gen(ctx)); err != nil {
+					return err
+				}
+			}
+		} else {
+			slot := MembershipSlot{MerchantID: p.MerchantID, CustomerID: customer, ProductID: terms.Terms.ProductID, At: terms.Terms.AcceptedAt}
+			if change {
+				slot.Changes = &changed
+			}
+			if err := slot.Refuse(ctx, d.Gen(ctx)); err != nil {
+				return err
+			}
 		}
 		method, err := d.Gen(ctx).GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: p.MerchantID, ID: terms.Terms.PaymentMethodID})
 		if err != nil {

@@ -342,6 +342,13 @@ func (s *Collector) refuseTierChangeInFlight(ctx context.Context, sub *models.Su
 	switch {
 	case err == nil:
 		return &TierChangeInFlightError{}
+	case !db.IsNotFound(err):
+		return err
+	}
+	_, err = database.Gen(ctx).GetUnresolvedSubscriptionInitialMembership(ctx, gen.GetUnresolvedSubscriptionInitialMembershipParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID})
+	switch {
+	case err == nil:
+		return &TierChangeInFlightError{}
 	case db.IsNotFound(err):
 		return nil
 	default:

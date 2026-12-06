@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
@@ -124,4 +125,57 @@ func accessMatchesBillingPeriod(sub *models.Subscription, start *time.Time, end 
 		return *sub.AccessDurationHoursSnapshot == *sub.Price.BillingIntervalHours
 	}
 	return start != nil && end.Sub(*start) == time.Duration(*sub.AccessDurationHoursSnapshot)*time.Hour
+}
+
+func itemAccessEnd(sub *models.Subscription, item gen.BillingSubscriptionItem, start *time.Time) *time.Time {
+	if item.ProviderAccessDefaultSnapshot || start == nil {
+		return sub.CurrentPeriodEndsAt
+	}
+	if item.AccessDurationHoursSnapshot == nil && sub.CalendarAnchorAt != nil {
+		return sub.CurrentPeriodEndsAt
+	}
+	return accessEnd(*start, models.DerefIntPtr(item.AccessDurationHoursSnapshot))
+}
+
+func itemAccessForPeriod(sub *models.Subscription, item gen.BillingSubscriptionItem, start time.Time, periodEnd *time.Time) entitlements.PushAccessParams {
+	hours := models.DerefIntPtr(item.AccessDurationHoursSnapshot)
+	end := accessEnd(start, hours)
+	calendarBound := hours == nil && !item.ProviderAccessDefaultSnapshot && sub.CalendarAnchorAt != nil && periodEnd != nil
+	if item.ProviderAccessDefaultSnapshot || calendarBound {
+		end = periodEnd
+	}
+	return entitlements.PushAccessParams{
+		UserID:     sub.CustomerID.String(),
+		ProductID:  item.ProductID,
+		NotBefore:  &start,
+		EndsAt:     end,
+		Indefinite: end == nil && !item.ProviderAccessDefaultSnapshot && !calendarBound,
+		SourceType: models.AccessSourceSubscription,
+		SourceID:   sub.ID.String(),
+		Quantity:   models.DerefIntPtr(item.Quantity),
+	}
+}
+
+func paidPeriodItemAccess(sub *models.Subscription, item gen.BillingSubscriptionItem, start, periodEnd time.Time) entitlements.PushAccessParams {
+	grant := itemAccessForPeriod(sub, item, start, &periodEnd)
+	if grant.EndsAt != nil && grant.EndsAt.After(periodEnd) {
+		grant.EndsAt = &periodEnd
+	}
+	return grant
+}
+
+func itemAccessMatchesBillingPeriod(sub *models.Subscription, item gen.BillingSubscriptionItem, start *time.Time, end time.Time) bool {
+	if item.IsPrimary {
+		return accessMatchesBillingPeriod(sub, start, end)
+	}
+	if item.ProviderAccessDefaultSnapshot {
+		return sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(end)
+	}
+	if item.AccessDurationHoursSnapshot == nil {
+		if sub.CalendarAnchorAt != nil {
+			return sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(end)
+		}
+		return false
+	}
+	return start != nil && end.Sub(*start) == time.Duration(*item.AccessDurationHoursSnapshot)*time.Hour
 }

@@ -143,3 +143,32 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND product_id = sqlc.arg(product_id)::uuid
   AND removed_at IS NULL
   AND tier_group IS DISTINCT FROM sqlc.narg(tier_group)::text;
+
+-- name: InsertSubscriptionItemChange :exec
+INSERT INTO billing.subscription_changes (
+    merchant_id, subscription_id, subscription_item_id, kind, occurred_at,
+    decision, origin, actor, executor, operation_id,
+    from_price_id, to_price_id, to_quantity, to_due_at, reason
+) VALUES (
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(subscription_item_id)::uuid,
+    sqlc.arg(kind)::text, sqlc.arg(occurred_at)::timestamptz,
+    sqlc.narg(decision)::text, sqlc.narg(origin)::text, sqlc.narg(actor)::text,
+    sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid,
+    sqlc.narg(from_price_id)::uuid, sqlc.narg(to_price_id)::uuid,
+    sqlc.narg(to_quantity)::int, sqlc.narg(to_due_at)::timestamptz, sqlc.narg(reason)::text
+);
+
+-- name: HasCustomerLiveSubscriptionItemConflict :one
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.subscription_items i
+    WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND i.customer_id = sqlc.arg(customer_id)::uuid
+      AND i.subscription_live_engine
+      AND i.removed_at IS NULL
+      AND (sqlc.narg(exclude_item_id)::uuid IS NULL OR i.id <> sqlc.narg(exclude_item_id)::uuid)
+      AND (
+          i.product_id = sqlc.arg(product_id)::uuid
+          OR (sqlc.narg(tier_group)::text IS NOT NULL AND i.tier_group = sqlc.narg(tier_group)::text)
+      )
+)::boolean;

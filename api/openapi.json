@@ -6587,6 +6587,577 @@
         ]
       }
     },
+    "/v1/subscriptions/{id}/items": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListSubscriptionItems",
+        "description": "ListSubscriptionItems lists the live recurring items of one subscription in position order.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SubscriptionItem"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "AddSubscriptionItem",
+        "description": "AddSubscriptionItem adds a recurring add-on item to an active engine subscription. Staff requests never initiate an off-session charge: pass proration_behavior=\"none\" to add immediately with $0 due now.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSubscriptionItemParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChange"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChange"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-operation-limit": "off_channel",
+        "x-openrails-errors": [
+          "already_owned",
+          "card_declined",
+          "customer_action_required",
+          "customer_email_required",
+          "default_payment_method_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "payment_duplicate_refused",
+          "payment_method_stale",
+          "payment_provider_rejected",
+          "price_change_currency_mismatch",
+          "provider_writes_disabled",
+          "quantity_not_allowed",
+          "rebill_terms_committed",
+          "resource_access_denied",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "subscription_change_cycle_unknown",
+          "subscription_change_idempotency_conflict",
+          "subscription_change_idempotency_key_required",
+          "subscription_change_in_flight",
+          "subscription_change_period_unknown",
+          "subscription_change_renewal_due",
+          "subscription_change_target_inactive",
+          "subscription_item_cadence_mismatch",
+          "subscription_item_cannot_remove_primary",
+          "subscription_item_credit_unsupported",
+          "subscription_item_limit_exceeded",
+          "subscription_item_not_found",
+          "subscription_multi_item_unsupported_on_rail",
+          "subscription_not_active",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/subscriptions/{id}/items/preview": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "PreviewSubscriptionItemChange",
+        "description": "PreviewSubscriptionItemChange quotes adding, updating, or removing a subscription item without mutating state.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewSubscriptionItemChangeParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChangePreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "already_owned",
+          "card_declined",
+          "customer_action_required",
+          "customer_email_required",
+          "default_payment_method_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "payment_duplicate_refused",
+          "payment_method_stale",
+          "payment_provider_rejected",
+          "price_change_currency_mismatch",
+          "provider_writes_disabled",
+          "quantity_not_allowed",
+          "rebill_terms_committed",
+          "resource_access_denied",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "subscription_change_cycle_unknown",
+          "subscription_change_idempotency_conflict",
+          "subscription_change_idempotency_key_required",
+          "subscription_change_in_flight",
+          "subscription_change_period_unknown",
+          "subscription_change_renewal_due",
+          "subscription_change_target_inactive",
+          "subscription_item_cadence_mismatch",
+          "subscription_item_cannot_remove_primary",
+          "subscription_item_credit_unsupported",
+          "subscription_item_limit_exceeded",
+          "subscription_item_not_found",
+          "subscription_multi_item_unsupported_on_rail",
+          "subscription_not_active",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/subscriptions/{id}/items/{item_id}": {
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "UpdateSubscriptionItem",
+        "description": "UpdateSubscriptionItem updates a live subscription item's price, seats, or scheduled change. Staff requests never initiate an off-session charge.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSubscriptionItemParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChange"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChange"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-operation-limit": "off_channel",
+        "x-openrails-errors": [
+          "already_owned",
+          "card_declined",
+          "customer_action_required",
+          "customer_email_required",
+          "default_payment_method_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "payment_duplicate_refused",
+          "payment_method_stale",
+          "payment_provider_rejected",
+          "price_change_currency_mismatch",
+          "provider_writes_disabled",
+          "quantity_not_allowed",
+          "rebill_terms_committed",
+          "resource_access_denied",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "subscription_change_cycle_unknown",
+          "subscription_change_idempotency_conflict",
+          "subscription_change_idempotency_key_required",
+          "subscription_change_in_flight",
+          "subscription_change_period_unknown",
+          "subscription_change_renewal_due",
+          "subscription_change_target_inactive",
+          "subscription_item_cadence_mismatch",
+          "subscription_item_cannot_remove_primary",
+          "subscription_item_credit_unsupported",
+          "subscription_item_limit_exceeded",
+          "subscription_item_not_found",
+          "subscription_multi_item_unsupported_on_rail",
+          "subscription_not_active",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "RemoveSubscriptionItem",
+        "description": "RemoveSubscriptionItem schedules removal of a non-primary subscription item at period_end, or removes it immediately when effective=\"now\" (with optional revoke_access).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "effective",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revoke_access",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChange"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-operation-limit": "off_channel",
+        "x-openrails-errors": [
+          "already_owned",
+          "card_declined",
+          "customer_action_required",
+          "customer_email_required",
+          "default_payment_method_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "payment_duplicate_refused",
+          "payment_method_stale",
+          "payment_provider_rejected",
+          "price_change_currency_mismatch",
+          "provider_writes_disabled",
+          "quantity_not_allowed",
+          "rebill_terms_committed",
+          "resource_access_denied",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "subscription_change_cycle_unknown",
+          "subscription_change_idempotency_conflict",
+          "subscription_change_idempotency_key_required",
+          "subscription_change_in_flight",
+          "subscription_change_period_unknown",
+          "subscription_change_renewal_due",
+          "subscription_change_target_inactive",
+          "subscription_item_cadence_mismatch",
+          "subscription_item_cannot_remove_primary",
+          "subscription_item_credit_unsupported",
+          "subscription_item_limit_exceeded",
+          "subscription_item_not_found",
+          "subscription_multi_item_unsupported_on_rail",
+          "subscription_not_active",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/subscriptions/{id}/payment-method": {
       "put": {
         "tags": [
@@ -7724,6 +8295,504 @@
           "subscription_change_target_inactive",
           "subscription_change_unsupported_on_rail",
           "subscription_not_active"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
+    "/v1/me/subscriptions/{id}/items": {
+      "get": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SubscriptionItem"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "authentication_required",
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      },
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSubscriptionItemParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChange"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChange"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "authentication_required",
+          "already_owned",
+          "card_declined",
+          "customer_action_required",
+          "customer_email_required",
+          "default_payment_method_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "payment_duplicate_refused",
+          "payment_method_stale",
+          "payment_provider_rejected",
+          "price_change_currency_mismatch",
+          "provider_writes_disabled",
+          "quantity_not_allowed",
+          "rebill_terms_committed",
+          "resource_access_denied",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "subscription_change_cycle_unknown",
+          "subscription_change_idempotency_conflict",
+          "subscription_change_idempotency_key_required",
+          "subscription_change_in_flight",
+          "subscription_change_period_unknown",
+          "subscription_change_renewal_due",
+          "subscription_change_target_inactive",
+          "subscription_item_cadence_mismatch",
+          "subscription_item_cannot_remove_primary",
+          "subscription_item_credit_unsupported",
+          "subscription_item_limit_exceeded",
+          "subscription_item_not_found",
+          "subscription_multi_item_unsupported_on_rail",
+          "subscription_not_active",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
+    "/v1/me/subscriptions/{id}/items/preview": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewSubscriptionItemChangeParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChangePreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "authentication_required",
+          "already_owned",
+          "card_declined",
+          "customer_action_required",
+          "customer_email_required",
+          "default_payment_method_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "payment_duplicate_refused",
+          "payment_method_stale",
+          "payment_provider_rejected",
+          "price_change_currency_mismatch",
+          "provider_writes_disabled",
+          "quantity_not_allowed",
+          "rebill_terms_committed",
+          "resource_access_denied",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "subscription_change_cycle_unknown",
+          "subscription_change_idempotency_conflict",
+          "subscription_change_idempotency_key_required",
+          "subscription_change_in_flight",
+          "subscription_change_period_unknown",
+          "subscription_change_renewal_due",
+          "subscription_change_target_inactive",
+          "subscription_item_cadence_mismatch",
+          "subscription_item_cannot_remove_primary",
+          "subscription_item_credit_unsupported",
+          "subscription_item_limit_exceeded",
+          "subscription_item_not_found",
+          "subscription_multi_item_unsupported_on_rail",
+          "subscription_not_active",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      }
+    },
+    "/v1/me/subscriptions/{id}/items/{item_id}": {
+      "patch": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSubscriptionItemParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChange"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChange"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "authentication_required",
+          "already_owned",
+          "card_declined",
+          "customer_action_required",
+          "customer_email_required",
+          "default_payment_method_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "payment_duplicate_refused",
+          "payment_method_stale",
+          "payment_provider_rejected",
+          "price_change_currency_mismatch",
+          "provider_writes_disabled",
+          "quantity_not_allowed",
+          "rebill_terms_committed",
+          "resource_access_denied",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "subscription_change_cycle_unknown",
+          "subscription_change_idempotency_conflict",
+          "subscription_change_idempotency_key_required",
+          "subscription_change_in_flight",
+          "subscription_change_period_unknown",
+          "subscription_change_renewal_due",
+          "subscription_change_target_inactive",
+          "subscription_item_cadence_mismatch",
+          "subscription_item_cannot_remove_primary",
+          "subscription_item_credit_unsupported",
+          "subscription_item_limit_exceeded",
+          "subscription_item_not_found",
+          "subscription_multi_item_unsupported_on_rail",
+          "subscription_not_active",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "effective",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revoke_access",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionItemChange"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "authentication_required",
+          "already_owned",
+          "card_declined",
+          "customer_action_required",
+          "customer_email_required",
+          "default_payment_method_required",
+          "entitlement_required",
+          "idempotency_key_in_use",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "payment_duplicate_refused",
+          "payment_method_stale",
+          "payment_provider_rejected",
+          "price_change_currency_mismatch",
+          "provider_writes_disabled",
+          "quantity_not_allowed",
+          "rebill_terms_committed",
+          "resource_access_denied",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable",
+          "subscription_change_cycle_unknown",
+          "subscription_change_idempotency_conflict",
+          "subscription_change_idempotency_key_required",
+          "subscription_change_in_flight",
+          "subscription_change_period_unknown",
+          "subscription_change_renewal_due",
+          "subscription_change_target_inactive",
+          "subscription_item_cadence_mismatch",
+          "subscription_item_cannot_remove_primary",
+          "subscription_item_credit_unsupported",
+          "subscription_item_limit_exceeded",
+          "subscription_item_not_found",
+          "subscription_multi_item_unsupported_on_rail",
+          "subscription_not_active",
+          "tax_address_required",
+          "tax_calculation_failed"
         ],
         "x-openrails-error-sets": [
           "tier:customer",
@@ -18844,6 +19913,23 @@
           }
         }
       },
+      "AddSubscriptionItemParams": {
+        "type": "object",
+        "properties": {
+          "price_id": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "proration_behavior": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "AdminAccess": {
         "type": "object",
         "properties": {
@@ -25487,6 +26573,12 @@
               "subscription_change_requires_linked_plan",
               "subscription_change_target_inactive",
               "subscription_change_unsupported_on_rail",
+              "subscription_item_cadence_mismatch",
+              "subscription_item_cannot_remove_primary",
+              "subscription_item_credit_unsupported",
+              "subscription_item_limit_exceeded",
+              "subscription_item_not_found",
+              "subscription_multi_item_unsupported_on_rail",
               "subscription_not_active",
               "subscription_paid_through",
               "subscription_resumable",
@@ -31778,6 +32870,29 @@
           }
         }
       },
+      "PreviewSubscriptionItemChangeParams": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "price_id": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "effective": {
+            "type": "string"
+          },
+          "proration_behavior": {
+            "type": "string"
+          }
+        }
+      },
       "Price": {
         "type": "object",
         "properties": {
@@ -35567,6 +36682,127 @@
           "updated_at"
         ]
       },
+      "SubscriptionItemChange": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "effective": {
+            "type": "string"
+          },
+          "subscription_id": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "item": {
+            "$ref": "#/components/schemas/SubscriptionItem"
+          },
+          "rail": {
+            "type": "string",
+            "enum": [
+              "ccbill",
+              "nmi",
+              "solana",
+              "stripe"
+            ]
+          },
+          "next_action": {
+            "$ref": "#/components/schemas/NextAction"
+          },
+          "transaction_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "amount_due_now": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "next_charge_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "next_charge_date": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "effective",
+          "subscription_id",
+          "rail",
+          "currency",
+          "amount_due_now",
+          "next_charge_amount"
+        ]
+      },
+      "SubscriptionItemChangePreview": {
+        "type": "object",
+        "properties": {
+          "effective": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "price_id": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "rail": {
+            "type": "string",
+            "enum": [
+              "ccbill",
+              "nmi",
+              "solana",
+              "stripe"
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "amount_due_now": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "next_charge_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "next_charge_date": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "effective",
+          "rail",
+          "currency",
+          "amount_due_now",
+          "next_charge_amount"
+        ]
+      },
       "SubscriptionMRR": {
         "type": "object",
         "properties": {
@@ -36576,6 +37812,29 @@
           }
         }
       },
+      "UpdateSubscriptionItemParams": {
+        "type": "object",
+        "properties": {
+          "price_id": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "effective": {
+            "type": "string"
+          },
+          "proration_behavior": {
+            "type": "string"
+          },
+          "cancel_scheduled_change": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "UpdateTaxRateParams": {
         "type": "object",
         "properties": {
@@ -37400,6 +38659,12 @@
               "subscription_change_requires_linked_plan",
               "subscription_change_target_inactive",
               "subscription_change_unsupported_on_rail",
+              "subscription_item_cadence_mismatch",
+              "subscription_item_cannot_remove_primary",
+              "subscription_item_credit_unsupported",
+              "subscription_item_limit_exceeded",
+              "subscription_item_not_found",
+              "subscription_multi_item_unsupported_on_rail",
               "subscription_not_active",
               "subscription_paid_through",
               "subscription_resumable",
@@ -38507,6 +39772,12 @@
               "subscription_change_requires_linked_plan",
               "subscription_change_target_inactive",
               "subscription_change_unsupported_on_rail",
+              "subscription_item_cadence_mismatch",
+              "subscription_item_cannot_remove_primary",
+              "subscription_item_credit_unsupported",
+              "subscription_item_limit_exceeded",
+              "subscription_item_not_found",
+              "subscription_multi_item_unsupported_on_rail",
               "subscription_not_active",
               "subscription_paid_through",
               "subscription_resumable",
@@ -39550,6 +40821,36 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "The subscription's rail cannot make this change."
+    },
+    "subscription_item_cadence_mismatch": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The item's billing cadence must match the subscription's primary item."
+    },
+    "subscription_item_cannot_remove_primary": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The subscription's primary item cannot be removed; cancel the subscription or change its base plan instead."
+    },
+    "subscription_item_credit_unsupported": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "Credit-granting products cannot be added or updated as subscription add-on items."
+    },
+    "subscription_item_limit_exceeded": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The subscription has reached the maximum number of live recurring items."
+    },
+    "subscription_item_not_found": {
+      "status": 404,
+      "type": "invalid_request_error",
+      "meaning": "The addressed subscription item does not exist on this subscription."
+    },
+    "subscription_multi_item_unsupported_on_rail": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "This subscription's rail or collection policy does not support multi-item mutations."
     },
     "subscription_not_active": {
       "status": 409,

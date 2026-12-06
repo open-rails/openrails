@@ -406,6 +406,16 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 					return fmt.Errorf("queue provider cancel: %w", err)
 				}
 			}
+			if err := dropPendingChange(ctx, txdb, subscription, now); err != nil {
+				return fmt.Errorf("failed to clear pending change: %w", err)
+			}
+			if err := txdb.Gen(ctx).ClearPendingSubscriptionItems(ctx, gen.ClearPendingSubscriptionItemsParams{
+				MerchantID:     subscription.MerchantID,
+				SubscriptionID: subscription.ID,
+				UpdatedAt:      now,
+			}); err != nil {
+				return fmt.Errorf("failed to clear pending subscription items: %w", err)
+			}
 			if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, subscription, now); err != nil {
 				return fmt.Errorf("failed to update subscription: %w", err)
 			}
