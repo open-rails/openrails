@@ -134,10 +134,6 @@ function Controls({ controls }: { controls: PendingActionControls }) {
           >
             {text("Writes")}: {text(controls.writes)}
           </Badge>
-          <Badge variant="secondary" className={tone(!controls.rebills_held)}>
-            {text("Rebills")}:{" "}
-            {text(controls.rebills_held ? "held" : "released")}
-          </Badge>
           <Badge
             variant="secondary"
             className={tone(controls.destructive_armed)}

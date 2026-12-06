@@ -42,8 +42,7 @@ stored-card check and a landed subscription's orphan records.
 `RunInMerchantScope`) calls `Collector.AdmitDueSubscriptionCollection`. Under
 customer and subscription locks it replays an unresolved
 `subscription_collection`; refuses during an upgrade
-(`ErrRenewalHeldByUpgrade`), while the merchant's rebills are held
-(`controls.ErrRebillsHeld`; the scan selects none then), before
+(`ErrRenewalHeldByUpgrade`), before
 `EngineCollectionDue` or for a wholly elapsed period
 (`SelectEngineRenewalPeriod`); takes its renewal terms (`PrepareRenewalTerms`),
 with any due scheduled change; opens the renewal invoice (`invoices.OpenRenewal`); and enqueues
@@ -55,7 +54,7 @@ vault NMI answers missing (`E_NOT_FOUND`) before the charge keeps the renewal
 retrying and raises `card.missing` for the operator to check the PSP
 credentials, then ask the customer for a new card; it closes when the renewal completes. A renewal past grace
 with nothing sent is held, access kept by default (`access_while_renewal_held`),
-and reported as `renewal.stalled` (under the merchant's `hold.controls` when its rebills or writes hold it). With `suspend`, access ends at the allowance
+and reported as `renewal.stalled` (under the merchant's `hold.controls` when its writes hold it). With `suspend`, access ends at the allowance
 while nothing is sent. An NMI charge sent but still unresolved keeps access
 under either policy. Payment supersedes that grace; a decline follows
 `access_during_dunning`; proven nonexecution restores the held-renewal allowance.
@@ -104,7 +103,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
   `PUT /{id}/payment-method`, `POST` on `/{id}/cancel`, `/{id}/resume`,
   `/{id}/change`, `/{id}/confirm`, `/{id}/change/preview`, `/{id}/retry-now`.
 - Events ([events](../client.md#events)): `subscription_started`, `subscription_renewed`, `subscription_ended`, `subscription_canceled`, `subscription_changed`, `payment_method_failed`, `payment_method_update_required`.
-- Config: `dunning_policy`; the destructive-action breaker's quotas are fixed; the merchant's controls (`openrails merchant rebills hold|release`, [merchant controls](../standalone.md#merchant-controls)).
+- Config: `dunning_policy`; the destructive-action breaker's quotas are fixed; the merchant's controls (`openrails merchant writes full|limited|readonly`, [merchant controls](../standalone.md#merchant-controls)).
 
 ## Guarantees
 

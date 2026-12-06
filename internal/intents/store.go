@@ -1156,9 +1156,9 @@ func (s *Store) CountInFlightByPSP(ctx context.Context, pspID uuid.UUID) (int64,
 }
 
 // matchOpenControlHold returns the highest-priority open hold.controls incident
-// matching work (readonly > limited > rebills > disarmed), or uuid.Nil.
+// matching work (readonly > limited > disarmed), or uuid.Nil.
 func matchOpenControlHold(open []gen.BillingIncident, w holds.Work) (gen.BillingIncident, bool) {
-	for _, subject := range []string{incidents.ControlReadonly, incidents.ControlLimited, incidents.ControlRebills, incidents.ControlDisarmed} {
+	for _, subject := range []string{incidents.ControlReadonly, incidents.ControlLimited, incidents.ControlDisarmed} {
 		for _, inc := range open {
 			if inc.Subject == subject && holds.MatchControlHold(inc, w) {
 				return inc, true

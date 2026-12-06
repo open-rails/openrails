@@ -124,7 +124,7 @@ an optional section is on once set.
 | `Solana` | The deployment's crankers: they publish plans and pull renewals. Without one, Solana rebilling is off. |
 | `ReadCache` | Overrides how long a handle serves catalog and configuration reads from memory ([caching](client.md#caching)); code only. |
 
-How much OpenRails writes to a merchant's providers, whether the charges it initiates wait and whether its destructive actions run are the merchant's controls, kept in the database: `openrails merchant writes`, `merchant rebills` and `merchant destructive`, run with the engine's database and schema, change them ([merchant controls](standalone.md#merchant-controls)).
+How much OpenRails writes to a merchant's providers and whether its destructive actions run are the merchant's controls, kept in the database: `openrails merchant writes` and `merchant destructive`, run with the engine's database and schema, change them ([merchant controls](standalone.md#merchant-controls)).
 
 A return URL (a pay URL's `success_url` and `cancel_url`, a hosted payment's `return_url`, the Stripe billing portal's return) may name only the origin of `PublicURL`, of the merchant's `Issuer`, or one of its `checkout.embed_origins`. The event log keeps 90 days, and a rotated-out PSP webhook signing secret verifies for 24 hours. Every destructive action, a customer's own cancels and card removals included, counts against the destructive-action breaker's fixed quotas ([destructive holds](client.md#destructive-holds)).
 
@@ -194,18 +194,17 @@ users they are, where merchants share it.
 - **Slugs** are unique per engine; a duplicate is refused and reported. Each
   declared merchant is created on first boot and keeps its UUID;
   `Engine.DeclaredMerchant(slug)` returns it.
-- **Writes.** A merchant is created readonly, its rebills held: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, in your own setup command or admin, with the merchant's `Merchant().UpdateControls` (a `Reason` is recorded with the change; `ActingFor` names the person deciding), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
+- **Writes.** A merchant is created readonly: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, in your own setup command or admin, with the merchant's `Merchant().UpdateControls` (a `Reason` is recorded with the change; `ActingFor` names the person deciding), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
 
   ```go guide:merchant-writes
   controls, err := shop.Merchant().UpdateControls(ctx, ops.UpdateMerchantControlsParams{
-  	Writes:      catalog.Value(ops.ProviderWritesFull), // OpenRails may charge, refund and cancel at the PSPs
-  	RebillsHeld: catalog.Value(false),                  // renewals and retries run
-  	Reason:      reason,                                // recorded in the merchant's configuration history
+  	Writes: catalog.Value(ops.ProviderWritesFull), // OpenRails may charge, refund and cancel at the PSPs
+  	Reason: reason,                                // recorded in the merchant's configuration history
   })
   if err != nil {
   	return err
   }
-  _, err = fmt.Fprintf(out, "writes %s, rebills held %t\n", controls.Writes, controls.RebillsHeld)
+  _, err = fmt.Fprintf(out, "writes %s, destructive armed %t\n", controls.Writes, controls.DestructiveArmed)
   return err
   ```
 - **`Issuer`** binds sign-ins: a request whose credential comes from that

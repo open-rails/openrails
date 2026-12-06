@@ -5,7 +5,7 @@ Append-only history of what changed, who changed it and how: configuration histo
 ## Concepts
 
 - **Entry** (`billing.LogEntry`, id `log_`): when (`occurred_at`), the actor (`billing.LogActor`: `staff:<invoker>` as the route gate admitted it, `customer:<invoker>`, or `system`, `file` and `vault` where no person acted), the source (`billing.LogSource`: `api`, `console`, `customer`, `catalog_apply`, `cli`, `reload`, `job`, `webhook`, `provider_read`), the object (`billing.LogObjectType` and its id), the action (`billing.LogAction`), a versioned payload (`history.Version`), and an optional reason, request id and operation id.
-- **Configuration history** (`merchant_config_changes`): products, price keys, meters and limits (`create`, `update`, `archive`, `unarchive`, `delete`, `key_add`, `key_remove`, `key_rename`, `move`), the merchant, messages, PSP and custodian documents, each changed field before and after, and the merchant's controls (`controls`: writes, rebills, destructive arming; `controls.Set`).
+- **Configuration history** (`merchant_config_changes`): products, price keys, meters and limits (`create`, `update`, `archive`, `unarchive`, `delete`, `key_add`, `key_remove`, `key_rename`, `move`), the merchant, messages, PSP and custodian documents, each changed field before and after, and the merchant's controls (`controls`: writes, destructive arming; `controls.Set`).
 - **Subscription history** (`GET /v1/subscriptions/{id}/history`): a subscription's transitions, billing changes and payment attempts, and one entry per provider write for it (`provider_operation`), at its creation, as it stands now: its kind, status, executed time and last failure, with who asked.
 
 ## How it works

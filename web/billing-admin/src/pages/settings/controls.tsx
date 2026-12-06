@@ -37,9 +37,14 @@ const WRITES: { value: Writes; label: string }[] = [
   { value: "readonly", label: "Read-only: nothing reaches a provider" },
   {
     value: "limited",
-    label: "Limited: what a person asks for runs; renewals and retries wait",
+    label:
+      "Limited: customers can check out, pay, and cancel; automated renewals, retries, and cancellations wait",
   },
-  { value: "full", label: "Full: OpenRails charges, refunds and cancels" },
+  {
+    value: "full",
+    label:
+      "Full: automated billing runs (renewals, retries, refunds, and cancellations)",
+  },
 ]
 
 // ControlsCard shows the merchant's operator controls, and lets a person
@@ -66,7 +71,7 @@ export function ControlsCard() {
           <p className="text-sm text-muted-foreground">
             <AdminMessage
               id={
-                "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only, its renewals held and its destructive actions off, until they are turned on here."
+                "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with automated cancellations requiring approval until turned on here."
               }
             />
           </p>
@@ -76,22 +81,17 @@ export function ControlsCard() {
       <p className="text-sm font-medium" data-testid="provider-access-mode">
         {text(mode?.label ?? c.writes)}
       </p>
-      <div className="flex flex-wrap gap-2 text-sm">
-        <Badge variant="secondary">
-          {text(
-            c.rebills_held
-              ? "Renewals and retries wait"
-              : "Renewals and retries run"
-          )}
-        </Badge>
-        <Badge variant="secondary">
-          {text(
-            c.destructive_armed
-              ? "Cancellations and access removals run"
-              : "Cancellations and access removals are held"
-          )}
-        </Badge>
-      </div>
+      {c.writes === "full" && (
+        <div className="flex flex-wrap gap-2 text-sm">
+          <Badge variant="secondary">
+            {text(
+              c.destructive_armed
+                ? "Automated cancellations run"
+                : "Automated cancellations require approval"
+            )}
+          </Badge>
+        </div>
+      )}
       {!c.book_armed && (
         <p className="text-sm text-muted-foreground">
           <AdminMessage
@@ -120,13 +120,11 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
   const update = useMutation(adminMutations.updateMerchantControls(queryClient))
   const [open, setOpen] = React.useState(false)
   const [writes, setWrites] = React.useState<Writes>(controls.writes)
-  const [held, setHeld] = React.useState(controls.rebills_held)
   const [armed, setArmed] = React.useState(controls.destructive_armed)
   const [reason, setReason] = React.useState("")
   const reset = (next: boolean) => {
     if (next) {
       setWrites(controls.writes)
-      setHeld(controls.rebills_held)
       setArmed(controls.destructive_armed)
       setReason("")
     }
@@ -134,8 +132,9 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
   }
   const change: UpdateMerchantControlsParams = { reason: reason.trim() }
   if (writes !== controls.writes) change.writes = writes
-  if (held !== controls.rebills_held) change.rebills_held = held
-  if (armed !== controls.destructive_armed) change.destructive_armed = armed
+  if (writes === "full" && armed !== controls.destructive_armed) {
+    change.destructive_armed = armed
+  }
   const changed = Object.keys(change).length > 1
   const turnsOnFull = writes === "full" && controls.writes !== "full"
   const submit = async (event: React.FormEvent) => {
@@ -195,30 +194,28 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
               </SelectContent>
             </Select>
           </div>
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={!held}
-              onChange={(event) => setHeld(!event.target.checked)}
-            />
-            <AdminMessage
-              id={
-                "Release renewals: renewals, retries and scheduled usage charges run"
-              }
-            />
-          </label>
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={armed}
-              onChange={(event) => setArmed(event.target.checked)}
-            />
-            <AdminMessage
-              id={
-                "Arm destructive actions: cancellations, revocations and provider deletes run"
-              }
-            />
-          </label>
+          {writes === "full" && (
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={!armed}
+                onChange={(event) => setArmed(!event.target.checked)}
+              />
+              <span className="grid gap-0.5">
+                <AdminMessage
+                  id={"Require approval for automated cancellations"}
+                />
+                <span className="text-xs text-muted-foreground">
+                  <AdminMessage
+                    id={
+                      "When checked, automated cancellations, access revocations, provider deletes, and pull overwrites wait for review."
+                    }
+                  />
+                </span>
+              </span>
+            </label>
+          )}
           {turnsOnFull && (
             <p
               role="alert"

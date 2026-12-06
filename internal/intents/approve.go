@@ -118,8 +118,8 @@ func destructiveKindForAction(in gen.BillingAction) destructive.Kind {
 
 // Approve makes each named waiting system operation its approver's request,
 // recording who approved it and why on it: it runs under a limited write
-// posture and is no longer held by held rebills, and one a posture or a hold
-// parked is due again at once when writes >= limited and book is armed.
+// posture, and one a posture or a hold parked is due again at once when
+// writes >= limited and book is armed.
 // INVIOLABLE RULE: Readonly and BookArmed=false are NEVER bypassed — under
 // ReadOnly or BookArmed=false, Approve records pre-approval only and wakes
 // nothing until Writes >= Limited and BookArmed = true.

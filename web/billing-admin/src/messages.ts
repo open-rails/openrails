@@ -1284,10 +1284,12 @@ export const billingAdminMessages = {
   "Register its webhook endpoint again.":
     "Register its webhook endpoint again.",
   "Provider writes": "Provider writes",
-  "What OpenRails may do at this merchant's payment providers. A new merchant is read-only, its renewals held and its destructive actions disarmed, until they are turned on here.":
-    "What OpenRails may do at this merchant's payment providers. A new merchant is read-only, its renewals held and its destructive actions disarmed, until they are turned on here.",
+  "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with automated cancellations requiring approval until turned on here.":
+    "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with automated cancellations requiring approval until turned on here.",
+  "Automated cancellations run": "Automated cancellations run",
+  "Automated cancellations require approval":
+    "Automated cancellations require approval",
   "Writes: ": "Writes: ",
-  "Renewals: ": "Renewals: ",
   "Destructive actions: ": "Destructive actions: ",
   "This database is a copy of the billing book: nothing reaches a provider whatever writes say, until an operator arms it.":
     "This database is a copy of the billing book: nothing reaches a provider whatever writes say, until an operator arms it.",
@@ -1298,14 +1300,14 @@ export const billingAdminMessages = {
   Writes: "Writes",
   "Read-only: nothing reaches a provider":
     "Read-only: nothing reaches a provider",
-  "Limited: what a person asks for runs; renewals and retries wait":
-    "Limited: what a person asks for runs; renewals and retries wait",
-  "Full: OpenRails charges, refunds and cancels":
-    "Full: OpenRails charges, refunds and cancels",
-  "Release renewals: renewals, retries and scheduled usage charges run":
-    "Release renewals: renewals, retries and scheduled usage charges run",
-  "Arm destructive actions: cancellations, revocations and provider deletes run":
-    "Arm destructive actions: cancellations, revocations and provider deletes run",
+  "Limited: customers can check out, pay, and cancel; automated renewals, retries, and cancellations wait":
+    "Limited: customers can check out, pay, and cancel; automated renewals, retries, and cancellations wait",
+  "Full: automated billing runs (renewals, retries, refunds, and cancellations)":
+    "Full: automated billing runs (renewals, retries, refunds, and cancellations)",
+  "Require approval for automated cancellations":
+    "Require approval for automated cancellations",
+  "When checked, automated cancellations, access revocations, provider deletes, and pull overwrites wait for review.":
+    "When checked, automated cancellations, access revocations, provider deletes, and pull overwrites wait for review.",
   "Full lets OpenRails charge, refund and cancel at this merchant's payment providers, with real money on a live account. Turn it on only on the one copy of this merchant that stays live.":
     "Full lets OpenRails charge, refund and cancel at this merchant's payment providers, with real money on a live account. Turn it on only on the one copy of this merchant that stays live.",
   "Turn on full writes": "Turn on full writes",
@@ -1321,12 +1323,10 @@ export const billingAdminMessages = {
   "Load the merchant's controls": "Load the merchant's controls",
   "Proposed changes": "Proposed changes",
   "Controls now": "Controls now",
-  Rebills: "Rebills",
   "Destructive actions": "Destructive actions",
   full: "full",
   limited: "limited",
   readonly: "readonly",
-  released: "released",
   armed: "armed",
   disarmed: "disarmed",
   "Pending actions": "Pending actions",
@@ -1366,7 +1366,6 @@ export const billingAdminMessages = {
   Blockers: "Blockers",
   "Writes readonly": "Writes readonly",
   "Writes limited": "Writes limited",
-  "Rebills held": "Rebills held",
   "Destructive disarmed": "Destructive disarmed",
   "Queued operations": "Queued operations",
   "Provider operations that have not run, oldest first.":

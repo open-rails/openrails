@@ -19,7 +19,7 @@ import (
 // a terminal outcome revokes it.
 //
 // A renewal with nothing sent past its allowance is held (collection stopped:
-// fleet halted, rebills held, breaker, readonly). By default the member keeps
+// fleet halted, limited/readonly writes, breaker). By default the member keeps
 // access, and life.renewal.held reports the backlog. With
 // access_while_renewal_held=suspend, access ends at the allowance while nothing
 // is sent. An active subscription's sent renewal keeps access while unresolved

@@ -10,7 +10,7 @@
 -- engine's). A replica is live seen within a minute; a value counts once
 -- reported for 5 minutes, which a rolling deploy or a Redis flush settles
 -- within (replicaset.Live, replicaset.Settle).
-SELECT m.writes, m.rebills_held, m.destructive_armed, m.first_pull_completed_at,
+SELECT m.writes, m.destructive_armed, m.first_pull_completed_at,
     l.changes #>> '{fields,changed_by,after}' AS changed_by, l.reason, l.occurred_at AS changed_at,
     EXISTS (SELECT 1 FROM billing.book_identity b, pg_control_system() s, pg_database d
         WHERE b.singleton AND b.system_identifier = s.system_identifier::text
@@ -33,7 +33,7 @@ WHERE m.id = sqlc.arg(merchant_id)::uuid;
 SELECT pg_advisory_xact_lock(hashtextextended('openrails.merchant_controls:' || sqlc.arg(merchant_id)::uuid::text, 0));
 
 -- name: SetMerchantControls :exec
-UPDATE billing.merchants SET writes = sqlc.arg(writes)::text, rebills_held = sqlc.arg(rebills_held)::boolean,
+UPDATE billing.merchants SET writes = sqlc.arg(writes)::text,
     destructive_armed = sqlc.arg(destructive_armed)::boolean
 WHERE id = sqlc.arg(merchant_id)::uuid;
 
@@ -46,7 +46,7 @@ WHERE id = sqlc.arg(merchant_id)::uuid AND first_pull_completed_at IS NULL;
 -- name: ListMerchantControls :many
 -- CROSS-MERCHANT: every merchant in the directory with its controls and their
 -- last recorded change (written last, as GetMerchantControls), by name.
-SELECT m.id AS merchant_id, m.slug, m.writes, m.rebills_held, m.destructive_armed, m.first_pull_completed_at,
+SELECT m.id AS merchant_id, m.slug, m.writes, m.destructive_armed, m.first_pull_completed_at,
     l.changes #>> '{fields,changed_by,after}' AS changed_by, l.reason, l.occurred_at AS changed_at
 FROM billing.merchants m
 LEFT JOIN billing.merchant_config_changes l ON l.merchant_id = m.id AND l.id = (

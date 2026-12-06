@@ -1743,7 +1743,7 @@ func testProviderStripeOutboundItemsCRUDAndReadOnly(t *testing.T) {
 	// 6. ReadOnly staging: ZERO Stripe HTTP writes, visible in ListPendingActions, discardable, and executable when armed!
 	fleet := quietFleet(t, s.world)
 	ro := ops.ProviderWritesReadOnly
-	setMerchantControls(t, s.authorityWorld, &ro, nil, nil, "stage provider stripe item writes")
+	setMerchantControls(t, s.authorityWorld, &ro, nil, "stage provider stripe item writes")
 
 	writesAtReadOnly := len(s.stripe.Submitted("/v1/subscription_items"))
 
@@ -1804,7 +1804,7 @@ func testProviderStripeOutboundItemsCRUDAndReadOnly(t *testing.T) {
 	require.Len(t, s.stripe.Submitted("/v1/subscription_items"), writesAtReadOnly, "ReadOnly must still send zero Stripe writes")
 
 	full := ops.ProviderWritesFull
-	setMerchantControls(t, s.authorityWorld, &full, nil, nil, "arm writes to flush staged stripe item")
+	setMerchantControls(t, s.authorityWorld, &full, nil, "arm writes to flush staged stripe item")
 	settleOperations(t, fleet)
 
 	eventually(t, func() bool {

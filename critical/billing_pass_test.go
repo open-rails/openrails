@@ -466,15 +466,15 @@ func TestBillingPass(t *testing.T) {
 		aliceDue, bobDue := *alice.CurrentPeriodEndsAt, *bob.CurrentPeriodEndsAt
 		sameInstant(t, aliceDue.Add(5*time.Minute), bobDue)
 		fleet := quietFleet(t, a.world)
-		_, err = a.alpha.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{RebillsHeld: catalog.Value(true), Reason: "critical: an incident"})
+		_, err = a.alpha.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesLimited), Reason: "critical: an incident"})
 		require.NoError(t, err)
 		a.clock.advanceTo(aliceDue)
 
-		// Releasing the rebills runs alpha's due work now. The run reads alice's
+		// Raising writes to full runs alpha's due work now. The run reads alice's
 		// renewal due and waits on her spend lock, which another spend holds.
 		holder, unlock := holdRow(t, a.world, "customers", alice.CustomerID.UUID(), "FOR NO KEY UPDATE")
 		defer unlock()
-		_, err = a.alpha.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{RebillsHeld: catalog.Value(false), Reason: "critical: incident resolved"})
+		_, err = a.alpha.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesFull), Reason: "critical: incident resolved"})
 		require.NoError(t, err)
 		eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond, "the release's run reaches alice's renewal")
 		require.Equal(t, 1, blockedBy(t, a.world, holder))

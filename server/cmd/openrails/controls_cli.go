@@ -82,20 +82,16 @@ func newBookCmd() *cobra.Command {
 func newMerchantCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "merchant", Short: "Show or set a merchant's controls, inspect or act on pending actions, or purge the merchant"}
 	readonly, limited, full := controls.ReadOnly, controls.Limited, controls.Full
-	held, released, armed, disarmed := true, false, true, false
+	armed, disarmed := true, false
 	file, dashboard := billing.CatalogSourceFile, billing.CatalogSourceDashboard
 	cmd.AddCommand(newMerchantPurgeCmd(), newMerchantControlsCmd(), newMerchantPendingActionsCmd(),
 		controlCmd("writes full|limited|readonly", "Set how much OpenRails writes to a merchant's providers",
 			"full writes everything, charges, refunds and cancellations included; limited holds what the system initiates "+
-				"(renewals, retries, proactive deletes) while what a person asks for runs; readonly sends nothing, and is where "+
-				"every new merchant starts. An exported merchant is readonly at its source "+
-				"and a restored one at its destination: set writes full only on the copy that stays live, once the other is stopped.",
+				"(renewals, retries, scheduled collections, and proactive deletes) while customer checkouts, payments, and "+
+				"cancellations run; readonly sends nothing, and is where every new merchant starts. An exported merchant is "+
+				"readonly at its source and a restored one at its destination: set writes full only on the copy that stays live, once the other is stopped.",
 			map[string]controls.Change{"full": {Writes: &full}, "limited": {Writes: &limited}, "readonly": {Writes: &readonly}}),
-		controlCmd("rebills hold|release", "Hold or release the charges OpenRails initiates for a merchant",
-			"Held, as for every new merchant, renewals and rebills OpenRails charges, dunning retries and scheduled usage "+
-				"collection wait, with access kept; released, they run at the next billing pass. A customer's own charges "+
-				"(a purchase, an immediate plan change, paying now) never wait.",
-			map[string]controls.Change{"hold": {RebillsHeld: &held}, "release": {RebillsHeld: &released}}),
+		retiredRebillsCmd(),
 		controlCmd("destructive arm|disarm", "Arm or disarm a merchant's destructive actions",
 			"Disarmed (the default), the merchant's provider pulls run advisory, recording findings and changing nothing, "+
 				"and no cancellation, revocation or provider delete runs. Arm once its first pull's findings are reviewed.",
@@ -107,6 +103,22 @@ func newMerchantCmd() *cobra.Command {
 			map[string]controls.Change{"file": {CatalogSource: &file}, "dashboard": {CatalogSource: &dashboard}}),
 	)
 	return cmd
+}
+
+// retiredRebillsCmd refuses the retired `openrails merchant rebills` subcommand
+// loudly so scripts or operators using old runbooks get an actionable error
+// directing them to `openrails merchant writes limited|full`.
+func retiredRebillsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:                "rebills",
+		Short:              "Retired: use `openrails merchant writes limited|full`",
+		Hidden:             true,
+		DisableFlagParsing: true,
+		Args:               cobra.ArbitraryArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return errors.New("`openrails merchant rebills` was retired: use `openrails merchant writes limited` to hold automated renewals and retries while allowing customer checkouts and cancellations, or `openrails merchant writes full` to run them")
+		},
+	}
 }
 
 // controlCmd sets one control, to the value its argument names, for one
@@ -137,11 +149,10 @@ func controlCmd(use, short, long string, values map[string]controls.Change) *cob
 				return err
 			}
 			defer database.Close()
-			// Raised writes, armed destructive actions and released rebills
-			// wake what they held in the same commit; a brake never waits on
-			// River.
+			// Raised writes and armed destructive actions wake what they held in
+			// the same commit; a brake never waits on River.
 			lifts := change.Writes != nil && *change.Writes > controls.ReadOnly ||
-				change.DestructiveArmed != nil && *change.DestructiveArmed || change.RebillsHeld != nil && !*change.RebillsHeld
+				change.DestructiveArmed != nil && *change.DestructiveArmed
 			if lifts {
 				if err := bindCLIRiverProducer(ctx, hostconfig.Engine(ctx), database); err != nil {
 					return err
@@ -161,7 +172,7 @@ func controlCmd(use, short, long string, values map[string]controls.Change) *cob
 				if changed {
 					state = "changed by " + by
 				}
-				fmt.Fprintf(out, "merchant %s: writes %s, rebills %s, destructive %s, catalog from %s (%s)\n", row.Slug, after.Writes, rebillsWord(after.RebillsHeld), armedWord(after.DestructiveArmed), after.CatalogSource, state)
+				fmt.Fprintf(out, "merchant %s: writes %s, destructive %s, catalog from %s (%s)\n", row.Slug, after.Writes, armedWord(after.DestructiveArmed), after.CatalogSource, state)
 			}
 			return nil
 		},
@@ -223,7 +234,7 @@ func cliMerchantControls(cmd *cobra.Command, database *db.DB, slug string, all b
 
 func printControls(w io.Writer, rows []gen.ListMerchantControlsRow, sources map[uuid.UUID]string) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "MERCHANT\tWRITES\tREBILLS\tDESTRUCTIVE\tCATALOG\tFIRST PULL\tCHANGED")
+	fmt.Fprintln(tw, "MERCHANT\tWRITES\tDESTRUCTIVE\tCATALOG\tFIRST PULL\tCHANGED")
 	for _, row := range rows {
 		pulled, changed := "-", "-"
 		if row.FirstPullCompletedAt != nil {
@@ -232,16 +243,9 @@ func printControls(w io.Writer, rows []gen.ListMerchantControlsRow, sources map[
 		if row.ChangedAt != nil && row.ChangedBy != nil && row.Reason != nil {
 			changed = fmt.Sprintf("%s by %s: %s", row.ChangedAt.UTC().Format(time.RFC3339), *row.ChangedBy, *row.Reason)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", row.Slug, row.Writes, rebillsWord(row.RebillsHeld), armedWord(row.DestructiveArmed), sources[row.MerchantID], pulled, changed)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", row.Slug, row.Writes, armedWord(row.DestructiveArmed), sources[row.MerchantID], pulled, changed)
 	}
 	return tw.Flush()
-}
-
-func rebillsWord(held bool) string {
-	if held {
-		return "held"
-	}
-	return "released"
 }
 
 func armedWord(armed bool) string {

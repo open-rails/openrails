@@ -49,3 +49,16 @@ merchants:
 		"psps/mobius": `psps.mobius.gatewayid: unknown field; did you mean "gateway_id"?`,
 	}, RefusedDocuments(manifest.Ignored["acme"]))
 }
+
+func TestManifestRefusesRetiredRebillsHeld(t *testing.T) {
+	manifest, err := LoadManifest([]byte(`version: 1
+merchants:
+  acme:
+    display_name: Acme
+    rebills_held: true
+`), CheckManifestDeclaration)
+	require.NoError(t, err)
+	refused := RefusedDocuments(manifest.Ignored["acme"])
+	require.Contains(t, refused["merchant"], "rebills_held")
+	require.Contains(t, refused["merchant"], "openrails merchant writes limited")
+}

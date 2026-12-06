@@ -28,8 +28,8 @@ const (
 	// history on no subscription or an unknown schedule, a CCBill
 	// reactivation.
 	ProviderUnapplied = "provider.unapplied"
-	// HoldControls: work waits on one of the merchant's controls (writes,
-	// rebills, destructive arming). One per control, its subject (Control*).
+	// HoldControls: work waits on one of the merchant's controls (writes or
+	// destructive arming). One per control, its subject (Control*).
 	HoldControls = "hold.controls"
 	// HoldBreaker: the destructive-action breaker tripped, the merchant's or
 	// the deployment's. One per breaker class, its subject.
@@ -185,7 +185,7 @@ var registry = []Type{
 	{Name: ProviderUnapplied, Label: "Provider facts OpenRails could not apply", Severity: Medium, Audience: AudienceMerchant, Resolver: ByPerson,
 		Fix: operator + "apply each at the provider or in OpenRails by hand, then resolve it, or dismiss it with why."},
 	{Name: HoldControls, Label: "Work waits for the merchant's controls", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition, Hold: HoldsControl, Exclusive: true,
-		Fix:     operator + "raise the control the incident names (writes, rebills or destructive arming) once the waiting work should run, or release (release_held) or discard (discard_held) the operations it holds.",
+		Fix:     operator + "raise the control the incident names (writes or destructive arming) once the waiting work should run, or release (release_held) or discard (discard_held) the operations it holds.",
 		Actions: []Action{ActionReleaseHeld, ActionDiscardHeld}},
 	{Name: HoldBreaker, Label: "Destructive actions tripped their breaker", Severity: Critical, Audience: AudienceMerchant, Resolver: ByTimeout, Hold: HoldsDestructive, Deployment: true, Everywhere: true,
 		Fix: operator + "review the destructive actions that tripped it; it ends a day after the trip, or when another authorized person resolves it. The deployment's: its operator."},
@@ -305,8 +305,6 @@ const (
 	// ControlLimited: the merchant's writes are limited: the system's writes
 	// no person approved wait.
 	ControlLimited = "limited"
-	// ControlRebills: the merchant's rebills are held.
-	ControlRebills = "rebills"
 	// ControlDisarmed: the merchant's destructive actions are disarmed.
 	ControlDisarmed = "disarmed"
 )

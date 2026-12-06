@@ -62,7 +62,6 @@ func requireNewMerchantControls(t *testing.T, client *openrails.Client) {
 	c, err := invoke[*ops.MerchantControls](t.Context(), client, "GetMerchantControls")
 	require.NoError(t, err)
 	require.Equal(t, ops.ProviderWritesReadOnly, c.Writes, "a new merchant writes nothing")
-	require.True(t, c.RebillsHeld, "its renewals wait")
 	require.False(t, c.DestructiveArmed)
 	require.Equal(t, billing.CatalogSourceFile, c.CatalogSource, "its catalog comes from a file")
 	require.Nil(t, c.ChangedBy, "no one changed them")
@@ -93,12 +92,12 @@ func refusedWrite(t *testing.T, a *authorityWorld, method, path string, body any
 }
 
 func TestReadonlyDefault(t *testing.T) {
-	t.Run("OR-J06-S88/a-new-merchant-is-readonly-rebills-held-and-sends-nothing-to-its-providers", func(t *testing.T) {
+	t.Run("OR-J06-S88/a-new-merchant-is-readonly-and-sends-nothing-to-its-providers", func(t *testing.T) {
 		t.Run("nmi", func(t *testing.T) {
 			a, p := newNMIWorld(t, asCreated)
 			requireNewMerchantControls(t, a.alpha)
 			catalogFromDashboard(t, a.world)
-			require.Regexp(t, `alpha\s+readonly\s+held\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
+			require.Regexp(t, `alpha\s+readonly\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
 			psp := pspArmed(t, a)
 			card := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"})
 			refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: nmiCheckoutPrice(t, a, "readonly-sale", false)}},
@@ -142,7 +141,7 @@ func TestReadonlyDefault(t *testing.T) {
 		after, err := invoke[*ops.MerchantControls](t.Context(), a.alpha, "UpdateMerchantControls", ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesFull), Reason: "host setup: the PSP is reviewed"})
 		require.NoError(t, err)
 		require.Equal(t, ops.ProviderWritesFull, after.Writes)
-		require.True(t, after.RebillsHeld, "a control not named keeps its value")
+		require.False(t, after.DestructiveArmed, "a control not named keeps its value")
 		require.Equal(t, "host", *after.ChangedBy)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "after-host-writes"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -159,12 +158,15 @@ func TestReadonlyDefault(t *testing.T) {
 		require.Equal(t, billing.CodePersonRequired, refused.Code, "an API key does not turn writes on")
 		status, raw = a.request(t, http.MethodPatch, "/v1/controls", a.aliceToken, map[string]any{"writes": "full"})
 		require.Equal(t, http.StatusBadRequest, status, "a change needs its reason: %s", raw)
-		status, raw = a.request(t, http.MethodPatch, "/v1/controls", a.aliceToken, map[string]any{"writes": "full", "rebills_held": false, "reason": "incident resolved"})
+		status, raw = a.request(t, http.MethodPatch, "/v1/controls", a.aliceToken, map[string]any{"writes": "full", "rebills_held": false, "reason": "retired key"})
+		require.Equal(t, http.StatusBadRequest, status, "retired rebills_held must fail loudly: %s", raw)
+		require.Contains(t, string(raw), "rebills_held")
+		status, raw = a.request(t, http.MethodPatch, "/v1/controls", a.aliceToken, map[string]any{"writes": "full", "destructive_armed": true, "reason": "incident resolved"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var console ops.MerchantControls
 		require.NoError(t, json.Unmarshal(raw, &console))
 		require.Equal(t, ops.ProviderWritesFull, console.Writes)
-		require.False(t, console.RebillsHeld)
+		require.True(t, console.DestructiveArmed)
 		require.Equal(t, a.alice.ID, *console.ChangedBy)
 		read, err := invoke[*ops.MerchantControls](t.Context(), a.alphaRemote, "GetMerchantControls")
 		require.NoError(t, err)
@@ -196,9 +198,9 @@ func TestReadonlyDefault(t *testing.T) {
 			require.Equal(t, want.before, before, reason)
 			require.Equal(t, want.after, after, reason)
 		}
-		heldBefore, heldAfter := changedField(t, byReason["incident resolved"], "rebills_held")
-		require.Equal(t, true, heldBefore)
-		require.Equal(t, false, heldAfter)
+		armedBefore, armedAfter := changedField(t, byReason["incident resolved"], "destructive_armed")
+		require.Equal(t, false, armedBefore)
+		require.Equal(t, true, armedAfter)
 	})
 	t.Run("OR-J06-S157/a-manifest-with-misplaced-keys-boots-and-names-where-each-belongs", func(t *testing.T) {
 		w := bareWorld(t)

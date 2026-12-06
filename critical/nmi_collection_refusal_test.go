@@ -447,7 +447,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			}))
 			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 			require.NotEmpty(t, intents.EvidenceString(row, "unresolved_renewal_grace_at"))
-			setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
+			setControl(t, a.world, "writes", "limited", a.alpha.MerchantID())
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
 				row, err = rt.IntentRunner().Resolve(ctx, row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Confirmed empty order"})
@@ -1136,7 +1136,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 					return err
 				}))
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
-				setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
+				setControl(t, a.world, "writes", "limited", a.alpha.MerchantID())
 				require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 					var err error
 					row, err = rt.IntentRunner().Resolve(ctx, row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Confirmed empty order"})
@@ -1155,7 +1155,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 			t.Run(fmt.Sprint(held), func(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t, suspendHeld)
 				if held {
-					setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
+					setControl(t, a.world, "writes", "limited", a.alpha.MerchantID())
 					a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 				} else {
 					p.core.QueryUnavailable(true)

@@ -206,8 +206,8 @@ type rebillQuote struct {
 
 // quoteRebill freezes one recovery charge of sub, locked in d's transaction,
 // at now, and writes nothing: whether it is retryable, its attempt ordinal,
-// the terms, the card and the case's window. Stage-first: held rebills do not
-// block staging here — the action parks on hold.controls/rebills in billing.actions.
+// the terms, the card and the case's window. Stage-first: limited or readonly
+// writes do not block staging here — the action parks on hold.controls in billing.actions.
 func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time, customer bool, requestedMethod *uuid.UUID) (rebillQuote, error) {
 	var quote rebillQuote
 	mid, err := merchant.Require(ctx)

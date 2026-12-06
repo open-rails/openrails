@@ -132,8 +132,7 @@ func (w *DunningWorker) due(ctx context.Context) error {
 
 	// Merchants with due work come from the dunning work queue (ids only); the
 	// scan and charge run inside each merchant's scope. w.now(), not SQL NOW(),
-	// so tests can mock time. A merchant whose rebills are held has its retries
-	// and engine renewals unselected: they wait, untouched, until the release.
+	// so tests can mock time.
 	nmiRails, includeEngine := w.DueScope()
 	now := w.now()
 	_ = w.DB.GenDirectory().TouchHeldSubscriptionEndIncidents(ctx, now)
@@ -172,8 +171,8 @@ func (w *DunningWorker) due(ctx context.Context) error {
 }
 
 // DueMerchant runs one merchant's due work: what the hourly pass found due,
-// or what a released control held (its rebills, writes or destructive
-// arming), which does not wait for the hour.
+// or what a released control held (its writes or destructive arming), which
+// does not wait for the hour.
 func (w *DunningWorker) DueMerchant(ctx context.Context, mid uuid.UUID) error {
 	if w.Rails == nil && w.EngineCollections == nil {
 		return nil
@@ -568,7 +567,6 @@ func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subsc
 		}
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		// The due query selects no engine renewal while rebills are held.
 		if w.EngineCollections == nil {
 			return DueStep{Kind: DueSkip, Reason: "engine collections are not wired"}, nil
 		}
@@ -822,7 +820,7 @@ func (w *DunningWorker) admitEngineCollection(ctx context.Context, sub *models.S
 		}
 		return w.awaitCard(ctx, sub, lifecycle, code)
 	}
-	if errors.Is(err, checkout.ErrEngineCollectionNotDue) || errors.Is(err, checkout.ErrEngineCollectionSettledZero) || errors.Is(err, controls.ErrRebillsHeld) {
+	if errors.Is(err, checkout.ErrEngineCollectionNotDue) || errors.Is(err, checkout.ErrEngineCollectionSettledZero) {
 		// Settled by another writer after this pass read it, settled inline at
 		// zero total under a recurring discount, or operator-discarded for this
 		// period: nothing to enqueue now.
@@ -847,7 +845,7 @@ func (w *DunningWorker) awaitCard(ctx context.Context, sub *models.Subscription,
 }
 
 // enqueueManualRebill queues an NMI schedule's recovery charge for its own
-// job to run (parked under a readonly/limited write posture or held rebills).
+// job to run (parked under a readonly or limited write posture).
 func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.Logger, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService, readOnly, materialize bool) (dunningOutcome, error) {
 	intent, err := intents.EnqueueScheduledManualRebill(ctx, w.DB, w.Clock, sub.ID)
 	if errors.Is(err, payments.ErrAgreementRequired) {
@@ -861,9 +859,6 @@ func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.
 			return dunningOutcomeFailed, fmt.Errorf("await a payment method: %w", err)
 		}
 		return dunningOutcomeFailed, nil
-	}
-	if errors.Is(err, controls.ErrRebillsHeld) {
-		return dunningOutcomeSettled, nil
 	}
 	if err != nil {
 		w.noteOnce(ctx, dunningKey{sub.ID, "attempt"}, failures.Cause(err), slog.LevelWarn, "Dunning: subscription has no admissible recurring attempt", logx.Err(err), "subscription_id", sub.ID)

@@ -1,8 +1,7 @@
 // Package controls is each merchant's operator controls, columns of its
-// billing.merchants row: how much OpenRails writes to its providers, the
-// rebill brake on the charges OpenRails initiates for it, whether its
-// destructive convergence runs, and its catalog's one writer. A new merchant
-// is readonly, rebills held, disarmed and its catalog from a file until an
+// billing.merchants row: how much OpenRails writes to its providers, whether
+// its destructive convergence runs, and its catalog's one writer. A new
+// merchant is readonly, disarmed and its catalog from a file until an
 // operator changes them; each change is in the merchant's configuration
 // history. A database the billing book was never armed in
 // writes nothing: two live copies of one book would bill its customers twice.
@@ -96,7 +95,6 @@ func (f Fixed) Posture(context.Context, uuid.UUID) Posture {
 // Controls is one merchant's controls as stored.
 type Controls struct {
 	Writes           Mode
-	RebillsHeld      bool
 	DestructiveArmed bool
 	// CatalogSource is the catalog's one writer: a file or the dashboard.
 	CatalogSource billing.CatalogSource
@@ -149,7 +147,7 @@ func Load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (Controls, 
 	if err != nil {
 		return Controls{}, fmt.Errorf("read merchant catalog source: %w", err)
 	}
-	c := Controls{Writes: writes, RebillsHeld: row.RebillsHeld, DestructiveArmed: row.DestructiveArmed, CatalogSource: billing.CatalogSource(source),
+	c := Controls{Writes: writes, DestructiveArmed: row.DestructiveArmed, CatalogSource: billing.CatalogSource(source),
 		FirstPullCompletedAt: row.FirstPullCompletedAt, BookArmed: row.BookArmed, ReplicasDisagree: row.ReplicasDisagree}
 	if row.ChangedBy != nil && row.Reason != nil && row.ChangedAt != nil {
 		c.ChangedBy, c.Reason, c.ChangedAt = *row.ChangedBy, *row.Reason, *row.ChangedAt
@@ -158,8 +156,7 @@ func Load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (Controls, 
 }
 
 // View reads merchants' controls from the database. It fails closed: without
-// a database, or when the controls cannot be read, writes are readonly and
-// rebills held.
+// a database, or when the controls cannot be read, writes are readonly.
 type View struct {
 	DB *db.DB
 }
@@ -191,40 +188,9 @@ func (v View) Read(ctx context.Context, merchantID uuid.UUID) (Posture, error) {
 	return c.Posture(), nil
 }
 
-// ErrRebillsHeld refuses a merchant-initiated charge of a merchant whose
-// rebills are held: it waits for their release.
-var ErrRebillsHeld = errors.New(RebillsHeldPrefix)
-
-// RebillsHeldPrefix begins the reason held rebills wait with: their release
-// lifts that hold.
-const RebillsHeldPrefix = "the merchant's rebills are held"
-
-// RebillHold is why merchantID's merchant-initiated charges wait: empty when
-// they may run. A customer-initiated charge never asks.
-func (v View) RebillHold(ctx context.Context, merchantID uuid.UUID) string {
-	c, err := v.Get(ctx, merchantID)
-	switch {
-	case err != nil:
-		return "rebills wait: " + err.Error()
-	case c.RebillsHeld:
-		return RebillsHeldReason(c)
-	}
-	return ""
-}
-
-// RebillsHeldReason says why held rebills wait.
-func RebillsHeldReason(c Controls) string {
-	reason := RebillsHeldPrefix
-	if c.Reason != "" {
-		reason += " (" + c.Reason + ")"
-	}
-	return reason + ": `openrails merchant rebills release` resumes them"
-}
-
 // Change is what a change of controls sets; a nil field stays as it is.
 type Change struct {
 	Writes           *Mode
-	RebillsHeld      *bool
 	DestructiveArmed *bool
 	CatalogSource    *billing.CatalogSource
 }
@@ -250,10 +216,6 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 		after.Writes = *change.Writes
 		fields["writes"] = field(before.Writes.String(), after.Writes.String())
 	}
-	if change.RebillsHeld != nil && *change.RebillsHeld != before.RebillsHeld {
-		after.RebillsHeld = *change.RebillsHeld
-		fields["rebills_held"] = field(before.RebillsHeld, after.RebillsHeld)
-	}
 	if change.DestructiveArmed != nil && *change.DestructiveArmed != before.DestructiveArmed {
 		after.DestructiveArmed = *change.DestructiveArmed
 		fields["destructive_armed"] = field(before.DestructiveArmed, after.DestructiveArmed)
@@ -277,7 +239,7 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 		fields["changed_by"] = history.FieldChange{After: mustJSON(by)}
 	}
 	if err := q.SetMerchantControls(ctx, gen.SetMerchantControlsParams{
-		MerchantID: merchantID, Writes: after.Writes.String(), RebillsHeld: after.RebillsHeld, DestructiveArmed: after.DestructiveArmed,
+		MerchantID: merchantID, Writes: after.Writes.String(), DestructiveArmed: after.DestructiveArmed,
 	}); err != nil {
 		return Controls{}, false, err
 	}
@@ -289,7 +251,7 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 	// What the change lifts runs now: its hold's incident resolves, which
 	// releases what it held, and the due work it held runs.
 	lifts := false
-	for _, control := range []string{incidents.ControlReadonly, incidents.ControlLimited, incidents.ControlDisarmed, incidents.ControlRebills} {
+	for _, control := range []string{incidents.ControlReadonly, incidents.ControlLimited, incidents.ControlDisarmed} {
 		if !before.Holds(control) || after.Holds(control) {
 			continue
 		}
@@ -385,15 +347,13 @@ func ArmBook(ctx context.Context, database *db.DB, by string, at time.Time) erro
 
 // Holds reports whether the merchant's control (incidents.Control*) holds
 // what it holds: readonly or limited writes (a copy of the book holds both),
-// held rebills, disarmed destructive actions.
+// or disarmed destructive actions.
 func (c Controls) Holds(control string) bool {
 	switch control {
 	case incidents.ControlReadonly:
 		return !c.BookArmed || c.Writes == ReadOnly
 	case incidents.ControlLimited:
 		return !c.BookArmed || c.Writes != Full
-	case incidents.ControlRebills:
-		return c.RebillsHeld
 	case incidents.ControlDisarmed:
 		return !c.DestructiveArmed
 	}

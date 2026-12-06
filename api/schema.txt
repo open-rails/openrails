@@ -21,6 +21,7 @@ migration 0017_tax_lines_and_rates.up.sql sha256:ded0e13141b487e12c1fa8a6ad9d2b7
 migration 0018_usage_corrections.up.sql sha256:573c8dd0d8c38fa6b5ab01e228e241d651ea826171fcf326c59ad87683fe5bbd
 migration 0019_usage_rating.up.sql sha256:617029ec5083cb41e2b011e1d71e9dadde2dffcf14f23687974035d20183e69f
 migration 0020_subscription_items.up.sql sha256:4758e8b3ba73cbff1e0dea5c3ab1df468259e5395573de959fe00bcad79defe3
+migration 0021_retire_rebills_held.up.sql sha256:61a5566e44e810ac445dbb3f44a49047e8accd36a61d956c793fd1ac9210b2e5
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1620,7 +1621,6 @@ table billing.merchants
   column permission_group_deleted_at timestamp with time zone
   column catalog_revision bigint NOT NULL DEFAULT 0
   column writes text NOT NULL DEFAULT 'readonly'::text
-  column rebills_held boolean NOT NULL DEFAULT true
   column destructive_armed boolean NOT NULL DEFAULT false
   column catalog_source text NOT NULL DEFAULT 'file'::text
   column first_pull_completed_at timestamp with time zone

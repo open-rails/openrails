@@ -204,8 +204,8 @@ func writePendingActionsTable(w io.Writer, out *billing.PendingActions) error {
 		book = "disarmed"
 	}
 	fmt.Fprintf(w, "Pending actions at %s\n", out.At.UTC().Format(time.RFC3339))
-	fmt.Fprintf(w, "Controls: writes=%s  rebills=%s  destructive=%s  book=%s\n",
-		c.Writes, rebillsWord(c.RebillsHeld), armedWord(c.DestructiveArmed), book)
+	fmt.Fprintf(w, "Controls: writes=%s  destructive=%s  book=%s\n",
+		c.Writes, armedWord(c.DestructiveArmed), book)
 	if len(out.Items) == 0 {
 		fmt.Fprintln(w, "\nNothing pending.")
 		return nil

@@ -148,14 +148,11 @@ func getPendingActionsHTTP(t *testing.T, a *authorityWorld, token string) billin
 	return out
 }
 
-func setMerchantControls(t *testing.T, a *authorityWorld, writes *ops.ProviderWrites, rebillsHeld, destructiveArmed *bool, reason string) {
+func setMerchantControls(t *testing.T, a *authorityWorld, writes *ops.ProviderWrites, destructiveArmed *bool, reason string) {
 	t.Helper()
 	p := ops.UpdateMerchantControlsParams{Reason: reason}
 	if writes != nil {
 		p.Writes = catalog.Value(*writes)
-	}
-	if rebillsHeld != nil {
-		p.RebillsHeld = catalog.Value(*rebillsHeld)
 	}
 	if destructiveArmed != nil {
 		p.DestructiveArmed = catalog.Value(*destructiveArmed)
@@ -206,12 +203,11 @@ func TestStagedActions(t *testing.T) {
 				" (merchant_id, endpoint_id, event_id, event_type, status, next_retry_at) VALUES ($1, $2, $3, 'invoice.paid', 'pending', $4) RETURNING id",
 			a.alpha.MerchantID().UUID(), epID, "evt_wh_"+uuid.NewString(), dueAt).Scan(&whID))
 
-		// Snapshot baseline provider sales and flip merchant into ReadOnly + RebillsHeld + DestructiveDisarmed.
+		// Snapshot baseline provider sales and flip merchant into ReadOnly + DestructiveDisarmed.
 		baselineSales := len(p.core.Sales())
 		ro := ops.ProviderWritesReadOnly
-		held := true
 		disarmed := false
-		setMerchantControls(t, a, &ro, &held, &disarmed, "stage under readonly")
+		setMerchantControls(t, a, &ro, &disarmed, "stage under readonly")
 
 		// 5. Held customer notice River job (scheduled far enough ahead to stay held while ReadOnly)
 		_, err = fleet.Insert(t.Context(), notice.Args{
@@ -292,7 +288,6 @@ func TestStagedActions(t *testing.T) {
 		// ASSERT: GET /v1/pending-actions unions billing.actions (charge, end, reconcile) + webhook + message!
 		pending := getPendingActionsHTTP(t, a, a.aliceToken)
 		require.Equal(t, "readonly", pending.Controls.Writes)
-		require.True(t, pending.Controls.RebillsHeld)
 		require.False(t, pending.Controls.DestructiveArmed)
 		require.True(t, pending.Controls.BookArmed)
 
@@ -330,9 +325,8 @@ func TestStagedActions(t *testing.T) {
 
 		baselineSales := len(p.core.Sales())
 		ro := ops.ProviderWritesReadOnly
-		held := true
 		disarmed := false
-		setMerchantControls(t, a, &ro, &held, &disarmed, "readonly pre-approve test")
+		setMerchantControls(t, a, &ro, &disarmed, "readonly pre-approve test")
 
 		a.clock.advanceTo(subA.CurrentPeriodEndsAt.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -372,10 +366,10 @@ func TestStagedActions(t *testing.T) {
 		require.Equal(t, "pending", rows[idA.UUID()].Status)
 		require.NotNil(t, rows[idA.UUID()].ApprovedAt)
 
-		// Now flip Writes -> Limited (still RebillsHeld=true, DestructiveArmed=false):
+		// Now flip Writes -> Limited (still DestructiveArmed=false):
 		// ONLY approved subA executes immediately; unapproved subB stays parked!
 		lim := ops.ProviderWritesLimited
-		setMerchantControls(t, a, &lim, nil, nil, "lift readonly to limited")
+		setMerchantControls(t, a, &lim, nil, "lift readonly to limited")
 		settleOperations(t, fleet)
 
 		require.Equal(t, baselineSales+1, len(p.core.Sales()), "exactly one approved renewal must execute under Limited")
@@ -448,9 +442,8 @@ func TestStagedActions(t *testing.T) {
 		require.NoError(t, err)
 
 		ro := ops.ProviderWritesReadOnly
-		held := true
 		disarmed := false
-		setMerchantControls(t, a, &ro, &held, &disarmed, "discard under readonly")
+		setMerchantControls(t, a, &ro, &disarmed, "discard under readonly")
 
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -523,9 +516,8 @@ func TestStagedActions(t *testing.T) {
 
 		baselineSales := len(p.core.Sales())
 		ro := ops.ProviderWritesReadOnly
-		held := true
 		disarmed := false
-		setMerchantControls(t, a, &ro, &held, &disarmed, "stage before state moves")
+		setMerchantControls(t, a, &ro, &disarmed, "stage before state moves")
 
 		a.clock.advanceTo(subRenew.CurrentPeriodEndsAt.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -562,9 +554,8 @@ func TestStagedActions(t *testing.T) {
 
 		// Now open controls fully — CheckRelevance MUST supersede both with ZERO charges and ZERO cancellations!
 		full := ops.ProviderWritesFull
-		released := false
 		armed := true
-		setMerchantControls(t, a, &full, &released, &armed, "open controls after live state moved")
+		setMerchantControls(t, a, &full, &armed, "open controls after live state moved")
 		settleOperations(t, fleet)
 
 		require.Equal(t, baselineSales, len(p.core.Sales()), "CheckRelevance must prevent charging canceled subscription")
@@ -588,20 +579,18 @@ func TestStagedActions(t *testing.T) {
 
 		baselineSales := len(p.core.Sales())
 		ro := ops.ProviderWritesReadOnly
-		held := true
 		disarmed := false
-		setMerchantControls(t, a, &ro, &held, &disarmed, "stage for full drain")
+		setMerchantControls(t, a, &ro, &disarmed, "stage for full drain")
 
 		a.clock.advanceTo(subRenew.CurrentPeriodEndsAt.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		settleOperations(t, fleet)
 		require.Equal(t, baselineSales, len(p.core.Sales()))
 
-		// Flip to Full + RebillsReleased + DestructiveArmed: staged actions drain cleanly!
+		// Flip to Full + DestructiveArmed: staged actions drain cleanly!
 		full := ops.ProviderWritesFull
-		released := false
 		armed := true
-		setMerchantControls(t, a, &full, &released, &armed, "open controls for full drain")
+		setMerchantControls(t, a, &full, &armed, "open controls for full drain")
 		settleOperations(t, fleet)
 
 		require.Equal(t, baselineSales+1, len(p.core.Sales()), "staged renewal must charge when controls open")
@@ -644,9 +633,8 @@ func TestStagedActions(t *testing.T) {
 
 		baselineSales := len(p.core.Sales())
 		ro := ops.ProviderWritesReadOnly
-		held := true
 		disarmed := false
-		setMerchantControls(t, a, &ro, &held, &disarmed, "review regressions readonly")
+		setMerchantControls(t, a, &ro, &disarmed, "review regressions readonly")
 
 		// Stage a $10 invoice_collection and a genuinely drifting destructive reconcile_apply under ReadOnly.
 		runRegistered(t, fleet, "openrails.usage_invoices", 1)
@@ -782,9 +770,8 @@ func TestStagedActions(t *testing.T) {
 		require.NoError(t, err)
 
 		full := ops.ProviderWritesFull
-		released := false
 		armed := true
-		setMerchantControls(t, a, &full, &released, &armed, "open controls after credit note reduced collectible")
+		setMerchantControls(t, a, &full, &armed, "open controls after credit note reduced collectible")
 		settleOperations(t, fleet)
 
 		require.Equal(t, "superseded", merchantIntents(t, a)[stagedInvActionID].Status, "stale $10 invoice_collection must self-cancel when credited_amount reduces collectible")
