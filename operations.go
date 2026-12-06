@@ -672,6 +672,32 @@ func (g WebhookEndpoints) RotateSecret(ctx context.Context, id billing.WebhookEn
 	})
 }
 
+// Test enqueues a single-attempt webhook.test delivery for an enabled outbound
+// webhook endpoint.
+func (g WebhookEndpoints) Test(ctx context.Context, id billing.WebhookEndpointID) (*billing.WebhookDelivery, error) {
+	return call(ctx, g.c, "POST /v1/webhook-endpoints/{id}/test", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.WebhookDelivery, error) {
+		return s.TestWebhookEndpoint(ctx, id)
+	})
+}
+
+// ListDeliveries lists outbound webhook deliveries for an active endpoint,
+// newest first.
+func (g WebhookEndpoints) ListDeliveries(ctx context.Context, id billing.WebhookEndpointID, params billing.WebhookDeliveryListParams) iter.Seq2[billing.WebhookDelivery, error] {
+	return pages(&params.Cursor, func() (billing.ListPage[billing.WebhookDelivery], error) {
+		return call(ctx, g.c, "GET /v1/webhook-endpoints/{id}/deliveries", []string{id.String()}, "", params, func(ctx context.Context, s *service.Service) (billing.ListPage[billing.WebhookDelivery], error) {
+			return s.ListWebhookEndpointDeliveries(ctx, id, params)
+		})
+	})
+}
+
+// ReplayDelivery creates a new pending delivery for the same event as an
+// existing delivery on an enabled outbound webhook endpoint.
+func (g WebhookEndpoints) ReplayDelivery(ctx context.Context, id billing.WebhookEndpointID, deliveryID billing.WebhookDeliveryID) (*billing.WebhookDelivery, error) {
+	return call(ctx, g.c, "POST /v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay", []string{id.String(), deliveryID.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.WebhookDelivery, error) {
+		return s.ReplayWebhookDelivery(ctx, id, deliveryID)
+	})
+}
+
 // Events is the merchant's event log, read by cursor: fulfillment and sync.
 func (c *Client) Events() eventlog.Reader {
 	return eventlog.ReaderFunc(func(ctx context.Context, q eventlog.Query) (eventlog.Page, error) {

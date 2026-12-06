@@ -66,6 +66,31 @@ func RotateWebhookSecret(r *httprequest.Request) {
 	})
 }
 
+// TestWebhookEndpoint handles POST /v1/webhook-endpoints/{id}/test.
+func TestWebhookEndpoint(r *httprequest.Request) {
+	answerWebhookEndpoint(r, http.StatusAccepted, func(svc *billingservice.Service) (*billing.WebhookDelivery, error) {
+		return svc.TestWebhookEndpoint(r.Request.Context(), webhookEndpointIDParam(r))
+	})
+}
+
+// ListWebhookEndpointDeliveries handles GET /v1/webhook-endpoints/{id}/deliveries.
+func ListWebhookEndpointDeliveries(r *httprequest.Request) {
+	var params billing.WebhookDeliveryListParams
+	if !bindList(r, &params, &params.PageRequest) {
+		return
+	}
+	answerWebhookEndpoint(r, http.StatusOK, func(svc *billingservice.Service) (billing.ListPage[billing.WebhookDelivery], error) {
+		return svc.ListWebhookEndpointDeliveries(r.Request.Context(), webhookEndpointIDParam(r), params)
+	})
+}
+
+// ReplayWebhookDelivery handles POST /v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay.
+func ReplayWebhookDelivery(r *httprequest.Request) {
+	answerWebhookEndpoint(r, http.StatusAccepted, func(svc *billingservice.Service) (*billing.WebhookDelivery, error) {
+		return svc.ReplayWebhookDelivery(r.Request.Context(), webhookEndpointIDParam(r), webhookDeliveryIDParam(r))
+	})
+}
+
 func answerWebhookEndpoint[T any](r *httprequest.Request, status int, op func(*billingservice.Service) (T, error)) {
 	svc, ok := billingService(r)
 	if !ok {
@@ -83,6 +108,14 @@ func webhookEndpointIDParam(r *httprequest.Request) billing.WebhookEndpointID {
 	id, err := billing.ParseWebhookEndpointID(r.Param("id"))
 	if err != nil {
 		return billing.WebhookEndpointID{}
+	}
+	return id
+}
+
+func webhookDeliveryIDParam(r *httprequest.Request) billing.WebhookDeliveryID {
+	id, err := billing.ParseWebhookDeliveryID(r.Param("delivery_id"))
+	if err != nil {
+		return billing.WebhookDeliveryID{}
 	}
 	return id
 }

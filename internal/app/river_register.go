@@ -232,6 +232,20 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.EventNoticeWorker{DB: r.DB, Client: eventnotice.NewClient()}); err != nil {
 		return fmt.Errorf("add event notice worker: %w", err)
 	}
+	// Outbound typed webhook endpoints: coalesced dispatch from the event log
+	// and durable Standard Webhooks HTTP delivery.
+	if err := addWorker(workers, &riverjobs.WebhookDispatchWorker{DB: r.DB, Clock: clock, Log: r.Log}); err != nil {
+		return fmt.Errorf("add webhook dispatch worker: %w", err)
+	}
+	if err := addWorker(workers, &riverjobs.WebhookDeliverWorker{
+		DB:        r.DB,
+		Endpoints: r.WebhookEndpoints,
+		Client:    riverjobs.NewWebhookHTTPClient(),
+		Clock:     clock,
+		Log:       r.Log,
+	}); err != nil {
+		return fmt.Errorf("add webhook deliver worker: %w", err)
+	}
 	if err := addWorker(workers, &riverjobs.ContactErasureWorker{Eraser: erasure.Eraser{DB: r.DB, Admissions: r.DestructiveAdmissions, Recipients: r.Recipients, Clock: r.Clock}}); err != nil {
 		return fmt.Errorf("add contact erasure worker: %w", err)
 	}

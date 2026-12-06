@@ -286,3 +286,46 @@ func TestCompensateSecretRotationRespectsCAS(t *testing.T) {
 	require.Nil(t, current.PreviousExpiresAt)
 	require.Equal(t, cas5, currentCAS)
 }
+
+func TestDeliveryServiceValidation(t *testing.T) {
+	ctx := t.Context()
+	mid := billing.MerchantID(uuid.New())
+	epID := billing.WebhookEndpointID(uuid.New())
+	delID := billing.WebhookDeliveryID(uuid.New())
+
+	readOnlySvc := NewService(nil, nil, nil, nil)
+	_, err := readOnlySvc.Test(ctx, mid, epID)
+	require.ErrorIs(t, err, ErrReadOnly)
+
+	_, err = readOnlySvc.ReplayDelivery(ctx, mid, epID, delID)
+	require.ErrorIs(t, err, ErrReadOnly)
+
+	svc := NewService(nil, nil, newMemCASSecretStore(), nil)
+	_, err = svc.Test(ctx, mid, billing.WebhookEndpointID{})
+	require.ErrorIs(t, err, ErrInvalidID)
+
+	_, err = svc.ListDeliveries(ctx, mid, billing.WebhookEndpointID{}, billing.WebhookDeliveryListParams{})
+	require.ErrorIs(t, err, ErrInvalidID)
+
+	badStatus := billing.WebhookDeliveryStatus("bogus")
+	_, err = svc.ListDeliveries(ctx, mid, epID, billing.WebhookDeliveryListParams{Status: &badStatus})
+	var ae *apperr.Error
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, http.StatusBadRequest, ae.Status)
+	require.Equal(t, billing.CodeInvalidQuery, ae.Code)
+	require.Equal(t, "status", ae.Param)
+
+	tooLongType := strings.Repeat("a", 129)
+	_, err = svc.ListDeliveries(ctx, mid, epID, billing.WebhookDeliveryListParams{EventType: &tooLongType})
+	ae = nil
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, http.StatusBadRequest, ae.Status)
+	require.Equal(t, billing.CodeInvalidQuery, ae.Code)
+	require.Equal(t, "event_type", ae.Param)
+
+	_, err = svc.ReplayDelivery(ctx, mid, billing.WebhookEndpointID{}, delID)
+	require.ErrorIs(t, err, ErrInvalidID)
+
+	_, err = svc.ReplayDelivery(ctx, mid, epID, billing.WebhookDeliveryID{})
+	require.ErrorIs(t, err, ErrInvalidDeliveryID)
+}

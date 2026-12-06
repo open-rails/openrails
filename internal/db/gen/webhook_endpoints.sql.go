@@ -12,6 +12,26 @@ import (
 	"github.com/google/uuid"
 )
 
+const advanceWebhookEndpointCursor = `-- name: AdvanceWebhookEndpointCursor :exec
+UPDATE billing.webhook_endpoints
+SET cursor_position = $1::bigint
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND deleted_at IS NULL
+  AND cursor_position < $1::bigint
+`
+
+type AdvanceWebhookEndpointCursorParams struct {
+	CursorPosition int64
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+}
+
+func (q *Queries) AdvanceWebhookEndpointCursor(ctx context.Context, arg AdvanceWebhookEndpointCursorParams) error {
+	_, err := q.db.Exec(ctx, advanceWebhookEndpointCursor, arg.CursorPosition, arg.MerchantID, arg.ID)
+	return err
+}
+
 const countActiveWebhookEndpoints = `-- name: CountActiveWebhookEndpoints :one
 SELECT count(*)
 FROM billing.webhook_endpoints
@@ -24,6 +44,73 @@ func (q *Queries) CountActiveWebhookEndpoints(ctx context.Context, merchantID uu
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const createWebhookDelivery = `-- name: CreateWebhookDelivery :one
+INSERT INTO billing.webhook_deliveries (
+    merchant_id,
+    id,
+    endpoint_id,
+    event_id,
+    event_type,
+    is_test,
+    status,
+    created_at
+)
+VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::uuid,
+    $4::text,
+    $5::text,
+    $6::bool,
+    'pending',
+    $7::timestamptz
+)
+RETURNING merchant_id, id, endpoint_id, event_id, event_type, is_test, status, attempts,
+          last_status_code, last_error_detail, last_response_excerpt, last_attempt_at,
+          next_retry_at, delivered_at, created_at
+`
+
+type CreateWebhookDeliveryParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	EndpointID uuid.UUID
+	EventID    string
+	EventType  string
+	IsTest     bool
+	CreatedAt  time.Time
+}
+
+func (q *Queries) CreateWebhookDelivery(ctx context.Context, arg CreateWebhookDeliveryParams) (BillingWebhookDelivery, error) {
+	row := q.db.QueryRow(ctx, createWebhookDelivery,
+		arg.MerchantID,
+		arg.ID,
+		arg.EndpointID,
+		arg.EventID,
+		arg.EventType,
+		arg.IsTest,
+		arg.CreatedAt,
+	)
+	var i BillingWebhookDelivery
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.EndpointID,
+		&i.EventID,
+		&i.EventType,
+		&i.IsTest,
+		&i.Status,
+		&i.Attempts,
+		&i.LastStatusCode,
+		&i.LastErrorDetail,
+		&i.LastResponseExcerpt,
+		&i.LastAttemptAt,
+		&i.NextRetryAt,
+		&i.DeliveredAt,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const createWebhookEndpoint = `-- name: CreateWebhookEndpoint :one
@@ -107,6 +194,82 @@ func (q *Queries) CreateWebhookEndpoint(ctx context.Context, arg CreateWebhookEn
 	return i, err
 }
 
+const getWebhookDelivery = `-- name: GetWebhookDelivery :one
+SELECT merchant_id, id, endpoint_id, event_id, event_type, is_test, status, attempts,
+       last_status_code, last_error_detail, last_response_excerpt, last_attempt_at,
+       next_retry_at, delivered_at, created_at
+FROM billing.webhook_deliveries
+WHERE merchant_id = $1::uuid
+  AND id = $2::uuid
+`
+
+type GetWebhookDeliveryParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) GetWebhookDelivery(ctx context.Context, arg GetWebhookDeliveryParams) (BillingWebhookDelivery, error) {
+	row := q.db.QueryRow(ctx, getWebhookDelivery, arg.MerchantID, arg.ID)
+	var i BillingWebhookDelivery
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.EndpointID,
+		&i.EventID,
+		&i.EventType,
+		&i.IsTest,
+		&i.Status,
+		&i.Attempts,
+		&i.LastStatusCode,
+		&i.LastErrorDetail,
+		&i.LastResponseExcerpt,
+		&i.LastAttemptAt,
+		&i.NextRetryAt,
+		&i.DeliveredAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getWebhookDeliveryForEndpoint = `-- name: GetWebhookDeliveryForEndpoint :one
+SELECT merchant_id, id, endpoint_id, event_id, event_type, is_test, status, attempts,
+       last_status_code, last_error_detail, last_response_excerpt, last_attempt_at,
+       next_retry_at, delivered_at, created_at
+FROM billing.webhook_deliveries
+WHERE merchant_id = $1::uuid
+  AND endpoint_id = $2::uuid
+  AND id = $3::uuid
+`
+
+type GetWebhookDeliveryForEndpointParams struct {
+	MerchantID uuid.UUID
+	EndpointID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) GetWebhookDeliveryForEndpoint(ctx context.Context, arg GetWebhookDeliveryForEndpointParams) (BillingWebhookDelivery, error) {
+	row := q.db.QueryRow(ctx, getWebhookDeliveryForEndpoint, arg.MerchantID, arg.EndpointID, arg.ID)
+	var i BillingWebhookDelivery
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.EndpointID,
+		&i.EventID,
+		&i.EventType,
+		&i.IsTest,
+		&i.Status,
+		&i.Attempts,
+		&i.LastStatusCode,
+		&i.LastErrorDetail,
+		&i.LastResponseExcerpt,
+		&i.LastAttemptAt,
+		&i.NextRetryAt,
+		&i.DeliveredAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getWebhookEndpoint = `-- name: GetWebhookEndpoint :one
 SELECT merchant_id, id, url, description, status, event_types, secret_hint, secret_version,
        secret_rotated_at, previous_secret_expires_at, cursor_position, consecutive_failures,
@@ -145,6 +308,243 @@ func (q *Queries) GetWebhookEndpoint(ctx context.Context, arg GetWebhookEndpoint
 		&i.DeletedAt,
 	)
 	return i, err
+}
+
+const getWebhookEndpointAny = `-- name: GetWebhookEndpointAny :one
+SELECT merchant_id, id, url, description, status, event_types, secret_hint, secret_version,
+       secret_rotated_at, previous_secret_expires_at, cursor_position, consecutive_failures,
+       last_delivery_at, last_failure_at, created_at, updated_at, deleted_at
+FROM billing.webhook_endpoints
+WHERE merchant_id = $1::uuid
+  AND id = $2::uuid
+`
+
+type GetWebhookEndpointAnyParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) GetWebhookEndpointAny(ctx context.Context, arg GetWebhookEndpointAnyParams) (BillingWebhookEndpoint, error) {
+	row := q.db.QueryRow(ctx, getWebhookEndpointAny, arg.MerchantID, arg.ID)
+	var i BillingWebhookEndpoint
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Url,
+		&i.Description,
+		&i.Status,
+		&i.EventTypes,
+		&i.SecretHint,
+		&i.SecretVersion,
+		&i.SecretRotatedAt,
+		&i.PreviousSecretExpiresAt,
+		&i.CursorPosition,
+		&i.ConsecutiveFailures,
+		&i.LastDeliveryAt,
+		&i.LastFailureAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const hasPendingWebhookDispatchEndpoints = `-- name: HasPendingWebhookDispatchEndpoints :one
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.webhook_endpoints
+    WHERE merchant_id = $1::uuid
+      AND deleted_at IS NULL
+      AND status = 'enabled'
+      AND cursor_position < $2::bigint
+) AS has_pending
+`
+
+type HasPendingWebhookDispatchEndpointsParams struct {
+	MerchantID     uuid.UUID
+	StreamPosition int64
+}
+
+func (q *Queries) HasPendingWebhookDispatchEndpoints(ctx context.Context, arg HasPendingWebhookDispatchEndpointsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasPendingWebhookDispatchEndpoints, arg.MerchantID, arg.StreamPosition)
+	var has_pending bool
+	err := row.Scan(&has_pending)
+	return has_pending, err
+}
+
+const insertWebhookDeliveryIfAbsent = `-- name: InsertWebhookDeliveryIfAbsent :one
+INSERT INTO billing.webhook_deliveries (
+    merchant_id,
+    id,
+    endpoint_id,
+    event_id,
+    event_type,
+    is_test,
+    status,
+    created_at
+)
+SELECT
+    $1::uuid,
+    $2::uuid,
+    $3::uuid,
+    $4::text,
+    $5::text,
+    false,
+    'pending',
+    $6::timestamptz
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM billing.webhook_deliveries d
+    WHERE d.merchant_id = $1::uuid
+      AND d.endpoint_id = $3::uuid
+      AND d.event_id = $4::text
+      AND d.is_test = false
+)
+RETURNING merchant_id, id, endpoint_id, event_id, event_type, is_test, status, attempts,
+          last_status_code, last_error_detail, last_response_excerpt, last_attempt_at,
+          next_retry_at, delivered_at, created_at
+`
+
+type InsertWebhookDeliveryIfAbsentParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	EndpointID uuid.UUID
+	EventID    string
+	EventType  string
+	CreatedAt  time.Time
+}
+
+func (q *Queries) InsertWebhookDeliveryIfAbsent(ctx context.Context, arg InsertWebhookDeliveryIfAbsentParams) (BillingWebhookDelivery, error) {
+	row := q.db.QueryRow(ctx, insertWebhookDeliveryIfAbsent,
+		arg.MerchantID,
+		arg.ID,
+		arg.EndpointID,
+		arg.EventID,
+		arg.EventType,
+		arg.CreatedAt,
+	)
+	var i BillingWebhookDelivery
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.EndpointID,
+		&i.EventID,
+		&i.EventType,
+		&i.IsTest,
+		&i.Status,
+		&i.Attempts,
+		&i.LastStatusCode,
+		&i.LastErrorDetail,
+		&i.LastResponseExcerpt,
+		&i.LastAttemptAt,
+		&i.NextRetryAt,
+		&i.DeliveredAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const listPendingWebhookDispatchEndpoints = `-- name: ListPendingWebhookDispatchEndpoints :many
+SELECT id
+FROM billing.webhook_endpoints
+WHERE merchant_id = $1::uuid
+  AND deleted_at IS NULL
+  AND status = 'enabled'
+  AND cursor_position < $2::bigint
+ORDER BY id ASC
+`
+
+type ListPendingWebhookDispatchEndpointsParams struct {
+	MerchantID     uuid.UUID
+	StreamPosition int64
+}
+
+func (q *Queries) ListPendingWebhookDispatchEndpoints(ctx context.Context, arg ListPendingWebhookDispatchEndpointsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listPendingWebhookDispatchEndpoints, arg.MerchantID, arg.StreamPosition)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhookDeliveries = `-- name: ListWebhookDeliveries :many
+SELECT merchant_id, id, endpoint_id, event_id, event_type, is_test, status, attempts,
+       last_status_code, last_error_detail, last_response_excerpt, last_attempt_at,
+       next_retry_at, delivered_at, created_at
+FROM billing.webhook_deliveries
+WHERE merchant_id = $1::uuid
+  AND endpoint_id = $2::uuid
+  AND ($3::text IS NULL OR status = $3::text)
+  AND ($4::text IS NULL OR event_type = $4::text)
+  AND ($5::timestamptz IS NULL OR (created_at, id) < ($5::timestamptz, $6::uuid))
+ORDER BY created_at DESC, id DESC
+LIMIT $7::int
+`
+
+type ListWebhookDeliveriesParams struct {
+	MerchantID uuid.UUID
+	EndpointID uuid.UUID
+	Status     *string
+	EventType  *string
+	AfterAt    *time.Time
+	AfterID    *uuid.UUID
+	RowLimit   int32
+}
+
+func (q *Queries) ListWebhookDeliveries(ctx context.Context, arg ListWebhookDeliveriesParams) ([]BillingWebhookDelivery, error) {
+	rows, err := q.db.Query(ctx, listWebhookDeliveries,
+		arg.MerchantID,
+		arg.EndpointID,
+		arg.Status,
+		arg.EventType,
+		arg.AfterAt,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingWebhookDelivery
+	for rows.Next() {
+		var i BillingWebhookDelivery
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.EndpointID,
+			&i.EventID,
+			&i.EventType,
+			&i.IsTest,
+			&i.Status,
+			&i.Attempts,
+			&i.LastStatusCode,
+			&i.LastErrorDetail,
+			&i.LastResponseExcerpt,
+			&i.LastAttemptAt,
+			&i.NextRetryAt,
+			&i.DeliveredAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listWebhookEndpoints = `-- name: ListWebhookEndpoints :many
@@ -251,6 +651,146 @@ func (q *Queries) LockWebhookEndpoint(ctx context.Context, arg LockWebhookEndpoi
 		&i.DeletedAt,
 	)
 	return i, err
+}
+
+const markWebhookDeliverySkipped = `-- name: MarkWebhookDeliverySkipped :exec
+UPDATE billing.webhook_deliveries
+SET status = 'failed',
+    last_error_detail = $1::text,
+    next_retry_at = NULL
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND status = 'pending'
+`
+
+type MarkWebhookDeliverySkippedParams struct {
+	LastErrorDetail string
+	MerchantID      uuid.UUID
+	ID              uuid.UUID
+}
+
+func (q *Queries) MarkWebhookDeliverySkipped(ctx context.Context, arg MarkWebhookDeliverySkippedParams) error {
+	_, err := q.db.Exec(ctx, markWebhookDeliverySkipped, arg.LastErrorDetail, arg.MerchantID, arg.ID)
+	return err
+}
+
+const markWebhookDeliverySucceeded = `-- name: MarkWebhookDeliverySucceeded :execrows
+UPDATE billing.webhook_deliveries
+SET status = 'succeeded',
+    attempts = attempts + 1,
+    last_status_code = $1::int,
+    last_response_excerpt = $2::text,
+    last_attempt_at = $3::timestamptz,
+    delivered_at = $3::timestamptz,
+    next_retry_at = NULL,
+    last_error_detail = NULL
+WHERE merchant_id = $4::uuid
+  AND id = $5::uuid
+  AND status = 'pending'
+`
+
+type MarkWebhookDeliverySucceededParams struct {
+	LastStatusCode      int32
+	LastResponseExcerpt *string
+	AttemptedAt         time.Time
+	MerchantID          uuid.UUID
+	ID                  uuid.UUID
+}
+
+func (q *Queries) MarkWebhookDeliverySucceeded(ctx context.Context, arg MarkWebhookDeliverySucceededParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markWebhookDeliverySucceeded,
+		arg.LastStatusCode,
+		arg.LastResponseExcerpt,
+		arg.AttemptedAt,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordWebhookDeliveryFailure = `-- name: RecordWebhookDeliveryFailure :execrows
+UPDATE billing.webhook_deliveries
+SET status = $1::text,
+    attempts = attempts + 1,
+    last_status_code = $2::int,
+    last_error_detail = $3::text,
+    last_response_excerpt = $4::text,
+    last_attempt_at = $5::timestamptz,
+    next_retry_at = $6::timestamptz
+WHERE merchant_id = $7::uuid
+  AND id = $8::uuid
+  AND status = 'pending'
+`
+
+type RecordWebhookDeliveryFailureParams struct {
+	Status              string
+	LastStatusCode      *int32
+	LastErrorDetail     *string
+	LastResponseExcerpt *string
+	AttemptedAt         time.Time
+	NextRetryAt         *time.Time
+	MerchantID          uuid.UUID
+	ID                  uuid.UUID
+}
+
+func (q *Queries) RecordWebhookDeliveryFailure(ctx context.Context, arg RecordWebhookDeliveryFailureParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordWebhookDeliveryFailure,
+		arg.Status,
+		arg.LastStatusCode,
+		arg.LastErrorDetail,
+		arg.LastResponseExcerpt,
+		arg.AttemptedAt,
+		arg.NextRetryAt,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordWebhookEndpointDeliveryFailure = `-- name: RecordWebhookEndpointDeliveryFailure :exec
+UPDATE billing.webhook_endpoints
+SET consecutive_failures = consecutive_failures + 1,
+    last_failure_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND deleted_at IS NULL
+`
+
+type RecordWebhookEndpointDeliveryFailureParams struct {
+	FailedAt   time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) RecordWebhookEndpointDeliveryFailure(ctx context.Context, arg RecordWebhookEndpointDeliveryFailureParams) error {
+	_, err := q.db.Exec(ctx, recordWebhookEndpointDeliveryFailure, arg.FailedAt, arg.MerchantID, arg.ID)
+	return err
+}
+
+const recordWebhookEndpointDeliverySuccess = `-- name: RecordWebhookEndpointDeliverySuccess :exec
+UPDATE billing.webhook_endpoints
+SET consecutive_failures = 0,
+    last_delivery_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND deleted_at IS NULL
+`
+
+type RecordWebhookEndpointDeliverySuccessParams struct {
+	DeliveredAt time.Time
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+}
+
+func (q *Queries) RecordWebhookEndpointDeliverySuccess(ctx context.Context, arg RecordWebhookEndpointDeliverySuccessParams) error {
+	_, err := q.db.Exec(ctx, recordWebhookEndpointDeliverySuccess, arg.DeliveredAt, arg.MerchantID, arg.ID)
+	return err
 }
 
 const rotateWebhookEndpointSecret = `-- name: RotateWebhookEndpointSecret :one

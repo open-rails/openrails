@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (207), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (210), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -200,6 +200,9 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | PATCH | `/v1/webhook-endpoints/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdateWebhookEndpointParams` | 200 `WebhookEndpoint` | when `merchant_config_edits` |
 | DELETE | `/v1/webhook-endpoints/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 200 `DeleteResult` | when `merchant_config_edits` |
 | POST | `/v1/webhook-endpoints/{id}/rotate-secret` | merchant | `merchant:config:manage`<br>`root:config:manage` | `RotateWebhookSecretParams` | 200 `WebhookEndpointWithSecret` | when `merchant_config_edits` |
+| POST | `/v1/webhook-endpoints/{id}/test` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 202 `WebhookDelivery` | when `merchant_config_edits` |
+| GET | `/v1/webhook-endpoints/{id}/deliveries` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<WebhookDelivery>` |  |
+| POST | `/v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 202 `WebhookDelivery` | when `merchant_config_edits` |
 | GET | `/v1/configuration` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `MerchantConfigurationState` |  |
 | PATCH | `/v1/configuration` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdateMerchantConfigurationParams` | 200 `MerchantConfigurationState` | when `merchant_config_edits` |
 | GET | `/v1/controls` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `MerchantControls` |  |
