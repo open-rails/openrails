@@ -484,7 +484,7 @@ func invoiceNumbersPerMerchant(t *testing.T) {
 	prices := map[*openrails.Client]billing.PriceID{w.alpha: hostProduct(t, w.alpha, "numbered").ID, w.beta: hostProduct(t, w.beta, "numbered").ID}
 	bill := func(c *openrails.Client, customer billing.CustomerID, key string) int64 {
 		t.Helper()
-		invoice, err := c.Invoices().Create(ctx, key, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: prices[c]}}})
+		invoice, err := c.Invoices().Create(ctx, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: prices[c]}}}, openrails.WithIdempotencyKey(key))
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
 		require.NotNil(t, invoice.Number)
@@ -505,7 +505,7 @@ func invoiceNumbersPerMerchant(t *testing.T) {
 	require.NoError(t, err)
 	unit, err := invoke[*billing.Price](ctx, w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "unit", Currency: walletUnit, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decCredits(500)}})
 	require.NoError(t, err)
-	_, err = w.alpha.Invoices().Create(ctx, "unpaid-units", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: unit.ID}}})
+	_, err = w.alpha.Invoices().Create(ctx, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: unit.ID}}}, openrails.WithIdempotencyKey("unpaid-units"))
 	requireCode(t, err, billing.CodeInsufficientCredits)
 	same(t, int64(4), bill(w.alpha, customer, "alpha-after-rollback"))
 
@@ -516,8 +516,8 @@ func invoiceNumbersPerMerchant(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range workers {
 		wg.Go(func() {
-			invoice, err := w.alpha.Invoices().Create(ctx, fmt.Sprintf("alpha-concurrent-%d", i), billing.CreateInvoiceParams{
-				CustomerID: billing.CustomerID(uuid.New()), Lines: []billing.LineParams{{PriceID: prices[w.alpha]}}})
+			invoice, err := w.alpha.Invoices().Create(ctx, billing.CreateInvoiceParams{
+				CustomerID: billing.CustomerID(uuid.New()), Lines: []billing.LineParams{{PriceID: prices[w.alpha]}}}, openrails.WithIdempotencyKey(fmt.Sprintf("alpha-concurrent-%d", i)))
 			if err == nil && invoice.Number == nil {
 				err = fmt.Errorf("invoice %s opened unnumbered", invoice.ID)
 			}
