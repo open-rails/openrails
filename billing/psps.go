@@ -103,8 +103,8 @@ const (
 )
 
 // PSPAccount is a PSP's account in its rail's own terms
-// (RailDefinition.AccountFields); a PSP sets only its rail's. It never
-// changes.
+// (RailDefinition.AccountFields); a PSP sets only its rail's. On card rails it
+// never changes; on solana UpdatePSP may move a PSP's key to a new Treasury.
 type PSPAccount struct {
 	// GatewayID is an NMI PSP's account: the dashboard's Gateway ID.
 	GatewayID string `json:"gateway_id,omitempty"`
@@ -189,15 +189,24 @@ type CreatePSPParams struct {
 	Credentials     map[string]string `json:"credentials"`
 }
 
-// UpdatePSPParams changes a PSP's public keys, rotates its credentials or
-// archives it. ExpectedRevision, when set, is the revision the caller read: a
-// PSP changed since is refused with revision_mismatch. Omitted credentials and
-// keys keep their values; an empty key removes it.
+// UpdatePSPParams changes a PSP's public keys, updates a Solana PSP's treasury
+// wallet address, rotates its credentials or archives it. ExpectedRevision,
+// when set, is the revision the caller read: a PSP changed since is refused
+// with revision_mismatch. Omitted credentials and keys keep their values; an
+// empty key removes it.
 type UpdatePSPParams struct {
-	ExpectedRevision *int64            `json:"expected_revision"`
-	TokenizationKey  *string           `json:"tokenization_key,omitempty"`
-	PublishableKey   *string           `json:"publishable_key,omitempty"`
-	Credentials      map[string]string `json:"credentials"`
+	ExpectedRevision *int64 `json:"expected_revision"`
+	// Treasury changes a Solana PSP's treasury wallet address (the Solana
+	// public key where customer payments are received). Only valid on solana
+	// PSPs; changing it moves the PSP key to a new PSP identity for the new
+	// address while preserving historical records on the superseded one.
+	// One-time payments use the new wallet immediately; existing subscriptions
+	// keep renewing on their published on-chain plans, and existing recurring
+	// Solana prices need new plans published for the new wallet.
+	Treasury        *string           `json:"treasury,omitempty"`
+	TokenizationKey *string           `json:"tokenization_key,omitempty"`
+	PublishableKey  *string           `json:"publishable_key,omitempty"`
+	Credentials     map[string]string `json:"credentials"`
 	// CardVault changes where the PSP stores the cards it takes next, one of
 	// its CardStorageOptions; empty selects its own vault. It moves no saved
 	// card: existing cards and subscriptions keep where they are.

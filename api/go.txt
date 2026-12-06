@@ -4824,6 +4824,7 @@ pkg openrails/billing, type UpdatePSPParams struct, PublishableKey *string `json
 pkg openrails/billing, type UpdatePSPParams struct, RetireWebhookOverlap bool `json:"retire_webhook_overlap"`
 pkg openrails/billing, type UpdatePSPParams struct, TakesNewPayments *bool `json:"takes_new_payments,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, TokenizationKey *string `json:"tokenization_key,omitempty"`
+pkg openrails/billing, type UpdatePSPParams struct, Treasury *string `json:"treasury,omitempty"`
 pkg openrails/billing, type UpdatePaymentMethodParams struct
 pkg openrails/billing, type UpdatePaymentMethodParams struct, BillingDetails *BillingDetails `json:"billing_details,omitempty"`
 pkg openrails/billing, type UpdatePaymentMethodParams struct, ExpMonth *int `json:"exp_month,omitempty"`

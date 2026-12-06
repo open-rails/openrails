@@ -882,8 +882,9 @@ const PUBLIC_SETTINGS: Record<
   },
 }
 
-// EditPSPDialog edits one PSP: its account is fixed, its public settings are
-// shown and editable, its secrets are write-only. The provider checks new
+// EditPSPDialog edits one PSP: on card rails its account is fixed, on Solana
+// its treasury wallet address is editable, its public settings are shown and
+// editable, and its secrets are write-only. The provider checks new
 // credentials before anything is saved, so one it refuses changes nothing.
 // The edit names the revision read when the dialog opened, and secret fields
 // clear whenever it closes.
@@ -912,21 +913,28 @@ export function EditPSPDialog({
   const queryClient = useQueryClient()
   const updatePSP = useMutation(adminMutations.updatePSP(queryClient))
   const credentials = psp.credentials ?? {}
+  const isSolana = psp.rail === "solana"
+  const currentTreasury = psp.treasury ?? ""
   const setting = PUBLIC_SETTINGS[psp.rail]
   const current = setting ? (psp[setting.key] ?? "") : ""
   const storageOptions = psp.card_storage_options ?? []
   const storage = psp.card_vault ?? ""
+  const currentValues = () => ({
+    treasury: currentTreasury,
+    setting: current,
+    storage,
+    credentials: {} as Record<string, string>,
+  })
   const form = useForm({
-    defaultValues: {
-      setting: current,
-      storage,
-      credentials: {} as Record<string, string>,
-    },
+    defaultValues: currentValues(),
     onSubmit: async ({ value }) => {
       const supplied = Object.fromEntries(
         Object.entries(value.credentials).filter(([, item]) => item.trim())
       )
       const changed = setting && value.setting.trim() !== current
+      const nextTreasury = value.treasury.trim()
+      const treasuryChanged =
+        isSolana && nextTreasury !== "" && nextTreasury !== currentTreasury
       try {
         if ((selectedMerchant() ?? "") !== merchant)
           throw new Error("Merchant changed; reopen this form")
@@ -934,6 +942,7 @@ export function EditPSPDialog({
           expected_revision: revision.current,
           credentials: supplied,
         }
+        if (treasuryChanged) params.treasury = nextTreasury
         if (setting && changed) params[setting.key] = value.setting.trim()
         if (value.storage !== storage) params.card_vault = value.storage
         await updatePSP.mutateAsync({ id: psp.id, psp: params })
@@ -953,7 +962,7 @@ export function EditPSPDialog({
   })
 
   const close = (next: boolean) => {
-    if (!next) form.reset()
+    form.reset(currentValues())
     if (next) revision.current = psp.revision
     setOpen(next)
   }
@@ -961,7 +970,9 @@ export function EditPSPDialog({
     ["Provider", railName(psp.rail)],
     ["Environment", environmentLabel(psp.environment)],
     ...Object.entries(ACCOUNT_FIELDS)
-      .filter(([name]) => psp[name as keyof PSP])
+      .filter(
+        ([name]) => !(isSolana && name === "treasury") && psp[name as keyof PSP]
+      )
       .map(
         ([name, field]) =>
           [field.label, String(psp[name as keyof PSP])] as [string, string]
@@ -986,7 +997,11 @@ export function EditPSPDialog({
           <DialogDescription>
             <AdminMessage
               id={
-                "New credentials are checked with the provider before anything is saved; if the check fails, nothing changes."
+                credentialKeys.length > 0
+                  ? "New credentials are checked with the provider before anything is saved; if the check fails, nothing changes."
+                  : isSolana
+                    ? "Update the Solana wallet address where customer payments are received."
+                    : "Update this PSP's settings."
               }
             />
           </DialogDescription>
@@ -1008,14 +1023,53 @@ export function EditPSPDialog({
                 </React.Fragment>
               ))}
             </dl>
-            <p className="text-xs text-muted-foreground">
-              <AdminMessage
-                id={
-                  "To use a different account, add a new PSP and archive this one."
-                }
-              />
-            </p>
+            {!isSolana && (
+              <p className="text-xs text-muted-foreground">
+                <AdminMessage
+                  id={
+                    "To use a different account, add a new PSP and archive this one."
+                  }
+                />
+              </p>
+            )}
           </section>
+          {isSolana && (
+            <form.Field
+              name="treasury"
+              validators={{
+                onChange: ({ value }) =>
+                  value.trim()
+                    ? undefined
+                    : text("Enter a Solana treasury wallet address"),
+              }}
+            >
+              {(field) => (
+                <Field
+                  label={text(ACCOUNT_FIELDS.treasury.label)}
+                  hint={text(ACCOUNT_FIELDS.treasury.hint)}
+                  id={`edit-${psp.id}-treasury`}
+                >
+                  <Input
+                    id={adminId(`edit-${psp.id}-treasury`)}
+                    className="font-mono"
+                    autoComplete="off"
+                    value={field.state.value}
+                    onBlur={field.handleBlur}
+                    onChange={(event) => field.handleChange(event.target.value)}
+                    aria-invalid={field.state.meta.errors.length > 0}
+                  />
+                  <FormFieldErrors errors={field.state.meta.errors} />
+                  <p className="text-xs text-muted-foreground">
+                    <AdminMessage
+                      id={
+                        "One-time payments use the new wallet immediately. Existing subscriptions keep renewing on their published on-chain plans, and existing recurring Solana prices need new plans published for the new wallet."
+                      }
+                    />
+                  </p>
+                </Field>
+              )}
+            </form.Field>
+          )}
           {setting && (
             <form.Field name="setting">
               {(field) => (
@@ -1066,49 +1120,52 @@ export function EditPSPDialog({
               )}
             </form.Field>
           )}
-          <form.Field name="credentials">
-            {(field) => (
-              <div className="grid gap-3" data-testid="psp-secrets">
-                {credentialKeys.map((name) => {
-                  const slot = credentials[name]
-                  const set = !!slot?.configured
-                  return (
-                    <Field
-                      key={name}
-                      label={credentialLabel(name)}
-                      id={`edit-${psp.id}-${name}`}
-                    >
-                      <p className="text-xs text-muted-foreground">
-                        {text(set ? "Set" : slot?.required ? "Not set: required" : "Not set")}
-                        {slot?.validated_at &&
-                          `${text("; the provider last accepted it ")}${formatDate(slot.validated_at)}`}
-                      </p>
-                      <Input
-                        id={adminId(`edit-${psp.id}-${name}`)}
-                        type="password"
-                        autoComplete="new-password"
-                        placeholder={text(set ? "Leave blank to keep" : "")}
-                        value={field.state.value[name] ?? ""}
-                        onChange={(event) =>
-                          field.handleChange({
-                            ...field.state.value,
-                            [name]: event.target.value,
-                          })
-                        }
-                      />
-                    </Field>
-                  )
-                })}
-                <p className="text-xs text-muted-foreground">
-                  <AdminMessage id={"Saved values are never shown."} />
-                </p>
-              </div>
-            )}
-          </form.Field>
+          {credentialKeys.length > 0 && (
+            <form.Field name="credentials">
+              {(field) => (
+                <div className="grid gap-3" data-testid="psp-secrets">
+                  {credentialKeys.map((name) => {
+                    const slot = credentials[name]
+                    const set = !!slot?.configured
+                    return (
+                      <Field
+                        key={name}
+                        label={credentialLabel(name)}
+                        id={`edit-${psp.id}-${name}`}
+                      >
+                        <p className="text-xs text-muted-foreground">
+                          {text(set ? "Set" : slot?.required ? "Not set: required" : "Not set")}
+                          {slot?.validated_at &&
+                            `${text("; the provider last accepted it ")}${formatDate(slot.validated_at)}`}
+                        </p>
+                        <Input
+                          id={adminId(`edit-${psp.id}-${name}`)}
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={text(set ? "Leave blank to keep" : "")}
+                          value={field.state.value[name] ?? ""}
+                          onChange={(event) =>
+                            field.handleChange({
+                              ...field.state.value,
+                              [name]: event.target.value,
+                            })
+                          }
+                        />
+                      </Field>
+                    )
+                  })}
+                  <p className="text-xs text-muted-foreground">
+                    <AdminMessage id={"Saved values are never shown."} />
+                  </p>
+                </div>
+              )}
+            </form.Field>
+          )}
           <DialogFooter>
             <form.Subscribe
               selector={(state) =>
                 [
+                  state.values.treasury,
                   state.values.credentials,
                   state.values.setting,
                   state.values.storage,
@@ -1116,19 +1173,35 @@ export function EditPSPDialog({
                 ] as const
               }
             >
-              {([values, settingValue, storageValue, isSubmitting]) => (
-                <Button
-                  type="submit"
-                  disabled={
-                    isSubmitting ||
-                    (!Object.values(values).some((value) => value.trim()) &&
-                      settingValue.trim() === current &&
-                      storageValue === storage)
-                  }
-                >
-                  {isSubmitting ? text("Checking…") : text("Save")}
-                </Button>
-              )}
+              {([
+                treasuryValue,
+                values,
+                settingValue,
+                storageValue,
+                isSubmitting,
+              ]) => {
+                const treasuryTrimmed = treasuryValue.trim()
+                const treasuryInvalid = isSolana && !treasuryTrimmed
+                const treasuryDirty =
+                  isSolana && treasuryTrimmed !== currentTreasury
+                const dirty =
+                  treasuryDirty ||
+                  Object.values(values).some((value) => value.trim()) ||
+                  settingValue.trim() !== current ||
+                  storageValue !== storage
+                return (
+                  <Button
+                    type="submit"
+                    disabled={isSubmitting || treasuryInvalid || !dirty}
+                  >
+                    {isSubmitting
+                      ? text(
+                          credentialKeys.length > 0 ? "Checking…" : "Saving…"
+                        )
+                      : text("Save")}
+                  </Button>
+                )
+              }}
             </form.Subscribe>
           </DialogFooter>
         </form>
@@ -1158,8 +1231,8 @@ const ACCOUNT_FIELDS: Record<string, { label: string; hint: string }> = {
     hint: "Your CCBill subaccount number, such as 0000.",
   },
   treasury: {
-    label: "Treasury",
-    hint: "The Solana address your payments land in.",
+    label: "Treasury wallet address",
+    hint: "Solana public key (wallet address) where customer payments are received.",
   },
 }
 
@@ -1173,14 +1246,9 @@ const ENVIRONMENT_LABELS: Record<string, string> = {
   testnet: "Testnet: Solana's test network",
 }
 
-// Several rails carry the same display name ("Credit Card"), so the rail has to
-// stay visible or the list offers the same option twice.
+// Crisp provider names in the Add a PSP dropdown (NMI, CCBill, Stripe, Solana).
 function railProviderLabel(rail: string, displayName: string): string {
-  const railName = RAIL_NAMES[rail] ?? rail
-  if (!displayName || displayName.toLowerCase() === railName.toLowerCase()) {
-    return railName
-  }
-  return `${displayName} (${railName})`
+  return RAIL_NAMES[rail] ?? (displayName || rail)
 }
 
 function PSPDialog({ railDefinitions }: { railDefinitions: RailDefinition[] }) {
@@ -1396,9 +1464,11 @@ function PSPDialog({ railDefinitions }: { railDefinitions: RailDefinition[] }) {
             >
               {(field) => (
                 <Field
-                  label={adminText("Key")}
+                  label={adminText("Name")}
                   id={"pv-key"}
-                  hint="Your name for this PSP, such as mobius. Prices and purchase name it by this key."
+                  hint={adminText(
+                    "Your name for this PSP. Internal only; not displayed to customers."
+                  )}
                 >
                   <Input
                     id={adminId("pv-key")}
@@ -1426,10 +1496,17 @@ function PSPDialog({ railDefinitions }: { railDefinitions: RailDefinition[] }) {
                                 credentialLabel(name)
                             )}
                             id={`pv-account-${name}`}
-                            hint={ACCOUNT_FIELDS[name]?.hint}
+                            hint={
+                              ACCOUNT_FIELDS[name]?.hint
+                                ? adminText(ACCOUNT_FIELDS[name].hint)
+                                : undefined
+                            }
                           >
                             <Input
                               id={adminId(`pv-account-${name}`)}
+                              className={
+                                name === "treasury" ? "font-mono" : undefined
+                              }
                               value={field.state.value[name] ?? ""}
                               onBlur={field.handleBlur}
                               onChange={(event) =>

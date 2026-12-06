@@ -111,7 +111,7 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 		}
 		labels := oneLabelPerAccount(rows, candidates, reject)
 		accepted := slices.Sorted(maps.Values(labels))
-		if err := moveLabels(ctx, s.Log, q, id, rows, labels); err != nil {
+		if err := moveLabels(ctx, s.Log, q, id, rows, labels, set.PSPs); err != nil {
 			return err
 		}
 		for _, key := range accepted {
@@ -192,9 +192,11 @@ func oneLabelPerAccount(rows []gen.BillingPsp, candidates map[pspIdentity][]stri
 // moveLabels frees each label the documents now give another account. A
 // current PSP its documents declare under another label steps aside for it;
 // one no document declares any more is superseded: it keeps every record and
-// has no credentials until a document declares its account again. Each move
-// is told (keyMoved).
-func moveLabels(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billing.MerchantID, rows []gen.BillingPsp, labels map[pspIdentity]string) error {
+// has no credentials until a document declares its account again. Each
+// out-of-band move is told (keyMoved); an intentional Solana treasury edit
+// recorded in billing.merchant_config_changes (source <> 'reload') at the
+// loaded document's revision is logged without raising config.psp_key_moved.
+func moveLabels(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billing.MerchantID, rows []gen.BillingPsp, labels map[pspIdentity]string, docs map[string]merchantdocs.Doc[merchantdocs.PSP]) error {
 	taken := map[string]pspIdentity{}
 	for identity, key := range labels {
 		taken[strings.ToLower(key)] = identity
@@ -222,8 +224,30 @@ func moveLabels(ctx context.Context, logger *slog.Logger, q *gen.Queries, id bil
 		if !ok {
 			continue
 		}
-		if err := q.SupersedePSP(ctx, gen.SupersedePSPParams{MerchantID: id.UUID(), ID: row.ID}); err != nil {
+		superseded, err := q.SupersedePSP(ctx, gen.SupersedePSPParams{MerchantID: id.UUID(), ID: row.ID})
+		if err != nil {
 			return err
+		}
+		if superseded == 0 {
+			continue
+		}
+		if doc, ok := docs[strings.ToLower(row.Key)]; ok && row.Rail == string(models.RailSolana) && doc.Revision > 0 {
+			recorded, err := q.HasRecordedPSPTreasuryMove(ctx, gen.HasRecordedPSPTreasuryMoveParams{
+				MerchantID:     id.UUID(),
+				PspKey:         row.Key,
+				Revision:       doc.Revision,
+				BeforeTreasury: row.AccountID,
+				AfterTreasury:  next.account,
+			})
+			if err != nil {
+				return err
+			}
+			if recorded {
+				if logger != nil {
+					logger.InfoContext(ctx, "merchant config: rotated Solana PSP treasury", "merchant_id", id.String(), "psp", row.Key, "rail", row.Rail, "account_id", row.AccountID, "declared_account_id", next.account)
+				}
+				continue
+			}
 		}
 		moved := fmt.Sprintf("PSP key %s now names %s account %s, no longer %s, which keeps its records and has no declared credentials until a document declares it again", row.Key, row.Rail, next.account, row.AccountID)
 		if err := keyMoved(ctx, logger, q, id, row, moved, "declared_account_id", next.account); err != nil {
@@ -251,12 +275,17 @@ func keyMoved(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billi
 
 // undeclaredBilling names each account of the merchant no document declares
 // that still holds what needs its own credentials: cards in its vault and
-// subscriptions renewing on it. Only historical payments on it is ordinary: a
-// refund of one fails on its own with the reason.
+// subscriptions renewing on it. Solana renewals are signed by the deployment
+// cranker and never require merchant-declared credentials to renew draining
+// subscriptions. Only historical payments on an account is ordinary: a refund
+// of one fails on its own with the reason.
 func undeclaredBilling(ctx context.Context, q *gen.Queries, id billing.MerchantID, rows []gen.BillingPsp, labels map[pspIdentity]string) (map[string]string, error) {
 	var out map[string]string
 	for _, row := range rows {
 		if _, declared := labels[rowIdentity(row)]; declared {
+			continue
+		}
+		if row.Rail == string(models.RailSolana) {
 			continue
 		}
 		held, err := q.PSPHeldBilling(ctx, gen.PSPHeldBillingParams{MerchantID: id.UUID(), PspID: row.ID})

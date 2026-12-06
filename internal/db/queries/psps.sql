@@ -35,12 +35,13 @@ SELECT
      WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid
        AND s.collection_policy = 'engine' AND s.status <> 'canceled' AND s.deleted_at IS NULL)::bigint AS engine_subscriptions;
 
--- name: SupersedePSP :exec
+-- name: SupersedePSP :execrows
 -- The PSP's key now names another account: it drains and releases its
--- gateway account's fingerprint.
+-- gateway account's fingerprint. Guarded by superseded_at IS NULL so concurrent
+-- replicas reloading the same transition do not double-report the move.
 UPDATE billing.psps
-SET superseded_at = COALESCE(superseded_at, now()), credential_fingerprint = NULL, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+SET superseded_at = now(), credential_fingerprint = NULL, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND superseded_at IS NULL;
 
 -- name: GetPSP :one
 SELECT * FROM billing.psps

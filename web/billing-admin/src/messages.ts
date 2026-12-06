@@ -651,10 +651,29 @@ export const billingAdminMessages = {
     "The provider retired it: it keeps billing its subscriptions and is never sold.",
   "This PSP cannot be read: it is gone, or a credential the pull needs is not declared.":
     "This PSP cannot be read: it is gone, or a credential the pull needs is not declared.",
-  Treasury: "Treasury",
+  "Treasury wallet address": "Treasury wallet address",
+  "Solana public key (wallet address) where customer payments are received.":
+    "Solana public key (wallet address) where customer payments are received.",
+  "Update the Solana wallet address where customer payments are received.":
+    "Update the Solana wallet address where customer payments are received.",
+  "Update this PSP's settings.": "Update this PSP's settings.",
+  "One-time payments use the new wallet immediately. Existing subscriptions keep renewing on their published on-chain plans, and existing recurring Solana prices need new plans published for the new wallet.":
+    "One-time payments use the new wallet immediately. Existing subscriptions keep renewing on their published on-chain plans, and existing recurring Solana prices need new plans published for the new wallet.",
+  "Enter a Solana treasury wallet address":
+    "Enter a Solana treasury wallet address",
+  "Your name for this PSP. Internal only; not displayed to customers.":
+    "Your name for this PSP. Internal only; not displayed to customers.",
   "Gateway ID": "Gateway ID",
+  "The Gateway ID shown in your NMI dashboard.":
+    "The Gateway ID shown in your NMI dashboard.",
+  "Your Stripe account ID. It starts with acct_.":
+    "Your Stripe account ID. It starts with acct_.",
   "Client account number": "Client account number",
+  "Your CCBill account number, such as 945280.":
+    "Your CCBill account number, such as 945280.",
   "Client subaccount": "Client subaccount",
+  "Your CCBill subaccount number, such as 0000.":
+    "Your CCBill subaccount number, such as 0000.",
   "Pick a stored payment method": "Pick a stored payment method",
   "Pinned to an archived (prior) version":
     "Pinned to an archived (prior) version",
