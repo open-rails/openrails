@@ -212,12 +212,19 @@ func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingActi
 	if current.Status != StatusInFlight && current.Status != StatusUnknownNeedsVerify {
 		return errors.New("collection operation is not completing an active attempt")
 	}
-	result, err := s.db.Gen(ctx).CompleteProviderIntentCollection(ctx, gen.CompleteProviderIntentCollectionParams{ID: in.ID, MerchantID: in.MerchantID, Status: status, Evidence: raw, Reason: reason, Now: now})
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return err
+	}
+	if current.ClaimToken != token {
+		return ErrClaimLost
+	}
+	result, err := s.db.Gen(ctx).CompleteProviderIntentCollection(ctx, gen.CompleteProviderIntentCollectionParams{ID: in.ID, MerchantID: in.MerchantID, ClaimToken: token, Status: status, Evidence: raw, Reason: reason, Now: now})
 	if err != nil {
 		return err
 	}
 	if result != 1 {
-		return errors.New("collection terminal write did not update its accepted operation")
+		return fmt.Errorf("collection terminal write did not update its accepted operation: %w", ErrClaimLost)
 	}
 	if status != StatusSucceeded {
 		if _, err := s.db.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{

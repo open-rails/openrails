@@ -53,7 +53,8 @@ SET status = 'succeeded', result_evidence = sqlc.arg(evidence)::jsonb,
     updated_at = sqlc.arg(now)::timestamptz, last_failure_reason = NULL
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND intent_type = 'method_delete'
-  AND status IN ('in_flight', 'unknown_needs_verify');
+  AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int;
 
 -- name: LockNativeMethodDelete :one
 SELECT * FROM billing.actions

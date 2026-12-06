@@ -456,11 +456,18 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction
 		if current.Status == intents.StatusSucceeded {
 			return nil
 		}
+		if current.Status != intents.StatusInFlight && current.Status != intents.StatusUnknownNeedsVerify {
+			return intents.ErrClaimLost
+		}
+		claimToken, err := intents.ClaimTokenForRow(ctx, in)
+		if err != nil {
+			return err
+		}
+		if current.ClaimToken != claimToken {
+			return intents.ErrClaimLost
+		}
 		if methodErr != nil {
 			return methodErr
-		}
-		if current.Status != intents.StatusInFlight && current.Status != intents.StatusUnknownNeedsVerify {
-			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		if method.CustomerID != customer || method.PspID == nil || *method.PspID != *current.PspID || method.Custodian != models.CustodianNMI || method.Rail != current.Rail || models.DerefStr(method.RailCustomerRef) != p.RailCustomerRef || models.DerefStr(method.RailMethodRef) != p.RailMethodRef || !intents.MethodRemovalMatchesCard(current, method) {
 			return payments.ErrPaymentMethodDeleteUnsafe
@@ -472,12 +479,12 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction
 		if err != nil {
 			return err
 		}
-		n, err := q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, Evidence: raw, Now: h.Clock.Now()})
+		n, err := q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, ClaimToken: claimToken, Evidence: raw, Now: h.Clock.Now()})
 		if err != nil {
 			return err
 		}
 		if n != 1 {
-			return payments.ErrPaymentMethodDeleteUnsafe
+			return intents.ErrClaimLost
 		}
 		return intents.FinishIntentActionTx(ctx, tx, in, destructive.OutcomeSucceeded)
 	})

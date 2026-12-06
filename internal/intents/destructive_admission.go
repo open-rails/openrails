@@ -100,7 +100,10 @@ func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingAc
 	if len(in.ResultEvidence) > 0 && json.Unmarshal(in.ResultEvidence, &evidence) != nil {
 		return ctx, errors.New("destructive effect evidence is malformed")
 	}
-	var err error
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return ctx, err
+	}
 	if action.Kind != destructive.CancelSubscription && !cancelIntent(in.IntentType) {
 		action, err = admissions.StartPending(ctx, in.MerchantID, action.ID)
 	} else {
@@ -109,12 +112,12 @@ func startProtectedEffect(ctx context.Context, database *db.DB, in gen.BillingAc
 	if err != nil {
 		return ctx, err
 	}
-	n, err := database.Gen(ctx).FenceDestructiveProviderSend(ctx, gen.FenceDestructiveProviderSendParams{MerchantID: in.MerchantID, ID: in.ID, DestructiveActionID: *in.DestructiveActionID, Attempts: in.Attempts, Now: clock.Now()})
+	n, err := database.Gen(ctx).FenceDestructiveProviderSend(ctx, gen.FenceDestructiveProviderSendParams{MerchantID: in.MerchantID, ID: in.ID, DestructiveActionID: *in.DestructiveActionID, Attempts: in.Attempts, ClaimToken: token, Now: clock.Now()})
 	if err != nil {
 		return ctx, err
 	}
 	if n != 1 {
-		return ctx, errors.New("destructive send fence lost its operation claim")
+		return ctx, ErrClaimLost
 	}
 	return destructive.BindAction(ctx, action), nil
 }

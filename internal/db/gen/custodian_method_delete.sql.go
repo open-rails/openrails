@@ -20,6 +20,7 @@ SET status = 'succeeded', result_evidence = $1::jsonb,
 WHERE merchant_id = $3::uuid AND id = $4::uuid
   AND intent_type = 'method_delete'
   AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = $5::int
 `
 
 type CompleteCustodianMethodDeleteParams struct {
@@ -27,6 +28,7 @@ type CompleteCustodianMethodDeleteParams struct {
 	Now        time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
+	ClaimToken int32
 }
 
 func (q *Queries) CompleteCustodianMethodDelete(ctx context.Context, arg CompleteCustodianMethodDeleteParams) (int64, error) {
@@ -35,6 +37,7 @@ func (q *Queries) CompleteCustodianMethodDelete(ctx context.Context, arg Complet
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err

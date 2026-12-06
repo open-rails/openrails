@@ -20,13 +20,14 @@ import (
 // result. Preparation follows the subscription lock and precedes all domain
 // writes; its operation lock remains held through the final commit.
 type tierCompletion struct {
-	db        *db.DB
-	current   gen.BillingAction
-	class     intents.OutcomeClass
-	reason    string
-	evidence  []byte
-	now       time.Time
-	committed bool
+	db         *db.DB
+	current    gen.BillingAction
+	claimToken int32
+	class      intents.OutcomeClass
+	reason     string
+	evidence   []byte
+	now        time.Time
+	committed  bool
 }
 
 func prepareTierCompletion(ctx context.Context, d *db.DB, in gen.BillingAction, outcome intents.Outcome, now time.Time) (*tierCompletion, error) {
@@ -68,7 +69,17 @@ func prepareTierCompletion(ctx context.Context, d *db.DB, in gen.BillingAction, 
 		}
 		return &tierCompletion{db: d, current: current, class: outcome.Class, reason: outcome.Reason, evidence: expected, now: now, committed: true}, nil
 	}
-	return &tierCompletion{db: d, current: current, class: outcome.Class, reason: outcome.Reason, evidence: expected, now: now}, nil
+	if current.Status != intents.StatusInFlight && current.Status != intents.StatusUnknownNeedsVerify {
+		return nil, intents.ErrClaimLost
+	}
+	claimToken, err := intents.ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	if current.ClaimToken != claimToken {
+		return nil, intents.ErrClaimLost
+	}
+	return &tierCompletion{db: d, current: current, claimToken: claimToken, class: outcome.Class, reason: outcome.Reason, evidence: expected, now: now}, nil
 }
 
 func (c *tierCompletion) commit(ctx context.Context) error {
@@ -113,12 +124,12 @@ func (c *tierCompletion) commit(ctx context.Context) error {
 		return err
 	}
 	reason := c.reason
-	rows, err := d.Gen(ctx).CompleteTierChangeOutcome(ctx, gen.CompleteTierChangeOutcomeParams{ID: current.ID, MerchantID: current.MerchantID, Status: status, Reason: &reason, Evidence: raw, Now: now})
+	rows, err := d.Gen(ctx).CompleteTierChangeOutcome(ctx, gen.CompleteTierChangeOutcomeParams{ID: current.ID, MerchantID: current.MerchantID, ClaimToken: c.claimToken, Status: status, Reason: &reason, Evidence: raw, Now: now})
 	if err != nil {
 		return err
 	}
 	if rows != 1 {
-		return errors.New("tier operation did not commit its terminal outcome")
+		return intents.ErrClaimLost
 	}
 	return nil
 }

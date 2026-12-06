@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -166,12 +167,16 @@ func (h *Handler) freezeAgreement(ctx context.Context, in gen.BillingAction, p P
 		if err := pullEpisodeState(ctx, d, sub, p.NextPullAt, agreement); err != nil {
 			return err
 		}
-		changed, err := d.Gen(ctx).FreezeSolanaPullAgreement(ctx, gen.FreezeSolanaPullAgreementParams{MerchantID: in.MerchantID, ID: in.ID, Attempts: in.Attempts, Agreement: encoded, Now: h.now()})
+		claimToken, err := intents.ClaimTokenForRow(ctx, in)
+		if err != nil {
+			return err
+		}
+		changed, err := d.Gen(ctx).FreezeSolanaPullAgreement(ctx, gen.FreezeSolanaPullAgreementParams{MerchantID: in.MerchantID, ID: in.ID, Attempts: in.Attempts, ClaimToken: claimToken, Agreement: encoded, Now: h.now()})
 		if err != nil {
 			return err
 		}
 		if changed != 1 {
-			return errors.New("pull claim changed before its agreement froze")
+			return intents.ErrClaimLost
 		}
 		return nil
 	})

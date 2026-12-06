@@ -81,7 +81,11 @@ func (h SubmissionHistory) StripeReplaySafe(now time.Time) bool {
 // RecordDuplicateRefusal marks that NMI refused the charge as a duplicate of
 // a recent one. Such an operation is never resent.
 func (s *Store) RecordDuplicateRefusal(ctx context.Context, in gen.BillingAction, at time.Time) error {
-	_, err := s.RecordProgressIfAbsent(ctx, in.ID, duplicateRefusedKey, at.UTC().Format(time.RFC3339Nano))
+	status, token, err := claimForRow(ctx, in)
+	if err != nil {
+		return err
+	}
+	_, err = s.recordProgressIfAbsentWithClaim(ctx, in.ID, status, token, duplicateRefusedKey, at.UTC().Format(time.RFC3339Nano))
 	return err
 }
 
@@ -100,12 +104,16 @@ func (s *Store) ArmLostSubmissionResend(ctx context.Context, in gen.BillingActio
 	if attempt < 1 || attempt > MaxLostSubmissionResends {
 		return errors.New("resend attempt is outside the cap")
 	}
-	n, err := s.db.Gen(ctx).ArmProviderIntentResend(ctx, gen.ArmProviderIntentResendParams{ID: in.ID, MerchantID: in.MerchantID, Attempt: int32(attempt)})
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return err
+	}
+	n, err := s.db.Gen(ctx).ArmProviderIntentResend(ctx, gen.ArmProviderIntentResendParams{ID: in.ID, MerchantID: in.MerchantID, Attempt: int32(attempt), ClaimToken: token})
 	if err != nil {
 		return err
 	}
 	if n != 1 {
-		return errors.New("resend arming rejected a changed or completed operation")
+		return fmt.Errorf("resend arming rejected a changed or completed operation: %w", ErrClaimLost)
 	}
 	return nil
 }
@@ -124,11 +132,15 @@ func (s *Store) BeginLostSubmissionResend(ctx context.Context, in gen.BillingAct
 	if err != nil {
 		return CollectionNonexecutionProof{}, false, err
 	}
-	first, err := s.RecordProgressIfAbsent(ctx, in.ID, resentKey(attempt), now.UTC().Format(time.RFC3339Nano))
+	status, token, err := claimForRow(ctx, in)
+	if err != nil {
+		return CollectionNonexecutionProof{}, false, err
+	}
+	first, err := s.recordProgressIfAbsentWithClaim(ctx, in.ID, status, token, resentKey(attempt), now.UTC().Format(time.RFC3339Nano))
 	if err != nil || !first {
 		return CollectionNonexecutionProof{}, false, err
 	}
-	return CollectionNonexecutionProof{binding: binding, submittedAt: EvidenceString(in, "submitted_at"), claim: in.ClaimToken}, true, nil
+	return CollectionNonexecutionProof{binding: binding, submittedAt: EvidenceString(in, "submitted_at"), claim: token}, true, nil
 }
 
 // ReadNMIOrderAttempts reads this attempt's transactions under the

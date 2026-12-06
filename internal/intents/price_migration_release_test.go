@@ -137,19 +137,6 @@ func (tx *fakeMigrationTx) Prepare(context.Context, string, string) (*pgconn.Sta
 func (tx *fakeMigrationTx) Conn() *pgx.Conn { return nil }
 
 func (tx *fakeMigrationTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	if strings.Contains(sql, "RecordProviderIntentProgressIfAbsent") {
-		if tx.state.progressWrites == nil {
-			tx.state.progressWrites = map[string]string{}
-		}
-		key, _ := args[0].(string)
-		raw, _ := args[1].([]byte)
-		var decoded string
-		_ = json.Unmarshal(raw, &decoded)
-		if _, exists := tx.state.progressWrites[key]; !exists {
-			tx.state.progressWrites[key] = decoded
-		}
-		return pgconn.NewCommandTag("UPDATE 1"), nil
-	}
 	return pgconn.NewCommandTag("SELECT 1"), nil
 }
 
@@ -269,6 +256,25 @@ func (tx *fakeMigrationTx) Query(_ context.Context, sql string, args ...any) (pg
 
 func (tx *fakeMigrationTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	switch {
+	case strings.Contains(sql, "RecordProviderIntentProgressIfAbsent"):
+		if tx.state.progressWrites == nil {
+			tx.state.progressWrites = map[string]string{}
+		}
+		status, _ := args[0].(string)
+		claimToken, _ := args[1].(int32)
+		if (status != intents.StatusInFlight && status != intents.StatusUnknownNeedsVerify) || claimToken <= 0 {
+			return &fakeRow{values: []any{false, false}}
+		}
+		key, _ := args[4].(string)
+		raw, _ := args[5].([]byte)
+		var decoded string
+		_ = json.Unmarshal(raw, &decoded)
+		written := false
+		if _, exists := tx.state.progressWrites[key]; !exists {
+			tx.state.progressWrites[key] = decoded
+			written = true
+		}
+		return &fakeRow{values: []any{written, true}}
 	case strings.Contains(sql, "SetConfig"):
 		val, _ := args[1].(string)
 		return &fakeRow{values: []any{val}}
@@ -572,6 +578,16 @@ func newMigrationReleaseHarness(t *testing.T, writeMode controls.Mode) *migratio
 	}
 }
 
+func (h *migrationReleaseHarness) execute(row gen.BillingAction) intents.Outcome {
+	if row.Status == "" {
+		row.Status = intents.StatusInFlight
+	}
+	if row.ClaimToken == 0 {
+		row.ClaimToken = 1
+	}
+	return h.handler.Execute(intents.WithClaimForTest(h.ctx, row), row)
+}
+
 func ptrInt32(v int32) *int32 { return &v }
 func ptrInt64(v int64) *int64 { return &v }
 func ptrStr(v string) *string { return &v }
@@ -621,7 +637,7 @@ func TestPriceMigrationCancelQueuesReleaseAndReleasesStripeSchedule(t *testing.T
 	require.True(t, rel.Applicable)
 
 	// Execute releases the schedule on Stripe and records schedule_id durably.
-	out := h.handler.Execute(h.ctx, intentRow)
+	out := h.execute(intentRow)
 	require.Equal(t, intents.OutcomeSucceeded, out.Class, "reason=%s", out.Reason)
 	require.Equal(t, "released", out.Evidence["resolution"])
 	require.Equal(t, h.scheduleID, out.Evidence["schedule_id"])
@@ -673,7 +689,7 @@ func TestPriceMigrationReleaseRespectsReadOnlyPostureAndControls(t *testing.T) {
 
 	// Defense in depth: direct Execute under a readonly stripeapi posture parks
 	// cleanly and never sends a mutating release call to Stripe.
-	out := h.handler.Execute(h.ctx, intentRow)
+	out := h.execute(intentRow)
 	require.Equal(t, intents.OutcomeParked, out.Class, "reason=%s", out.Reason)
 	require.Contains(t, out.Reason, "readonly")
 	require.Empty(t, h.mock.Submitted("/v1/subscription_schedules/"+h.scheduleID+"/release"))
@@ -715,7 +731,7 @@ func TestPriceMigrationReleaseVerifyAndAmbiguousRecovery(t *testing.T) {
 		}, nil
 	})
 
-	out := h.handler.Execute(h.ctx, intentRow)
+	out := h.execute(intentRow)
 	require.Equal(t, intents.OutcomeAmbiguous, out.Class)
 	require.Equal(t, h.scheduleID, out.Evidence["schedule_id"])
 
@@ -728,7 +744,7 @@ func TestPriceMigrationReleaseVerifyAndAmbiguousRecovery(t *testing.T) {
 	require.Equal(t, intents.OutcomeRetryable, verifyOut.Class, "reason=%s", verifyOut.Reason)
 
 	// Now Execute succeeds and releases the schedule.
-	out = h.handler.Execute(h.ctx, intentRow)
+	out = h.execute(intentRow)
 	require.Equal(t, intents.OutcomeSucceeded, out.Class)
 
 	// Verify reads GetScheduleState: schedule is released & detached -> Succeeded.
@@ -797,7 +813,7 @@ func TestPriceMigrationReleaseSkipsOtherOperationsSchedule(t *testing.T) {
 		Origin:         string(intents.OriginAdmin),
 	}
 
-	out := h.handler.Execute(h.ctx, intentRow)
+	out := h.execute(intentRow)
 	require.Equal(t, intents.OutcomeSucceeded, out.Class)
 	require.Equal(t, "schedule_owned_by_other", out.Evidence["resolution"])
 	require.Empty(t, h.mock.Submitted("/v1/subscription_schedules/"+h.scheduleID+"/release"))
@@ -848,7 +864,7 @@ func TestPriceMigrationReleaseLeavesAnUntaggedSchedule(t *testing.T) {
 		Origin:         string(intents.OriginAdmin),
 	}
 
-	out := h.handler.Execute(h.ctx, intentRow)
+	out := h.execute(intentRow)
 	require.Equal(t, intents.OutcomeSucceeded, out.Class, "reason=%s", out.Reason)
 	require.Equal(t, "schedule_owned_by_other", out.Evidence["resolution"])
 	require.Empty(t, h.mock.Submitted("/v1/subscription_schedules/"+h.scheduleID+"/release"))
@@ -900,7 +916,7 @@ func TestPriceMigrationReleaseSkipsOtherPriceMigrationSchedule(t *testing.T) {
 		Origin:         string(intents.OriginAdmin),
 	}
 
-	out := h.handler.Execute(h.ctx, intentRow)
+	out := h.execute(intentRow)
 	require.Equal(t, intents.OutcomeSucceeded, out.Class)
 	require.Equal(t, "schedule_owned_by_other", out.Evidence["resolution"])
 	require.Empty(t, h.mock.Submitted("/v1/subscription_schedules/"+h.scheduleID+"/release"))
@@ -1012,7 +1028,7 @@ func TestPriceMigrationCancelRaceAndCrashedPush(t *testing.T) {
 		require.True(t, rel.Applicable)
 		require.True(t, rel.Until.IsZero())
 
-		out := h.handler.Execute(h.ctx, intentRow)
+		out := h.execute(intentRow)
 		require.Equal(t, intents.OutcomeSucceeded, out.Class, "reason=%s", out.Reason)
 		require.Nil(t, h.mock.Subscription(h.remoteSub)["schedule"])
 	})
@@ -1066,7 +1082,7 @@ func TestPriceMigrationReleaseTreats404OnReleaseAsAlreadyReleased(t *testing.T) 
 		Origin:         string(intents.OriginAdmin),
 	}
 
-	out := h.handler.Execute(h.ctx, intentRow)
+	out := h.execute(intentRow)
 	require.Equal(t, intents.OutcomeSucceeded, out.Class, "reason=%s", out.Reason)
 	require.Equal(t, "already_released", out.Evidence["resolution"])
 	require.Equal(t, h.scheduleID, out.Evidence["schedule_id"])

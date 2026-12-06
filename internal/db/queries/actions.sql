@@ -453,7 +453,8 @@ LIMIT sqlc.arg(page_limit)::bigint OFFSET sqlc.arg(page_offset)::bigint;
 -- second executor holding the same attempt.
 UPDATE billing.actions SET sent_attempt = attempts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'in_flight'
-  AND attempts = sqlc.arg(attempt)::int AND sent_attempt IS DISTINCT FROM attempts;
+  AND attempts = sqlc.arg(attempt)::int AND claim_token = sqlc.arg(claim_token)::int
+  AND lease_expires_at > now() AND sent_attempt IS DISTINCT FROM attempts;
 
 
 -- name: GetProviderIntentByIdempotencyKey :one
@@ -495,7 +496,8 @@ SET status = sqlc.arg(status)::text,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND intent_type IN ('invoice_collection', 'manual_rebill', 'subscription_collection')
-  AND status IN ('in_flight', 'unknown_needs_verify');
+  AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int;
 
 -- name: RetainProviderIntentQualifiedEvidence :execrows
 -- Custody binds immutable provider facts to the accepted operation. A repeated
@@ -542,6 +544,7 @@ WHERE id = sqlc.arg(id)::uuid
   AND intent_type = sqlc.arg(intent_type)::text
   AND payload = sqlc.arg(payload)::jsonb
   AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'collection_candidate')
        OR result_evidence->'collection_candidate' = sqlc.arg(candidate)::jsonb);
 
@@ -574,7 +577,8 @@ SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_obje
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid AND intent_type = 'manual_rebill'
   AND payload = sqlc.arg(payload)::jsonb
-  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+  AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'rebill_preparation')
        OR result_evidence->'rebill_preparation' = sqlc.arg(preparation)::jsonb);
 
@@ -587,6 +591,7 @@ SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_obje
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND intent_type = 'subscription_collection'
   AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int
   AND COALESCE(result_evidence, '{}'::jsonb) ? 'submitted_at'
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY['qualified_receipt', 'rebill_decline', 'stripe_recurring_decline', 'qualified_collection_nonexecution'])
   AND COALESCE((result_evidence->>'resend_armed')::int, 0) < sqlc.arg(attempt)::int;
@@ -599,6 +604,7 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid AND intent_type IN ('manual_rebill','subscription_collection')
   AND payload = sqlc.arg(payload)::jsonb
   AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_receipt')
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'rebill_decline')
        OR result_evidence->'rebill_decline' = sqlc.arg(decline)::jsonb);
@@ -684,7 +690,8 @@ SET status=sqlc.arg(status)::text,
     lease_expires_at=NULL, updated_at=sqlc.arg(now)::timestamptz
 WHERE id=sqlc.arg(id)::uuid AND merchant_id=sqlc.arg(merchant_id)::uuid
   AND intent_type = 'tier_change' AND rail <> 'solana'
-  AND status IN ('in_flight','unknown_needs_verify');
+  AND status IN ('in_flight','unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int;
 
 -- name: LockProviderIntentForSaleCompletion :one
 SELECT * FROM billing.actions
@@ -697,7 +704,8 @@ SET status=sqlc.arg(status)::text, result_evidence=sqlc.arg(evidence)::jsonb,
     last_failure_reason=sqlc.narg(reason)::text, executed_at=sqlc.arg(now)::timestamptz,
     lease_expires_at=NULL, updated_at=sqlc.arg(now)::timestamptz
 WHERE id=sqlc.arg(id)::uuid AND merchant_id=sqlc.arg(merchant_id)::uuid
-  AND intent_type='nmi_sale' AND status IN ('in_flight','unknown_needs_verify');
+  AND intent_type='nmi_sale' AND status IN ('in_flight','unknown_needs_verify')
+  AND claim_token=sqlc.arg(claim_token)::int;
 
 -- name: ListRetainedSalesForArchive :many
 SELECT * FROM billing.actions
@@ -716,7 +724,8 @@ SET status=sqlc.arg(status)::text, result_evidence=sqlc.arg(evidence)::jsonb,
     last_failure_reason=sqlc.narg(reason)::text, executed_at=sqlc.arg(now)::timestamptz,
     lease_expires_at=NULL, updated_at=sqlc.arg(now)::timestamptz
 WHERE id=sqlc.arg(id)::uuid AND merchant_id=sqlc.arg(merchant_id)::uuid
-  AND intent_type='initial_membership' AND status IN ('in_flight','unknown_needs_verify');
+  AND intent_type='initial_membership' AND status IN ('in_flight','unknown_needs_verify')
+  AND claim_token=sqlc.arg(claim_token)::int;
 -- name: GetUnresolvedSubscriptionCollection :one
 SELECT * FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -822,22 +831,76 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND 
   AND intent_type <> 'subscription_collection'
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment');
 
--- name: RecordProviderIntentProgress :exec
+-- Only the claim holding the operation writes progress; 0 rows = claim lost.
+-- name: RecordProviderIntentProgress :execrows
 UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || sqlc.arg(progress)::jsonb, updated_at = now()
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
-  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
+  AND status = sqlc.arg(status)::text
+  AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int;
 
--- Write-once: a present key is never overwritten.
--- name: RecordProviderIntentProgressIfAbsent :execrows
+-- Write-once under the holding live claim: a present key is never overwritten,
+-- and a lapsed or expired claim never writes a pre-send fence. Returns
+-- (written, claim_matches) atomically in one statement so callers distinguish
+-- idempotent key presence (false, true) from a lost claim (false, false)
+-- without an extra round-trip race.
+-- name: RecordProviderIntentProgressIfAbsent :one
+WITH target AS (
+    SELECT id, status, claim_token, lease_expires_at, result_evidence
+    FROM billing.actions
+    WHERE id = sqlc.arg(id)::uuid
+      AND merchant_id = sqlc.arg(merchant_id)::uuid
+    FOR NO KEY UPDATE
+),
+updated AS (
+    UPDATE billing.actions a
+    SET result_evidence = COALESCE(a.result_evidence, '{}'::jsonb) || jsonb_build_object(sqlc.arg(key)::text, sqlc.arg(value)::jsonb),
+        updated_at = now()
+    FROM target t
+    WHERE a.id = t.id
+      AND a.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND a.status = sqlc.arg(status)::text
+      AND a.status IN ('in_flight', 'unknown_needs_verify')
+      AND a.claim_token = sqlc.arg(claim_token)::int
+      AND a.lease_expires_at > now()
+      AND NOT (COALESCE(t.result_evidence, '{}'::jsonb) ? sqlc.arg(key)::text)
+      AND (sqlc.arg(key)::text <> 'initial_submitted'
+           OR NOT (COALESCE(t.result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'))
+      AND (sqlc.arg(key)::text <> 'sale_submitted'
+           OR NOT (COALESCE(t.result_evidence, '{}'::jsonb) ?| ARRAY['not_executed', 'declined', 'request_refused', 'released_unconfirmed']))
+    RETURNING a.id
+)
+SELECT
+    EXISTS (SELECT 1 FROM updated)::boolean AS written,
+    EXISTS (
+        SELECT 1 FROM target t
+        WHERE t.status = sqlc.arg(status)::text
+          AND t.status IN ('in_flight', 'unknown_needs_verify')
+          AND t.claim_token = sqlc.arg(claim_token)::int
+          AND t.lease_expires_at > now()
+    )::boolean AS claim_matches;
+
+-- Records when a subscription cancellation revoked access while an engine
+-- collection was still unresolved; a late charge then refunds instead of keeping.
+-- name: MarkSubscriptionCollectionCancelRevoked :execrows
 UPDATE billing.actions
-SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object(sqlc.arg(key)::text, sqlc.arg(value)::jsonb),
+SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('cancel_revoked_access_at', sqlc.arg(revoked_at)::jsonb),
     updated_at = now()
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
+  AND intent_type = 'subscription_collection'
   AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? sqlc.arg(key)::text)
-  AND (sqlc.arg(key)::text <> 'initial_submitted'
-       OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'));
+  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'cancel_revoked_access_at');
+
+-- Records that an invoice closed while its card sale awaited customer
+-- authentication, so the next verify abandons the challenge immediately.
+-- name: MarkActionInvoiceClosed :exec
+UPDATE billing.actions
+SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || '{"invoice_closed":"true"}'::jsonb,
+    updated_at = now()
+WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
+  AND intent_type IN ('nmi_sale', 'invoice_collection')
+  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
 
 -- Takes back a progress marker the claim holding the operation wrote: its
 -- send was refused before the wire.
@@ -930,6 +993,7 @@ SET result_evidence=coalesce(result_evidence,'{}'::jsonb)-'destructive_before_ef
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid
  AND destructive_action_id=sqlc.arg(destructive_action_id)::uuid
  AND status='in_flight' AND attempts=sqlc.arg(attempts)::int
+ AND claim_token=sqlc.arg(claim_token)::int
  AND lease_expires_at>now();
 
 -- The subscription row is locked by cancellation and the pull's pre-submit
@@ -964,7 +1028,8 @@ SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_obje
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND intent_type = 'solana_pull' AND status = 'in_flight'
-  AND attempts = sqlc.arg(attempts)::int AND lease_expires_at > now();
+  AND attempts = sqlc.arg(attempts)::int AND claim_token = sqlc.arg(claim_token)::int
+  AND lease_expires_at > now();
 
 -- A pull with nothing signed, or whose signed transaction reverted, freezes
 -- what it pulls under the subscription lock and its current claim, before
@@ -974,7 +1039,7 @@ UPDATE billing.actions
 SET payload = jsonb_set(payload, '{agreement}', sqlc.arg(agreement)::jsonb), updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND intent_type='solana_pull' AND status='in_flight' AND attempts=sqlc.arg(attempts)::int
-  AND lease_expires_at > now()
+  AND claim_token=sqlc.arg(claim_token)::int AND lease_expires_at > now()
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'transaction_id')
        OR result_evidence->>'transaction_id' = result_evidence->>'reverted_transaction_id');
 

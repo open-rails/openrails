@@ -42,6 +42,7 @@ SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_obje
 WHERE id = $2::uuid AND merchant_id = $3::uuid
   AND intent_type = 'subscription_collection'
   AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = $4::int
   AND COALESCE(result_evidence, '{}'::jsonb) ? 'submitted_at'
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY['qualified_receipt', 'rebill_decline', 'stripe_recurring_decline', 'qualified_collection_nonexecution'])
   AND COALESCE((result_evidence->>'resend_armed')::int, 0) < $1::int
@@ -51,12 +52,18 @@ type ArmProviderIntentResendParams struct {
 	Attempt    int32
 	ID         uuid.UUID
 	MerchantID uuid.UUID
+	ClaimToken int32
 }
 
 // A submitted engine collection whose provider read shows no transaction
 // after the settle delay is armed for one gated resend of the same operation.
 func (q *Queries) ArmProviderIntentResend(ctx context.Context, arg ArmProviderIntentResendParams) (int64, error) {
-	result, err := q.db.Exec(ctx, armProviderIntentResend, arg.Attempt, arg.ID, arg.MerchantID)
+	result, err := q.db.Exec(ctx, armProviderIntentResend,
+		arg.Attempt,
+		arg.ID,
+		arg.MerchantID,
+		arg.ClaimToken,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -401,6 +408,7 @@ SET status=$1::text, result_evidence=$2::jsonb,
     lease_expires_at=NULL, updated_at=$4::timestamptz
 WHERE id=$5::uuid AND merchant_id=$6::uuid
   AND intent_type='initial_membership' AND status IN ('in_flight','unknown_needs_verify')
+  AND claim_token=$7::int
 `
 
 type CompleteInitialEnrollmentOutcomeParams struct {
@@ -410,6 +418,7 @@ type CompleteInitialEnrollmentOutcomeParams struct {
 	Now        time.Time
 	ID         uuid.UUID
 	MerchantID uuid.UUID
+	ClaimToken int32
 }
 
 func (q *Queries) CompleteInitialEnrollmentOutcome(ctx context.Context, arg CompleteInitialEnrollmentOutcomeParams) (int64, error) {
@@ -420,6 +429,7 @@ func (q *Queries) CompleteInitialEnrollmentOutcome(ctx context.Context, arg Comp
 		arg.Now,
 		arg.ID,
 		arg.MerchantID,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
@@ -438,6 +448,7 @@ SET status = $1::text,
 WHERE id = $5::uuid AND merchant_id = $6::uuid
   AND intent_type IN ('invoice_collection', 'manual_rebill', 'subscription_collection')
   AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = $7::int
 `
 
 type CompleteProviderIntentCollectionParams struct {
@@ -447,6 +458,7 @@ type CompleteProviderIntentCollectionParams struct {
 	Now        time.Time
 	ID         uuid.UUID
 	MerchantID uuid.UUID
+	ClaimToken int32
 }
 
 // The caller owns the row lock and commits this transition with local effects.
@@ -458,6 +470,7 @@ func (q *Queries) CompleteProviderIntentCollection(ctx context.Context, arg Comp
 		arg.Now,
 		arg.ID,
 		arg.MerchantID,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
@@ -472,6 +485,7 @@ SET status=$1::text, result_evidence=$2::jsonb,
     lease_expires_at=NULL, updated_at=$4::timestamptz
 WHERE id=$5::uuid AND merchant_id=$6::uuid
   AND intent_type='nmi_sale' AND status IN ('in_flight','unknown_needs_verify')
+  AND claim_token=$7::int
 `
 
 type CompleteSaleOutcomeParams struct {
@@ -481,6 +495,7 @@ type CompleteSaleOutcomeParams struct {
 	Now        time.Time
 	ID         uuid.UUID
 	MerchantID uuid.UUID
+	ClaimToken int32
 }
 
 func (q *Queries) CompleteSaleOutcome(ctx context.Context, arg CompleteSaleOutcomeParams) (int64, error) {
@@ -491,6 +506,7 @@ func (q *Queries) CompleteSaleOutcome(ctx context.Context, arg CompleteSaleOutco
 		arg.Now,
 		arg.ID,
 		arg.MerchantID,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
@@ -508,6 +524,7 @@ SET status=$1::text,
 WHERE id=$5::uuid AND merchant_id=$6::uuid
   AND intent_type = 'tier_change' AND rail <> 'solana'
   AND status IN ('in_flight','unknown_needs_verify')
+  AND claim_token = $7::int
 `
 
 type CompleteTierChangeOutcomeParams struct {
@@ -517,6 +534,7 @@ type CompleteTierChangeOutcomeParams struct {
 	Now        time.Time
 	ID         uuid.UUID
 	MerchantID uuid.UUID
+	ClaimToken int32
 }
 
 func (q *Queries) CompleteTierChangeOutcome(ctx context.Context, arg CompleteTierChangeOutcomeParams) (int64, error) {
@@ -527,6 +545,7 @@ func (q *Queries) CompleteTierChangeOutcome(ctx context.Context, arg CompleteTie
 		arg.Now,
 		arg.ID,
 		arg.MerchantID,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
@@ -966,6 +985,7 @@ SET result_evidence=coalesce(result_evidence,'{}'::jsonb)-'destructive_before_ef
 WHERE merchant_id=$2::uuid AND id=$3::uuid
  AND destructive_action_id=$4::uuid
  AND status='in_flight' AND attempts=$5::int
+ AND claim_token=$6::int
  AND lease_expires_at>now()
 `
 
@@ -975,6 +995,7 @@ type FenceDestructiveProviderSendParams struct {
 	ID                  uuid.UUID
 	DestructiveActionID uuid.UUID
 	Attempts            int32
+	ClaimToken          int32
 }
 
 // The current claim clears a prior proven-unsent marker before any new wire
@@ -986,6 +1007,7 @@ func (q *Queries) FenceDestructiveProviderSend(ctx context.Context, arg FenceDes
 		arg.ID,
 		arg.DestructiveActionID,
 		arg.Attempts,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
@@ -999,7 +1021,8 @@ SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_obje
     updated_at = $3::timestamptz
 WHERE merchant_id = $4::uuid AND id = $5::uuid
   AND intent_type = 'solana_pull' AND status = 'in_flight'
-  AND attempts = $6::int AND lease_expires_at > now()
+  AND attempts = $6::int AND claim_token = $7::int
+  AND lease_expires_at > now()
 `
 
 type FenceSolanaPullSubmissionParams struct {
@@ -1009,6 +1032,7 @@ type FenceSolanaPullSubmissionParams struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	Attempts   int32
+	ClaimToken int32
 }
 
 func (q *Queries) FenceSolanaPullSubmission(ctx context.Context, arg FenceSolanaPullSubmissionParams) (int64, error) {
@@ -1019,6 +1043,7 @@ func (q *Queries) FenceSolanaPullSubmission(ctx context.Context, arg FenceSolana
 		arg.MerchantID,
 		arg.ID,
 		arg.Attempts,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
@@ -1031,7 +1056,7 @@ UPDATE billing.actions
 SET payload = jsonb_set(payload, '{agreement}', $1::jsonb), updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
   AND intent_type='solana_pull' AND status='in_flight' AND attempts=$5::int
-  AND lease_expires_at > now()
+  AND claim_token=$6::int AND lease_expires_at > now()
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'transaction_id')
        OR result_evidence->>'transaction_id' = result_evidence->>'reverted_transaction_id')
 `
@@ -1042,6 +1067,7 @@ type FreezeSolanaPullAgreementParams struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	Attempts   int32
+	ClaimToken int32
 }
 
 // A pull with nothing signed, or whose signed transaction reverted, freezes
@@ -1054,6 +1080,7 @@ func (q *Queries) FreezeSolanaPullAgreement(ctx context.Context, arg FreezeSolan
 		arg.MerchantID,
 		arg.ID,
 		arg.Attempts,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
@@ -3170,6 +3197,27 @@ func (q *Queries) LockProviderIntentForTierCompletion(ctx context.Context, arg L
 	return i, err
 }
 
+const markActionInvoiceClosed = `-- name: MarkActionInvoiceClosed :exec
+UPDATE billing.actions
+SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || '{"invoice_closed":"true"}'::jsonb,
+    updated_at = now()
+WHERE id = $1::uuid AND merchant_id = $2::uuid
+  AND intent_type IN ('nmi_sale', 'invoice_collection')
+  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+`
+
+type MarkActionInvoiceClosedParams struct {
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+}
+
+// Records that an invoice closed while its card sale awaited customer
+// authentication, so the next verify abandons the challenge immediately.
+func (q *Queries) MarkActionInvoiceClosed(ctx context.Context, arg MarkActionInvoiceClosedParams) error {
+	_, err := q.db.Exec(ctx, markActionInvoiceClosed, arg.ID, arg.MerchantID)
+	return err
+}
+
 const markProviderIntentFailedRetryable = `-- name: MarkProviderIntentFailedRetryable :execrows
 UPDATE billing.actions
 SET status = 'failed_retryable',
@@ -3255,20 +3303,27 @@ func (q *Queries) MarkProviderIntentFailedTerminal(ctx context.Context, arg Mark
 const markProviderIntentSent = `-- name: MarkProviderIntentSent :execrows
 UPDATE billing.actions SET sent_attempt = attempts
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND status = 'in_flight'
-  AND attempts = $3::int AND sent_attempt IS DISTINCT FROM attempts
+  AND attempts = $3::int AND claim_token = $4::int
+  AND lease_expires_at > now() AND sent_attempt IS DISTINCT FROM attempts
 `
 
 type MarkProviderIntentSentParams struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	Attempt    int32
+	ClaimToken int32
 }
 
 // The breaker admits the in-flight intent's current attempt to the provider
 // once: only the claim that holds it, never a stale executor's, and never a
 // second executor holding the same attempt.
 func (q *Queries) MarkProviderIntentSent(ctx context.Context, arg MarkProviderIntentSentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markProviderIntentSent, arg.MerchantID, arg.ID, arg.Attempt)
+	result, err := q.db.Exec(ctx, markProviderIntentSent,
+		arg.MerchantID,
+		arg.ID,
+		arg.Attempt,
+		arg.ClaimToken,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -3400,6 +3455,32 @@ func (q *Queries) MarkProviderIntentUnknown(ctx context.Context, arg MarkProvide
 		arg.ID,
 		arg.ClaimToken,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markSubscriptionCollectionCancelRevoked = `-- name: MarkSubscriptionCollectionCancelRevoked :execrows
+UPDATE billing.actions
+SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('cancel_revoked_access_at', $1::jsonb),
+    updated_at = now()
+WHERE id = $2::uuid AND merchant_id = $3::uuid
+  AND intent_type = 'subscription_collection'
+  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'cancel_revoked_access_at')
+`
+
+type MarkSubscriptionCollectionCancelRevokedParams struct {
+	RevokedAt  []byte
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+}
+
+// Records when a subscription cancellation revoked access while an engine
+// collection was still unresolved; a late charge then refunds instead of keeping.
+func (q *Queries) MarkSubscriptionCollectionCancelRevoked(ctx context.Context, arg MarkSubscriptionCollectionCancelRevokedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markSubscriptionCollectionCancelRevoked, arg.RevokedAt, arg.ID, arg.MerchantID)
 	if err != nil {
 		return 0, err
 	}
@@ -3640,54 +3721,106 @@ func (q *Queries) RecordProviderIntentFencedOutcome(ctx context.Context, arg Rec
 	return status, err
 }
 
-const recordProviderIntentProgress = `-- name: RecordProviderIntentProgress :exec
+const recordProviderIntentProgress = `-- name: RecordProviderIntentProgress :execrows
 UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || $1::jsonb, updated_at = now()
 WHERE id = $2::uuid AND merchant_id = $3::uuid
-  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+  AND status = $4::text
+  AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = $5::int
 `
 
 type RecordProviderIntentProgressParams struct {
 	Progress   []byte
 	ID         uuid.UUID
 	MerchantID uuid.UUID
+	Status     string
+	ClaimToken int32
 }
 
-func (q *Queries) RecordProviderIntentProgress(ctx context.Context, arg RecordProviderIntentProgressParams) error {
-	_, err := q.db.Exec(ctx, recordProviderIntentProgress, arg.Progress, arg.ID, arg.MerchantID)
-	return err
-}
-
-const recordProviderIntentProgressIfAbsent = `-- name: RecordProviderIntentProgressIfAbsent :execrows
-UPDATE billing.actions
-SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object($1::text, $2::jsonb),
-    updated_at = now()
-WHERE id = $3::uuid AND merchant_id = $4::uuid
-  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? $1::text)
-  AND ($1::text <> 'initial_submitted'
-       OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'))
-`
-
-type RecordProviderIntentProgressIfAbsentParams struct {
-	Key        string
-	Value      []byte
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-}
-
-// Write-once: a present key is never overwritten.
-func (q *Queries) RecordProviderIntentProgressIfAbsent(ctx context.Context, arg RecordProviderIntentProgressIfAbsentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recordProviderIntentProgressIfAbsent,
-		arg.Key,
-		arg.Value,
+// Only the claim holding the operation writes progress; 0 rows = claim lost.
+func (q *Queries) RecordProviderIntentProgress(ctx context.Context, arg RecordProviderIntentProgressParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordProviderIntentProgress,
+		arg.Progress,
 		arg.ID,
 		arg.MerchantID,
+		arg.Status,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const recordProviderIntentProgressIfAbsent = `-- name: RecordProviderIntentProgressIfAbsent :one
+WITH target AS (
+    SELECT id, status, claim_token, lease_expires_at, result_evidence
+    FROM billing.actions
+    WHERE id = $3::uuid
+      AND merchant_id = $4::uuid
+    FOR NO KEY UPDATE
+),
+updated AS (
+    UPDATE billing.actions a
+    SET result_evidence = COALESCE(a.result_evidence, '{}'::jsonb) || jsonb_build_object($5::text, $6::jsonb),
+        updated_at = now()
+    FROM target t
+    WHERE a.id = t.id
+      AND a.merchant_id = $4::uuid
+      AND a.status = $1::text
+      AND a.status IN ('in_flight', 'unknown_needs_verify')
+      AND a.claim_token = $2::int
+      AND a.lease_expires_at > now()
+      AND NOT (COALESCE(t.result_evidence, '{}'::jsonb) ? $5::text)
+      AND ($5::text <> 'initial_submitted'
+           OR NOT (COALESCE(t.result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'))
+      AND ($5::text <> 'sale_submitted'
+           OR NOT (COALESCE(t.result_evidence, '{}'::jsonb) ?| ARRAY['not_executed', 'declined', 'request_refused', 'released_unconfirmed']))
+    RETURNING a.id
+)
+SELECT
+    EXISTS (SELECT 1 FROM updated)::boolean AS written,
+    EXISTS (
+        SELECT 1 FROM target t
+        WHERE t.status = $1::text
+          AND t.status IN ('in_flight', 'unknown_needs_verify')
+          AND t.claim_token = $2::int
+          AND t.lease_expires_at > now()
+    )::boolean AS claim_matches
+`
+
+type RecordProviderIntentProgressIfAbsentParams struct {
+	Status     string
+	ClaimToken int32
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	Key        string
+	Value      []byte
+}
+
+type RecordProviderIntentProgressIfAbsentRow struct {
+	Written      bool
+	ClaimMatches bool
+}
+
+// Write-once under the holding live claim: a present key is never overwritten,
+// and a lapsed or expired claim never writes a pre-send fence. Returns
+// (written, claim_matches) atomically in one statement so callers distinguish
+// idempotent key presence (false, true) from a lost claim (false, false)
+// without an extra round-trip race.
+func (q *Queries) RecordProviderIntentProgressIfAbsent(ctx context.Context, arg RecordProviderIntentProgressIfAbsentParams) (RecordProviderIntentProgressIfAbsentRow, error) {
+	row := q.db.QueryRow(ctx, recordProviderIntentProgressIfAbsent,
+		arg.Status,
+		arg.ClaimToken,
+		arg.ID,
+		arg.MerchantID,
+		arg.Key,
+		arg.Value,
+	)
+	var i RecordProviderIntentProgressIfAbsentRow
+	err := row.Scan(&i.Written, &i.ClaimMatches)
+	return i, err
 }
 
 const recoverAbandonedProviderIntentByID = `-- name: RecoverAbandonedProviderIntentByID :execrows
@@ -3811,6 +3944,7 @@ WHERE id = $2::uuid
   AND intent_type = $5::text
   AND payload = $6::jsonb
   AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = $7::int
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'collection_candidate')
        OR result_evidence->'collection_candidate' = $1::jsonb)
 `
@@ -3822,6 +3956,7 @@ type RetainProviderIntentCollectionCandidateParams struct {
 	PspID      uuid.UUID
 	IntentType string
 	Payload    []byte
+	ClaimToken int32
 }
 
 // A possible provider reference is a candidate only; it never proves payment.
@@ -3833,6 +3968,7 @@ func (q *Queries) RetainProviderIntentCollectionCandidate(ctx context.Context, a
 		arg.PspID,
 		arg.IntentType,
 		arg.Payload,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
@@ -3910,6 +4046,7 @@ WHERE id = $2::uuid AND merchant_id = $3::uuid
   AND psp_id = $4::uuid AND intent_type IN ('manual_rebill','subscription_collection')
   AND payload = $5::jsonb
   AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = $6::int
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_receipt')
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'rebill_decline')
        OR result_evidence->'rebill_decline' = $1::jsonb)
@@ -3921,6 +4058,7 @@ type RetainProviderIntentRebillDeclineParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 	Payload    []byte
+	ClaimToken int32
 }
 
 func (q *Queries) RetainProviderIntentRebillDecline(ctx context.Context, arg RetainProviderIntentRebillDeclineParams) (int64, error) {
@@ -3930,6 +4068,7 @@ func (q *Queries) RetainProviderIntentRebillDecline(ctx context.Context, arg Ret
 		arg.MerchantID,
 		arg.PspID,
 		arg.Payload,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
@@ -3944,7 +4083,8 @@ SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_obje
 WHERE id = $2::uuid AND merchant_id = $3::uuid
   AND psp_id = $4::uuid AND intent_type = 'manual_rebill'
   AND payload = $5::jsonb
-  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+  AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = $6::int
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'rebill_preparation')
        OR result_evidence->'rebill_preparation' = $1::jsonb)
 `
@@ -3955,6 +4095,7 @@ type RetainProviderIntentRebillPreparationParams struct {
 	MerchantID  uuid.UUID
 	PspID       uuid.UUID
 	Payload     []byte
+	ClaimToken  int32
 }
 
 func (q *Queries) RetainProviderIntentRebillPreparation(ctx context.Context, arg RetainProviderIntentRebillPreparationParams) (int64, error) {
@@ -3964,6 +4105,7 @@ func (q *Queries) RetainProviderIntentRebillPreparation(ctx context.Context, arg
 		arg.MerchantID,
 		arg.PspID,
 		arg.Payload,
+		arg.ClaimToken,
 	)
 	if err != nil {
 		return 0, err
