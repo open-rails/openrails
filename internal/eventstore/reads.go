@@ -399,6 +399,9 @@ func (s *Store) historyBuckets(ctx context.Context, f HistoryFilter, who string,
 	out := make([]UsageBucket, 0, len(order))
 	for _, k := range order {
 		t := totals[k]
+		if t.requests == 0 && t.quantity.Sign() == 0 && t.stated.Sign() == 0 {
+			continue
+		}
 		k.BucketAt = f.dayStart(k.BucketAt)
 		k.Requests = t.requests
 		k.Quantity, k.Stated = saturate(&t.quantity), saturate(&t.stated)
@@ -429,14 +432,16 @@ func (s *Store) UsageEvents(ctx context.Context, f HistoryFilter) ([]UsageBucket
 	}
 	at := "toDateTime(occurred_at, 'UTC')"
 	sql := `SELECT customer_id, ` + f.bucket(at) + ` AS b, currency, event_type, '' AS meter, '' AS cell, toUUID('00000000-0000-0000-0000-000000000000') AS price_id,
-       toDateTime64(0, 6, 'UTC') AS period, invoker, toInt64(count()), toInt128(0), sum(toInt128(ifNull(stated, 0)))
+       toDateTime64(0, 6, 'UTC') AS period, invoker, sum(toInt64(sign)), toInt128(0), sum(toInt128(ifNull(stated, 0)))
 FROM {database}.usage_events FINAL WHERE ` + f.where(mid, "occurred_at") + ` AND outcome != 'refused'
 GROUP BY customer_id, b, currency, event_type, invoker
+HAVING sum(toInt64(sign)) > 0
 UNION ALL
 SELECT customer_id, ` + f.bucket(at) + ` AS b, currency, event_type, charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id,
-       period_starts_at AS period, invoker, toInt64(count()), sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
+       period_starts_at AS period, invoker, sum(toInt64(sign)), sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
 FROM {database}.usage_events FINAL ARRAY JOIN charges WHERE ` + f.where(mid, "occurred_at") + ` AND outcome != 'refused'
-GROUP BY customer_id, b, currency, event_type, meter, cell, price_id, period, invoker`
+GROUP BY customer_id, b, currency, event_type, meter, cell, price_id, period, invoker
+HAVING sum(toInt64(sign)) > 0`
 	return s.buckets(ctx, "read usage events", f, sql)
 }
 
@@ -599,11 +604,12 @@ func (s *Store) ChargeSpans(ctx context.Context, customer billing.CustomerID, qu
 	}
 	quarter, e := "toDateTime64(toStartOfFifteenMinutes(occurred_at), 6, 'UTC')", "["+list(edges)+"]"
 	sql := fmt.Sprintf(`SELECT customer_id, greatest(%[1]s, arrayElement(%[2]s, arrayCount(x -> x <= occurred_at, %[2]s))) AS b, currency, '',
-       charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id, period_starts_at, '', toInt64(count()),
+       charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id, period_starts_at, '', sum(toInt64(sign)),
        sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
 FROM {database}.usage_events FINAL ARRAY JOIN charges
 WHERE merchant_id = %[3]s AND customer_id = %[4]s AND occurred_at >= %[5]s AND occurred_at < %[6]s AND %[1]s IN (%[7]s) AND outcome != 'refused'
-GROUP BY customer_id, b, currency, meter, cell, price_id, period_starts_at`,
+GROUP BY customer_id, b, currency, meter, cell, price_id, period_starts_at
+HAVING sum(toInt64(sign)) > 0`,
 		quarter, e, mid, uuidLiteral(uuid.UUID(customer)), timeLiteral(quarters[0]), timeLiteral(quarters[len(quarters)-1].Add(HistoryBucket)), list(quarters))
 	return s.buckets(ctx, "read usage charges", HistoryFilter{}, sql)
 }

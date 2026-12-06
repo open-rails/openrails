@@ -128,6 +128,9 @@ func (e Eraser) run(ctx context.Context, action destructive.Action, customer uui
 		if err := q.EraseCustomerInvoiceBillingContacts(ctx, gen.EraseCustomerInvoiceBillingContactsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}
+		if err := q.EraseCustomerUsageCorrections(ctx, gen.EraseCustomerUsageCorrectionsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+			return err
+		}
 		if err := q.DeleteCustomerSessionsForCustomer(ctx, gen.DeleteCustomerSessionsForCustomerParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
 			return err
 		}

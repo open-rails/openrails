@@ -108,27 +108,30 @@ ORDER BY customer_id, limit_key, window_starts_at`},
 
 // archivedEvent is a usage_events row as the archive carries it.
 type archivedEvent struct {
-	EventID        uuid.UUID     `json:"event_id"`
-	CustomerID     uuid.UUID     `json:"customer_id"`
-	Currency       string        `json:"currency"`
-	EventType      string        `json:"event_type"`
-	Invoker        string        `json:"invoker"`
-	Outcome        string        `json:"outcome"`
-	Refusal        string        `json:"refusal,omitempty"`
-	Source         string        `json:"source"`
-	ID             string        `json:"id"`
-	StreamID       uuid.UUID     `json:"stream_id"`
-	OccurredAt     time.Time     `json:"occurred_at"`
-	AdmittedAt     time.Time     `json:"admitted_at"`
-	IngestedAt     time.Time     `json:"ingested_at"`
-	PeriodStartsAt time.Time     `json:"period_starts_at"`
-	Properties     string        `json:"properties"`
-	Stated         *int64        `json:"stated"`
-	Charges        []UsageCharge `json:"charges"`
-	Limits         []UsageLimit  `json:"limits,omitempty"`
+	EventID           uuid.UUID     `json:"event_id"`
+	CustomerID        uuid.UUID     `json:"customer_id"`
+	Currency          string        `json:"currency"`
+	EventType         string        `json:"event_type"`
+	Invoker           string        `json:"invoker"`
+	Outcome           string        `json:"outcome"`
+	Sign              int8          `json:"sign,omitempty"`
+	Revision          uint32        `json:"revision,omitempty"`
+	SupersedesEventID uuid.UUID     `json:"supersedes_event_id,omitempty"`
+	Refusal           string        `json:"refusal,omitempty"`
+	Source            string        `json:"source"`
+	ID                string        `json:"id"`
+	StreamID          uuid.UUID     `json:"stream_id"`
+	OccurredAt        time.Time     `json:"occurred_at"`
+	AdmittedAt        time.Time     `json:"admitted_at"`
+	IngestedAt        time.Time     `json:"ingested_at"`
+	PeriodStartsAt    time.Time     `json:"period_starts_at"`
+	Properties        string        `json:"properties"`
+	Stated            *int64        `json:"stated"`
+	Charges           []UsageCharge `json:"charges"`
+	Limits            []UsageLimit  `json:"limits,omitempty"`
 }
 
-const eventColumns = "event_id, customer_id, currency, event_type, invoker, outcome, refusal, source, id, stream_id, occurred_at, admitted_at, " +
+const eventColumns = "event_id, customer_id, currency, event_type, invoker, outcome, sign, revision, supersedes_event_id, refusal, source, id, stream_id, occurred_at, admitted_at, " +
 	"ingested_at, period_starts_at, properties, stated, `charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`, " +
 	"`limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`"
 
@@ -139,7 +142,7 @@ func (s *Store) ExportUsage(ctx context.Context, emit func(table string, values 
 	if err != nil {
 		return err
 	}
-	rows, err := s.conn.Query(ctx, s.resolve(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), toString(refusal), source, id,
+	rows, err := s.conn.Query(ctx, s.resolve(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), sign, revision, supersedes_event_id, toString(refusal), source, id,
        stream_id, occurred_at, admitted_at, ingested_at, period_starts_at, properties, stated,
        charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
        limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
@@ -156,7 +159,7 @@ FROM {database}.usage_events FINAL WHERE merchant_id = `+mid+` ORDER BY customer
 		var limitStarts []time.Time
 		var limitEnds []*time.Time
 		var limitUnits []int64
-		if err := rows.Scan(&e.EventID, &e.CustomerID, &e.Currency, &e.EventType, &e.Invoker, &e.Outcome, &e.Refusal, &e.Source, &e.ID,
+		if err := rows.Scan(&e.EventID, &e.CustomerID, &e.Currency, &e.EventType, &e.Invoker, &e.Outcome, &e.Sign, &e.Revision, &e.SupersedesEventID, &e.Refusal, &e.Source, &e.ID,
 			&e.StreamID, &e.OccurredAt, &e.AdmittedAt, &e.IngestedAt, &e.PeriodStartsAt, &e.Properties, &e.Stated,
 			&meter, &cell, &price, &quantity, &stated, &limitKeys, &limitStarts, &limitEnds, &limitUnits); err != nil {
 			rows.Close()
@@ -305,7 +308,11 @@ func (s *Store) ImportUsage(ctx context.Context, table string, rows [][]*string)
 			if taken.After(latest) {
 				taken = latest
 			}
-			if err := batch.Append(merchant, e.EventID, e.CustomerID, e.Currency, e.EventType, e.Invoker, e.Outcome, e.Refusal, e.Source, e.ID,
+			sign := e.Sign
+			if sign == 0 {
+				sign = 1
+			}
+			if err := batch.Append(merchant, e.EventID, e.CustomerID, e.Currency, e.EventType, e.Invoker, e.Outcome, sign, e.Revision, e.SupersedesEventID, e.Refusal, e.Source, e.ID,
 				e.StreamID, e.OccurredAt.UTC(), e.AdmittedAt.UTC(), taken, e.PeriodStartsAt.UTC(), e.Properties, e.Stated,
 				c.meter, c.cell, c.price, c.quantity, c.stated, l.key, l.startsAt, l.endsAt, l.units); err != nil {
 				return fail("restore usage", err)

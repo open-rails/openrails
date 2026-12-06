@@ -66,21 +66,27 @@ var columnShapes = func() map[string]shape {
 		"package": open("amount:amount package_size:amount free_units:amount"),
 	})
 	plans := open("").with(map[string]shape{"*": open("plan_id:plan")})
+	usageSnapshot := open("stated:amount").with(map[string]shape{
+		"charges": open("quantity:amount stated:amount"),
+		"limits":  open("units:amount"),
+	})
 	return map[string]shape{
 		"payment_methods.capture": keys("merchant_id customer_id psp_id custodian_id account_id environment profile_id public_api_key api_base_url sdk_url " +
 			"vendor_customer_id vendor_session_id expires_at payment_method_id vendor_method_id request_fingerprint:digest accepted_token_hash:digest"),
-		"payment_methods.billing_details":     open("phone:phone"),
-		"payment_collections.rail_state":      open("plan_id:plan checkout_url:link token_amount:amount amount_base_units:amount"),
-		"merchant_config_changes.changes":     open("").with(map[string]shape{"fields": open("").with(map[string]shape{"plans": open("").with(map[string]shape{"before": plans, "after": plans})})}),
-		"customers.low_balance_amounts":       open("*:amount"),
-		"subscriptions.tier_change_receipt":   open("amount_due_now:amount next_charge_amount:amount"),
-		"products.credit_grant":               open("amount:amount"),
-		"invoice_lines.credit_grant":          open("amount:amount"),
-		"checkout_session_lines.credit_grant": open("amount:amount"),
-		"prices.customer_amount":              open("min_amount:amount max_amount:amount"),
-		"prices.metered_terms":                open("").with(map[string]shape{"pricing": rate}),
-		"price_psp_bindings.configuration":    open("amount_base_units:amount"),
-		"invoices.discount_snapshot":          open("amount:amount"),
+		"payment_methods.billing_details":         open("phone:phone"),
+		"payment_collections.rail_state":          open("plan_id:plan checkout_url:link token_amount:amount amount_base_units:amount"),
+		"merchant_config_changes.changes":         open("").with(map[string]shape{"fields": open("").with(map[string]shape{"plans": open("").with(map[string]shape{"before": plans, "after": plans})})}),
+		"customers.low_balance_amounts":           open("*:amount"),
+		"subscriptions.tier_change_receipt":       open("amount_due_now:amount next_charge_amount:amount"),
+		"products.credit_grant":                   open("amount:amount"),
+		"invoice_lines.credit_grant":              open("amount:amount"),
+		"checkout_session_lines.credit_grant":     open("amount:amount"),
+		"prices.customer_amount":                  open("min_amount:amount max_amount:amount"),
+		"prices.metered_terms":                    open("").with(map[string]shape{"pricing": rate}),
+		"price_psp_bindings.configuration":        open("amount_base_units:amount"),
+		"invoices.discount_snapshot":              open("amount:amount"),
+		"usage_event_corrections.before_snapshot": usageSnapshot,
+		"usage_event_corrections.after_snapshot":  usageSnapshot,
 	}
 }()
 

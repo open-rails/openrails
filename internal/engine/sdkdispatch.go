@@ -669,6 +669,37 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.CreateUsageEvents(ctx, p, func(billing.CustomerID) bool { return true })
 	},
+	"PUT /v1/usage/events/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.AmendUsageEventParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		out, _, err := s.AmendUsageEvent(ctx, req.IdempotencyKey, req.Args[0], p, func(billing.CustomerID) bool { return true })
+		return out, err
+	},
+	"POST /v1/usage/events/{id}/void": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.VoidUsageEventParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		out, _, err := s.VoidUsageEvent(ctx, req.IdempotencyKey, req.Args[0], p, func(billing.CustomerID) bool { return true })
+		return out, err
+	},
+	"POST /v1/usage/backfills": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CreateUsageBackfillParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		out, _, err := s.CreateUsageBackfill(ctx, req.IdempotencyKey, p, func(billing.CustomerID) bool { return true })
+		return out, err
+	},
+	"GET /v1/usage/backfills/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseUsageBackfillID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.GetUsageBackfill(ctx, id)
+	},
 	"POST /v1/meters/{key}/query": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.QueryMeterParams](req.In)
 		if err != nil {

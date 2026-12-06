@@ -94,6 +94,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	discount := billing.DiscountID(uuid.New())
 	discountCode := billing.DiscountCodeID(uuid.New())
 	taxRate := billing.TaxRateID(uuid.New())
+	backfill := billing.UsageBackfillID(uuid.New())
 	price, _ := billing.ParsePriceID("pro:monthly:v1")
 	rev := int64(3)
 	for _, c := range []struct {
@@ -349,6 +350,22 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 				From: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 				To:   time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC),
 			})
+			return err
+		}},
+		{"PUT /v1/usage/events/{id}", "/v1/usage/events/evt-1", "amend-1", billing.AmendUsageEventParams{Reason: "fix quantity"}, func(c *Client) error {
+			_, err := c.Usage().AmendEvent(ctx, "evt-1", billing.AmendUsageEventParams{Reason: "fix quantity"}, WithIdempotencyKey("amend-1"))
+			return err
+		}},
+		{"POST /v1/usage/events/{id}/void", "/v1/usage/events/evt-1/void", "void-1", billing.VoidUsageEventParams{Reason: "duplicate"}, func(c *Client) error {
+			_, err := c.Usage().VoidEvent(ctx, "evt-1", billing.VoidUsageEventParams{Reason: "duplicate"}, WithIdempotencyKey("void-1"))
+			return err
+		}},
+		{"POST /v1/usage/backfills", "/v1/usage/backfills", "bf-1", billing.CreateUsageBackfillParams{Reason: "outage recovery", Events: []billing.UsageEvent{{ID: "evt-1", CustomerID: customer, EventType: "chat"}}}, func(c *Client) error {
+			_, err := c.Usage().CreateBackfill(ctx, billing.CreateUsageBackfillParams{Reason: "outage recovery", Events: []billing.UsageEvent{{ID: "evt-1", CustomerID: customer, EventType: "chat"}}}, WithIdempotencyKey("bf-1"))
+			return err
+		}},
+		{"GET /v1/usage/backfills/{id}", "/v1/usage/backfills/" + backfill.String(), "", nil, func(c *Client) error {
+			_, err := c.Usage().GetBackfill(ctx, backfill)
 			return err
 		}},
 		{sdktransport.RouteConfiguration, "/v1/configuration", "", nil, func(c *Client) error {

@@ -1882,6 +1882,51 @@ type BillingUsageAccount struct {
 	UpdatedAt     time.Time
 }
 
+// Audit and status ledger of usage event backfill batches, both synchronous and asynchronous. Retention: permanent, never pruned.
+type BillingUsageBackfillJob struct {
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+	Reason        string
+	Status        string
+	TotalEvents   int32
+	AcceptedCount int32
+	RefusedCount  int32
+	// Per-event refusal records (index, id, status, error) in batch order.
+	RefusedDetails []byte
+	IdempotencyKey *string
+	RequestDigest  []byte
+	CreatedAt      time.Time
+	StartedAt      *time.Time
+	CompletedAt    *time.Time
+	LastError      *string
+}
+
+// Append-only immutable audit, concurrency, and idempotency ledger of usage event amendments and voids. Retention: permanent, never pruned.
+type BillingUsageEventCorrection struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	// Deterministic ClickHouse event_id UUID of the original (merchant, source, external_id) usage event.
+	RootEventID uuid.UUID
+	Source      string
+	ExternalID  string
+	CustomerID  uuid.UUID
+	// Monotonic per-event correction revision starting at 1; UNIQUE (merchant_id, root_event_id, revision) fences concurrent edits.
+	Revision int32
+	Action   string
+	Reason   string
+	// Active usage event state immediately before this correction (including charges, limits, and stated amount).
+	BeforeSnapshot []byte
+	// Replacement usage event state after an amend; NULL for a void.
+	AfterSnapshot []byte
+	// Deterministic ClickHouse event_id of the sign = -1 compensating row.
+	NegEventID uuid.UUID
+	// Deterministic ClickHouse event_id of the sign = +1 replacement row; NULL for a void.
+	PosEventID     *uuid.UUID
+	IdempotencyKey string
+	RequestDigest  []byte
+	CreatedAt      time.Time
+}
+
 // What each write added to a usage invoice line (a posting, a reopened chargeback), at its instant: the line's amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.
 type BillingUsageLinePosting struct {
 	MerchantID uuid.UUID

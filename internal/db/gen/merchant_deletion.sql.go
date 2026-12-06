@@ -71,6 +71,8 @@ WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.permission_group_id IS 
   AND NOT EXISTS (SELECT 1 FROM billing.credit_notes x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.merchant_document_sequences x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.tax_rates x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.usage_event_corrections x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.usage_backfill_jobs x WHERE x.merchant_id = m.id)
 ORDER BY m.created_at, m.id LIMIT $6::bigint
 `
 

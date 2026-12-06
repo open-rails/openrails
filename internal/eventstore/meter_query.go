@@ -297,7 +297,37 @@ func buildMeterQuerySQL(mid string, spec MeterQuerySpec) (string, error) {
 		where = append(where, extraWhere)
 	}
 
-	selectCols = append(selectCols, aggExpr+" AS val", "toInt64(count()) AS event_count")
+	additive := spec.Aggregation == catalog.AggregationSum || spec.Aggregation == catalog.AggregationCount
+	if !additive {
+		// Non-additive aggregations (min, max, latest, unique_count) must
+		// operate exclusively over active (non-superseded, non-voided) root or
+		// replacement rows so voided/amended revisions never leak into results.
+		// Because every compensating -1 row carries the exact event_type and
+		// occurred_at of the revision it supersedes, pruning the subquery by
+		// event_type and [From, To) is exact while keeping granule scans bounded.
+		subWhere := "merchant_id = " + mid +
+			" AND event_type = " + stringLiteral(spec.EventType) +
+			" AND occurred_at >= " + timeLiteral(spec.From) +
+			" AND occurred_at < " + timeLiteral(spec.To) +
+			" AND sign = -1 AND outcome != 'refused' AND revision > 0"
+		if spec.CustomerID != nil && !spec.CustomerID.IsZero() {
+			subWhere += " AND customer_id = " + uuidLiteral(uuid.UUID(*spec.CustomerID))
+		}
+		where = append(where,
+			"sign = 1",
+			"(if(supersedes_event_id = "+zeroUUID+", event_id, supersedes_event_id), revision) NOT IN ("+
+				"SELECT supersedes_event_id, toUInt32(revision - 1) FROM {database}.usage_events FINAL WHERE "+subWhere+")",
+		)
+	}
+
+	countExpr := "toInt64(count())"
+	havingExpr := "count() > 0"
+	if additive {
+		countExpr = "sum(toInt64(sign))"
+		havingExpr = "sum(toInt64(sign)) > 0"
+	}
+
+	selectCols = append(selectCols, aggExpr+" AS val", countExpr+" AS event_count")
 
 	var b strings.Builder
 	b.WriteString("SELECT ")
@@ -308,7 +338,8 @@ func buildMeterQuerySQL(mid string, spec MeterQuerySpec) (string, error) {
 		b.WriteString(" GROUP BY ")
 		b.WriteString(strings.Join(groupCols, ", "))
 	}
-	b.WriteString(" HAVING count() > 0")
+	b.WriteString(" HAVING ")
+	b.WriteString(havingExpr)
 	if spec.After != nil && len(groupCols) > 0 {
 		b.WriteString(" AND tuple(")
 		b.WriteString(strings.Join(groupCols, ", "))
@@ -349,7 +380,7 @@ func meterBucketExpr(interval billing.UsageInterval, zone *time.Location) (strin
 // value.
 func meterAggExpr(agg catalog.Aggregation, valueProperty string) (expr, where string, err error) {
 	if agg == catalog.AggregationCount {
-		return "toString(count())", "", nil
+		return "toString(sum(toInt64(sign)))", "", nil
 	}
 	prop := strings.TrimSpace(valueProperty)
 	if prop == "" {
@@ -370,7 +401,7 @@ func meterAggExpr(agg catalog.Aggregation, valueProperty string) (expr, where st
 	inner := "assumeNotNull(" + numExpr + ")"
 	switch agg {
 	case catalog.AggregationSum:
-		return "toString(sum(" + inner + "))", where, nil
+		return "toString(sum(if(sign < 0, -" + inner + ", " + inner + ")))", where, nil
 	case catalog.AggregationMin:
 		return "toString(min(" + inner + "))", where, nil
 	case catalog.AggregationMax:
