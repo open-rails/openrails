@@ -104,3 +104,23 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source = 'notification' AND 
 SELECT COALESCE(issuer, '')::text AS issuer FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
 
+-- name: ListHostEventsForWebhookDispatch :many
+SELECT position, id, event_type
+FROM billing.eventlog_events
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND source = 'host'
+  AND erased_at IS NULL
+  AND position > sqlc.arg(after_position)::bigint
+  AND position <= sqlc.arg(through_position)::bigint
+ORDER BY position ASC
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: GetHostEventForWebhookDelivery :one
+SELECT id, source, event_type, version, occurred_at, recorded_at, subject_type,
+       COALESCE(subject_id, '')::text AS subject_id, data, erased_at
+FROM billing.eventlog_events
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::text
+  AND source = 'host'
+LIMIT 1;
+

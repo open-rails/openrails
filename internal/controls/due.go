@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventnotice"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/notice"
 )
 
@@ -65,14 +66,14 @@ func (DueArgs) InsertOpts() river.InsertOpts {
 // the writes before this change; it waits out its snooze, at most notice's
 // hold cap or eventnotice.Hold.
 func WakeNotices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) error {
-	return wakeNotices(ctx, q, river.NewJobListParams().Kinds(notice.JobKind, eventnotice.Kind).States(rivertype.JobStateScheduled).
+	return wakeNotices(ctx, q, river.NewJobListParams().Kinds(notice.JobKind, eventnotice.Kind, jobargs.KindWebhookDeliver).States(rivertype.JobStateScheduled).
 		Where("args->>'merchant_id' = @merchant_id", river.NamedArgs{"merchant_id": merchantID.String()}))
 }
 
 // WakeAllNotices is WakeNotices for every merchant: arming the book lifts
 // every merchant's readonly writes.
 func WakeAllNotices(ctx context.Context, q *gen.Queries) error {
-	return wakeNotices(ctx, q, river.NewJobListParams().Kinds(notice.JobKind, eventnotice.Kind).States(rivertype.JobStateScheduled))
+	return wakeNotices(ctx, q, river.NewJobListParams().Kinds(notice.JobKind, eventnotice.Kind, jobargs.KindWebhookDeliver).States(rivertype.JobStateScheduled))
 }
 
 func wakeNotices(ctx context.Context, q *gen.Queries, params *river.JobListParams) error {

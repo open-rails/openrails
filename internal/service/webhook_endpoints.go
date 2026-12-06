@@ -73,3 +73,27 @@ func (s *Service) RotateWebhookSecret(ctx context.Context, id billing.WebhookEnd
 		return svc.RotateSecret(ctx, mid, id, params)
 	})
 }
+
+// TestWebhookEndpoint enqueues a single-attempt test ping delivery for an
+// enabled outbound webhook endpoint.
+func (s *Service) TestWebhookEndpoint(ctx context.Context, id billing.WebhookEndpointID) (*billing.WebhookDelivery, error) {
+	return webhookEndpointCall(s, ctx, func(ctx context.Context, svc *webhookendpoints.Service, mid billing.MerchantID) (*billing.WebhookDelivery, error) {
+		return svc.Test(ctx, mid, id)
+	})
+}
+
+// ListWebhookEndpointDeliveries lists outbound webhook deliveries for an
+// active endpoint, newest first.
+func (s *Service) ListWebhookEndpointDeliveries(ctx context.Context, id billing.WebhookEndpointID, params billing.WebhookDeliveryListParams) (billing.ListPage[billing.WebhookDelivery], error) {
+	return webhookEndpointCall(s, ctx, func(ctx context.Context, svc *webhookendpoints.Service, mid billing.MerchantID) (billing.ListPage[billing.WebhookDelivery], error) {
+		return svc.ListDeliveries(ctx, mid, id, params)
+	})
+}
+
+// ReplayWebhookDelivery enqueues a new delivery attempt for an existing
+// delivery on an enabled outbound webhook endpoint.
+func (s *Service) ReplayWebhookDelivery(ctx context.Context, id billing.WebhookEndpointID, deliveryID billing.WebhookDeliveryID) (*billing.WebhookDelivery, error) {
+	return webhookEndpointCall(s, ctx, func(ctx context.Context, svc *webhookendpoints.Service, mid billing.MerchantID) (*billing.WebhookDelivery, error) {
+		return svc.ReplayDelivery(ctx, mid, id, deliveryID)
+	})
+}

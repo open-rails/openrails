@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -18,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -28,8 +31,14 @@ import (
 var (
 	// ErrNotFound is returned when an endpoint does not exist or has been deleted.
 	ErrNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "webhook endpoint not found").WithParam("webhook_endpoint")
+	// ErrDeliveryNotFound is returned when a delivery does not exist for the endpoint.
+	ErrDeliveryNotFound = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "webhook delivery not found").WithParam("webhook_delivery")
 	// ErrInvalidID refuses a zero or malformed endpoint path id.
 	ErrInvalidID = apperr.Invalidf("invalid webhook endpoint id").WithParam("id")
+	// ErrInvalidDeliveryID refuses a zero or malformed delivery path id.
+	ErrInvalidDeliveryID = apperr.Invalidf("invalid webhook delivery id").WithParam("delivery_id")
+	// ErrEndpointDisabled refuses test pings or replays against a disabled endpoint.
+	ErrEndpointDisabled = apperr.New(http.StatusConflict, billing.CodeResourceConflict, "webhook endpoint is disabled").WithParam("webhook_endpoint")
 	// ErrLimitReached is returned when a merchant already has MaxWebhookEndpoints active endpoints.
 	ErrLimitReached = apperr.New(http.StatusConflict, billing.CodeWebhookEndpointLimitReached,
 		fmt.Sprintf("merchant has reached the maximum of %d active webhook endpoints", billing.MaxWebhookEndpoints))
@@ -358,6 +367,29 @@ func (s *Service) Update(ctx context.Context, merchantID billing.MerchantID, id 
 			return err
 		}
 
+		// Re-enabling a disabled endpoint advances its cursor to the current
+		// event log head so events from the disabled window are never backfilled.
+		if current.Status == string(billing.WebhookEndpointStatusDisabled) &&
+			statusVal == string(billing.WebhookEndpointStatusEnabled) {
+			var cursorPos int64
+			stream, err := q.GetEventLogStream(ctx, merchantID.UUID())
+			switch {
+			case err == nil:
+				cursorPos = stream.Position
+			case errors.Is(err, pgx.ErrNoRows):
+				cursorPos = 0
+			default:
+				return err
+			}
+			if err := q.AdvanceWebhookEndpointCursor(ctx, gen.AdvanceWebhookEndpointCursorParams{
+				MerchantID:     merchantID.UUID(),
+				ID:             id.UUID(),
+				CursorPosition: cursorPos,
+			}); err != nil {
+				return err
+			}
+		}
+
 		return history.Record(ctx, q, merchantID.UUID(), history.ProvenanceAt(ctx, now), history.Entry{
 			ObjectType: billing.LogObjectWebhookEndpoint,
 			ObjectID:   id.String(),
@@ -580,6 +612,249 @@ func (s *Service) ActiveSecrets(ctx context.Context, merchantID billing.Merchant
 		return nil, ErrNotFound
 	}
 	return bundle.ActiveSecrets(now), nil
+}
+
+// Test creates a pending single-attempt test ping delivery for an enabled
+// endpoint and enqueues its delivery job in the same transaction.
+func (s *Service) Test(ctx context.Context, merchantID billing.MerchantID, id billing.WebhookEndpointID) (*billing.WebhookDelivery, error) {
+	if s.secrets == nil {
+		return nil, ErrReadOnly
+	}
+	if id.IsZero() {
+		return nil, ErrInvalidID
+	}
+
+	deliveryID, err := uuid.NewV7()
+	if err != nil {
+		return nil, fmt.Errorf("webhookendpoints: generate delivery id: %w", err)
+	}
+	eventUUID, err := uuid.NewV7()
+	if err != nil {
+		return nil, fmt.Errorf("webhookendpoints: generate test event id: %w", err)
+	}
+	eventID := "evt_test_" + eventUUID.String()
+
+	now := s.now()
+	ctx = merchant.WithID(ctx, merchantID)
+	var created gen.BillingWebhookDelivery
+
+	if err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		ep, err := q.LockWebhookEndpoint(ctx, gen.LockWebhookEndpointParams{
+			MerchantID: merchantID.UUID(),
+			ID:         id.UUID(),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if ep.Status != string(billing.WebhookEndpointStatusEnabled) {
+			return ErrEndpointDisabled
+		}
+
+		created, err = q.CreateWebhookDelivery(ctx, gen.CreateWebhookDeliveryParams{
+			MerchantID: merchantID.UUID(),
+			ID:         deliveryID,
+			EndpointID: ep.ID,
+			EventID:    eventID,
+			EventType:  "webhook.test",
+			IsTest:     true,
+			CreatedAt:  now,
+		})
+		if err != nil {
+			return err
+		}
+
+		_, err = s.db.InsertRiverJobTx(ctx, tx, jobargs.WebhookDeliverArgs{
+			MerchantID: merchantID.UUID(),
+			DeliveryID: created.ID,
+		}, nil)
+		if errors.Is(err, db.ErrNoRiverProducer) {
+			return nil
+		}
+		return err
+	}); err != nil {
+		return nil, err
+	}
+
+	out := toWireDelivery(created)
+	return &out, nil
+}
+
+// ListDeliveries lists deliveries for an active webhook endpoint, newest first,
+// optionally filtered by status and event_type.
+func (s *Service) ListDeliveries(ctx context.Context, merchantID billing.MerchantID, id billing.WebhookEndpointID, params billing.WebhookDeliveryListParams) (billing.ListPage[billing.WebhookDelivery], error) {
+	if id.IsZero() {
+		return billing.ListPage[billing.WebhookDelivery]{}, ErrInvalidID
+	}
+
+	var statusFilter *string
+	if params.Status != nil && *params.Status != "" {
+		switch *params.Status {
+		case billing.WebhookDeliveryStatusPending, billing.WebhookDeliveryStatusSucceeded, billing.WebhookDeliveryStatusFailed:
+			statusFilter = new(string(*params.Status))
+		default:
+			return billing.ListPage[billing.WebhookDelivery]{}, apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, "status must be pending, succeeded, or failed").WithParam("status")
+		}
+	}
+
+	var eventTypeFilter *string
+	if params.EventType != nil {
+		et := strings.TrimSpace(*params.EventType)
+		if et != "" {
+			if utf8.RuneCountInString(et) > 128 {
+				return billing.ListPage[billing.WebhookDelivery]{}, apperr.New(http.StatusBadRequest, billing.CodeInvalidQuery, "event_type must be at most 128 characters").WithParam("event_type")
+			}
+			eventTypeFilter = &et
+		}
+	}
+
+	limit, err := pagination.Limit(params.PageRequest)
+	if err != nil {
+		return billing.ListPage[billing.WebhookDelivery]{}, err
+	}
+	afterAt, afterID, err := pagination.After(params.Cursor)
+	if err != nil {
+		return billing.ListPage[billing.WebhookDelivery]{}, err
+	}
+
+	ctx = merchant.WithID(ctx, merchantID)
+	var rows []gen.BillingWebhookDelivery
+	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
+		q := s.db.Gen(ctx)
+		if _, err := q.GetWebhookEndpoint(ctx, gen.GetWebhookEndpointParams{
+			MerchantID: merchantID.UUID(),
+			ID:         id.UUID(),
+		}); err != nil {
+			return err
+		}
+		var listErr error
+		rows, listErr = q.ListWebhookDeliveries(ctx, gen.ListWebhookDeliveriesParams{
+			MerchantID: merchantID.UUID(),
+			EndpointID: id.UUID(),
+			Status:     statusFilter,
+			EventType:  eventTypeFilter,
+			AfterAt:    afterAt,
+			AfterID:    afterID,
+			RowLimit:   pagination.Fetch(limit),
+		})
+		return listErr
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return billing.ListPage[billing.WebhookDelivery]{}, ErrNotFound
+	}
+	if err != nil {
+		return billing.ListPage[billing.WebhookDelivery]{}, err
+	}
+
+	items := make([]billing.WebhookDelivery, len(rows))
+	for i, r := range rows {
+		items[i] = toWireDelivery(r)
+	}
+	return pagination.Cut(items, limit, func(d billing.WebhookDelivery) any {
+		return pagination.TimeID{At: d.CreatedAt, ID: d.ID.UUID()}
+	}), nil
+}
+
+// ReplayDelivery inserts a new pending delivery for the same event as
+// deliveryID on an enabled endpoint and enqueues its delivery job in the same
+// transaction.
+func (s *Service) ReplayDelivery(ctx context.Context, merchantID billing.MerchantID, id billing.WebhookEndpointID, deliveryID billing.WebhookDeliveryID) (*billing.WebhookDelivery, error) {
+	if s.secrets == nil {
+		return nil, ErrReadOnly
+	}
+	if id.IsZero() {
+		return nil, ErrInvalidID
+	}
+	if deliveryID.IsZero() {
+		return nil, ErrInvalidDeliveryID
+	}
+
+	newDeliveryID, err := uuid.NewV7()
+	if err != nil {
+		return nil, fmt.Errorf("webhookendpoints: generate replay delivery id: %w", err)
+	}
+
+	now := s.now()
+	ctx = merchant.WithID(ctx, merchantID)
+	var created gen.BillingWebhookDelivery
+
+	if err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		ep, err := q.LockWebhookEndpoint(ctx, gen.LockWebhookEndpointParams{
+			MerchantID: merchantID.UUID(),
+			ID:         id.UUID(),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if ep.Status != string(billing.WebhookEndpointStatusEnabled) {
+			return ErrEndpointDisabled
+		}
+
+		orig, err := q.GetWebhookDeliveryForEndpoint(ctx, gen.GetWebhookDeliveryForEndpointParams{
+			MerchantID: merchantID.UUID(),
+			EndpointID: ep.ID,
+			ID:         deliveryID.UUID(),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrDeliveryNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		created, err = q.CreateWebhookDelivery(ctx, gen.CreateWebhookDeliveryParams{
+			MerchantID: merchantID.UUID(),
+			ID:         newDeliveryID,
+			EndpointID: ep.ID,
+			EventID:    orig.EventID,
+			EventType:  orig.EventType,
+			IsTest:     orig.IsTest,
+			CreatedAt:  now,
+		})
+		if err != nil {
+			return err
+		}
+
+		_, err = s.db.InsertRiverJobTx(ctx, tx, jobargs.WebhookDeliverArgs{
+			MerchantID: merchantID.UUID(),
+			DeliveryID: created.ID,
+		}, nil)
+		if errors.Is(err, db.ErrNoRiverProducer) {
+			return nil
+		}
+		return err
+	}); err != nil {
+		return nil, err
+	}
+
+	out := toWireDelivery(created)
+	return &out, nil
+}
+
+func toWireDelivery(row gen.BillingWebhookDelivery) billing.WebhookDelivery {
+	return billing.WebhookDelivery{
+		ID:                  billing.WebhookDeliveryID(row.ID),
+		EndpointID:          billing.WebhookEndpointID(row.EndpointID),
+		EventID:             row.EventID,
+		EventType:           row.EventType,
+		IsTest:              row.IsTest,
+		Status:              billing.WebhookDeliveryStatus(row.Status),
+		Attempts:            row.Attempts,
+		LastStatusCode:      row.LastStatusCode,
+		LastErrorDetail:     row.LastErrorDetail,
+		LastResponseExcerpt: row.LastResponseExcerpt,
+		LastAttemptAt:       row.LastAttemptAt,
+		NextRetryAt:         row.NextRetryAt,
+		DeliveredAt:         row.DeliveredAt,
+		CreatedAt:           row.CreatedAt,
+	}
 }
 
 func toWireEndpoint(row gen.BillingWebhookEndpoint) billing.WebhookEndpoint {

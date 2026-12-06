@@ -3204,6 +3204,23 @@ export type ViewWindow = {
   remaining: string
 }
 
+export type WebhookDelivery = {
+  id: string
+  endpoint_id: string
+  event_id: string
+  event_type: string
+  is_test: boolean
+  status: "failed" | "pending" | "succeeded"
+  attempts: number
+  last_status_code?: number
+  last_error_detail?: string
+  last_response_excerpt?: string
+  last_attempt_at?: string
+  next_retry_at?: string
+  delivered_at?: string
+  created_at: string
+}
+
 export type WebhookEndpoint = {
   id: string
   url: string

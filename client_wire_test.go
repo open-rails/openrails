@@ -88,6 +88,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	invoice, session, grant := billing.InvoiceID(uuid.New()), billing.CheckoutSessionID(uuid.New()), billing.EntitlementGrantID(uuid.New())
 	prod, walletGrant, mig := billing.ProductID(uuid.New()), billing.CreditGrantID(uuid.New()), billing.PriceMigrationID(uuid.New())
 	webhookEndpoint := billing.WebhookEndpointID(uuid.New())
+	webhookDelivery := billing.WebhookDeliveryID(uuid.New())
 	price, _ := billing.ParsePriceID("pro:monthly:v1")
 	rev := int64(3)
 	for _, c := range []struct {
@@ -352,6 +353,17 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		}},
 		{"POST /v1/webhook-endpoints/{id}/rotate-secret", "/v1/webhook-endpoints/" + webhookEndpoint.String() + "/rotate-secret", "", billing.RotateWebhookSecretParams{GracePeriodSeconds: new(3600)}, func(c *Client) error {
 			_, err := c.WebhookEndpoints().RotateSecret(ctx, webhookEndpoint, billing.RotateWebhookSecretParams{GracePeriodSeconds: new(3600)})
+			return err
+		}},
+		{"POST /v1/webhook-endpoints/{id}/test", "/v1/webhook-endpoints/" + webhookEndpoint.String() + "/test", "", nil, func(c *Client) error {
+			_, err := c.WebhookEndpoints().Test(ctx, webhookEndpoint)
+			return err
+		}},
+		{"GET /v1/webhook-endpoints/{id}/deliveries", "/v1/webhook-endpoints/" + webhookEndpoint.String() + "/deliveries", "", billing.WebhookDeliveryListParams{Status: new(billing.WebhookDeliveryStatusFailed), EventType: new("payment.settled")}, func(c *Client) error {
+			return drain(c.WebhookEndpoints().ListDeliveries(ctx, webhookEndpoint, billing.WebhookDeliveryListParams{Status: new(billing.WebhookDeliveryStatusFailed), EventType: new("payment.settled")}))
+		}},
+		{"POST /v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay", "/v1/webhook-endpoints/" + webhookEndpoint.String() + "/deliveries/" + webhookDelivery.String() + "/replay", "", nil, func(c *Client) error {
+			_, err := c.WebhookEndpoints().ReplayDelivery(ctx, webhookEndpoint, webhookDelivery)
 			return err
 		}},
 		{"GET /v1/events", "/v1/events", "", billing.EventListParams{Cursor: "c", Limit: 10}, func(c *Client) error {

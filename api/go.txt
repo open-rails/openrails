@@ -124,7 +124,10 @@ pkg openrails, method (WebhookEndpoints) Create(context.Context, billing.CreateW
 pkg openrails, method (WebhookEndpoints) Delete(context.Context, billing.WebhookEndpointID) (*billing.DeleteResult, error)
 pkg openrails, method (WebhookEndpoints) Get(context.Context, billing.WebhookEndpointID) (*billing.WebhookEndpoint, error)
 pkg openrails, method (WebhookEndpoints) List(context.Context, billing.WebhookEndpointListParams) iter.Seq2[billing.WebhookEndpoint, error]
+pkg openrails, method (WebhookEndpoints) ListDeliveries(context.Context, billing.WebhookEndpointID, billing.WebhookDeliveryListParams) iter.Seq2[billing.WebhookDelivery, error]
+pkg openrails, method (WebhookEndpoints) ReplayDelivery(context.Context, billing.WebhookEndpointID, billing.WebhookDeliveryID) (*billing.WebhookDelivery, error)
 pkg openrails, method (WebhookEndpoints) RotateSecret(context.Context, billing.WebhookEndpointID, billing.RotateWebhookSecretParams) (*billing.WebhookEndpointWithSecret, error)
+pkg openrails, method (WebhookEndpoints) Test(context.Context, billing.WebhookEndpointID) (*billing.WebhookDelivery, error)
 pkg openrails, method (WebhookEndpoints) Update(context.Context, billing.WebhookEndpointID, billing.UpdateWebhookEndpointParams) (*billing.WebhookEndpoint, error)
 pkg openrails, type AssertionKey struct
 pkg openrails, type AssertionKey struct, Issuer string
@@ -4382,6 +4385,7 @@ pkg openrails/billing, type WebhookDelivery struct, NextRetryAt *time.Time `json
 pkg openrails/billing, type WebhookDelivery struct, Status WebhookDeliveryStatus `json:"status"`
 pkg openrails/billing, type WebhookDeliveryID [16]byte
 pkg openrails/billing, type WebhookDeliveryListParams struct
+pkg openrails/billing, type WebhookDeliveryListParams struct, EventType *string `form:"event_type"`
 pkg openrails/billing, type WebhookDeliveryListParams struct, Status *WebhookDeliveryStatus `form:"status"`
 pkg openrails/billing, type WebhookDeliveryListParams struct, embedded PageRequest
 pkg openrails/billing, type WebhookDeliveryStatus string

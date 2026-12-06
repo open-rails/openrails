@@ -233,6 +233,8 @@ func TestRoutePermissions(t *testing.T) {
 			"PATCH /v1/webhook-endpoints/{id}",
 			"DELETE /v1/webhook-endpoints/{id}",
 			"POST /v1/webhook-endpoints/{id}/rotate-secret",
+			"POST /v1/webhook-endpoints/{id}/test",
+			"POST /v1/webhook-endpoints/{id}/deliveries/{delivery_id}/replay",
 			"PATCH /v1/configuration",
 		}, unmounted)
 		require.Greater(t, checked, 100, "the catalog's gated routes are mounted and probed")

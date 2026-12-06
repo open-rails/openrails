@@ -118,7 +118,8 @@ type WebhookDelivery struct {
 // WebhookDeliveryListParams filters and paginates deliveries for an endpoint.
 type WebhookDeliveryListParams struct {
 	PageRequest
-	Status *WebhookDeliveryStatus `form:"status"`
+	Status    *WebhookDeliveryStatus `form:"status"`
+	EventType *string                `form:"event_type"`
 }
 
 const standardWebhookSecretPrefix = "whsec_"

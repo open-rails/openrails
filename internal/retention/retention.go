@@ -82,6 +82,9 @@ const (
 	// holds for its cause 540 days past its last sighting, the longest card
 	// network dispute window; placing it drops it at once.
 	KeptFacts = 540 * Day
+	// WebhookDeliveries keeps outbound webhook delivery records and soft-deleted
+	// webhook endpoint tombstones 90 days.
+	WebhookDeliveries = 90 * Day
 )
 
 // Days is a period as the whole days the sweep statements take.

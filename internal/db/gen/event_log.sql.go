@@ -203,6 +203,52 @@ func (q *Queries) GetExpiredEventLogBoundary(ctx context.Context, arg GetExpired
 	return i, err
 }
 
+const getHostEventForWebhookDelivery = `-- name: GetHostEventForWebhookDelivery :one
+SELECT id, source, event_type, version, occurred_at, recorded_at, subject_type,
+       COALESCE(subject_id, '')::text AS subject_id, data, erased_at
+FROM billing.eventlog_events
+WHERE merchant_id = $1::uuid
+  AND id = $2::text
+  AND source = 'host'
+LIMIT 1
+`
+
+type GetHostEventForWebhookDeliveryParams struct {
+	MerchantID uuid.UUID
+	ID         string
+}
+
+type GetHostEventForWebhookDeliveryRow struct {
+	ID          string
+	Source      string
+	EventType   string
+	Version     int32
+	OccurredAt  time.Time
+	RecordedAt  time.Time
+	SubjectType string
+	SubjectID   string
+	Data        []byte
+	ErasedAt    *time.Time
+}
+
+func (q *Queries) GetHostEventForWebhookDelivery(ctx context.Context, arg GetHostEventForWebhookDeliveryParams) (GetHostEventForWebhookDeliveryRow, error) {
+	row := q.db.QueryRow(ctx, getHostEventForWebhookDelivery, arg.MerchantID, arg.ID)
+	var i GetHostEventForWebhookDeliveryRow
+	err := row.Scan(
+		&i.ID,
+		&i.Source,
+		&i.EventType,
+		&i.Version,
+		&i.OccurredAt,
+		&i.RecordedAt,
+		&i.SubjectType,
+		&i.SubjectID,
+		&i.Data,
+		&i.ErasedAt,
+	)
+	return i, err
+}
+
 const listCustomerNotificationFacts = `-- name: ListCustomerNotificationFacts :many
 SELECT id, event_type, data FROM billing.eventlog_events
 WHERE merchant_id = $1::uuid AND subject_id = $2::uuid::text
@@ -390,6 +436,56 @@ func (q *Queries) ListExpiredEventLogMerchants(ctx context.Context, arg ListExpi
 			return nil, err
 		}
 		items = append(items, merchant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHostEventsForWebhookDispatch = `-- name: ListHostEventsForWebhookDispatch :many
+SELECT position, id, event_type
+FROM billing.eventlog_events
+WHERE merchant_id = $1::uuid
+  AND source = 'host'
+  AND erased_at IS NULL
+  AND position > $2::bigint
+  AND position <= $3::bigint
+ORDER BY position ASC
+LIMIT $4::int
+`
+
+type ListHostEventsForWebhookDispatchParams struct {
+	MerchantID      uuid.UUID
+	AfterPosition   int64
+	ThroughPosition int64
+	RowLimit        int32
+}
+
+type ListHostEventsForWebhookDispatchRow struct {
+	Position  int64
+	ID        string
+	EventType string
+}
+
+func (q *Queries) ListHostEventsForWebhookDispatch(ctx context.Context, arg ListHostEventsForWebhookDispatchParams) ([]ListHostEventsForWebhookDispatchRow, error) {
+	rows, err := q.db.Query(ctx, listHostEventsForWebhookDispatch,
+		arg.MerchantID,
+		arg.AfterPosition,
+		arg.ThroughPosition,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHostEventsForWebhookDispatchRow
+	for rows.Next() {
+		var i ListHostEventsForWebhookDispatchRow
+		if err := rows.Scan(&i.Position, &i.ID, &i.EventType); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

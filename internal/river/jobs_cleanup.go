@@ -125,6 +125,8 @@ type CleanupResult struct {
 	CheckoutDrafts       int64
 	IdempotencyKeys      int64
 	WebhookEvents        int64
+	WebhookDeliveries    int64
+	WebhookEndpoints     int64
 	PaymentAttempts      int64
 	SubscriptionChanges  int64
 	AbandonedCollections int64
@@ -199,6 +201,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 			AllowanceLogCutoff:        now.Add(-retention.AllowanceLog),
 			ReplayCutoff:              now.Add(-retention.UsageStreams),
 			UsageTotalsCutoff:         now.Add(-retention.UsageTotals),
+			WebhookDeliveryCutoff:     now.Add(-retention.WebhookDeliveries),
 			After:                     after,
 			MerchantLimit:             limit,
 		})
@@ -230,7 +233,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 	if result == (CleanupResult{}) && cleanupErr == nil && next == nil {
 		level = slog.LevelDebug
 	}
-	logx.EmitMetricAt(ctx, w.Log, level, logx.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "checkout_drafts", result.CheckoutDrafts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "allowance_log", result.AllowanceLog, "usage_streams", result.UsageStreams, "usage_totals", result.UsageTotals, "signal_counts", result.SignalCounts, "incidents", result.Incidents, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
+	logx.EmitMetricAt(ctx, w.Log, level, logx.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "checkout_drafts", result.CheckoutDrafts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "webhook_deliveries", result.WebhookDeliveries, "webhook_endpoints", result.WebhookEndpoints, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "allowance_log", result.AllowanceLog, "usage_streams", result.UsageStreams, "usage_totals", result.UsageTotals, "signal_counts", result.SignalCounts, "incidents", result.Incidents, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -421,6 +424,20 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 	sweep("delete finished outbox intents", &result.ProviderIntents, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
 		return q.DeleteFinishedOutboxIntentsBefore(ctx, gen.DeleteFinishedOutboxIntentsBeforeParams{
 			MerchantID: mid, Cutoff: now.Add(-retention.ProviderWrites), RowLimit: limit,
+		})
+	})
+
+	// Outbound webhook delivery logs past 90 days.
+	sweep("delete webhook deliveries", &result.WebhookDeliveries, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+		return q.DeleteWebhookDeliveriesBefore(ctx, gen.DeleteWebhookDeliveriesBeforeParams{
+			MerchantID: mid, Cutoff: now.Add(-retention.WebhookDeliveries), RowLimit: limit,
+		})
+	})
+
+	// Soft-deleted outbound webhook endpoints past 90 days.
+	sweep("delete soft-deleted webhook endpoints", &result.WebhookEndpoints, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+		return q.DeleteSoftDeletedWebhookEndpointsBefore(ctx, gen.DeleteSoftDeletedWebhookEndpointsBeforeParams{
+			MerchantID: mid, Cutoff: now.Add(-retention.WebhookDeliveries), RowLimit: limit,
 		})
 	})
 
