@@ -14,7 +14,7 @@ How a merchant's existing customers, cards and subscriptions come into OpenRails
 
 ### Book
 
-Staff can upload a JSON book from Data › Provider imports. Preview runs the import under the usual merchant authority and rolls back the transaction, including staged provider reads. It reports the items the importer would create, update, skip or block. Apply evaluates the same file against billing state at the time of apply. Hosts can use `POST /v1/billing-import/preview` or `POST /v1/billing-import/preview`.
+Staff can upload a JSON book from Provider imports. Preview runs the import under the usual merchant authority and rolls back the transaction, including staged provider reads. It reports the items the importer would create, update, skip or block. Apply evaluates the same file against billing state at the time of apply. Hosts can use `POST /v1/billing-import/preview` or `POST /v1/billing-import/preview`.
 
 `internal/billingimport`, through `Merchant.Import` or `POST /v1/billing-import`. Card numbers in any reference refuse the book (`rejectDeclaredPANs`). Each post runs in one merchant transaction, holding the merchant's import lock, with its rows locked as they are decided.
 
@@ -41,7 +41,7 @@ A book never cancels anything at a provider, records no payment, invoice, ledger
 
 ### Provider reads
 
-`GET /v1/provider-reads` is how far each PSP is read at its provider, the console's Data › Provider imports: the catch-up (its imported subscriptions read of total, from `import_records`; the reads queued in `psp_reads`, verifications aside, and the next due; when it finishes at the last hour's pace) and the daily read (its `transactions` mark and how many transactions its latest read answered, `psp_refresh_watermarks.rows_read`). `POST /v1/provider-reads` is the one manual refresh: the subscriptions named or the named customers' on that PSP (`requested` reads), or the PSP's transactions in a window of at most 92 days read again (`openrails.psp_transactions` with `from` and `to`; the mark does not move); a new roster import reads the whole account. Only NMI is read.
+`GET /v1/provider-reads` is how far each PSP is read at its provider, the console's Provider imports: the catch-up (its imported subscriptions read of total, from `import_records`; the reads queued in `psp_reads`, verifications aside, and the next due; when it finishes at the last hour's pace) and the daily read (its `transactions` mark and how many transactions its latest read answered, `psp_refresh_watermarks.rows_read`). `POST /v1/provider-reads` is the one manual refresh: the subscriptions named or the named customers' on that PSP (`requested` reads), or the PSP's transactions in a window of at most 92 days read again (`openrails.psp_transactions` with `from` and `to`; the mark does not move); a new roster import reads the whole account. Only NMI is read.
 
 Until a roster import is applied, fails or is deleted, the subscriptions it staged unlanded are its review's (`blocks.ImportHolds`); then what still cannot land is handed to its cause as an orphan, from what it staged and with no provider read (`Importer.handOff`, [incidents](incidents.md)), and mapping a plan returns the records blocked on it to linked for its next Apply. An unheld live NMI schedule seen by webhook lands through `Importer.AdoptNMISubscription`.
 

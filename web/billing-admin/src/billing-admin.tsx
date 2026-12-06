@@ -265,7 +265,7 @@ export function BillingPageSkeleton(
 
 // areaOf is the console area a merchant page belongs to, and whether the
 // caller may use it; Settings belongs to none (its tabs check their own).
-function areaOf(
+export function areaOf(
   pathname: string,
   access: AdminAccess
 ): { name: string; allowed: boolean } | null {
@@ -286,7 +286,7 @@ function areaOf(
         access.pending_actions === "read" ||
         access.pending_actions === "update",
     }
-  if (under("/ops"))
+  if (under("/ops") || under("/data"))
     return {
       name: "merchant configuration",
       allowed:

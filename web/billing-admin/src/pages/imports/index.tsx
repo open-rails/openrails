@@ -46,7 +46,7 @@ export function ImportsPage() {
   return useMerchantConfig() ? <Imports /> : null
 }
 
-// Imports is Data › Provider imports: how far each payment account is read
+// Imports is Provider imports: how far each payment account is read
 // at its provider, its import runs, and Read now, the console's one manual
 // refresh.
 function Imports() {

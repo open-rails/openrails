@@ -386,7 +386,7 @@ export function PSPReadinessCard({ price }: { price: Price }) {
               <p className="text-xs text-muted-foreground">
                 <AdminMessage
                   id={
-                    '"Not sent to provider" is fixed by publishing the catalog. Everything else is fixed under Settings, Payment providers.'
+                    "Configure or enable a payment provider under Settings › PSPs, or update this price's selling methods."
                   }
                 />
               </p>

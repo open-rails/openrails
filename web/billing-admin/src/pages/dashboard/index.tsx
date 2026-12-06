@@ -229,10 +229,13 @@ export function DashboardPage() {
 }
 
 // firstArea is where a caller without metrics starts.
-function firstArea(access: AdminAccess): string {
+export function firstArea(access: AdminAccess): string {
   if (access.admin === "read" || access.admin === "update") return "/customers"
   if (access.catalog === "read" || access.catalog === "update")
     return "/catalog"
+  if (access.pending_actions === "read" || access.pending_actions === "update")
+    return "/ops/pending-actions"
+  // Callers holding merchant_config or host-only settingsTabs land on Settings.
   return "/settings"
 }
 

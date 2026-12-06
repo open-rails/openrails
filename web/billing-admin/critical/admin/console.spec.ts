@@ -1766,10 +1766,9 @@ test("console-allowance-edit-keeps-rollover", async ({ page }) => {
   })
   await expect(allowances).toContainText("rolls over up to 20")
   await allowances.getByRole("button", { name: "Edit" }).click()
-  // A label wrapping a select holds its options' text too: by role.
   await expect(
     allowances.getByRole("combobox", { name: "Meter", exact: true })
-  ).toHaveValue("ai-requests")
+  ).toHaveText("ai-requests")
   await expect(allowances.getByLabel("Carries over at most")).toHaveValue("20")
   await allowances.getByLabel("Amount", { exact: true }).fill("12")
   await allowances.getByRole("button", { name: "Save allowance" }).click()

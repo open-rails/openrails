@@ -23,6 +23,7 @@ import {
   DialogTrigger,
 } from "#orba/components/ui/dialog"
 import { Input } from "#orba/components/ui/input"
+import { SecretInput } from "#orba/components/secret-input"
 import { Label } from "#orba/components/ui/label"
 import { Switch } from "#orba/components/ui/switch"
 import {
@@ -55,6 +56,7 @@ import type {
   UpdatePSPParams,
 } from "@openrails/billing-ui/wire"
 import { formatDate } from "#orba/lib/format"
+import { errorText } from "#orba/lib/error-text"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 
 import { ApiError } from "#orba/lib/api/client"
@@ -254,7 +256,7 @@ function MerchantProfileForm({
             <EditActions
               edits={edits}
               editing={edit.editing}
-              form="merchant-profile-form"
+              form={adminId("merchant-profile-form")}
               saving={isSubmitting}
               canSave={canSubmit}
               onEdit={() => {
@@ -458,7 +460,7 @@ function RepriceNoticeWindowForm({
             <EditActions
               edits={edits}
               editing={edit.editing}
-              form="notice-window-form"
+              form={adminId("notice-window-form")}
               saving={isSubmitting}
               canSave={canSubmit}
               onEdit={() => {
@@ -532,7 +534,8 @@ export function PSPsTab() {
   const rails = useQuery(adminQueries.rails())
   const vaults = useQuery(adminQueries.cardVaults())
   const edits = useMerchantConfigEdits()
-  if (psps.isPending || rails.isPending)
+  const error = psps.error ?? rails.error
+  if ((psps.isPending || rails.isPending) && !error)
     return (
       <p className="text-sm text-muted-foreground">
         <AdminMessage id={"Loading…"} />
@@ -568,7 +571,7 @@ export function PSPsTab() {
               />
             </p>
           </div>
-          {edits && (
+          {edits && !error && (
             <PSPDialog
               key={selectedMerchant() ?? ""}
               railDefinitions={railDefinitions}
@@ -578,7 +581,26 @@ export function PSPsTab() {
             />
           )}
         </div>
-        {!psps.data?.data?.length ? (
+        {error ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-3 text-sm text-destructive"
+          >
+            <span>{errorText(error).text}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={psps.isFetching || rails.isFetching}
+              onClick={() => {
+                if (psps.error) void psps.refetch()
+                if (rails.error) void rails.refetch()
+              }}
+            >
+              <AdminMessage id={"Retry"} />
+            </Button>
+          </div>
+        ) : !psps.data?.data?.length ? (
           <p className="py-2 text-sm text-muted-foreground">
             <AdminMessage id={"No PSPs configured."} />
           </p>
@@ -1272,10 +1294,8 @@ export function EditPSPDialog({
                           {slot?.validated_at &&
                             `${text("; the provider last accepted it ")}${formatDate(slot.validated_at)}`}
                         </p>
-                        <Input
+                        <SecretInput
                           id={adminId(`edit-${psp.id}-${name}`)}
-                          type="password"
-                          autoComplete="new-password"
                           placeholder={text(set ? "Leave blank to keep" : "")}
                           value={field.state.value[name] ?? ""}
                           onChange={(event) =>
@@ -1840,10 +1860,8 @@ function PSPDialog({
                               }
                               id={`pv-credential-${name}`}
                             >
-                              <Input
+                              <SecretInput
                                 id={adminId(`pv-credential-${name}`)}
-                                type="password"
-                                autoComplete="new-password"
                                 value={field.state.value[name] ?? ""}
                                 onChange={(event) =>
                                   field.handleChange({

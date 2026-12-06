@@ -73,6 +73,10 @@ try {
     css.includes("--sidebar:"),
     "admin stylesheet must include sidebar theme tokens"
   )
+  assert.ok(
+    css.includes("-webkit-text-security"),
+    "admin stylesheet must include masked secret input styling"
+  )
   assert.equal(
     css.includes("orba-tw-orba-"),
     false,
@@ -354,7 +358,29 @@ try {
     ),
     "Catalog nav must expose Discounts at /catalog/discounts"
   )
+  const paymentsNav = fullNav.items.find((item) => item.title === "Payments")
+  const checkoutNav = fullNav.items.find(
+    (item) => item.title === "Checkout sessions"
+  )
   const invoicesNav = fullNav.items.find((item) => item.title === "Invoices")
+  assert.ok(paymentsNav?.icon, "Payments nav must have an icon")
+  assert.ok(checkoutNav?.icon, "Checkout sessions nav must have an icon")
+  assert.ok(invoicesNav?.icon, "Invoices nav must have an icon")
+  assert.notEqual(
+    paymentsNav.icon,
+    checkoutNav.icon,
+    "Payments and Checkout sessions must use distinct icons"
+  )
+  assert.notEqual(
+    paymentsNav.icon,
+    invoicesNav.icon,
+    "Payments and Invoices must use distinct icons"
+  )
+  assert.notEqual(
+    checkoutNav.icon,
+    invoicesNav.icon,
+    "Checkout sessions and Invoices must use distinct icons"
+  )
   assert.ok(
     invoicesNav?.items?.some(
       (item) =>
@@ -362,6 +388,20 @@ try {
         item.href === "/admin/billing/invoices/credit-notes"
     ),
     "Invoices nav must expose Credit notes at /invoices/credit-notes"
+  )
+  const providerImportsNav = fullNav.items.find(
+    (item) => item.title === "Provider imports"
+  )
+  assert.ok(
+    providerImportsNav &&
+      providerImportsNav.href === "/admin/billing/data/provider-imports" &&
+      providerImportsNav.items === undefined,
+    "Provider imports must be a direct top-level nav item at /data/provider-imports"
+  )
+  assert.equal(
+    fullNav.items.some((item) => item.title === "Data"),
+    false,
+    "Single-child Data nav section must be renamed directly to Provider imports"
   )
   assert.ok(
     fullNav.settings.items?.some(
@@ -393,6 +433,69 @@ try {
     noConfigNav.settings.items,
     undefined,
     "Settings nav must omit Tax and Webhooks sub-items when merchant_config is none"
+  )
+
+  // Verify AdminConsole omits the Settings sidebar section when merchant_config is none
+  // and no host settingsTabs are provided, and includes it when merchant_config is granted
+  // or host settingsTabs are provided.
+  const supportOnlyConsoleHtml = renderConsole("/admin/billing/customers", {
+    admin: "read",
+    catalog: "none",
+    merchant_config: "none",
+    pending_actions: "none",
+    deployment_incidents: "none",
+    metrics: false,
+  })
+  assert.equal(
+    supportOnlyConsoleHtml.includes('href="/admin/billing/settings"'),
+    false,
+    "AdminConsole must omit Settings nav when merchant_config is none and no host settingsTabs exist"
+  )
+  const configConsoleHtml = renderConsole("/admin/billing/customers", {
+    admin: "read",
+    catalog: "none",
+    merchant_config: "read",
+    pending_actions: "none",
+    deployment_incidents: "none",
+    metrics: false,
+  })
+  assert.ok(
+    configConsoleHtml.includes('href="/admin/billing/settings"'),
+    "AdminConsole must include Settings nav when merchant_config is granted"
+  )
+  const hostTabsQc = new QueryClient({
+    defaultOptions: { queries: { gcTime: 0, retry: false } },
+  })
+  const hostTabsConsoleHtml = renderToStaticMarkup(
+    React.createElement(admin.AdminConsole, {
+      billingBaseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      merchant: testMerchant,
+      navigation: {
+        pathname: "/admin/billing/customers",
+        search: "",
+        navigate: () => {},
+      },
+      queryClient: hostTabsQc,
+      access: {
+        scope_id: testMerchant.id,
+        admin: "read",
+        catalog: "none",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      settingsTabs: [
+        { value: "custom", title: "Custom", element: React.createElement("div") },
+      ],
+      account: { name: "operator@example.test", onSignOut: () => {} },
+    })
+  )
+  hostTabsQc.clear()
+  assert.ok(
+    hostTabsConsoleHtml.includes('href="/admin/billing/settings"'),
+    "AdminConsole must include Settings nav when host settingsTabs are provided"
   )
 
   for (const checkCase of [
@@ -458,6 +561,46 @@ try {
     },
     {
       route: "/admin/billing/settings/webhooks",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+    {
+      route: "/admin/billing/data/provider-imports",
+      allowAccess: {
+        admin: "none",
+        catalog: "none",
+        merchant_config: "read",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      denyAccess: {
+        admin: "read",
+        catalog: "read",
+        merchant_config: "none",
+        pending_actions: "none",
+        deployment_incidents: "none",
+        metrics: false,
+      },
+      deniedArea: "merchant configuration",
+    },
+    {
+      route: "/admin/billing/data/provider-imports/imp_1/records",
       allowAccess: {
         admin: "none",
         catalog: "none",
@@ -629,8 +772,58 @@ try {
   )
   queryClient.clear()
 
+  // Verify firstArea landing redirect rules without a browser.
+  const { createServer } = await import("vite")
+  const ssr = await createServer({
+    root,
+    configFile: path.join(root, "vite.config.ts"),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  })
+  try {
+    const { firstArea } = await ssr.ssrLoadModule(
+      "/src/pages/dashboard/index.tsx"
+    )
+    const none = {
+      admin: "none",
+      catalog: "none",
+      merchant_config: "none",
+      pending_actions: "none",
+      deployment_incidents: "none",
+      metrics: false,
+    }
+    assert.equal(
+      firstArea({ ...none, pending_actions: "read" }),
+      "/ops/pending-actions",
+      "pending_actions-only read caller must land on /ops/pending-actions"
+    )
+    assert.equal(
+      firstArea({ ...none, pending_actions: "update" }),
+      "/ops/pending-actions",
+      "pending_actions-only update caller must land on /ops/pending-actions"
+    )
+    assert.equal(
+      firstArea({ ...none, merchant_config: "read" }),
+      "/settings",
+      "merchant_config-only caller must land on /settings"
+    )
+    assert.equal(
+      firstArea({ ...none, admin: "read" }),
+      "/customers",
+      "admin caller without metrics must land on /customers"
+    )
+    assert.equal(
+      firstArea({ ...none, catalog: "read" }),
+      "/catalog",
+      "catalog caller without metrics or admin must land on /catalog"
+    )
+  } finally {
+    await ssr.close()
+  }
+
   console.log(
-    "Packed @openrails/billing-admin exports, declarations, scoped styles, auth-ui decoupling, AdminConsole SSR, and BillingAdmin standalone nav SSR passed."
+    "Packed @openrails/billing-admin exports, declarations, scoped styles, auth-ui decoupling, AdminConsole SSR, BillingAdmin standalone nav SSR, and firstArea checks passed."
   )
 } finally {
   fs.rmSync(temp, { recursive: true, force: true })

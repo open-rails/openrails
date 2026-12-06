@@ -15,6 +15,8 @@ import {
   BillingPageSkeleton,
   useBillingNav,
 } from "./billing-admin"
+import { useAdminContext } from "./context"
+import { useAccess } from "./lib/capabilities"
 import {
   AdminShell,
   type AdminNavItem,
@@ -450,12 +452,23 @@ function BillingShell({
   extraActions?: ReactNode
 }) {
   const billing = useBillingNav()
+  const { host } = useAdminContext()
+  const access = useAccess()
+  const showSettings =
+    Boolean(billing?.settings) &&
+    (access?.merchant_config === "read" ||
+      access?.merchant_config === "update" ||
+      (host.settingsTabs?.length ?? 0) > 0)
   const sections = [
     ...(accounts ? [accounts] : []),
     ...(billing
       ? [
-          { label: "Billing", items: billing.items },
-          { label: "Settings", items: [billing.settings] },
+          ...(billing.items.length > 0
+            ? [{ label: "Billing", items: billing.items }]
+            : []),
+          ...(showSettings
+            ? [{ label: "Settings", items: [billing.settings] }]
+            : []),
         ]
       : []),
     ...extraSections,

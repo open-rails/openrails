@@ -41,6 +41,8 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
+    "test": "node --test critical/unit.test.mjs",
+    "test:browser": "node --test critical/audit-regressions.test.mjs",
     "critical:build": "pnpm build && vite build --config critical/admin/vite.config.ts && tsc --noEmit --project critical/tsconfig.json",
     "critical:static": "pnpm typecheck && pnpm lint && tsc --noEmit --project critical/tsconfig.json && node critical/check-package.mjs",
     "format": "prettier --write \"**/*.{css,ts,tsx,json,md}\"",
