@@ -85,6 +85,10 @@ const (
 	// WebhookDeliveries keeps outbound webhook delivery records and soft-deleted
 	// webhook endpoint tombstones 90 days.
 	WebhookDeliveries = 90 * Day
+	// CustomerSessions keeps expired browser sessions 24 hours past expires_at
+	// so recently expired tokens still answer credential_expired before storage
+	// is reclaimed.
+	CustomerSessions = Day
 )
 
 // Days is a period as the whole days the sweep statements take.

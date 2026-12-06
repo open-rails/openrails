@@ -459,6 +459,12 @@ export type CreateCustomerParams = {
   customer_id?: string
 }
 
+export type CreateCustomerSessionParams = {
+  customer_id?: string
+  scopes?: ("checkout" | "portal" | "read_only")[]
+  expires_in_seconds?: number
+}
+
 export type CreateEntitlementGrantBatchParams = {
   items?: CreateEntitlementGrantParams[]
 }
@@ -728,6 +734,7 @@ export type CustomerAmountDocument = {
 }
 
 export type CustomerCancelSubscriptionParams = {
+  reason?: string
   revoke_on_chain?: boolean
   signature?: string
 }
@@ -773,6 +780,15 @@ export type CustomerPaymentSummary = {
   currency: string
   net_paid_amount: string
   first_paid_at: string | null
+}
+
+export type CustomerSession = {
+  id: string
+  customer_id: string
+  client_secret: string
+  scopes: ("checkout" | "portal" | "read_only")[]
+  expires_at: string
+  created_at: string
 }
 
 export type CustomerSettings = {
@@ -2341,6 +2357,37 @@ export type PublicMerchant = {
   privacy_url: string | null
   statement_descriptor: string | null
   embed_origins: string[]
+}
+
+export type PublicPricingPrice = {
+  id: string
+  key: string
+  billing_type: "one_time" | "recurring"
+  amount: string
+  currency: string
+  customer_amount?: CustomerAmount
+  quantity?: Quantity
+  access_duration_hours?: number
+  billing_interval_hours?: number
+  billing_interval_months?: number
+}
+
+export type PublicPricingProduct = {
+  id: string
+  key: string
+  display_name: string
+  description?: string
+  tier_group?: string
+  tier_rank: number
+  entitlements: string[]
+  credit_grant?: CreditGrantSpec
+  prices: PublicPricingPrice[]
+}
+
+export type PublicPricingTable = {
+  merchant_slug: string
+  merchant_name: string
+  products: PublicPricingProduct[]
 }
 
 export type Quantity = {

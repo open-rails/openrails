@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
@@ -89,6 +90,11 @@ type Env struct {
 	admit func(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, issuer string, signedIn bool) error
 	// live reports an active merchant of the directory.
 	live func(context.Context, billing.MerchantID) (bool, error)
+	// lookupCustomerSession reads a customer session row by SHA-256 hash
+	// (test seam; defaults to Runtime.DB.GenDirectory()).
+	lookupCustomerSession func(context.Context, []byte) (gen.GetCustomerSessionBySecretHashRow, error)
+	// clock overrides current time reading (test seam; defaults to Runtime.Clock).
+	clock func() time.Time
 	// payURL scopes customer routes to the invoice a pay URL's secret
 	// opened (the checkout origin).
 	payURL bool

@@ -7504,6 +7504,173 @@
         ]
       }
     },
+    "/v1/customer-sessions": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "CreateCustomerSession",
+        "description": "CreateCustomerSession mints a short-lived opaque browser session secret (csess_) for one existing customer, scoped strictly to /v1/me/* routes. The client_secret is returned once; only its SHA-256 digest is stored.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomerSessionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/customer-sessions/{id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "RevokeCustomerSession",
+        "description": "RevokeCustomerSession revokes an active customer session immediately so its bearer secret is refused on subsequent /v1/me/* calls.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/merchants/{slug}/pricing": {
+      "get": {
+        "tags": [
+          "payment"
+        ],
+        "operationId": "GetPublicPricing",
+        "description": "GetPublicPricing reads an active merchant's buyer-safe public pricing table without a credential: only active non-archived products and buyer-facing fixed prices, never internal provider identifiers, merchant configuration, or secrets.",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicPricingTable"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "x-openrails-auth": "public",
+        "x-openrails-errors": [
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:public"
+        ]
+      }
+    },
     "/v1/credit-grants": {
       "post": {
         "tags": [
@@ -18830,6 +18997,28 @@
           }
         }
       },
+      "CreateCustomerSessionParams": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "checkout",
+                "portal",
+                "read_only"
+              ]
+            }
+          },
+          "expires_in_seconds": {
+            "type": "integer"
+          }
+        }
+      },
       "CreateEntitlementGrantBatchParams": {
         "type": "object",
         "properties": {
@@ -19948,6 +20137,9 @@
       "CustomerCancelSubscriptionParams": {
         "type": "object",
         "properties": {
+          "reason": {
+            "type": "string"
+          },
           "revoke_on_chain": {
             "type": "boolean"
           },
@@ -20143,6 +20335,47 @@
           "currency",
           "net_paid_amount",
           "first_paid_at"
+        ]
+      },
+      "CustomerSession": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "client_secret": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "checkout",
+                "portal",
+                "read_only"
+              ]
+            }
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "client_secret",
+          "scopes",
+          "expires_at",
+          "created_at"
         ]
       },
       "CustomerSettings": {
@@ -28761,6 +28994,121 @@
           "privacy_url",
           "statement_descriptor",
           "embed_origins"
+        ]
+      },
+      "PublicPricingPrice": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "billing_type": {
+            "type": "string",
+            "enum": [
+              "one_time",
+              "recurring"
+            ]
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "customer_amount": {
+            "$ref": "#/components/schemas/CustomerAmount"
+          },
+          "quantity": {
+            "$ref": "#/components/schemas/Quantity"
+          },
+          "access_duration_hours": {
+            "type": "integer"
+          },
+          "billing_interval_hours": {
+            "type": "integer"
+          },
+          "billing_interval_months": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "billing_type",
+          "amount",
+          "currency"
+        ]
+      },
+      "PublicPricingProduct": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "tier_group": {
+            "type": "string"
+          },
+          "tier_rank": {
+            "type": "integer"
+          },
+          "entitlements": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "credit_grant": {
+            "$ref": "#/components/schemas/CreditGrantSpec"
+          },
+          "prices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicPricingPrice"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "display_name",
+          "tier_rank",
+          "entitlements",
+          "prices"
+        ]
+      },
+      "PublicPricingTable": {
+        "type": "object",
+        "properties": {
+          "merchant_slug": {
+            "type": "string"
+          },
+          "merchant_name": {
+            "type": "string"
+          },
+          "products": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicPricingProduct"
+            }
+          }
+        },
+        "required": [
+          "merchant_slug",
+          "merchant_name",
+          "products"
         ]
       },
       "Quantity": {

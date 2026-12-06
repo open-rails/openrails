@@ -116,6 +116,17 @@ func (q *Queries) CountMerchantRowsCustomerLimits(ctx context.Context, merchantI
 	return count, err
 }
 
+const countMerchantRowsCustomerSessions = `-- name: CountMerchantRowsCustomerSessions :one
+SELECT count(*) FROM billing.customer_sessions WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsCustomerSessions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCustomerSessions, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsDisputes = `-- name: CountMerchantRowsDisputes :one
 SELECT count(*) FROM billing.disputes WHERE merchant_id = $1
 `
@@ -420,6 +431,15 @@ DELETE FROM billing.customer_limits WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsCustomerLimits(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerLimits, merchantID)
+	return err
+}
+
+const purgeMerchantRowsCustomerSessions = `-- name: PurgeMerchantRowsCustomerSessions :exec
+DELETE FROM billing.customer_sessions WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsCustomerSessions(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerSessions, merchantID)
 	return err
 }
 

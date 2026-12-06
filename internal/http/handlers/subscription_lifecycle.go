@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -28,12 +30,16 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
+const maxCustomerCancelReasonChars = 500
+
 // CustomerCancelSubscriptionParams is the customer's cancel, at period end.
-// It carries no words of theirs: those are the host's, for User Intelligence.
-// RevokeOnChain (Solana) also asks for the on-chain cancel the customer's
-// wallet signs, answered as a solana_sign_transactions next action; Signature
-// completes it with the signature of the transaction the wallet sent.
+// Reason optionally records a brief customer-provided cancellation reason
+// (at most 500 characters). RevokeOnChain (Solana) also asks for the on-chain
+// cancel the customer's wallet signs, answered as a solana_sign_transactions
+// next action; Signature completes it with the signature of the transaction
+// the wallet sent.
 type CustomerCancelSubscriptionParams struct {
+	Reason        string `json:"reason,omitempty"`
 	RevokeOnChain bool   `json:"revoke_on_chain"`
 	Signature     string `json:"signature"`
 }
@@ -46,6 +52,19 @@ type CustomerCancelSubscriptionParams struct {
 func CancelSubscription(r *httprequest.Request) {
 	var req CustomerCancelSubscriptionParams
 	if !r.BindOptionalJSON(&req) {
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if strings.ContainsRune(reason, 0) {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "reason must not contain NUL bytes").WithParam("reason"))
+		return
+	}
+	if utf8.RuneCountInString(reason) > maxCustomerCancelReasonChars {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "reason must be at most 500 characters").WithParam("reason"))
+		return
+	}
+	if reason != "" && cardguard.ContainsPAN(reason) {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "reason must not contain a card number").WithParam("reason"))
 		return
 	}
 	userID, sub, ok := ownSubscription(r)
@@ -98,7 +117,7 @@ func CancelSubscription(r *httprequest.Request) {
 		if !ok {
 			return
 		}
-		if err := svc.CancelSubscriptionForCustomer(ctx, billing.CustomerID(sub.CustomerID), sub, ""); err != nil {
+		if err := svc.CancelSubscriptionForCustomer(ctx, billing.CustomerID(sub.CustomerID), sub, reason); err != nil {
 			writeRefusal(r, err, "failed to cancel subscription")
 			return
 		}

@@ -132,6 +132,9 @@ const MerchantInvoice MerchantSource = "invoice"
 // MerchantCheckoutSession: the merchant of the checkout session named by {id}.
 const MerchantCheckoutSession MerchantSource = "checkout_session"
 
+// MerchantSlug: the active merchant named by {slug}.
+const MerchantSlug MerchantSource = "slug"
+
 // PayURLAccess is how the checkout origin serves a route under a
 // pay URL's secret, which acts as its invoice's customer.
 type PayURLAccess string
@@ -275,7 +278,7 @@ func Catalog() []Route { return allRoutes }
 var allRoutes, index = func() ([]Route, map[string]Route) {
 	var all []Route
 	for _, resource := range [][]Route{
-		metaRoutes, configRoutes, invoicesRoutes, checkoutSessionRoutes, catalogRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes,
+		metaRoutes, configRoutes, invoicesRoutes, checkoutSessionRoutes, catalogRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes, customerSessionsRoutes,
 		creditsRoutes, meteringRoutes, allowancesRoutes, paymentsRoutes, paymentMethodsRoutes, mandatesRoutes, pspsRoutes,
 		webhookEndpointsRoutes, merchantRoutes, opsRoutes, forecastRoutes,
 	} {
@@ -395,6 +398,10 @@ func (r Route) validate() error {
 	case MerchantInvoice, MerchantCheckoutSession:
 		if r.Auth != AuthPublic || r.NoConn || !strings.Contains(r.Path, "{id}") {
 			return fmt.Errorf("only a public route identifies its merchant by the document its {id} names")
+		}
+	case MerchantSlug:
+		if r.Auth != AuthPublic || r.NoConn || !strings.Contains(r.Path, "{slug}") {
+			return fmt.Errorf("only a public route identifies its merchant by its {slug}")
 		}
 	default:
 		return fmt.Errorf("unknown merchant source %s", r.Merchant)

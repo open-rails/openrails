@@ -287,6 +287,20 @@ type BillingCustomerLimit struct {
 	UpdatedAt  time.Time
 }
 
+// Short-lived opaque browser sessions for customers on /v1/me/*; only the SHA-256 digest of the bearer secret is stored. Retention: rows are deleted 24 hours after expires_at.
+type BillingCustomerSession struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	// SHA-256 digest of the raw csess_ bearer secret; plaintext secrets are never stored.
+	SecretHash []byte
+	Scopes     []string
+	CreatedBy  string
+	ExpiresAt  time.Time
+	RevokedAt  *time.Time
+	CreatedAt  time.Time
+}
+
 // A merchant's saved staff-dashboard layout (which widgets, where); a merchant without a row sees the built-in overview.
 type BillingDashboardConfig struct {
 	MerchantID uuid.UUID

@@ -164,7 +164,7 @@ for _, post := range posts {
 return shop.Catalog().Apply(ctx, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, Products: products})
 ```
 
-A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). No public route reads the catalog: your server reads it and puts products in its own pages with `billing.BuyerPrices`. A price migration moves each subscription at its first renewal on or after `EffectiveAt`, a renewal later for a rise inside the merchant's `reprice_notice_window_days` unless acknowledged, and blocks subscriptions a provider cannot move (CCBill, Solana). It archives its sources; a source it could not archive is in `Warnings`. Per-object edits for meters, allowances and provider prices, plus price history and verification, are the console's and HTTP's ([HTTP-only](#http-only-operations)).
+A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). Your server reads the catalog and puts products in its own pages with `billing.BuyerPrices`, or a storefront reads the buyer-safe public pricing table at `GET /v1/merchants/{slug}/pricing`. A price migration moves each subscription at its first renewal on or after `EffectiveAt`, a renewal later for a rise inside the merchant's `reprice_notice_window_days` unless acknowledged, and blocks subscriptions a provider cannot move (CCBill, Solana). It archives its sources; a source it could not archive is in `Warnings`. Per-object edits for meters, allowances and provider prices, plus price history and verification, are the console's and HTTP's ([HTTP-only](#http-only-operations)).
 
 ## Entitlements and access
 
@@ -226,6 +226,7 @@ Never infer access from subscription status. `subscription_canceled` means renew
 | `GetCreditGrant`, `ListCreditGrants` | read or list credit grants |
 | `GetCreditBalance`, `ListCreditTransactions` | read a customer's credit balance or list its balance movements |
 | `CreateToken` | a remote handle's customer token for billing-ui ([credentials](#credentials)) |
+| `CreateSession`, `RevokeSession` | mint or immediately revoke a short-lived opaque browser session (`csess_`) scoped to `/v1/me/*` |
 
 A credit limit of `"0"` allows no arrears and `Inherit: true` restores the merchant's default.
 
