@@ -624,6 +624,8 @@ A **running charge** bills a rate per hour from start to stop: a rented machine,
 | Method | Use it to |
 |---|---|
 | `Create` | send a batch of usage events no gate admits; a retry of the batch counts each event once |
+| `IngestRaw` | ingest pure decoupled raw usage telemetry (`POST /v1/usage/raw`) directly to ClickHouse with zero PostgreSQL locks at intake; requires no active price or currency and is immediately queryable via `QueryMeter` |
+| `ListRatingFailures` | list dead-letter raw usage rating failures (`GET /v1/usage/rating-failures`), newest-failed first |
 | `AmendEvent` | replace mutable fields of an active usage event in an open billing period (`PUT /v1/usage/events/{id}`); accepts `openrails.WithIdempotencyKey` (required) |
 | `VoidEvent` | cancel an active usage event in an open billing period (`POST /v1/usage/events/{id}/void`); accepts `openrails.WithIdempotencyKey` (required) |
 | `CreateBackfill` | submit historical usage events dated up to 35 days back into open billing periods (`POST /v1/usage/backfills`); accepts `openrails.WithIdempotencyKey` |

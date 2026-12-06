@@ -669,6 +669,20 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.CreateUsageEvents(ctx, p, func(billing.CustomerID) bool { return true })
 	},
+	"POST /v1/usage/raw": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.IngestRawUsageParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.IngestRawUsage(ctx, p, func(billing.CustomerID) bool { return true })
+	},
+	"GET /v1/usage/rating-failures": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.UsageRatingFailureListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ListUsageRatingFailures(ctx, p)
+	},
 	"PUT /v1/usage/events/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.AmendUsageEventParams](req.In)
 		if err != nil {

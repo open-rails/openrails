@@ -21,6 +21,7 @@ sql:
       - "internal/migrate/postgres/0016_credit_notes_and_draft_invoices.up.sql"
       - "internal/migrate/postgres/0017_tax_lines_and_rates.up.sql"
       - "internal/migrate/postgres/0018_usage_corrections.up.sql"
+      - "internal/migrate/postgres/0019_usage_rating.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

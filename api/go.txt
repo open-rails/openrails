@@ -125,6 +125,8 @@ pkg openrails, method (Usage) AmendEvent(context.Context, string, billing.AmendU
 pkg openrails, method (Usage) Create(context.Context, billing.CreateUsageEventsParams) (*billing.CreateUsageEventsResult, error)
 pkg openrails, method (Usage) CreateBackfill(context.Context, billing.CreateUsageBackfillParams, ...CallOption) (*billing.UsageBackfill, error)
 pkg openrails, method (Usage) GetBackfill(context.Context, billing.UsageBackfillID) (*billing.UsageBackfill, error)
+pkg openrails, method (Usage) IngestRaw(context.Context, billing.IngestRawUsageParams) (*billing.IngestRawUsageResult, error)
+pkg openrails, method (Usage) ListRatingFailures(context.Context, billing.UsageRatingFailureListParams) iter.Seq2[billing.UsageRatingFailure, error]
 pkg openrails, method (Usage) QueryMeter(context.Context, string, billing.QueryMeterParams) (*billing.MeterQueryResult, error)
 pkg openrails, method (Usage) VoidEvent(context.Context, string, billing.VoidUsageEventParams, ...CallOption) (*billing.UsageEventCorrection, error)
 pkg openrails, method (UsageSessions) Get(context.Context, string) (*billing.UsageSession, error)
@@ -1158,6 +1160,7 @@ pkg openrails/billing, method (*PriceID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*PriceMigrationID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*ProductID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*ProviderOperationID) UnmarshalText([]byte) error
+pkg openrails/billing, method (*RawUsageEvent) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*RenewalID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*ReservationID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*RunID) UnmarshalText([]byte) error
@@ -1331,6 +1334,7 @@ pkg openrails/billing, method (ProviderOperationID) IsZero() bool
 pkg openrails/billing, method (ProviderOperationID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (ProviderOperationID) String() string
 pkg openrails/billing, method (ProviderOperationID) UUID() uuid.UUID
+pkg openrails/billing, method (RawUsageEvent) DecodeError() error
 pkg openrails/billing, method (RefundReason) Valid() bool
 pkg openrails/billing, method (RenewalID) IsZero() bool
 pkg openrails/billing, method (RenewalID) MarshalText() ([]byte, error)
@@ -2723,6 +2727,12 @@ pkg openrails/billing, type IncidentListParams struct, Type string `form:"type"`
 pkg openrails/billing, type IncidentListParams struct, embedded PageRequest
 pkg openrails/billing, type IncidentScope string
 pkg openrails/billing, type IncidentStatus string
+pkg openrails/billing, type IngestRawUsageParams struct
+pkg openrails/billing, type IngestRawUsageParams struct, Events []RawUsageEvent `json:"events"`
+pkg openrails/billing, type IngestRawUsageResult struct
+pkg openrails/billing, type IngestRawUsageResult struct, Accepted int `json:"accepted"`
+pkg openrails/billing, type IngestRawUsageResult struct, Refusals []UsageEventRefusal `json:"refusals"`
+pkg openrails/billing, type IngestRawUsageResult struct, Refused int `json:"refused"`
 pkg openrails/billing, type Invoice struct
 pkg openrails/billing, type Invoice struct, AmountDue catalog.Decimal `json:"amount_due"`
 pkg openrails/billing, type Invoice struct, CancelURL *string `json:"cancel_url"`
@@ -4070,6 +4080,17 @@ pkg openrails/billing, type RateLimitsConfig struct, Payment *RateLimit `yaml:"p
 pkg openrails/billing, type RateLimitsConfig struct, Purchase *RateLimit `yaml:"purchase"`
 pkg openrails/billing, type RateLimitsConfig struct, Subscribe *RateLimit `yaml:"subscribe"`
 pkg openrails/billing, type RateLimitsConfig struct, Webhook *RateLimit `yaml:"webhook"`
+pkg openrails/billing, type RawUsageEvent struct
+pkg openrails/billing, type RawUsageEvent struct, Amount *catalog.Decimal `json:"amount,omitempty"`
+pkg openrails/billing, type RawUsageEvent struct, Currency catalog.Currency `json:"currency,omitempty"`
+pkg openrails/billing, type RawUsageEvent struct, CustomerID CustomerID `json:"customer_id,omitzero"`
+pkg openrails/billing, type RawUsageEvent struct, CustomerKey string `json:"customer_key,omitempty"`
+pkg openrails/billing, type RawUsageEvent struct, EventType string `json:"event_type"`
+pkg openrails/billing, type RawUsageEvent struct, ID string `json:"id,omitempty"`
+pkg openrails/billing, type RawUsageEvent struct, Invoker string `json:"invoker,omitempty"`
+pkg openrails/billing, type RawUsageEvent struct, Properties UsageProperties `json:"properties,omitempty"`
+pkg openrails/billing, type RawUsageEvent struct, Source string `json:"source,omitempty"`
+pkg openrails/billing, type RawUsageEvent struct, Timestamp time.Time `json:"timestamp,omitzero"`
 pkg openrails/billing, type Read string
 pkg openrails/billing, type ReadCache map[Read]ReadPolicy
 pkg openrails/billing, type ReadPolicy struct
@@ -4865,6 +4886,22 @@ pkg openrails/billing, type UsageHold struct, CustomerID CustomerID `json:"custo
 pkg openrails/billing, type UsageHold struct, Unit string `json:"unit"`
 pkg openrails/billing, type UsageInterval string
 pkg openrails/billing, type UsageProperties map[string]any
+pkg openrails/billing, type UsageRatingFailure struct
+pkg openrails/billing, type UsageRatingFailure struct, Attempts int `json:"attempts"`
+pkg openrails/billing, type UsageRatingFailure struct, Code ErrorCode `json:"code"`
+pkg openrails/billing, type UsageRatingFailure struct, CustomerID *CustomerID `json:"customer_id,omitempty"`
+pkg openrails/billing, type UsageRatingFailure struct, CustomerKey string `json:"customer_key,omitempty"`
+pkg openrails/billing, type UsageRatingFailure struct, EventID string `json:"event_id"`
+pkg openrails/billing, type UsageRatingFailure struct, EventType string `json:"event_type"`
+pkg openrails/billing, type UsageRatingFailure struct, FirstFailedAt time.Time `json:"first_failed_at"`
+pkg openrails/billing, type UsageRatingFailure struct, LastFailedAt time.Time `json:"last_failed_at"`
+pkg openrails/billing, type UsageRatingFailure struct, OccurredAt time.Time `json:"occurred_at"`
+pkg openrails/billing, type UsageRatingFailure struct, Reason string `json:"reason"`
+pkg openrails/billing, type UsageRatingFailure struct, ResolvedAt *time.Time `json:"resolved_at,omitempty"`
+pkg openrails/billing, type UsageRatingFailureListParams struct
+pkg openrails/billing, type UsageRatingFailureListParams struct, EventType string `form:"event_type"`
+pkg openrails/billing, type UsageRatingFailureListParams struct, IncludeResolved bool `form:"include_resolved"`
+pkg openrails/billing, type UsageRatingFailureListParams struct, embedded PageRequest
 pkg openrails/billing, type UsageRow struct
 pkg openrails/billing, type UsageRow struct, Amount catalog.Decimal `json:"amount"`
 pkg openrails/billing, type UsageRow struct, Cell *string `json:"cell"`

@@ -292,6 +292,7 @@ func TestLiveOutageMarksStoreUnavailableUntilProbeRecovers(t *testing.T) {
 		conn.execErr = nil
 		require.NoError(t, s.ProbeAvailability(t.Context()))
 		require.NoError(t, s.EraseCustomer(ctx, customer))
-		require.Equal(t, 3, conn.execs)
+		// 1 failed attempt + 2 statements on usage_events + 2 statements on raw_usage_events.
+		require.Equal(t, 5, conn.execs)
 	})
 }

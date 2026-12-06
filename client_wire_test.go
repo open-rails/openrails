@@ -368,6 +368,13 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Usage().GetBackfill(ctx, backfill)
 			return err
 		}},
+		{"POST /v1/usage/raw", "/v1/usage/raw", "", billing.IngestRawUsageParams{Events: []billing.RawUsageEvent{{ID: "raw-1", CustomerID: customer, EventType: "chat"}}}, func(c *Client) error {
+			_, err := c.Usage().IngestRaw(ctx, billing.IngestRawUsageParams{Events: []billing.RawUsageEvent{{ID: "raw-1", CustomerID: customer, EventType: "chat"}}})
+			return err
+		}},
+		{"GET /v1/usage/rating-failures", "/v1/usage/rating-failures", "", billing.UsageRatingFailureListParams{EventType: "chat"}, func(c *Client) error {
+			return drain(c.Usage().ListRatingFailures(ctx, billing.UsageRatingFailureListParams{EventType: "chat"}))
+		}},
 		{sdktransport.RouteConfiguration, "/v1/configuration", "", nil, func(c *Client) error {
 			_, err := c.Merchant().Get(ctx)
 			return err

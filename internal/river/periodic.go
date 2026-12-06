@@ -34,6 +34,8 @@ var Periodics = []Periodic{
 	{Args: ReplicaSetArgs{}, Every: ReplicaSetInterval},
 	// The event store's rollups, by ingest window.
 	{Args: UsageRollupArgs{}, Every: UsageRollupInterval},
+	// Asynchronous rating of decoupled raw usage telemetry into usage_events.
+	{Args: UsageRatingArgs{}, Every: UsageRatingInterval},
 	// Closed allowance windows, folded into their customers' grants.
 	{Args: AllowanceFoldsArgs{}, Every: AllowanceFoldsInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},

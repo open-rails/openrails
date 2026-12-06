@@ -19,6 +19,7 @@ migration 0015_split_collections_and_actions.up.sql sha256:c5f4bc587ad09f53dfc28
 migration 0016_credit_notes_and_draft_invoices.up.sql sha256:0ad3a8fdee8ce8bdda770b80c761739dbc6fc04867270958c2d529ed37b70a2c
 migration 0017_tax_lines_and_rates.up.sql sha256:ded0e13141b487e12c1fa8a6ad9d2b743965f1a3d77dfb54fd2d162f13f77cca
 migration 0018_usage_corrections.up.sql sha256:573c8dd0d8c38fa6b5ab01e228e241d651ea826171fcf326c59ad87683fe5bbd
+migration 0019_usage_rating.up.sql sha256:617029ec5083cb41e2b011e1d71e9dadde2dffcf14f23687974035d20183e69f
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2827,6 +2828,44 @@ table billing.usage_line_postings
   index CREATE INDEX usage_line_postings_line_id_idx ON billing.usage_line_postings USING btree (merchant_id, line_id)
   index CREATE UNIQUE INDEX usage_line_postings_pkey ON billing.usage_line_postings USING btree (merchant_id, id)
   index CREATE INDEX usage_line_postings_posted_at_idx ON billing.usage_line_postings USING btree (merchant_id, posted_at)
+
+table billing.usage_rating_failures
+  column merchant_id uuid NOT NULL
+  column event_id uuid NOT NULL
+  column event_type text NOT NULL
+  column customer_key text NOT NULL DEFAULT ''::text
+  column customer_id uuid
+  column occurred_at timestamp with time zone NOT NULL
+  column code text NOT NULL
+  column reason text NOT NULL
+  column attempts integer NOT NULL DEFAULT 1
+  column first_failed_at timestamp with time zone NOT NULL DEFAULT now()
+  column last_failed_at timestamp with time zone NOT NULL DEFAULT now()
+  column resolved_at timestamp with time zone
+  constraint usage_rating_failures_attempts_check CHECK ((attempts >= 1))
+  constraint usage_rating_failures_code_check CHECK (((code <> ''::text) AND (octet_length(code) <= 128)))
+  constraint usage_rating_failures_customer_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE RESTRICT
+  constraint usage_rating_failures_customer_key_check CHECK ((octet_length(customer_key) <= 255))
+  constraint usage_rating_failures_event_type_check CHECK (((event_type <> ''::text) AND (octet_length(event_type) <= 255)))
+  constraint usage_rating_failures_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint usage_rating_failures_pkey PRIMARY KEY (merchant_id, event_id)
+  constraint usage_rating_failures_reason_check CHECK (((reason <> ''::text) AND (octet_length(reason) <= 1024)))
+  index CREATE INDEX usage_rating_failures_customer_idx ON billing.usage_rating_failures USING btree (merchant_id, customer_id) WHERE (customer_id IS NOT NULL)
+  index CREATE INDEX usage_rating_failures_list_idx ON billing.usage_rating_failures USING btree (merchant_id, last_failed_at DESC, event_id DESC)
+  index CREATE UNIQUE INDEX usage_rating_failures_pkey ON billing.usage_rating_failures USING btree (merchant_id, event_id)
+  index CREATE INDEX usage_rating_failures_unresolved_idx ON billing.usage_rating_failures USING btree (merchant_id, last_failed_at DESC, event_id DESC) WHERE (resolved_at IS NULL)
+
+table billing.usage_rating_watermarks
+  column merchant_id uuid NOT NULL
+  column event_type text NOT NULL
+  column rated_through_at timestamp with time zone NOT NULL DEFAULT to_timestamp((0)::double precision)
+  column rechecked_through_at timestamp with time zone NOT NULL DEFAULT to_timestamp((0)::double precision)
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint usage_rating_watermarks_event_type_check CHECK (((event_type <> ''::text) AND (octet_length(event_type) <= 255)))
+  constraint usage_rating_watermarks_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint usage_rating_watermarks_order_check CHECK ((rechecked_through_at <= rated_through_at))
+  constraint usage_rating_watermarks_pkey PRIMARY KEY (merchant_id, event_type)
+  index CREATE UNIQUE INDEX usage_rating_watermarks_pkey ON billing.usage_rating_watermarks USING btree (merchant_id, event_type)
 
 table billing.usage_streams
   column merchant_id uuid NOT NULL

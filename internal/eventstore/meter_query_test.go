@@ -312,3 +312,29 @@ func TestNormalizeDecimal(t *testing.T) {
 		require.False(t, strings.Contains(bad, ".") && err == nil)
 	}
 }
+
+func TestBuildMeterQuerySQLIncludesUnratedRawUsageWithAntiJoin(t *testing.T) {
+	mid := uuidLiteral(uuid.MustParse("11111111-1111-7111-8111-111111111111"))
+	cust := billing.CustomerID(uuid.MustParse("22222222-2222-7222-8222-222222222222"))
+	from := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC)
+
+	sql, err := buildMeterQuerySQL(mid, MeterQuerySpec{
+		EventType:     "tokens",
+		Aggregation:   catalog.AggregationSum,
+		ValueProperty: "tokens",
+		CustomerID:    &cust,
+		CustomerKey:   "acme-1",
+		From:          from,
+		To:            to,
+		Limit:         10,
+	})
+	require.NoError(t, err)
+	require.Contains(t, sql, "FROM {database}.usage_events FINAL WHERE")
+	require.Contains(t, sql, "UNION ALL")
+	require.Contains(t, sql, "FROM {database}.raw_usage_events FINAL WHERE")
+	require.Contains(t, sql, "ifNull(toString(customer_id), '"+cust.String()+"') AS c_str")
+	require.Contains(t, sql, "event_id NOT IN (SELECT event_id FROM {database}.usage_events_by_id WHERE merchant_id = "+mid+" AND customer_id = "+uuidLiteral(uuid.UUID(cust))+" AND event_id IN (SELECT event_id FROM raw_tail))")
+	require.Contains(t, sql, "(customer_id = "+uuidLiteral(uuid.UUID(cust))+" OR (isNull(customer_id) AND customer_key = 'acme-1'))")
+	require.Contains(t, sql, "ORDER BY event_id, ingested_at ASC LIMIT 1 BY event_id")
+}

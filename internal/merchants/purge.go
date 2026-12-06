@@ -42,7 +42,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 var merchantOwnedTables = []string{
 	"payment_attempts", "mandates",
 	"payment_collections", "actions",
-	"product_access", "allowance_log", "allowance_balances", "customer_limits", "charge_checkpoints", "disputes", "payments", "subscription_discounts", "subscriptions",
+	"product_access", "allowance_log", "allowance_balances", "customer_limits", "charge_checkpoints", "usage_rating_failures", "usage_rating_watermarks", "disputes", "payments", "subscription_discounts", "subscriptions",
 	"checkout_session_tax_lines", "checkout_session_lines", "checkout_sessions",
 	// receivables: their settings; what is owed stays.
 	"receivables", "payment_methods", "psp_customers",
@@ -105,6 +105,10 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsCustomerLimits(ctx, id)
 	case "charge_checkpoints":
 		return q.CountMerchantRowsChargeCheckpoints(ctx, id)
+	case "usage_rating_failures":
+		return q.CountMerchantRowsUsageRatingFailures(ctx, id)
+	case "usage_rating_watermarks":
+		return q.CountMerchantRowsUsageRatingWatermarks(ctx, id)
 	case "payment_attempts":
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
 	case "mandates":
@@ -200,6 +204,10 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsCustomerLimits(ctx, id)
 	case "charge_checkpoints":
 		return q.PurgeMerchantRowsChargeCheckpoints(ctx, id)
+	case "usage_rating_failures":
+		return q.PurgeMerchantRowsUsageRatingFailures(ctx, id)
+	case "usage_rating_watermarks":
+		return q.PurgeMerchantRowsUsageRatingWatermarks(ctx, id)
 	case "payment_attempts":
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
 	case "mandates":

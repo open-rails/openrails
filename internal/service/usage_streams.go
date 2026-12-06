@@ -30,6 +30,25 @@ func (s *Service) CreateUsageEvents(ctx context.Context, params billing.CreateUs
 	return s.usageSyncer(allows).Create(ctx, params)
 }
 
+// IngestRawUsage validates a batch of pure decoupled raw usage telemetry events
+// in memory and writes accepted rows directly to ClickHouse raw_usage_events.
+// Deliberately does NOT call s.pin(ctx): ZERO PostgreSQL connections, queries,
+// transactions, or locks are touched at intake.
+func (s *Service) IngestRawUsage(ctx context.Context, params billing.IngestRawUsageParams, allows func(billing.CustomerID) bool) (*billing.IngestRawUsageResult, error) {
+	return s.usageSyncer(allows).IngestRaw(ctx, params)
+}
+
+// ListUsageRatingFailures returns one page of dead-letter raw usage rating
+// failures ordered newest-failed first.
+func (s *Service) ListUsageRatingFailures(ctx context.Context, params billing.UsageRatingFailureListParams) (billing.ListPage[billing.UsageRatingFailure], error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return billing.ListPage[billing.UsageRatingFailure]{}, err
+	}
+	defer release()
+	return s.usageSyncer(nil).ListRatingFailures(ctx, params)
+}
+
 // AmendUsageEvent replaces mutable fields of an active usage event in an open
 // billing period by appending signed compensating events in ClickHouse and an
 // immutable audit record in PostgreSQL.

@@ -359,6 +359,28 @@ func (q *Queries) CountMerchantRowsSubscriptions(ctx context.Context, merchantID
 	return count, err
 }
 
+const countMerchantRowsUsageRatingFailures = `-- name: CountMerchantRowsUsageRatingFailures :one
+SELECT count(*) FROM billing.usage_rating_failures WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsUsageRatingFailures(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsUsageRatingFailures, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsUsageRatingWatermarks = `-- name: CountMerchantRowsUsageRatingWatermarks :one
+SELECT count(*) FROM billing.usage_rating_watermarks WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsUsageRatingWatermarks(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsUsageRatingWatermarks, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsWebhookDeliveries = `-- name: CountMerchantRowsWebhookDeliveries :one
 SELECT count(*) FROM billing.webhook_deliveries WHERE merchant_id = $1
 `
@@ -709,6 +731,24 @@ DELETE FROM billing.subscriptions WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsSubscriptions(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsSubscriptions, merchantID)
+	return err
+}
+
+const purgeMerchantRowsUsageRatingFailures = `-- name: PurgeMerchantRowsUsageRatingFailures :exec
+DELETE FROM billing.usage_rating_failures WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsUsageRatingFailures(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsUsageRatingFailures, merchantID)
+	return err
+}
+
+const purgeMerchantRowsUsageRatingWatermarks = `-- name: PurgeMerchantRowsUsageRatingWatermarks :exec
+DELETE FROM billing.usage_rating_watermarks WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsUsageRatingWatermarks(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsUsageRatingWatermarks, merchantID)
 	return err
 }
 

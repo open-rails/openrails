@@ -10,8 +10,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// usageTables are the usage family's tables: raw events, lookup index, rollups, and view tails.
-var usageTables = []string{"usage_events", "usage_events_by_id", "usage_periods", "usage_history", "limit_usage", "usage_periods_tail", "limit_usage_tail"}
+// usageTables are the usage family's tables: raw events, decoupled raw telemetry, lookup index, rollups, and view tails.
+var usageTables = []string{"usage_events", "usage_events_by_id", "raw_usage_events", "usage_periods", "usage_history", "limit_usage", "usage_periods_tail", "limit_usage_tail"}
 
 // exec runs a statement that names the context's merchant, waiting for a
 // mutation to finish.
@@ -26,6 +26,13 @@ func (s *Store) mutate(ctx context.Context, what, stmt string) error {
 // the original (the later of equal versions) and over any later copy, and
 // the update then clears the rest. Run again, it ends the same.
 func (s *Store) EraseCustomer(ctx context.Context, customer billing.CustomerID) error {
+	return s.EraseCustomerWithKey(ctx, customer, "")
+}
+
+// EraseCustomerWithKey scrubs personal data from both usage_events and
+// raw_usage_events (matching by customer_id, and by customerKey on
+// raw_usage_events when non-empty).
+func (s *Store) EraseCustomerWithKey(ctx context.Context, customer billing.CustomerID, customerKey string) error {
 	if err := s.Availability(); err != nil {
 		return err
 	}
@@ -40,7 +47,10 @@ func (s *Store) EraseCustomer(ctx context.Context, customer billing.CustomerID) 
 	if err := s.conn.Exec(ctx, s.resolve(stmt)); err != nil {
 		return s.fail(ctx, "record usage erasure", err)
 	}
-	return s.mutate(ctx, "erase usage events", "ALTER TABLE {database}.usage_events UPDATE invoker = '', properties = '' WHERE "+personal)
+	if err := s.mutate(ctx, "erase usage events", "ALTER TABLE {database}.usage_events UPDATE invoker = '', properties = '' WHERE "+personal); err != nil {
+		return err
+	}
+	return s.EraseCustomerRawUsage(ctx, customer, customerKey)
 }
 
 // DeleteMerchant deletes every usage row of the context's merchant.

@@ -232,6 +232,68 @@ func TestKeepEventsSynchronizesBothTablesTTL(t *testing.T) {
 			"ALTER TABLE `billing`.usage_events MODIFY TTL toDateTime(ingested_at) + INTERVAL 14 DAY",
 		}, conn.execs)
 	})
+
+	t.Run("keeps usage_events_by_id and raw_usage_events at max(EventsKeptDays, 30)", func(t *testing.T) {
+		conn := &execRecordingConn{
+			recordingConn: recordingConn{
+				results: [][]func(dest ...any) error{
+					{
+						func(dest ...any) error {
+							*(dest[0].(*string)) = "usage_events"
+							*(dest[1].(*string)) = "ReplacingMergeTree(version) TTL toDateTime(ingested_at) + toIntervalDay(7) SETTINGS ttl_only_drop_parts = 1"
+							return nil
+						},
+						func(dest ...any) error {
+							*(dest[0].(*string)) = "usage_events_by_id"
+							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(7) SETTINGS ttl_only_drop_parts = 1"
+							return nil
+						},
+						func(dest ...any) error {
+							*(dest[0].(*string)) = "raw_usage_events"
+							*(dest[1].(*string)) = "ReplacingMergeTree(version) TTL toDateTime(ingested_at) + toIntervalDay(30) SETTINGS index_granularity = 8192"
+							return nil
+						},
+					},
+				},
+			},
+		}
+		s := &Store{conn: conn, database: "billing", eventsKept: 7}
+		require.NoError(t, s.keepEvents(t.Context(), logger))
+		require.Equal(t, []string{
+			"ALTER TABLE `billing`.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL 30 DAY",
+		}, conn.execs)
+
+		conn2 := &execRecordingConn{
+			recordingConn: recordingConn{
+				results: [][]func(dest ...any) error{
+					{
+						func(dest ...any) error {
+							*(dest[0].(*string)) = "usage_events"
+							*(dest[1].(*string)) = "ReplacingMergeTree(version) TTL toDateTime(ingested_at) + toIntervalDay(7)"
+							return nil
+						},
+						func(dest ...any) error {
+							*(dest[0].(*string)) = "usage_events_by_id"
+							*(dest[1].(*string)) = "MergeTree TTL toDateTime(ingested_at) + toIntervalDay(30)"
+							return nil
+						},
+						func(dest ...any) error {
+							*(dest[0].(*string)) = "raw_usage_events"
+							*(dest[1].(*string)) = "ReplacingMergeTree(version) TTL toDateTime(ingested_at) + toIntervalDay(30)"
+							return nil
+						},
+					},
+				},
+			},
+		}
+		s2 := &Store{conn: conn2, database: "billing", eventsKept: 45}
+		require.NoError(t, s2.keepEvents(t.Context(), logger))
+		require.Equal(t, []string{
+			"ALTER TABLE `billing`.usage_events MODIFY TTL toDateTime(ingested_at) + INTERVAL 45 DAY",
+			"ALTER TABLE `billing`.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL 45 DAY",
+			"ALTER TABLE `billing`.raw_usage_events MODIFY TTL toDateTime(ingested_at) + INTERVAL 45 DAY",
+		}, conn2.execs)
+	})
 }
 
 func TestMigration0005CreatesUsageEventsByID(t *testing.T) {
@@ -307,7 +369,9 @@ func TestMigrate0005RaisesTTLBeforeBackfill(t *testing.T) {
 		case strings.HasPrefix(stmt, "CREATE TABLE IF NOT EXISTS `billing`.usage_events_by_id"):
 			idxCreate = i
 		case stmt == "ALTER TABLE `billing`.usage_events_by_id MODIFY TTL toDateTime(ingested_at) + INTERVAL 30 DAY":
-			idxAlter = i
+			if idxAlter < 0 {
+				idxAlter = i
+			}
 		case strings.HasPrefix(stmt, "CREATE MATERIALIZED VIEW IF NOT EXISTS `billing`.usage_events_by_id_mv"):
 			idxMV = i
 		case strings.HasPrefix(stmt, "INSERT INTO `billing`.usage_events_by_id"):
