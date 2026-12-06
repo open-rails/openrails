@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -148,7 +147,7 @@ func (s *StripeService) CreateEnginePayment(ctx context.Context, p StripeEngineP
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	stripeapi.SetIdempotencyKey(req, "engine:"+p.OperationID.String())
 	resp, err := scoped.StripeClients.Client(0).Do(req)
-	if errors.Is(err, stripeapi.ErrProviderReadOnly) || errors.Is(err, providerposture.ErrDisarmed) {
+	if errors.Is(err, stripeapi.ErrProviderReadOnly) || errors.Is(err, providerposture.ErrDisarmed) || errors.Is(err, stripeapi.ErrRateLimited) {
 		// Refused before a byte was sent: nothing for receipt recovery.
 		return StripeEnginePaymentResult{}, fmt.Errorf("%w: %v", charge.ErrNotDispatched, err)
 	}
@@ -156,7 +155,7 @@ func (s *StripeService) CreateEnginePayment(ctx context.Context, p StripeEngineP
 		return StripeEnginePaymentResult{}, errors.New("Stripe engine submission outcome unknown")
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := stripeapi.ReadBody(resp.Body, 1<<20)
 	if err != nil {
 		return StripeEnginePaymentResult{}, errors.New("Stripe engine response unreadable")
 	}

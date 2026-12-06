@@ -328,9 +328,11 @@ type EngineInstrument struct {
 // EngineRenewal carries the frozen renewal identity for an engine renewal
 // attempt.
 type EngineRenewal struct {
-	Obligation  string
-	Attempt     int
-	TermsSHA256 string
+	Obligation        string
+	Attempt           int
+	TermsSHA256       string
+	PreviousPeriodEnd time.Time
+	PeriodStart       time.Time
 }
 
 // EnginePaymentParams carries the immutable accepted operation for a card

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -55,7 +54,7 @@ func (r *Rail) CreateBillingPortalSession(ctx context.Context, customerID, retur
 		return "", fmt.Errorf("stripe portal failed: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return "", fmt.Errorf("read stripe portal response: %w", err)
 	}

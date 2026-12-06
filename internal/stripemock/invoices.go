@@ -10,11 +10,24 @@ func (m *Mock) invoiceRead(seg []string, query url.Values) (int, any) {
 		if len(seg) != 1 {
 			return 404, stripeErr("resource_missing")
 		}
+		wantType := query.Get("payment[type]")
+		wantPI := query.Get("payment[payment_intent]")
+		wantCharge := query.Get("payment[charge]")
 		for id, invoice := range m.invoices {
 			if wanted := query.Get("invoice"); wanted != "" && id != wanted {
 				continue
 			}
 			for _, payment := range invoice["payments"].(Object)["data"].([]Object) {
+				pObj, _ := payment["payment"].(Object)
+				if wantType != "" && pObj["type"] != wantType {
+					continue
+				}
+				if wantPI != "" && pObj["payment_intent"] != wantPI {
+					continue
+				}
+				if wantCharge != "" && pObj["charge"] != wantCharge {
+					continue
+				}
 				matching[payment["id"].(string)] = payment
 			}
 		}

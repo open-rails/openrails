@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -87,6 +86,14 @@ func (r *HTTPStripePaymentStateReader) CustomerPaymentState(ctx context.Context,
 	}
 
 	methodCache := make(map[string]*payments.StripePaymentMethodState)
+	if expanded, ok := parseExpandedPaymentMethod(customer.InvoiceSettings.DefaultPaymentMethod); ok {
+		methodCache[expanded.ID] = expanded
+	}
+	for _, remote := range remoteSubscriptions {
+		if remote.DefaultPaymentMethod != nil {
+			methodCache[remote.DefaultPaymentMethod.ID] = remote.DefaultPaymentMethod
+		}
+	}
 	loadMethod := func(methodID string) (*payments.StripePaymentMethodState, error) {
 		methodID = strings.TrimSpace(methodID)
 		if methodID == "" {
@@ -132,6 +139,18 @@ type stripeSubscriptionPaymentJSON struct {
 type stripeSubscriptionPayment struct {
 	ID                     string
 	DefaultPaymentMethodID string
+	DefaultPaymentMethod   *payments.StripePaymentMethodState
+}
+
+func parseExpandedPaymentMethod(raw json.RawMessage) (*payments.StripePaymentMethodState, bool) {
+	if !isJSONObject(raw) {
+		return nil, false
+	}
+	state, err := payments.ParseStripePaymentMethodState(raw)
+	if err != nil || state == nil || state.ID == "" {
+		return nil, false
+	}
+	return state, true
 }
 
 func (r *HTTPStripePaymentStateReader) listSubscriptions(ctx context.Context, customerID string) ([]stripeSubscriptionPayment, error) {
@@ -164,9 +183,11 @@ func (r *HTTPStripePaymentStateReader) listSubscriptions(ctx context.Context, cu
 			if id == "" {
 				continue
 			}
+			expanded, _ := parseExpandedPaymentMethod(sub.DefaultPaymentMethodRaw)
 			out = append(out, stripeSubscriptionPayment{
 				ID:                     id,
 				DefaultPaymentMethodID: stripeStateObjectID(sub.DefaultPaymentMethodRaw),
+				DefaultPaymentMethod:   expanded,
 			})
 		}
 		if !page.HasMore || len(page.Data) == 0 {
@@ -208,7 +229,7 @@ func (r *HTTPStripePaymentStateReader) get(ctx context.Context, path string) ([]
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return nil, err
 	}

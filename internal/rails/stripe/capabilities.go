@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -353,7 +352,10 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 		return rails.HostedCheckoutResult{}, fmt.Errorf("stripe checkout failed: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
+	if err != nil {
+		return rails.HostedCheckoutResult{}, fmt.Errorf("read stripe checkout response: %w", err)
+	}
 	if resp.StatusCode >= 400 {
 		msg := ParseStripeAPIError(body)
 		if msg == "" {
@@ -409,7 +411,10 @@ func (r *Rail) stripeCheckoutSessionOp(ctx context.Context, target rails.PSPTarg
 		return rails.HostedCheckoutSession{}, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := stripeapi.ReadBody(resp.Body, 1<<20)
+	if err != nil {
+		return rails.HostedCheckoutSession{}, fmt.Errorf("read stripe checkout session %s: %w", id, err)
+	}
 	if resp.StatusCode >= 400 {
 		if expire && resp.StatusCode == http.StatusBadRequest {
 			return r.stripeCheckoutSessionOp(ctx, target, id, false)

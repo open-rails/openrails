@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -141,7 +140,7 @@ func (s *StripeRefundService) CreateRefund(ctx context.Context, params RefundPar
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return nil, fmt.Errorf("read stripe refund response: %w", err)
 	}
@@ -305,7 +304,7 @@ func (s *StripeRefundService) get(ctx context.Context, path, secretKey, what str
 		return nil, fmt.Errorf("%s failed: %w", what, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return nil, fmt.Errorf("read %s response: %w", what, err)
 	}

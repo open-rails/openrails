@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -87,6 +86,7 @@ type StripeLivenessRecord struct {
 	// LatestInvoicePriceIDs are the Stripe prices the latest invoice bills:
 	// a price change is paid only by an invoice for the new price.
 	LatestInvoicePriceIDs []string
+	latestInvoiceRaw      json.RawMessage
 }
 
 // HTTPStripeLivenessProber is the production prober over the Stripe REST API.
@@ -142,42 +142,44 @@ type stripeLivenessSubscriptionEnvelope struct {
 			Price              json.RawMessage `json:"price"`
 		} `json:"data"`
 	} `json:"items"`
-	LatestInvoice struct {
-		ID            string `json:"id"`
-		Status        string `json:"status"`
-		Paid          bool   `json:"paid"`
-		Charge        string `json:"charge"`
-		PaymentIntent string `json:"payment_intent"`
-		// Payments carries the charge/PaymentIntent on the pinned version,
-		// where the invoice no longer has top-level charge fields.
-		Payments struct {
-			Data []struct {
-				Status  string `json:"status"`
-				Payment struct {
-					Charge        string `json:"charge"`
-					PaymentIntent string `json:"payment_intent"`
-				} `json:"payment"`
-			} `json:"data"`
-		} `json:"payments"`
-		AttemptCount       int64  `json:"attempt_count"`
-		NextPaymentAttempt int64  `json:"next_payment_attempt"`
-		AmountPaid         int64  `json:"amount_paid"`
-		AmountDue          int64  `json:"amount_due"`
-		Currency           string `json:"currency"`
-		Created            int64  `json:"created"`
-		BillingReason      string `json:"billing_reason"`
-		// Lines carry the billed price under pricing.price_details on the
-		// pinned version.
-		Lines struct {
-			Data []struct {
-				Pricing struct {
-					PriceDetails struct {
-						Price string `json:"price"`
-					} `json:"price_details"`
-				} `json:"pricing"`
-			} `json:"data"`
-		} `json:"lines"`
-	} `json:"latest_invoice"`
+	LatestInvoice json.RawMessage `json:"latest_invoice"`
+}
+
+type stripeLivenessInvoiceEnvelope struct {
+	ID            string          `json:"id"`
+	Status        string          `json:"status"`
+	Paid          bool            `json:"paid"`
+	Charge        json.RawMessage `json:"charge"`
+	PaymentIntent json.RawMessage `json:"payment_intent"`
+	// Payments carries the charge/PaymentIntent on the pinned version,
+	// where the invoice no longer has top-level charge fields.
+	Payments struct {
+		Data []struct {
+			Status  string `json:"status"`
+			Payment struct {
+				Charge        json.RawMessage `json:"charge"`
+				PaymentIntent json.RawMessage `json:"payment_intent"`
+			} `json:"payment"`
+		} `json:"data"`
+	} `json:"payments"`
+	AttemptCount       int64  `json:"attempt_count"`
+	NextPaymentAttempt int64  `json:"next_payment_attempt"`
+	AmountPaid         int64  `json:"amount_paid"`
+	AmountDue          int64  `json:"amount_due"`
+	Currency           string `json:"currency"`
+	Created            int64  `json:"created"`
+	BillingReason      string `json:"billing_reason"`
+	// Lines carry the billed price under pricing.price_details on the
+	// pinned version.
+	Lines struct {
+		Data []struct {
+			Pricing struct {
+				PriceDetails struct {
+					Price string `json:"price"`
+				} `json:"price_details"`
+			} `json:"pricing"`
+		} `json:"data"`
+	} `json:"lines"`
 }
 
 // parseStripeLivenessSubscription decodes one expanded subscription envelope
@@ -241,34 +243,42 @@ func parseStripeLivenessSubscription(body []byte) (StripeLivenessRecord, error) 
 			rec.CurrentPeriodEnd = first.CurrentPeriodEnd
 		}
 	}
-	inv := env.LatestInvoice
-	if strings.TrimSpace(inv.ID) != "" {
-		charge, intent := inv.Charge, inv.PaymentIntent
-		for _, payment := range inv.Payments.Data {
-			if strings.EqualFold(strings.TrimSpace(payment.Status), "paid") {
-				charge = normalize.FirstNonEmpty(charge, payment.Payment.Charge)
-				intent = normalize.FirstNonEmpty(intent, payment.Payment.PaymentIntent)
+	if isJSONObject(env.LatestInvoice) {
+		var inv stripeLivenessInvoiceEnvelope
+		if err := json.Unmarshal(env.LatestInvoice, &inv); err != nil {
+			return StripeLivenessRecord{}, fmt.Errorf("stripe subscription latest_invoice parse failed: %w", err)
+		}
+		if strings.TrimSpace(inv.ID) != "" {
+			rec.latestInvoiceRaw = env.LatestInvoice
+			charge, intent := stripeObjectID(inv.Charge), stripeObjectID(inv.PaymentIntent)
+			for _, payment := range inv.Payments.Data {
+				if strings.EqualFold(strings.TrimSpace(payment.Status), "paid") {
+					charge = normalize.FirstNonEmpty(charge, stripeObjectID(payment.Payment.Charge))
+					intent = normalize.FirstNonEmpty(intent, stripeObjectID(payment.Payment.PaymentIntent))
+				}
+			}
+			rec.LatestInvoicePaid = inv.Paid || strings.EqualFold(strings.TrimSpace(inv.Status), "paid")
+			rec.LatestInvoiceID = strings.TrimSpace(inv.ID)
+			rec.LatestInvoiceStatus = strings.ToLower(strings.TrimSpace(inv.Status))
+			rec.LatestInvoiceTransactionID = normalize.FirstNonEmpty(charge, intent)
+			rec.LatestInvoiceAmountPaid = inv.AmountPaid
+			rec.LatestInvoiceAmountDue = inv.AmountDue
+			rec.LatestInvoiceCurrency = strings.TrimSpace(inv.Currency)
+			rec.LatestInvoiceBillingReason = strings.TrimSpace(inv.BillingReason)
+			status := strings.ToLower(strings.TrimSpace(inv.Status))
+			rec.LatestInvoiceCollectionFailed = !rec.LatestInvoicePaid && (status == "uncollectible" || (status == "open" && inv.AttemptCount > 0))
+			rec.LatestInvoiceRetryExhausted = !rec.LatestInvoicePaid && status == "open" && inv.NextPaymentAttempt == 0
+			for _, line := range inv.Lines.Data {
+				if price := strings.TrimSpace(line.Pricing.PriceDetails.Price); price != "" {
+					rec.LatestInvoicePriceIDs = append(rec.LatestInvoicePriceIDs, price)
+				}
+			}
+			if inv.Created > 0 {
+				rec.LatestInvoiceCreated = time.Unix(inv.Created, 0).UTC()
 			}
 		}
-		rec.LatestInvoicePaid = inv.Paid || strings.EqualFold(strings.TrimSpace(inv.Status), "paid")
-		rec.LatestInvoiceID = strings.TrimSpace(inv.ID)
-		rec.LatestInvoiceStatus = strings.ToLower(strings.TrimSpace(inv.Status))
-		rec.LatestInvoiceTransactionID = normalize.FirstNonEmpty(charge, intent)
-		rec.LatestInvoiceAmountPaid = inv.AmountPaid
-		rec.LatestInvoiceAmountDue = inv.AmountDue
-		rec.LatestInvoiceCurrency = strings.TrimSpace(inv.Currency)
-		rec.LatestInvoiceBillingReason = strings.TrimSpace(inv.BillingReason)
-		status := strings.ToLower(strings.TrimSpace(inv.Status))
-		rec.LatestInvoiceCollectionFailed = !rec.LatestInvoicePaid && (status == "uncollectible" || (status == "open" && inv.AttemptCount > 0))
-		rec.LatestInvoiceRetryExhausted = !rec.LatestInvoicePaid && status == "open" && inv.NextPaymentAttempt == 0
-		for _, line := range inv.Lines.Data {
-			if price := strings.TrimSpace(line.Pricing.PriceDetails.Price); price != "" {
-				rec.LatestInvoicePriceIDs = append(rec.LatestInvoicePriceIDs, price)
-			}
-		}
-		if inv.Created > 0 {
-			rec.LatestInvoiceCreated = time.Unix(inv.Created, 0).UTC()
-		}
+	} else if id := stripeObjectID(env.LatestInvoice); id != "" {
+		rec.LatestInvoiceID = id
 	}
 	return rec, nil
 }
@@ -289,6 +299,7 @@ func (p *HTTPStripeLivenessProber) ProbeSubscription(ctx context.Context, railSu
 	values := url.Values{}
 	values.Add("expand[]", "latest_invoice")
 	values.Add("expand[]", "latest_invoice.payments")
+	values.Add("expand[]", "latest_invoice.amount_paid_off_stripe")
 	reqURL := stripeapi.APIBase + "/v1/subscriptions/" + url.PathEscape(id) + "?" + values.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
@@ -300,7 +311,7 @@ func (p *HTTPStripeLivenessProber) ProbeSubscription(ctx context.Context, railSu
 	if err != nil {
 		return StripeLivenessRecord{}, fmt.Errorf("stripe subscription probe failed: %w", err)
 	}
-	body, readErr := io.ReadAll(resp.Body)
+	body, readErr := stripeapi.ReadBody(resp.Body, 0)
 	resp.Body.Close()
 	if readErr != nil {
 		return StripeLivenessRecord{}, fmt.Errorf("read stripe subscription probe response: %w", readErr)
@@ -369,11 +380,16 @@ func (p *HTTPStripeLivenessProber) ProbeSubscription(ctx context.Context, railSu
 	if rec.LatestInvoiceID == "" || rec.LatestInvoiceStatus == "draft" {
 		return rec, nil
 	}
-	bill, err := p.ReadBill(ctx, rec.LatestInvoiceID)
+	var bill StripeBill
+	if isJSONObject(rec.latestInvoiceRaw) {
+		bill, err = p.hydrateBill(ctx, rec.latestInvoiceRaw, nil)
+	} else {
+		bill, err = p.ReadBill(ctx, rec.LatestInvoiceID)
+	}
 	if err != nil {
 		return rec, err
 	}
-	if bill.SubscriptionID != id || bill.CustomerID != rec.CustomerID {
+	if bill.ID != rec.LatestInvoiceID || bill.SubscriptionID != id || bill.CustomerID != rec.CustomerID {
 		return rec, errors.New("Stripe latest invoice identity mismatch")
 	}
 	rec.LatestBill = &bill

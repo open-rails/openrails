@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -260,7 +259,7 @@ func (s *StripeService) stripePostForm(ctx context.Context, path string, values 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return nil, fmt.Errorf("read stripe response: %w", err)
 	}
@@ -608,7 +607,7 @@ func (s *StripeService) stripeDelete(ctx context.Context, path string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return fmt.Errorf("read stripe response: %w", err)
 	}
@@ -637,7 +636,7 @@ func (s *StripeService) stripeGet(ctx context.Context, path string, query url.Va
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read stripe response: %w", err)
 	}

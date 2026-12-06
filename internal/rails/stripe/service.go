@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -96,7 +95,7 @@ func (s *StripeService) CreateCustomer(ctx context.Context, email, appUserID str
 		return "", fmt.Errorf("stripe customer create failed: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return "", fmt.Errorf("read stripe customer create response: %w", err)
 	}
@@ -147,7 +146,7 @@ func (s *StripeService) FindCustomerIDByAppUserID(ctx context.Context, appUserID
 		return "", fmt.Errorf("stripe customer search failed: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return "", fmt.Errorf("read stripe customer search response: %w", err)
 	}
@@ -206,7 +205,7 @@ func (s *StripeService) ListActiveSubscriptionsForCustomer(ctx context.Context, 
 		if err != nil {
 			return nil, fmt.Errorf("stripe subscription list failed: %w", err)
 		}
-		body, err := io.ReadAll(resp.Body)
+		body, err := stripeapi.ReadBody(resp.Body, 0)
 		resp.Body.Close()
 		if err != nil {
 			return nil, fmt.Errorf("read stripe subscription list response: %w", err)
@@ -323,7 +322,7 @@ func (s *StripeService) CancelSubscription(ctx context.Context, subscriptionID s
 		return fmt.Errorf("stripe subscription cancel failed: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return fmt.Errorf("read stripe subscription cancel response: %w", err)
 	}
@@ -359,7 +358,7 @@ func (s *StripeService) EndSubscription(ctx context.Context, subscriptionID stri
 		return fmt.Errorf("stripe subscription end failed: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := stripeapi.ReadBody(resp.Body, 0)
 	if err != nil {
 		return fmt.Errorf("read stripe subscription end response: %w", err)
 	}

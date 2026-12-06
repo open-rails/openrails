@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -194,7 +193,10 @@ func (h *StripePaymentMethodDomainHandler) find(ctx context.Context, key, domain
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := stripeapi.ReadBody(resp.Body, 1<<20)
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("stripe answered %d: %s", resp.StatusCode, ParseStripeAPIError(raw))
 	}
@@ -225,6 +227,9 @@ func (h *StripePaymentMethodDomainHandler) post(ctx context.Context, key, path s
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := stripeapi.ReadBody(resp.Body, 1<<20)
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
 	return resp.StatusCode, raw, nil
 }
