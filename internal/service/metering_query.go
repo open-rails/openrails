@@ -14,11 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/customerkey"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -76,6 +79,7 @@ func (s *Service) QueryMeter(ctx context.Context, key string, params billing.Que
 		}
 
 		customerID := req.customerID
+		customerKey := ""
 		if params.CustomerKey != "" {
 			found, err := customerkey.Resolve(ctx, s.rt.DB.Gen(ctx), mid.UUID(), []string{params.CustomerKey})
 			if err != nil {
@@ -86,6 +90,18 @@ func (s *Service) QueryMeter(ctx context.Context, key string, params billing.Que
 				return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "customer not found").WithParam("customer")
 			}
 			customerID = &id
+			customerKey = params.CustomerKey
+		} else if customerID != nil && !customerID.IsZero() {
+			// Include the customer's key when present so unrated raw_usage_events
+			// ingested by customer_key (customer_id NULL) also match.
+			if custRow, err := s.rt.DB.Gen(ctx).GetCustomer(ctx, gen.GetCustomerParams{
+				MerchantID: mid.UUID(),
+				ID:         customerID.UUID(),
+			}); err == nil && custRow.Key != nil {
+				customerKey = *custRow.Key
+			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 		}
 
 		zone := req.zone
@@ -122,6 +138,7 @@ func (s *Service) QueryMeter(ctx context.Context, key string, params billing.Que
 		if err != nil {
 			return err
 		}
+		spec.CustomerKey = customerKey
 
 		fingerprint := meterQueryFingerprint(mid, meter.Key, spec)
 		if params.Cursor != "" {
@@ -461,7 +478,7 @@ func decodeMeterQueryCursor(raw, fingerprint string, spec eventstore.MeterQueryS
 		return nil, pagination.ErrInvalidCursor
 	}
 	for i, g := range spec.GroupBy {
-		if g.CustomerID {
+		if g.CustomerID && cur.Values[i] != "" {
 			if _, err := billing.ParseCustomerID(cur.Values[i]); err != nil {
 				return nil, pagination.ErrInvalidCursor
 			}

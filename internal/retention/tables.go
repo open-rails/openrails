@@ -96,6 +96,8 @@ var Tables = map[string]Table{
 	"invoice_tax_lines":           {Permanent, permanent},
 	"usage_event_corrections":     {Permanent, permanent},
 	"usage_backfill_jobs":         {Permanent, permanent},
+	"usage_rating_failures":       {Permanent, permanent},
+	"usage_rating_watermarks":     {Class: State},
 	"price_psp_bindings":          {Class: State},
 	"catalog_meters":              {Class: State},
 	"catalog_allowances":          {Class: State},
@@ -116,7 +118,8 @@ var Tables = map[string]Table{
 // migrations' TTLs state them.
 var EventStoreTTLs = map[string]string{
 	"usage_events":       "Config.ClickHouse.EventsKeptDays (7) after ingested_at, by whole days",
-	"usage_events_by_id": "Config.ClickHouse.EventsKeptDays (7) after ingested_at, by whole days",
+	"usage_events_by_id": "max(Config.ClickHouse.EventsKeptDays, 30) after ingested_at, by whole days",
+	"raw_usage_events":   "max(Config.ClickHouse.EventsKeptDays, 30) after ingested_at, by whole days; decoupled raw usage telemetry before rating",
 	"usage_periods":      "kept: no TTL, per pricing period, meter cell and price version; a merchant purge deletes its rows",
 	"usage_periods_tail": "7 days after ingest_window; pre-aggregated tail for view reads, a merchant purge deletes its rows",
 	"limit_usage":        "an allowance window 40 days after it ends and a meter's charged usage 180 days; a window without an end is kept",

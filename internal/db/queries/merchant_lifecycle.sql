@@ -134,6 +134,18 @@ SELECT count(*) FROM billing.charge_checkpoints WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsChargeCheckpoints :exec
 DELETE FROM billing.charge_checkpoints WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsUsageRatingFailures :one
+SELECT count(*) FROM billing.usage_rating_failures WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsUsageRatingFailures :exec
+DELETE FROM billing.usage_rating_failures WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsUsageRatingWatermarks :one
+SELECT count(*) FROM billing.usage_rating_watermarks WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsUsageRatingWatermarks :exec
+DELETE FROM billing.usage_rating_watermarks WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsPayments :one
 SELECT count(*) FROM billing.payments WHERE merchant_id = $1;
 

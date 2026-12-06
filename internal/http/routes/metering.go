@@ -46,6 +46,19 @@ var meteringRoutes = []Route{
 			"While the event store is out of reach nothing is stored (service_unavailable).",
 		Request: billing.CreateUsageEventsParams{}, Responses: []Reply{{200, billing.CreateUsageEventsResult{}}},
 		Errors: codes("currency_unsupported", "resource_not_found", "invalid_param", billing.CodeServiceUnavailable, billing.CodeUsageExpired, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing), Handler: h(handlers.CreateUsageEvents)},
+	{Method: POST, Path: "/v1/usage/raw", EventStore: true, NoConn: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "IngestRawUsage",
+		Doc: "IngestRawUsage accepts a batch of 1 to billing.MaxUsageEvents decoupled raw usage telemetry events " +
+			"(up to billing.MaxUsageEventBytes as JSON) and writes valid rows directly to ClickHouse raw_usage_events " +
+			"with zero PostgreSQL transactions, queries, or locks at intake. Events require no active metered price or " +
+			"currency ('ingest before pricing'), are immediately queryable via POST /v1/meters/{key}/query, and are " +
+			"rated asynchronously into usage_events once a metered price or allowance applies to their event_type.",
+		Request: billing.IngestRawUsageParams{}, Responses: []Reply{{200, billing.IngestRawUsageResult{}}},
+		Errors: codes("currency_unsupported", "invalid_param", billing.CodeServiceUnavailable), Handler: h(handlers.IngestRawUsage)},
+	{Method: GET, Path: "/v1/usage/rating-failures", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListUsageRatingFailures",
+		Doc: "ListUsageRatingFailures returns one page of dead-letter raw usage rating failures (for example unknown " +
+			"customer_key, missing meter value_property, ambiguous currency, or closed billing period), newest-failed first.",
+		Query: billing.UsageRatingFailureListParams{}, Responses: []Reply{{200, billing.ListPage[billing.UsageRatingFailure]{}}},
+		Errors: codes("invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.ListUsageRatingFailures)},
 	{Method: PUT, Path: "/v1/usage/events/{id}", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, IdempotencyKey: true, Name: "AmendUsageEvent",
 		Doc: "AmendUsageEvent replaces mutable fields (properties, timestamp, event_type, invoker, amount, admitted_at) " +
 			"of an active usage event in an open billing period by appending a compensating reversal and a replacement " +

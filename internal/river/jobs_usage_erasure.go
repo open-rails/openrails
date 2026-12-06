@@ -31,7 +31,7 @@ func (w UsageErasureWorker) Work(ctx context.Context, job *river.Job[usageerasur
 		return river.JobSnooze(30 * time.Second)
 	}
 	err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(job.Args.MerchantID), "usage erasure", func(ctx context.Context) error {
-		return usageerasure.Erase(ctx, store, job.Args.CustomerID)
+		return usageerasure.EraseWithKey(ctx, store, job.Args.CustomerID, job.Args.CustomerKey)
 	})
 	if errors.Is(err, eventstore.ErrUnavailable) {
 		return river.JobSnooze(30 * time.Second)

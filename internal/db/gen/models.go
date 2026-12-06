@@ -1938,6 +1938,37 @@ type BillingUsageLinePosting struct {
 	CreatedAt time.Time
 }
 
+// Dead-letter audit ledger of billable raw usage events that failed asynchronous rating. Retention: permanent, never pruned.
+type BillingUsageRatingFailure struct {
+	MerchantID uuid.UUID
+	// Deterministic ClickHouse event_id UUID of the raw_usage_events row that failed rating.
+	EventID     uuid.UUID
+	EventType   string
+	CustomerKey string
+	CustomerID  *uuid.UUID
+	OccurredAt  time.Time
+	// Billing error code explaining why rating failed (for example resource_not_found, usage_value_missing, usage_period_closed, invalid_param).
+	Code          string
+	Reason        string
+	Attempts      int32
+	FirstFailedAt time.Time
+	LastFailedAt  time.Time
+	// Set when a subsequent rating pass successfully rates the event.
+	ResolvedAt *time.Time
+}
+
+// Per-merchant, per-event-type ClickHouse ingest watermarks for the asynchronous raw usage rating worker.
+type BillingUsageRatingWatermark struct {
+	MerchantID uuid.UUID
+	// Effective meter event_type whose raw_usage_events stream this watermark tracks independently.
+	EventType string
+	// Upper ClickHouse ingested_at watermark through which raw_usage_events has been rated for this event_type.
+	RatedThroughAt time.Time
+	// Upper ClickHouse ingested_at watermark through which delayed raw_usage_events inserts have been rechecked for this event_type.
+	RecheckedThroughAt time.Time
+	UpdatedAt          time.Time
+}
+
 // A usage gate's session: its usage holds, liveness and close, and the bound on what it may resend. Its events are in the event store, identified by their own ids; a sync stores them there before it commits here. It is live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
 type BillingUsageStream struct {
 	MerchantID uuid.UUID

@@ -152,6 +152,11 @@ func (s *Store) markDown() {
 // (Config.ClickHouse.EventsKeptDays).
 const DefaultEventsKeptDays = 7
 
+// DefaultRawEventsKeptDays is the minimum retention of decoupled
+// raw_usage_events and the usage_events_by_id lookup index so deduplication
+// and QueryMeter anti-joins always cover raw_usage_events' full lifetime.
+const DefaultRawEventsKeptDays = 30
+
 // Usage is counted by ingest window: RollupWindow of the time the store took
 // each copy of an event (ingested_at, ClickHouse's clock). An event counts in
 // the window of its earliest copy, wherever and however late its others
@@ -239,6 +244,16 @@ func (s *Store) ID() uuid.UUID { return s.id }
 // EventsKept is how long raw usage events are kept after ingestion: what
 // reads by invoker reach back to.
 func (s *Store) EventsKept() time.Duration { return time.Duration(s.eventsKept) * 24 * time.Hour }
+
+// RawEventsKeptDays is how many days raw_usage_events and usage_events_by_id
+// are kept: always at least DefaultRawEventsKeptDays (30) and never shorter
+// than EventsKeptDays.
+func (s *Store) RawEventsKeptDays() int { return max(s.eventsKept, DefaultRawEventsKeptDays) }
+
+// RawEventsKept is how long raw_usage_events and usage_events_by_id are kept.
+func (s *Store) RawEventsKept() time.Duration {
+	return time.Duration(s.RawEventsKeptDays()) * 24 * time.Hour
+}
 
 // RequireEventsKept refuses a read of raw usage events from before what the
 // store keeps at now: 400 usage_events_expired. A total that silently lost
@@ -500,12 +515,13 @@ func eventsTTL(days int) string {
 	return fmt.Sprintf("TTL toDateTime(ingested_at) + toIntervalDay(%d)", days)
 }
 
-// keepEvents sets usage_events' and usage_events_by_id's TTL to the
-// deployment's EventsKeptDays. Parts are dropped whole, by day of ingestion.
+// keepEvents sets usage_events' TTL to EventsKeptDays and, once
+// raw_usage_events exists, keeps both raw_usage_events and usage_events_by_id
+// at max(EventsKeptDays, DefaultRawEventsKeptDays) so deduplication never
+// expires before raw telemetry. Parts are dropped whole, by day of ingestion.
 func (s *Store) keepEvents(ctx context.Context, logger *slog.Logger) error {
-	want := eventsTTL(s.eventsKept)
 	rows, err := s.conn.Query(ctx, "SELECT name, engine_full FROM system.tables WHERE database = "+stringLiteral(s.database)+
-		" AND name IN ('usage_events', 'usage_events_by_id') ORDER BY name")
+		" AND name IN ('usage_events', 'usage_events_by_id', 'raw_usage_events') ORDER BY name")
 	if err != nil {
 		return fmt.Errorf("eventstore: read usage_events' TTL: %w", err)
 	}
@@ -524,22 +540,37 @@ func (s *Store) keepEvents(ctx context.Context, logger *slog.Logger) error {
 	if _, ok := engines["usage_events"]; !ok {
 		return fmt.Errorf("eventstore: read usage_events' TTL: table usage_events not found")
 	}
+	type ttlTarget struct {
+		table string
+		days  int
+	}
+	_, hasRaw := engines["raw_usage_events"]
+	targets := []ttlTarget{
+		{table: "usage_events", days: s.eventsKept},
+		{table: "usage_events_by_id", days: s.eventsKept},
+	}
+	if hasRaw {
+		rawDays := s.RawEventsKeptDays()
+		targets[1].days = rawDays
+		targets = append(targets, ttlTarget{table: "raw_usage_events", days: rawDays})
+	}
 	changed := false
-	for _, table := range []string{"usage_events", "usage_events_by_id"} {
-		engine, ok := engines[table]
+	for _, target := range targets {
+		engine, ok := engines[target.table]
 		if !ok {
 			continue
 		}
+		want := eventsTTL(target.days)
 		if strings.Contains(engine, want+" ") || strings.HasSuffix(engine, want) {
 			continue
 		}
-		if err := s.conn.Exec(ctx, s.resolve(fmt.Sprintf("ALTER TABLE {database}.%s MODIFY TTL toDateTime(ingested_at) + INTERVAL %d DAY", table, s.eventsKept))); err != nil {
-			return fmt.Errorf("eventstore: keep %s %d days: %w", table, s.eventsKept, err)
+		if err := s.conn.Exec(ctx, s.resolve(fmt.Sprintf("ALTER TABLE {database}.%s MODIFY TTL toDateTime(ingested_at) + INTERVAL %d DAY", target.table, target.days))); err != nil {
+			return fmt.Errorf("eventstore: keep %s %d days: %w", target.table, target.days, err)
 		}
 		changed = true
 	}
 	if changed {
-		logger.InfoContext(ctx, "event store: raw usage events are kept", "database", s.database, "days", s.eventsKept)
+		logger.InfoContext(ctx, "event store: raw usage events are kept", "database", s.database, "days", s.eventsKept, "raw_days", s.RawEventsKeptDays())
 	}
 	return nil
 }

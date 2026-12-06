@@ -54,6 +54,20 @@ func (g Usage) Create(ctx context.Context, params billing.CreateUsageEventsParam
 	return call[*billing.CreateUsageEventsResult](ctx, g.c, "POST /v1/usage/events", nil, "", params)
 }
 
+// IngestRaw sends a batch of pure decoupled raw usage telemetry events directly
+// to ClickHouse raw_usage_events with zero PostgreSQL transactions or locks at
+// intake. Events require no active metered price or currency and are immediately
+// queryable via QueryMeter; billable events are rated asynchronously.
+func (g Usage) IngestRaw(ctx context.Context, params billing.IngestRawUsageParams) (*billing.IngestRawUsageResult, error) {
+	return call[*billing.IngestRawUsageResult](ctx, g.c, "POST /v1/usage/raw", nil, "", params)
+}
+
+// ListRatingFailures lists dead-letter raw usage rating failures, newest-failed
+// first.
+func (g Usage) ListRatingFailures(ctx context.Context, params billing.UsageRatingFailureListParams) iter.Seq2[billing.UsageRatingFailure, error] {
+	return paged[billing.UsageRatingFailureListParams, billing.UsageRatingFailure](ctx, g.c, "GET /v1/usage/rating-failures", &params, &params.Cursor)
+}
+
 // QueryMeter aggregates a meter's deduplicated raw usage events over
 // [params.From, params.To), grouped by declared dimensions (and optionally
 // "customer_id"), filtered on declared dimensions or customer, and optionally

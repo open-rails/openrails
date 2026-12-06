@@ -18,10 +18,12 @@ import (
 
 const Kind = "openrails.usage_erasure"
 
-// Args names the customer whose usage is erased.
+// Args names the customer whose usage is erased. CustomerKey, when non-empty,
+// also scrubs decoupled raw_usage_events rows attributed by customer_key.
 type Args struct {
-	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
-	CustomerID uuid.UUID `json:"customer_id" river:"unique"`
+	MerchantID  uuid.UUID `json:"merchant_id" river:"unique"`
+	CustomerID  uuid.UUID `json:"customer_id" river:"unique"`
+	CustomerKey string    `json:"customer_key,omitempty"`
 }
 
 func (Args) Kind() string { return Kind }
@@ -37,5 +39,11 @@ func (Args) InsertOpts() river.InsertOpts {
 // Erase erases the customer's usage from store. It holds no PostgreSQL
 // connection while ClickHouse rewrites its events.
 func Erase(ctx context.Context, store *eventstore.Store, customer uuid.UUID) error {
-	return store.EraseCustomer(ctx, billing.CustomerID(customer))
+	return EraseWithKey(ctx, store, customer, "")
+}
+
+// EraseWithKey erases the customer's usage from store across both usage_events
+// and raw_usage_events (matching by customer_id, and by customerKey when set).
+func EraseWithKey(ctx context.Context, store *eventstore.Store, customer uuid.UUID, customerKey string) error {
+	return store.EraseCustomerWithKey(ctx, billing.CustomerID(customer), customerKey)
 }
