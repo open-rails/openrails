@@ -411,6 +411,7 @@ func paidItemRequestDigest(req SubscriptionItemRequest, action string) string {
 		Quantity              *int      `json:"quantity,omitempty"`
 		Effective             string    `json:"effective,omitempty"`
 		ProrationBehavior     string    `json:"proration_behavior,omitempty"`
+		RevokeAccess          bool      `json:"revoke_access,omitempty"`
 		CancelScheduledChange bool      `json:"cancel_scheduled_change,omitempty"`
 		Staff                 bool      `json:"staff,omitempty"`
 	}{
@@ -421,6 +422,7 @@ func paidItemRequestDigest(req SubscriptionItemRequest, action string) string {
 		Quantity:              req.Quantity,
 		Effective:             strings.TrimSpace(req.Effective),
 		ProrationBehavior:     strings.TrimSpace(req.ProrationBehavior),
+		RevokeAccess:          req.RevokeAccess,
 		CancelScheduledChange: req.CancelScheduledChange,
 		Staff:                 req.Staff,
 	})
@@ -720,6 +722,9 @@ func validateProrationBehavior(behavior string, staff bool) (string, error) {
 // subscription. Customer requests prorate and charge now; staff requests
 // require proration_behavior="none" (or $0 due now) to avoid off-session charges.
 func (s *Collector) AddSubscriptionItem(ctx context.Context, req SubscriptionItemRequest) (*billing.SubscriptionItemChange, error) {
+	if replayed, found, err := s.replayProviderStripeItemMutation(ctx, req, subscriptions.ItemMutationAdd); found || err != nil {
+		return replayed, err
+	}
 	if replayed, found, err := s.replayPaidItemMutation(ctx, req, subscriptions.ItemMutationAdd); found || err != nil {
 		return replayed, err
 	}
@@ -736,6 +741,9 @@ func (s *Collector) AddSubscriptionItem(ctx context.Context, req SubscriptionIte
 	}
 	if err := s.refuseTierChangeInFlight(ctx, ic.sub); err != nil {
 		return nil, err
+	}
+	if subscriptions.ProviderStripeMultiItemSupported(ic.sub) {
+		return s.addProviderStripeItem(ctx, ic, req, proration)
 	}
 	if len(ic.liveItems) >= billing.MaxSubscriptionItems {
 		return nil, subscriptions.ErrSubscriptionItemLimitExceeded
@@ -888,6 +896,9 @@ func (s *Collector) AddSubscriptionItem(ctx context.Context, req SubscriptionIte
 // UpdateSubscriptionItem updates a live subscription item's price, seats, or
 // scheduled change.
 func (s *Collector) UpdateSubscriptionItem(ctx context.Context, req SubscriptionItemRequest) (*billing.SubscriptionItemChange, error) {
+	if replayed, found, err := s.replayProviderStripeItemMutation(ctx, req, subscriptions.ItemMutationUpdate); found || err != nil {
+		return replayed, err
+	}
 	if replayed, found, err := s.replayPaidItemMutation(ctx, req, subscriptions.ItemMutationUpdate); found || err != nil {
 		return replayed, err
 	}
@@ -914,6 +925,49 @@ func (s *Collector) UpdateSubscriptionItem(ctx context.Context, req Subscription
 	}
 	if targetItem == nil {
 		return nil, subscriptions.ErrSubscriptionItemNotFound
+	}
+	if targetItem.IsPrimary && req.PriceID != nil && !req.PriceID.IsZero() && strings.TrimSpace(req.IdempotencyKey) != "" {
+		chReq := &SubscriptionChangeRequest{
+			SubscriptionID: ic.sub.ID,
+			PriceID:        req.PriceID.String(),
+			Quantity:       req.Quantity,
+			IdempotencyKey: req.IdempotencyKey,
+			Staff:          req.Staff,
+			Invoker:        req.Invoker,
+			Reason:         req.Reason,
+			Payer:          req.Payer,
+		}
+		if chResp, found, err := s.ReplayTierChange(ctx, chReq, &CustomerIdentity{ID: ic.sub.CustomerID.String()}); found || err != nil {
+			if err != nil {
+				return nil, err
+			}
+			itemIDWire := billing.SubscriptionItemID(targetItem.ID)
+			view, _ := s.loadSingleItemView(ctx, ic.sub.ID, targetItem.ID)
+			nextAmt := chResp.NextChargeAmount
+			if resolvedPrice, rerr := catalog.ResolveReference(ctx, s.deps.prices, "", req.PriceID.String()); rerr == nil {
+				if nextTotal, perr := ic.projectedNextRenewalAmount(&targetItem.ID, false, resolvedPrice, req.Quantity, nil, nil); perr == nil {
+					money := moneyutil.Wire{}
+					if formatted := money.Amount(nextTotal, resolvedPrice.Currency); money.Err == nil {
+						nextAmt = formatted
+					}
+				}
+			}
+			return &billing.SubscriptionItemChange{
+				Status:           chResp.Status,
+				Effective:        chResp.Effective,
+				SubscriptionID:   billing.SubscriptionID(ic.sub.ID),
+				ItemID:           &itemIDWire,
+				Item:             view,
+				Rail:             chResp.Rail,
+				NextAction:       chResp.NextAction,
+				TransactionID:    chResp.TransactionID,
+				Currency:         chResp.Currency,
+				AmountDueNow:     chResp.AmountDueNow,
+				NextChargeAmount: nextAmt,
+				NextChargeDate:   chResp.NextChargeDate,
+				Message:          chResp.Message,
+			}, nil
+		}
 	}
 	if err := s.refuseTierChangeInFlight(ctx, ic.sub); err != nil {
 		return nil, err
@@ -978,6 +1032,10 @@ func (s *Collector) UpdateSubscriptionItem(ctx context.Context, req Subscription
 				Message:          chResp.Message,
 			}, nil
 		}
+	}
+
+	if subscriptions.ProviderStripeMultiItemSupported(ic.sub) {
+		return s.updateProviderStripeItem(ctx, ic, *targetItem, currentPrice, req, proration)
 	}
 
 	targetPriceRef, targetPrice, targetProduct, newQty, err := s.resolveItemUpdateTarget(ctx, ic, *targetItem, currentPrice, currentQty, req.PriceID, req.Quantity)
@@ -1307,21 +1365,15 @@ func (s *Collector) cancelItemPendingChange(ctx context.Context, ic *itemContext
 // RemoveSubscriptionItem removes a non-primary subscription item at period_end
 // (default) or immediately (staff only, with optional revoke_access).
 func (s *Collector) RemoveSubscriptionItem(ctx context.Context, req SubscriptionItemRequest) (*billing.SubscriptionItemChange, error) {
+	if replayed, found, err := s.replayProviderStripeItemMutation(ctx, req, providerStripeItemActionRemove); found || err != nil {
+		return replayed, err
+	}
 	if req.ItemID == uuid.Nil {
 		return nil, subscriptions.ErrSubscriptionItemNotFound
 	}
-	effective := strings.TrimSpace(req.Effective)
-	if effective == "" {
-		effective = "period_end"
-	}
-	if effective != "period_end" && effective != "now" {
+	rawEffective := strings.TrimSpace(req.Effective)
+	if rawEffective != "" && rawEffective != "period_end" && rawEffective != "now" {
 		return nil, apperr.Invalidf("effective must be period_end or now").WithParam("effective")
-	}
-	if !req.Staff && (effective == "now" || req.RevokeAccess) {
-		return nil, apperr.New(http.StatusForbidden, billing.CodeResourceAccessDenied, "only merchant staff can remove an item immediately or revoke access")
-	}
-	if req.RevokeAccess && effective != "now" {
-		return nil, apperr.Invalidf("revoke_access requires effective=now").WithParam("revoke_access")
 	}
 
 	ic, err := s.loadItemContext(ctx, req.SubscriptionID, req.CustomerID, req.Staff, req.Invoker, req.Reason)
@@ -1343,6 +1395,20 @@ func (s *Collector) RemoveSubscriptionItem(ctx context.Context, req Subscription
 	}
 	if err := s.refuseTierChangeInFlight(ctx, ic.sub); err != nil {
 		return nil, err
+	}
+	if subscriptions.ProviderStripeMultiItemSupported(ic.sub) {
+		return s.removeProviderStripeItem(ctx, ic, *targetItem, req)
+	}
+
+	effective := rawEffective
+	if effective == "" {
+		effective = "period_end"
+	}
+	if !req.Staff && (effective == "now" || req.RevokeAccess) {
+		return nil, apperr.New(http.StatusForbidden, billing.CodeResourceAccessDenied, "only merchant staff can remove an item immediately or revoke access")
+	}
+	if req.RevokeAccess && effective != "now" {
+		return nil, apperr.Invalidf("revoke_access requires effective=now").WithParam("revoke_access")
 	}
 
 	now := s.now().UTC().Truncate(time.Microsecond)
@@ -1421,6 +1487,9 @@ func (s *Collector) PreviewSubscriptionItemChange(ctx context.Context, req Subsc
 	ic, err := s.loadItemContext(ctx, req.SubscriptionID, req.CustomerID, req.Staff, req.Invoker, req.Reason)
 	if err != nil {
 		return nil, err
+	}
+	if subscriptions.ProviderStripeMultiItemSupported(ic.sub) {
+		return s.previewProviderStripeItem(ctx, ic, req)
 	}
 	now := s.now().UTC().Truncate(time.Microsecond)
 	end := ic.sub.CurrentPeriodEndsAt.UTC()

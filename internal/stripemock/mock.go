@@ -321,6 +321,8 @@ func (m *Mock) route(r *http.Request, form url.Values) (int, any) {
 		return m.paymentMethodDomain(r, form, seg)
 	case seg[0] == "webhook_endpoints":
 		return m.webhookEndpoint(r, form, seg)
+	case seg[0] == "subscription_items":
+		return m.subscriptionItemRoute(r, form, seg, q)
 	case r.Method == http.MethodGet && (seg[0] == "invoices" || seg[0] == "invoice_payments"):
 		return m.invoiceRead(seg, q)
 	case r.Method == http.MethodGet && p == "/v1/customers/search":

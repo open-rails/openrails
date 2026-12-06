@@ -1270,8 +1270,10 @@ func (q *Queries) GetLatestSystemInvoiceCollection(ctx context.Context, arg GetL
 const getLiveTierChangeProviderIntent = `-- name: GetLiveTierChangeProviderIntent :one
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
-  AND ((intent_type = 'tier_change' AND rail <> 'solana') OR intent_type = 'initial_membership')
+  AND ((intent_type = 'tier_change' AND rail <> 'solana') OR intent_type IN ('initial_membership', 'stripe_subscription_item'))
   AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+ORDER BY created_at DESC, id DESC
+LIMIT 1
 `
 
 type GetLiveTierChangeProviderIntentParams struct {
@@ -1279,8 +1281,8 @@ type GetLiveTierChangeProviderIntentParams struct {
 	SubscriptionID uuid.UUID
 }
 
-// The one unresolved tier change that owns a subscription
-// (actions_subscription_id_tier_change_subscription_key).
+// The one unresolved tier change or Stripe subscription item mutation that
+// owns a subscription (actions_subscription_id_tier_change_subscription_key).
 func (q *Queries) GetLiveTierChangeProviderIntent(ctx context.Context, arg GetLiveTierChangeProviderIntentParams) (BillingAction, error) {
 	row := q.db.QueryRow(ctx, getLiveTierChangeProviderIntent, arg.MerchantID, arg.SubscriptionID)
 	var i BillingAction

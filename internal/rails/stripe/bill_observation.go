@@ -68,6 +68,13 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 		return bill, nil, err
 	}
 	acceptedSub := sub
+	subItems, err := d.Gen(ctx).ListAllSubscriptionItems(ctx, gen.ListAllSubscriptionItemsParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return bill, nil, fmt.Errorf("load subscription items for Stripe invoice %s: %w", invoice.ID, err)
+	}
 	var lineTotal int64
 	for _, line := range invoice.Lines {
 		amount, err := moneyutil.RailMinorToNative(invoice.Currency, moneyutil.Cents(line.Amount))
@@ -99,12 +106,30 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 				}
 			}
 			frozen.AccessDurationHours, frozen.ProviderAccessDefault = price.AccessDurationHours, price.ProviderAccessDefault
-			if acceptedSub != nil && price.ID == acceptedSub.PriceID {
+			if matched := matchStripeBillSubscriptionItem(subItems, line.SubscriptionItemID, price.ID, price.ProductID); matched != nil {
+				itemID := matched.ID
+				frozen.SubscriptionItemID = &itemID
+				frozen.AccessDurationHours = models.DerefIntPtr(matched.AccessDurationHoursSnapshot)
+				frozen.ProviderAccessDefault = matched.ProviderAccessDefaultSnapshot
+			} else if acceptedSub != nil && price.ID == acceptedSub.PriceID {
 				frozen.AccessDurationHours, frozen.ProviderAccessDefault = acceptedSub.AccessDurationHoursSnapshot, acceptedSub.ProviderAccessDefaultSnapshot
 			}
 			frozen.PriceID, frozen.ProductID, frozen.Source = &price.ID, &price.ProductID, ""
+			if frozen.Quantity != nil && *frozen.Quantity > 1 {
+				h := stripeLineSeatIntervalHours(price, line.PeriodStart, line.PeriodEnd)
+				if h <= 0 {
+					h = 1
+				}
+				frozen.BillingIntervalHours = &h
+			}
 			// This is a historical fact, not an instruction to grant today's
 			// product or to apply today's access duration.
+		} else {
+			// Negative proration credits and unpriced adjustment lines are
+			// recorded as provider_adjustment; clearing quantity avoids
+			// invoice_lines_seats_check failures when Stripe reports quantity > 1.
+			frozen.Quantity = nil
+			frozen.UnitAmount = max(int64(0), amount)
 		}
 		if frozen.UnitAmount < 0 {
 			frozen.UnitAmount = 0
@@ -248,4 +273,77 @@ func RecordStripeBill(ctx context.Context, d *db.DB, sub *models.Subscription, i
 	result.PaymentCreated = result.PaymentCreated || paymentCreated
 	result.Completed = result.Completed || completed
 	return result, err
+}
+
+// matchStripeBillSubscriptionItem resolves the subscription_items row for one
+// Stripe invoice line: exact Stripe subscription_item id (si_…) first, then
+// local price_id, then product_id (live items take priority over removed ones,
+// matching ListAllSubscriptionItems ordering).
+func matchStripeBillSubscriptionItem(items []gen.BillingSubscriptionItem, railItemID string, priceID, productID uuid.UUID) *gen.BillingSubscriptionItem {
+	railItemID = strings.TrimSpace(railItemID)
+	if railItemID != "" {
+		for i := range items {
+			if items[i].RailItemID != nil && *items[i].RailItemID == railItemID {
+				return &items[i]
+			}
+		}
+	}
+	if priceID != uuid.Nil {
+		for i := range items {
+			if items[i].PriceID != nil && *items[i].PriceID == priceID {
+				return &items[i]
+			}
+		}
+	}
+	if productID != uuid.Nil {
+		for i := range items {
+			if items[i].ProductID == productID {
+				return &items[i]
+			}
+		}
+	}
+	return nil
+}
+
+// stripeLineSeatIntervalHours returns a positive recurring hour cadence for a
+// seated (quantity > 1) Stripe invoice line so billing.invoice_lines satisfies
+// invoice_lines_seats_check while preserving exact MRR semantics for named
+// calendar cadences (720/2160/4320/8760 hours = 1/3/6/12 months).
+func stripeLineSeatIntervalHours(price *models.Price, periodStart, periodEnd time.Time) int {
+	if price != nil {
+		if price.BillingIntervalHours != nil && *price.BillingIntervalHours > 0 {
+			return *price.BillingIntervalHours
+		}
+		if h := price.ProviderBillingInterval(); h != nil && *h > 0 {
+			return *h
+		}
+		if m := price.ProviderBillingMonths(); m != nil && *m > 0 {
+			return namedMonthHours(*m)
+		}
+		if price.BillingIntervalMonths != nil && *price.BillingIntervalMonths > 0 {
+			return namedMonthHours(*price.BillingIntervalMonths)
+		}
+	}
+	if !periodStart.IsZero() && periodEnd.After(periodStart) {
+		if h := int(periodEnd.Sub(periodStart) / time.Hour); h > 0 {
+			return h
+		}
+		return 1
+	}
+	return 0
+}
+
+func namedMonthHours(months int) int {
+	switch months {
+	case 1:
+		return 720
+	case 3:
+		return 2160
+	case 6:
+		return 4320
+	case 12:
+		return 8760
+	default:
+		return months * 720
+	}
 }

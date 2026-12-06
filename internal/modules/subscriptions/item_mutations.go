@@ -28,16 +28,31 @@ import (
 
 var (
 	ErrSubscriptionItemNotFound            = apperr.New(http.StatusNotFound, billing.CodeSubscriptionItemNotFound, "subscription item not found").WithParam("item_id")
-	ErrSubscriptionMultiItemUnsupported    = apperr.New(http.StatusConflict, billing.CodeSubscriptionMultiItemUnsupportedOnRail, "multi-item mutations are only supported on engine-billed Stripe and NMI subscriptions")
+	ErrSubscriptionMultiItemUnsupported    = apperr.New(http.StatusConflict, billing.CodeSubscriptionMultiItemUnsupportedOnRail, "multi-item mutations are only supported on engine-billed Stripe/NMI and provider-billed Stripe subscriptions")
 	ErrSubscriptionItemCadenceMismatch     = apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCadenceMismatch, "item billing cadence must match the subscription's primary item")
 	ErrSubscriptionItemCannotRemovePrimary = apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCannotRemovePrimary, "the primary subscription item cannot be removed; cancel the subscription or change its base plan instead")
 	ErrSubscriptionItemLimitExceeded       = apperr.New(http.StatusConflict, billing.CodeSubscriptionItemLimitExceeded, fmt.Sprintf("subscription cannot exceed %d live items", billing.MaxSubscriptionItems))
 	ErrSubscriptionItemCreditUnsupported   = apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCreditUnsupported, "credit-granting products cannot be added or updated as subscription add-on items")
 )
 
-// MultiItemSupported reports whether sub supports engine multi-item mutations.
-func MultiItemSupported(sub *models.Subscription) bool {
+// EngineMultiItemSupported reports whether sub supports engine-billed multi-item mutations.
+func EngineMultiItemSupported(sub *models.Subscription) bool {
 	return SeatsChangeable(sub)
+}
+
+// ProviderStripeMultiItemSupported reports whether sub supports provider-billed
+// Stripe multi-item mutations.
+func ProviderStripeMultiItemSupported(sub *models.Subscription) bool {
+	return sub != nil &&
+		sub.CollectionPolicy == models.CollectionPolicyProvider &&
+		sub.Rail == models.RailStripe &&
+		strings.TrimSpace(sub.RailSubscriptionID) != ""
+}
+
+// MultiItemSupported reports whether sub supports multi-item mutations (engine
+// Stripe/NMI or provider-billed Stripe).
+func MultiItemSupported(sub *models.Subscription) bool {
+	return EngineMultiItemSupported(sub) || ProviderStripeMultiItemSupported(sub)
 }
 
 // LockItemMutationSubscription locks and qualifies the engine subscription an
@@ -51,7 +66,7 @@ func LockItemMutationSubscription(ctx context.Context, d *db.DB, terms InitialMe
 	if err != nil {
 		return nil, err
 	}
-	if sub.CustomerID != terms.CustomerID || (admission && sub.PspID != terms.PSPID) || sub.Rail != rail || !MultiItemSupported(sub) || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(terms.PeriodEnd) {
+	if sub.CustomerID != terms.CustomerID || (admission && sub.PspID != terms.PSPID) || sub.Rail != rail || !EngineMultiItemSupported(sub) || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(terms.PeriodEnd) {
 		return nil, ErrUpgradeReplacedChanged
 	}
 	if !admission {

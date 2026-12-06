@@ -256,7 +256,13 @@ func primaryFieldsDiffer(o, n *gen.BillingSubscription) bool {
 }
 
 func primaryOutOfSync(p *gen.BillingSubscriptionItem, s *gen.BillingSubscription) bool {
-	return p.ProductID != s.ProductID || !sameUUID(p.PriceID, s.PriceID) || !sameInt32(p.Quantity, s.Quantity)
+	if p.ProductID != s.ProductID || !sameUUID(p.PriceID, s.PriceID) {
+		return true
+	}
+	if s.CollectionPolicy == "provider" && s.Rail == "stripe" {
+		return false
+	}
+	return !sameInt32(p.Quantity, s.Quantity)
 }
 
 func syncPrimaryItemForMRR(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription) (gen.BillingSubscriptionItem, error) {
@@ -368,7 +374,7 @@ func prevLevel(r *gen.LatestMRRLogRow) level {
 // levelNow is what s adds while live at at, and whether its level is its
 // writer's to record: a canceled subscription whose MRR has ended keeps the
 // level it ended at.
-func levelNow(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, at time.Time) (level, bool, error) {
+func levelNow(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, primaryQty *int32, at time.Time) (level, bool, error) {
 	if s.PriceID == nil || s.Status == "canceled" && s.DeletedAt == nil && !endAhead(s, at) {
 		return level{}, false, nil
 	}
@@ -387,7 +393,11 @@ func levelNow(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, a
 	t := termsAt(versions[s.ID], p.ID, truncate(at))
 	l := level{currency: TermsCurrency(p, t), product: s.ProductID, price: *s.PriceID}
 	if adds(s) {
-		l.mrr = TermsMRR(s, p, t)
+		qty := s.Quantity
+		if qty == nil {
+			qty = primaryQty
+		}
+		l.mrr = ItemTermsMRR(qty, p, t)
 	}
 	return l, true, nil
 }

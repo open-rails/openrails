@@ -297,6 +297,61 @@ func (q *Queries) InsertSubscriptionItemChange(ctx context.Context, arg InsertSu
 	return err
 }
 
+const listAllSubscriptionItems = `-- name: ListAllSubscriptionItems :many
+SELECT merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, tier_group, quantity, access_duration_hours_snapshot, provider_access_default_snapshot, rail_item_id, pending_price_id, pending_quantity, pending_remove, pending_effective_at, pending_at, subscription_live_engine, created_at, updated_at, removed_at FROM billing.subscription_items
+WHERE merchant_id = $1::uuid
+  AND subscription_id = $2::uuid
+ORDER BY (removed_at IS NOT NULL), "position", id
+`
+
+type ListAllSubscriptionItemsParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+func (q *Queries) ListAllSubscriptionItems(ctx context.Context, arg ListAllSubscriptionItemsParams) ([]BillingSubscriptionItem, error) {
+	rows, err := q.db.Query(ctx, listAllSubscriptionItems, arg.MerchantID, arg.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscriptionItem
+	for rows.Next() {
+		var i BillingSubscriptionItem
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.SubscriptionID,
+			&i.CustomerID,
+			&i.Position,
+			&i.IsPrimary,
+			&i.ProductID,
+			&i.PriceID,
+			&i.TierGroup,
+			&i.Quantity,
+			&i.AccessDurationHoursSnapshot,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailItemID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingRemove,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
+			&i.SubscriptionLiveEngine,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.RemovedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLiveSubscriptionItems = `-- name: ListLiveSubscriptionItems :many
 SELECT merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, tier_group, quantity, access_duration_hours_snapshot, provider_access_default_snapshot, rail_item_id, pending_price_id, pending_quantity, pending_remove, pending_effective_at, pending_at, subscription_live_engine, created_at, updated_at, removed_at FROM billing.subscription_items
 WHERE merchant_id = $1::uuid
@@ -649,7 +704,11 @@ DO UPDATE SET
     product_id = EXCLUDED.product_id,
     price_id = EXCLUDED.price_id,
     tier_group = EXCLUDED.tier_group,
-    quantity = EXCLUDED.quantity,
+    quantity = CASE
+        WHEN billing.subscription_items.rail_item_id IS NOT NULL AND EXCLUDED.quantity IS NULL
+            THEN billing.subscription_items.quantity
+        ELSE EXCLUDED.quantity
+    END,
     access_duration_hours_snapshot = EXCLUDED.access_duration_hours_snapshot,
     provider_access_default_snapshot = EXCLUDED.provider_access_default_snapshot,
     pending_price_id = EXCLUDED.pending_price_id,

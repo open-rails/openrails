@@ -308,6 +308,10 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 	return row, err
 }
 
+// ErrSubscriptionOperationInFlight is returned when an unresolved subscription
+// change, item mutation, or provider cancel already owns the subscription.
+var ErrSubscriptionOperationInFlight = errors.New("intents: subscription operation already in flight")
+
 // stripeScheduleWrite names the operations that set a Stripe subscription's
 // cancel_at_period_end, which run in the order they commit.
 func stripeScheduleWrite(intentType, rail string) bool {
@@ -389,14 +393,42 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 	// provenance (for example an existing subscription pinned to an account).
 	var row gen.BillingAction
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		// A Stripe cancel or resume is inserted under its subscription's row
-		// lock, so its created_at orders it after every one committed before.
-		if stripeScheduleWrite(p.IntentType, p.Provider) && p.SubscriptionID != nil {
+		// A Stripe cancel, resume, or subscription item mutation is inserted
+		// under its subscription's row lock so concurrent mutations serialize.
+		if (stripeScheduleWrite(p.IntentType, p.Provider) || p.IntentType == TypeStripeSubscriptionItem) && p.SubscriptionID != nil {
 			if _, err := subscriptions.NewSubscriptionRepo(s.db.NewWithPgxTx(tx)).GetByIDForUpdate(ctx, *p.SubscriptionID); err != nil {
 				return fmt.Errorf("intents: lock subscription for %s: %w", p.IntentType, err)
 			}
 		}
 		q := s.db.NewWithPgxTx(tx).Gen(ctx)
+		if p.IntentType == TypeStripeSubscriptionItem && p.SubscriptionID != nil {
+			if existing, kerr := q.GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{
+				MerchantID:     p.MerchantID,
+				IdempotencyKey: p.IdempotencyKey,
+			}); kerr == nil {
+				row = existing
+				return nil
+			} else if !errors.Is(kerr, pgx.ErrNoRows) {
+				return fmt.Errorf("intents: check idempotency key for %s: %w", p.IntentType, kerr)
+			}
+			if _, lerr := q.GetLiveTierChangeProviderIntent(ctx, gen.GetLiveTierChangeProviderIntentParams{
+				MerchantID:     p.MerchantID,
+				SubscriptionID: *p.SubscriptionID,
+			}); lerr == nil {
+				return ErrSubscriptionOperationInFlight
+			} else if !errors.Is(lerr, pgx.ErrNoRows) {
+				return fmt.Errorf("intents: check live subscription operation for %s: %w", p.IntentType, lerr)
+			}
+			if openCancel, cerr := q.HasOpenStripeOperation(ctx, gen.HasOpenStripeOperationParams{
+				MerchantID:     p.MerchantID,
+				SubscriptionID: *p.SubscriptionID,
+				IntentType:     TypeProviderCancel,
+			}); cerr != nil {
+				return fmt.Errorf("intents: check open provider cancel for %s: %w", p.IntentType, cerr)
+			} else if openCancel {
+				return ErrSubscriptionOperationInFlight
+			}
+		}
 		id := p.operationID
 		if id == uuid.Nil {
 			var idErr error

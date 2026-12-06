@@ -27,7 +27,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/ccbillmock"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -1200,16 +1199,23 @@ func TestPSPImport(t *testing.T) {
 		requireLanded(t, recs[seats])
 		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)))
 
-		// The refresh's read of the roster and Stripe's own event of it place
-		// it on no price either.
+		// Native Stripe convergence now supports multi-item subscriptions:
+		// Stripe's webhook event converges Alice's 2-item bundle onto one
+		// subscription with both items and both entitlements (replacing the
+		// old single-item "several_prices" quarantine on subscription_converge).
 		refreshMerchant(t, iw.fleet, iw.alpha.MerchantID().UUID())
 		body := stripeNotice(t, "evt_bundle", "customer.subscription.updated", stripemock.Object{"id": bundle, "object": "subscription"})
 		status, raw := callback(t, iw.authorityWorld, "acct_import", body, stripeSignature(body, "whsec_import"))
 		require.Equal(t, http.StatusOK, status, raw)
 		settle(t, iw.fleet, "openrails.subscription_converge")
-		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)), "nothing lands it on its first item's price")
-		unattributed := onlyIncident(t, iw.world, incidents.OrphanUnattributed)
-		require.Equal(t, "several_prices", unattributed.Subject)
+		aliceSubs := iw.subscriptions(t, customerOf(iw.alice))
+		require.Len(t, aliceSubs, 1, "multi-item Stripe subscription converges cleanly")
+		aliceItems := collectSubItems(t, iw.alpha, aliceSubs[0].ID)
+		require.Len(t, aliceItems, 2)
+		require.NotNil(t, aliceItems[0].RailItemID)
+		require.NotNil(t, aliceItems[1].RailItemID)
+		require.True(t, iw.entitled(t, customerOf(iw.alice), "member:basic"))
+		require.True(t, iw.entitled(t, customerOf(iw.alice), "member:addon"))
 
 		// Stripe's seats are its own: the subscription is its price's.
 		iw.converge(t, customerOf(iw.bob), seats)

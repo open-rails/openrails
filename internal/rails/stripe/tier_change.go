@@ -80,14 +80,103 @@ func (s *StripeService) GetSubscriptionState(ctx context.Context, subscriptionID
 	if status >= 400 {
 		return StripeSubscriptionState{}, false, parseStripeAPIError(status, body)
 	}
-	state, err := parseStripeSubscriptionState(body)
+	state, hasMore, err := parseStripeSubscriptionStateWithMore(body)
 	if err != nil {
 		return StripeSubscriptionState{}, false, err
+	}
+	if hasMore {
+		allItems, err := s.listSubscriptionStateItems(ctx, state.ID, state.Items)
+		if err != nil {
+			return StripeSubscriptionState{}, false, err
+		}
+		state.Items = allItems
+		if state.ItemID == "" && len(state.Items) > 0 {
+			state.ItemID, state.PriceID = state.Items[0].ID, state.Items[0].PriceID
+		}
 	}
 	return state, true, nil
 }
 
+func (s *StripeService) listSubscriptionStateItems(ctx context.Context, subscriptionID string, initial []rails.StripeSubscriptionItemState) ([]rails.StripeSubscriptionItemState, error) {
+	items := make([]rails.StripeSubscriptionItemState, 0, len(initial)+10)
+	seen := make(map[string]struct{}, len(initial)+10)
+	var cursor string
+	for _, it := range initial {
+		if it.ID != "" {
+			seen[it.ID] = struct{}{}
+			cursor = it.ID
+		}
+		items = append(items, it)
+	}
+	for {
+		params := url.Values{
+			"subscription": {subscriptionID},
+			"limit":        {"100"},
+		}
+		if cursor != "" {
+			params.Set("starting_after", cursor)
+		}
+		body, status, err := s.stripeGet(ctx, "/v1/subscription_items", params)
+		if err != nil {
+			return nil, fmt.Errorf("stripe list subscription items %s: %w", subscriptionID, err)
+		}
+		if status >= 400 {
+			return nil, parseStripeAPIError(status, body)
+		}
+		var page struct {
+			HasMore bool `json:"has_more"`
+			Data    []struct {
+				ID       string `json:"id"`
+				Quantity *int   `json:"quantity"`
+				Price    struct {
+					ID string `json:"id"`
+				} `json:"price"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, fmt.Errorf("parse stripe subscription items page for %s: %w", subscriptionID, err)
+		}
+		if len(page.Data) == 0 {
+			break
+		}
+		lastID := ""
+		for _, item := range page.Data {
+			id := strings.TrimSpace(item.ID)
+			if id != "" {
+				lastID = id
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+			}
+			st := rails.StripeSubscriptionItemState{
+				ID:             id,
+				SubscriptionID: subscriptionID,
+				PriceID:        strings.TrimSpace(item.Price.ID),
+			}
+			if item.Quantity != nil && *item.Quantity > 0 {
+				q := *item.Quantity
+				st.Quantity = &q
+			}
+			items = append(items, st)
+		}
+		if !page.HasMore {
+			break
+		}
+		if lastID == "" || lastID == cursor {
+			return nil, fmt.Errorf("stripe subscription items pagination did not advance for %s", subscriptionID)
+		}
+		cursor = lastID
+	}
+	return items, nil
+}
+
 func parseStripeSubscriptionState(body []byte) (StripeSubscriptionState, error) {
+	state, _, err := parseStripeSubscriptionStateWithMore(body)
+	return state, err
+}
+
+func parseStripeSubscriptionStateWithMore(body []byte) (StripeSubscriptionState, bool, error) {
 	var raw struct {
 		ID          string            `json:"id"`
 		Status      string            `json:"status"`
@@ -97,9 +186,11 @@ func parseStripeSubscriptionState(body []byte) (StripeSubscriptionState, error) 
 		Schedule    json.RawMessage   `json:"schedule"`
 		Invoice     json.RawMessage   `json:"latest_invoice"`
 		Items       struct {
-			Data []struct {
-				ID    string `json:"id"`
-				Price struct {
+			HasMore bool `json:"has_more"`
+			Data    []struct {
+				ID       string `json:"id"`
+				Quantity *int   `json:"quantity"`
+				Price    struct {
 					ID string `json:"id"`
 				} `json:"price"`
 				PeriodStart int64 `json:"current_period_start"`
@@ -108,10 +199,10 @@ func parseStripeSubscriptionState(body []byte) (StripeSubscriptionState, error) 
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return StripeSubscriptionState{}, fmt.Errorf("parse stripe subscription: %w", err)
+		return StripeSubscriptionState{}, false, fmt.Errorf("parse stripe subscription: %w", err)
 	}
 	if strings.TrimSpace(raw.ID) == "" {
-		return StripeSubscriptionState{}, errors.New("stripe subscription response has no id")
+		return StripeSubscriptionState{}, false, errors.New("stripe subscription response has no id")
 	}
 	out := StripeSubscriptionState{ID: raw.ID, Status: raw.Status,
 		InternalPriceID: strings.TrimSpace(raw.Metadata["internal_price_id"]),
@@ -121,13 +212,26 @@ func parseStripeSubscriptionState(body []byte) (StripeSubscriptionState, error) 
 	// subscription itself.
 	out.PeriodStart, out.PeriodEnd = raw.PeriodStart, raw.PeriodEnd
 	if len(raw.Items.Data) > 0 {
+		out.Items = make([]rails.StripeSubscriptionItemState, 0, len(raw.Items.Data))
+		for _, item := range raw.Items.Data {
+			st := rails.StripeSubscriptionItemState{
+				ID:             strings.TrimSpace(item.ID),
+				SubscriptionID: raw.ID,
+				PriceID:        strings.TrimSpace(item.Price.ID),
+			}
+			if item.Quantity != nil && *item.Quantity > 0 {
+				q := *item.Quantity
+				st.Quantity = &q
+			}
+			out.Items = append(out.Items, st)
+		}
 		item := raw.Items.Data[0]
 		out.ItemID, out.PriceID = strings.TrimSpace(item.ID), strings.TrimSpace(item.Price.ID)
 		if item.PeriodEnd > 0 {
 			out.PeriodStart, out.PeriodEnd = item.PeriodStart, item.PeriodEnd
 		}
 	}
-	return out, nil
+	return out, raw.Items.HasMore, nil
 }
 
 // stripeObjectID reads an expandable reference: a bare id string or an

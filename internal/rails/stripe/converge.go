@@ -2,6 +2,7 @@ package stripe
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
+	"github.com/open-rails/openrails/billing"
+	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -122,16 +125,23 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 			return sub.CustomerID, err
 		}
 	} else {
+		itemsRes, err := s.resolveFetchedItems(ctx, rec)
+		if err != nil {
+			return sub.CustomerID, fmt.Errorf("stripe converge: %s: %w", railSubID, err)
+		}
+		if err := s.applyFetchedMirrorFacts(ctx, railSubID, rec, itemsRes, now); err != nil {
+			return sub.CustomerID, err
+		}
+		// Reload: mirror facts may have moved items, price, or cancel marks.
+		if reloaded, rerr := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID); rerr == nil {
+			sub = reloaded
+		}
 		deferred, err := s.recordFetchedBills(ctx, sub, rec, reader, now)
 		if err != nil {
 			return sub.CustomerID, err
 		}
-		if err := s.applyFetchedMirrorFacts(ctx, railSubID, rec, deferred, now); err != nil {
+		if err := s.reconcileOrphanStatus(ctx, sub, rec, itemsRes, deferred, now); err != nil {
 			return sub.CustomerID, err
-		}
-		// Reload: the mirror facts may have moved price/cancel marks.
-		if reloaded, rerr := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID); rerr == nil {
-			sub = reloaded
 		}
 		// A charge Stripe made after a final cancel is a person's to refund,
 		// and a member's subscription is stopped there.
@@ -152,13 +162,12 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 
 // createFromFetchedRecord is the signup/first-invoice leg: a Stripe checkout
 // subscription has no local row until its first paid invoice. All facts come
-// from the FETCHED record (metadata stamped by purchase, latest invoice). A
-// live subscription it cannot land is kept as an orphan of its cause: price
+// from the FETCHED record (metadata stamped by purchase, items, latest invoice).
+// A live subscription it cannot land is kept as an orphan of its cause: price
 // first (one mapping places many), then the customer, never guessed and never
-// by email. One billing several prices is unattributed: no mapping places it.
-// One canceled after its first invoice was paid lands too when it can, its
-// bills recorded, then ends as Stripe says; one that cannot is forgotten, as
-// an ended subscription raises nothing.
+// by email. One canceled after its first invoice was paid lands too when it
+// can, its bills recorded, then ends as Stripe says; one that cannot is
+// forgotten, as an ended subscription raises nothing.
 func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, railSubID string, rec StripeLivenessRecord, reader *HTTPStripeLivenessProber, now time.Time) (uuid.UUID, error) {
 	status := strings.ToLower(strings.TrimSpace(rec.Status))
 	if !rec.LatestInvoicePaid || (status != "active" && status != "trialing" && status != "canceled") {
@@ -176,30 +185,31 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	}
 	u := webhooks.UnplacedSubscription{PSP: pspID, Rail: string(models.RailStripe), Ref: railSubID, Price: rec.PriceID, Customer: rec.CustomerID, Unheld: true,
 		Facts: map[string]any{"status": rec.Status, "latest_invoice": rec.LatestInvoiceID}}
-	// A subscription is held on one price: one billing several lands on none.
-	if rec.Items > 1 {
-		if status == "canceled" {
-			return uuid.Nil, webhooks.ForgetUnplacedSubscription(ctx, s.DB, string(models.RailStripe), railSubID)
-		}
-		u.Facts["prices"] = rec.Items
-		return uuid.Nil, u.Unattributed(ctx, s.DB, "several_prices")
-	}
+	ended := status == "canceled"
 
-	priceID, _, unmapped, err := s.resolveFetchedPrice(ctx, rec)
+	itemsRes, err := s.resolveFetchedItems(ctx, rec)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("stripe converge: %s: %w", railSubID, err)
 	}
-	ended := status == "canceled"
-	if unmapped && ended {
-		return uuid.Nil, webhooks.ForgetUnplacedSubscription(ctx, s.DB, string(models.RailStripe), railSubID)
+	if itemsRes.QuarantineKey != "" {
+		if ended {
+			return uuid.Nil, webhooks.ForgetUnplacedSubscription(ctx, s.DB, string(models.RailStripe), railSubID)
+		}
+		maps.Copy(u.Facts, itemsRes.QuarantineFacts)
+		return uuid.Nil, u.Unattributed(ctx, s.DB, itemsRes.QuarantineKey)
 	}
-	if unmapped {
-		// The subscription's item states its price: its record keeps it.
-		if terms, err := providercatalog.StripePrice(rec.Price); err == nil {
+	if itemsRes.UnmappedPriceID != "" {
+		if ended {
+			return uuid.Nil, webhooks.ForgetUnplacedSubscription(ctx, s.DB, string(models.RailStripe), railSubID)
+		}
+		u.Price = itemsRes.UnmappedPriceID
+		if terms, err := providercatalog.StripePrice(itemsRes.UnmappedPrice); err == nil {
 			u.Facts["terms"] = terms.Stated()
 		}
-		return uuid.Nil, u.Keep(ctx, s.DB, blocks.PriceUnmapped(pspID, rec.PriceID))
+		return uuid.Nil, u.Keep(ctx, s.DB, blocks.PriceUnmapped(pspID, itemsRes.UnmappedPriceID))
 	}
+	primary := itemsRes.Items[0]
+	priceID := primary.Price.ID
 
 	userID := normalize.FirstNonEmpty(rec.Metadata["user_id"], rec.Metadata["userId"], rec.Metadata["uid"])
 	if userID == "" && s.DB != nil && rec.CustomerID != "" {
@@ -259,6 +269,12 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		if sub, err = subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID); err != nil {
 			return err
 		}
+		// Sync all Stripe items (primary + add-ons with rail_item_id and
+		// quantities) BEFORE recording the initial bill so multi-line invoice
+		// lines link to their subscription_item_id immediately.
+		if err := subscriptions.SyncProviderItemsTx(ctx, d, s.SubscriptionLifecycleService, sub, toProviderItems(itemsRes.Items), true, now); err != nil {
+			return err
+		}
 		_, err = RecordStripeBill(ctx, d, sub, invoice, now)
 		return err
 	})
@@ -269,9 +285,12 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	if err != nil {
 		return sub.CustomerID, err
 	}
-	s.Log.InfoContext(ctx, "stripe converge: membership created from fetched record", "rail_subscription_id", railSubID, "subscription_id", sub.ID, "user_id", userID)
+	s.Log.InfoContext(ctx, "stripe converge: membership created from fetched record", "rail_subscription_id", railSubID, "subscription_id", sub.ID, "user_id", userID, "items", len(itemsRes.Items))
 	if price := firstDeferred(deferred); price != "" {
 		return sub.CustomerID, s.keepDeferred(ctx, sub, rec, price, deferred[price], now)
+	}
+	if err := webhooks.ForgetUnplacedSubscription(ctx, s.DB, string(models.RailStripe), railSubID); err != nil {
+		return sub.CustomerID, err
 	}
 	if ended {
 		landed, err := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID)
@@ -287,31 +306,204 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 	return sub.CustomerID, nil
 }
 
-// resolveFetchedPrice maps the fetched record to a local price: metadata
-// internal_price_id (purchase-stamped) first, then the Stripe price id.
-// unmapped is a Stripe price no price of ours binds; a lookup failure is an
-// error.
-func (s *StripeConvergeService) resolveFetchedPrice(ctx context.Context, rec StripeLivenessRecord) (uuid.UUID, *models.Price, bool, error) {
-	if idStr := normalize.FirstNonEmpty(rec.Metadata["internal_price_id"], rec.Metadata["price_id"]); idStr != "" {
-		if priceID, err := uuid.Parse(idStr); err == nil {
-			price, err := s.PriceService.GetByID(ctx, priceID)
-			if err != nil {
-				return uuid.Nil, nil, false, fmt.Errorf("price lookup failed: %w", err)
+type resolvedStripeItem struct {
+	StripeItemID  string
+	StripePriceID string
+	Price         *models.Price
+	Product       *models.Product
+	Quantity      *int
+}
+
+type fetchedItemsResolution struct {
+	Items           []resolvedStripeItem
+	UnmappedPriceID string
+	UnmappedPrice   json.RawMessage
+	QuarantineKey   string
+	QuarantineFacts map[string]any
+}
+
+// resolveFetchedItems resolves every Stripe subscription item onto a local
+// catalog price + product, enforcing MaxSubscriptionItems and detecting
+// duplicate product_id / tier_group across items before any DB write.
+func (s *StripeConvergeService) resolveFetchedItems(ctx context.Context, rec StripeLivenessRecord) (fetchedItemsResolution, error) {
+	rawItems := rec.Items
+	if len(rawItems) == 0 && (rec.PriceID != "" || normalize.FirstNonEmpty(rec.Metadata["internal_price_id"], rec.Metadata["price_id"]) != "") {
+		rawItems = []StripeLivenessItem{{PriceID: rec.PriceID, Price: rec.Price}}
+	}
+	if len(rawItems) == 0 {
+		return fetchedItemsResolution{}, fmt.Errorf("unable to resolve price from fetched subscription")
+	}
+	if len(rawItems) > billing.MaxSubscriptionItems {
+		return fetchedItemsResolution{
+			QuarantineKey:   "too_many_items",
+			QuarantineFacts: map[string]any{"items": len(rawItems), "max_items": billing.MaxSubscriptionItems},
+		}, nil
+	}
+
+	resolved := make([]resolvedStripeItem, 0, len(rawItems))
+	seenProducts := make(map[uuid.UUID]struct{}, len(rawItems))
+	seenTierGroups := make(map[string]struct{}, len(rawItems))
+
+	for i, item := range rawItems {
+		price, unmapped, err := s.resolveItemPrice(ctx, rec, item, len(rawItems) == 1 && i == 0)
+		if err != nil {
+			return fetchedItemsResolution{}, err
+		}
+		if unmapped {
+			return fetchedItemsResolution{
+				UnmappedPriceID: item.PriceID,
+				UnmappedPrice:   item.Price,
+			}, nil
+		}
+		product, err := s.ProductService.GetByID(ctx, price.ProductID)
+		if err != nil {
+			return fetchedItemsResolution{}, fmt.Errorf("product %s lookup: %w", price.ProductID, err)
+		}
+		if _, dup := seenProducts[product.ID]; dup {
+			return fetchedItemsResolution{
+				QuarantineKey: "duplicate_item_product",
+				QuarantineFacts: map[string]any{
+					"product_id":      product.ID.String(),
+					"stripe_price_id": item.PriceID,
+					"items":           len(rawItems),
+				},
+			}, nil
+		}
+		seenProducts[product.ID] = struct{}{}
+		if product.TierGroup != nil {
+			if tg := strings.TrimSpace(*product.TierGroup); tg != "" {
+				if _, dup := seenTierGroups[tg]; dup {
+					return fetchedItemsResolution{
+						QuarantineKey: "duplicate_item_tier_group",
+						QuarantineFacts: map[string]any{
+							"tier_group":      tg,
+							"product_id":      product.ID.String(),
+							"stripe_price_id": item.PriceID,
+							"items":           len(rawItems),
+						},
+					}, nil
+				}
+				seenTierGroups[tg] = struct{}{}
 			}
-			return priceID, price, false, nil
+		}
+		var qty *int
+		if item.Quantity != nil {
+			if *item.Quantity > catalogwire.MaxQuantity {
+				return fetchedItemsResolution{
+					QuarantineKey: "item_quantity_out_of_range",
+					QuarantineFacts: map[string]any{
+						"stripe_item_id":  item.ID,
+						"stripe_price_id": item.PriceID,
+						"quantity":        *item.Quantity,
+						"max_quantity":    catalogwire.MaxQuantity,
+					},
+				}, nil
+			}
+			if *item.Quantity > 1 || price.Quantity != nil {
+				q := *item.Quantity
+				qty = &q
+			}
+		}
+		resolved = append(resolved, resolvedStripeItem{
+			StripeItemID:  item.ID,
+			StripePriceID: item.PriceID,
+			Price:         price,
+			Product:       product,
+			Quantity:      qty,
+		})
+	}
+	return fetchedItemsResolution{Items: resolved}, nil
+}
+
+func (s *StripeConvergeService) resolveItemPrice(ctx context.Context, rec StripeLivenessRecord, item StripeLivenessItem, allowMetadataFallback bool) (*models.Price, bool, error) {
+	if allowMetadataFallback {
+		if idStr := normalize.FirstNonEmpty(rec.Metadata["internal_price_id"], rec.Metadata["price_id"]); idStr != "" {
+			if priceID, err := uuid.Parse(idStr); err == nil {
+				price, err := s.PriceService.GetByID(ctx, priceID)
+				if err != nil {
+					return nil, false, fmt.Errorf("price lookup failed: %w", err)
+				}
+				return price, false, nil
+			}
 		}
 	}
-	if rec.PriceID != "" {
-		price, err := s.PriceService.GetByStripePriceID(ctx, rec.PriceID)
+	if item.PriceID != "" {
+		price, err := s.PriceService.GetByStripePriceID(ctx, item.PriceID)
 		if db.IsNotFound(err) {
-			return uuid.Nil, nil, true, nil
+			return nil, true, nil
 		}
 		if err != nil {
-			return uuid.Nil, nil, false, fmt.Errorf("stripe price %s lookup: %w", rec.PriceID, err)
+			return nil, false, fmt.Errorf("stripe price %s lookup: %w", item.PriceID, err)
 		}
-		return price.ID, price, false, nil
+		return price, false, nil
 	}
-	return uuid.Nil, nil, false, fmt.Errorf("unable to resolve price from fetched subscription")
+	return nil, false, fmt.Errorf("unable to resolve price from fetched subscription item %s", item.ID)
+}
+
+// orderResolvedItemsForSubscription picks the primary item deterministically:
+// existing live primary row matching rail_item_id, else existing live primary
+// row matching price_id, else sub.PriceID, else items[0]. Remaining items keep
+// their Stripe order.
+func orderResolvedItemsForSubscription(items []resolvedStripeItem, sub *models.Subscription, liveItems []gen.BillingSubscriptionItem) []resolvedStripeItem {
+	if len(items) <= 1 {
+		return items
+	}
+	primaryIdx := -1
+	var existingPrimary *gen.BillingSubscriptionItem
+	for i := range liveItems {
+		if liveItems[i].IsPrimary {
+			existingPrimary = &liveItems[i]
+			break
+		}
+	}
+	if existingPrimary != nil && existingPrimary.RailItemID != nil {
+		for i, it := range items {
+			if it.StripeItemID != "" && it.StripeItemID == *existingPrimary.RailItemID {
+				primaryIdx = i
+				break
+			}
+		}
+	}
+	if primaryIdx < 0 && existingPrimary != nil && existingPrimary.PriceID != nil {
+		for i, it := range items {
+			if it.Price.ID == *existingPrimary.PriceID {
+				primaryIdx = i
+				break
+			}
+		}
+	}
+	if primaryIdx < 0 && sub != nil && sub.PriceID != uuid.Nil {
+		for i, it := range items {
+			if it.Price.ID == sub.PriceID {
+				primaryIdx = i
+				break
+			}
+		}
+	}
+	if primaryIdx <= 0 {
+		return items
+	}
+	ordered := make([]resolvedStripeItem, 0, len(items))
+	ordered = append(ordered, items[primaryIdx])
+	for i, it := range items {
+		if i != primaryIdx {
+			ordered = append(ordered, it)
+		}
+	}
+	return ordered
+}
+
+func toProviderItems(items []resolvedStripeItem) []subscriptions.ProviderSubscriptionItem {
+	out := make([]subscriptions.ProviderSubscriptionItem, 0, len(items))
+	for _, it := range items {
+		out = append(out, subscriptions.ProviderSubscriptionItem{
+			RailItemID: it.StripeItemID,
+			Price:      it.Price,
+			Product:    it.Product,
+			Quantity:   it.Quantity,
+		})
+	}
+	return out
 }
 
 // recordFetchedBills walks the complete subscription history and fetches each
@@ -375,21 +567,17 @@ func (s *StripeConvergeService) keepDeferred(ctx context.Context, sub *models.Su
 // vocabulary, under the row lock and through the lifecycle machine:
 //   - a portal cancel at period end is the user's period-end cancel;
 //   - a portal resume undoes only that user cancel, inside the paid period;
-//   - a price move takes effect only with a paid invoice for the new price;
-//     a move onto an unmapped price keeps the paid tier and waits as an
-//     orphan of the price until it is mapped.
-//
-// Its orphan record clears only once no bill waits on an unmapped price.
-func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, railSubID string, rec StripeLivenessRecord, deferred map[string][]string, now time.Time) error {
-	var (
-		waiting *models.Subscription
-		waitOn  string
-	)
+//   - all live Stripe items (primary + add-ons with rail_item_id and seats)
+//     converge onto billing.subscription_items, with primary price moves still
+//     gated on a paid invoice for the new price; an unmapped price or invalid
+//     duplicate product/tier_group keeps the paid state intact and holds an
+//     orphan until resolved.
+func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, railSubID string, rec StripeLivenessRecord, itemsRes fetchedItemsResolution, now time.Time) error {
 	status := strings.ToLower(strings.TrimSpace(rec.Status))
 	remoteAlive := status == "active" || status == "trialing"
 	ended := status == "canceled" || status == "incomplete_expired"
 
-	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		subRepo := subscriptions.NewSubscriptionRepo(txdb)
 		sub, err := subRepo.GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailStripe), railSubID)
@@ -430,37 +618,60 @@ func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, rai
 			}
 		}
 
-		var price *models.Price
-		unmapped := false
-		if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd && !ended && rec.PriceID != "" {
-			if price, unmapped, err = s.paidPriceMove(ctx, sub, rec); err != nil {
-				return err
-			}
-		}
-		switch {
-		case len(deferred) > 0:
-			waiting, waitOn = sub, firstDeferred(deferred)
-		case unmapped:
-			waiting, waitOn = sub, rec.PriceID
-		default:
-			if err := webhooks.ForgetUnplacedInTx(ctx, gen.New(tx), sub.MerchantID, sub.PspID, blocks.OrphanSubject(blocks.OrphanSubscription, rails.SubscriptionKey(string(models.RailStripe), railSubID))); err != nil {
-				return err
-			}
-		}
-		if price == nil {
+		if sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd || ended {
 			return nil
 		}
-		if err := subscriptions.AdoptProviderPrice(ctx, txdb, sub, price, now, s.Clock); err != nil {
+		if itemsRes.UnmappedPriceID != "" {
+			s.Log.WarnContext(ctx, "stripe converge: Stripe subscription contains an unmapped price; keeping current items", "stripe_price_id", itemsRes.UnmappedPriceID, "subscription_id", sub.ID)
+			return nil
+		}
+		if itemsRes.QuarantineKey != "" {
+			s.Log.WarnContext(ctx, "stripe converge: Stripe subscription items quarantined; keeping current items", "quarantine", itemsRes.QuarantineKey, "subscription_id", sub.ID)
+			return nil
+		}
+		if len(itemsRes.Items) == 0 {
+			return nil
+		}
+
+		liveItems, err := gen.New(tx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("stripe converge: load live items: %w", err)
+		}
+		ordered := orderResolvedItemsForSubscription(itemsRes.Items, sub, liveItems)
+		primary := ordered[0]
+		allowPrimaryMove := primary.Price.ID == sub.PriceID || (rec.LatestInvoicePaid && slices.Contains(rec.LatestInvoicePriceIDs, primary.StripePriceID))
+		if !allowPrimaryMove {
+			s.Log.InfoContext(ctx, "stripe converge: price moved at Stripe without a paid invoice for it; keeping the paid tier", "stripe_price_id", primary.StripePriceID, "subscription_id", sub.ID, "invoice", rec.LatestInvoiceID)
+		}
+		if err := subscriptions.SyncProviderItemsTx(ctx, txdb, s.SubscriptionLifecycleService, sub, toProviderItems(ordered), allowPrimaryMove, now); err != nil {
 			return fmt.Errorf("stripe converge: %w", err)
 		}
 		return nil
-	}); err != nil {
-		return err
+	})
+}
+
+func (s *StripeConvergeService) reconcileOrphanStatus(ctx context.Context, sub *models.Subscription, rec StripeLivenessRecord, itemsRes fetchedItemsResolution, deferred map[string][]string, now time.Time) error {
+	status := strings.ToLower(strings.TrimSpace(rec.Status))
+	ended := status == "canceled" || status == "incomplete_expired"
+	switch {
+	case !ended && itemsRes.QuarantineKey != "":
+		facts := map[string]any{"subscription_id": sub.ID, "held_price_id": sub.PriceID, "status": rec.Status}
+		maps.Copy(facts, itemsRes.QuarantineFacts)
+		u := webhooks.UnplacedSubscription{PSP: sub.PspID, Rail: string(models.RailStripe), Ref: sub.RailSubscriptionID, Price: rec.PriceID, Customer: rec.CustomerID, Facts: facts}
+		return u.Unattributed(ctx, s.DB, itemsRes.QuarantineKey)
+	case len(deferred) > 0:
+		price := firstDeferred(deferred)
+		return s.keepDeferred(ctx, sub, rec, price, deferred[price], now)
+	case !ended && itemsRes.UnmappedPriceID != "":
+		return s.keepDeferred(ctx, sub, rec, itemsRes.UnmappedPriceID, nil, now)
+	default:
+		return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return webhooks.ForgetUnplacedInTx(ctx, gen.New(tx), sub.MerchantID, sub.PspID, blocks.OrphanSubject(blocks.OrphanSubscription, rails.SubscriptionKey(string(models.RailStripe), sub.RailSubscriptionID)))
+		})
 	}
-	if waiting != nil {
-		return s.keepDeferred(ctx, waiting, rec, waitOn, deferred[waitOn], now)
-	}
-	return nil
 }
 
 // mirrorPortalCancel applies a Stripe portal cancel as the user's period-end
@@ -494,26 +705,4 @@ func (s *StripeConvergeService) mirrorPortalResume(ctx context.Context, txdb *db
 		return fmt.Errorf("stripe converge: write resume: %w", err)
 	}
 	return nil
-}
-
-// paidPriceMove returns the new local price when the Stripe price moved and
-// the latest paid invoice bills it. A portal upgrade whose invoice is still
-// open grants nothing. unmapped is a move onto a price no price of ours binds.
-func (s *StripeConvergeService) paidPriceMove(ctx context.Context, sub *models.Subscription, rec StripeLivenessRecord) (*models.Price, bool, error) {
-	price, err := s.PriceService.GetByStripePriceID(ctx, rec.PriceID)
-	if db.IsNotFound(err) {
-		s.Log.WarnContext(ctx, "stripe converge: price moved at Stripe onto an unmapped price; keeping the paid tier", "stripe_price_id", rec.PriceID, "subscription_id", sub.ID)
-		return nil, true, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("stripe converge: price %s lookup: %w", rec.PriceID, err)
-	}
-	if price.ID == sub.PriceID {
-		return nil, false, nil
-	}
-	if !rec.LatestInvoicePaid || !slices.Contains(rec.LatestInvoicePriceIDs, rec.PriceID) {
-		s.Log.InfoContext(ctx, "stripe converge: price moved at Stripe without a paid invoice for it; keeping the paid tier", "stripe_price_id", rec.PriceID, "subscription_id", sub.ID, "invoice", rec.LatestInvoiceID)
-		return nil, false, nil
-	}
-	return price, false, nil
 }

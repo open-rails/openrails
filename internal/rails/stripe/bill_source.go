@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
@@ -30,11 +31,11 @@ type StripeBill struct {
 // StripeBillLine retains the accepted line amount independently of quantity:
 // taxes, discounts and prorations must not be repriced through today's catalog.
 type StripeBillLine struct {
-	ID, PriceID, Description string
-	Quantity                 *int
-	Amount                   int64
-	PeriodStart, PeriodEnd   time.Time
-	Raw                      json.RawMessage
+	ID, PriceID, SubscriptionItemID, Description string
+	Quantity                                     *int
+	Amount                                       int64
+	PeriodStart, PeriodEnd                       time.Time
+	Raw                                          json.RawMessage
 }
 
 // StripeBillPayment is an actual invoice allocation with the verified Charge
@@ -199,12 +200,18 @@ func (p *HTTPStripeLivenessProber) ReadBill(ctx context.Context, invoiceID strin
 
 func parseStripeBillLine(raw json.RawMessage) (StripeBillLine, error) {
 	var line struct {
-		ID          string          `json:"id"`
-		Description string          `json:"description"`
-		Quantity    *int            `json:"quantity"`
-		Amount      int64           `json:"amount"`
-		Price       json.RawMessage `json:"price"`
-		Pricing     struct {
+		ID               string          `json:"id"`
+		Description      string          `json:"description"`
+		Quantity         *int            `json:"quantity"`
+		Amount           int64           `json:"amount"`
+		Price            json.RawMessage `json:"price"`
+		SubscriptionItem json.RawMessage `json:"subscription_item"`
+		Parent           struct {
+			SubscriptionItemDetails struct {
+				SubscriptionItem json.RawMessage `json:"subscription_item"`
+			} `json:"subscription_item_details"`
+		} `json:"parent"`
+		Pricing struct {
 			PriceDetails struct {
 				Price json.RawMessage `json:"price"`
 			} `json:"price_details"`
@@ -218,13 +225,17 @@ func parseStripeBillLine(raw json.RawMessage) (StripeBillLine, error) {
 	if priceID == "" {
 		priceID = stripeObjectID(line.Price)
 	}
+	subItemID := stripeObjectID(line.Parent.SubscriptionItemDetails.SubscriptionItem)
+	if subItemID == "" {
+		subItemID = stripeObjectID(line.SubscriptionItem)
+	}
 	if line.ID == "" {
 		return StripeBillLine{}, fmt.Errorf("Stripe invoice line has no identity")
 	}
 	if line.Quantity != nil && *line.Quantity <= 0 {
 		return StripeBillLine{}, fmt.Errorf("Stripe invoice line %s has invalid quantity", line.ID)
 	}
-	return StripeBillLine{ID: line.ID, PriceID: priceID, Description: line.Description, Quantity: line.Quantity, Amount: line.Amount,
+	return StripeBillLine{ID: line.ID, PriceID: priceID, SubscriptionItemID: subItemID, Description: line.Description, Quantity: line.Quantity, Amount: line.Amount,
 		PeriodStart: stripeBillTime(line.Period.Start), PeriodEnd: stripeBillTime(line.Period.End), Raw: raw}, nil
 }
 
@@ -374,6 +385,9 @@ func (p *HTTPStripeLivenessProber) billGet(ctx context.Context, path string, que
 	}
 	if transient.Status(resp.StatusCode) {
 		return nil, fmt.Errorf("read Stripe billing evidence: HTTP %d: %w", resp.StatusCode, transient.ErrUnavailable)
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("read Stripe billing evidence: HTTP %d: %w: %s", resp.StatusCode, rails.ErrKeyRefused, ParseStripeAPIError(body))
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("read Stripe billing evidence: HTTP %d", resp.StatusCode)

@@ -466,13 +466,15 @@ SELECT * FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
   AND intent_type = sqlc.arg(intent_type)::text AND payload->>'reservation_id' = sqlc.arg(reservation_id)::text;
 
--- The one unresolved tier change that owns a subscription
--- (actions_subscription_id_tier_change_subscription_key).
+-- The one unresolved tier change or Stripe subscription item mutation that
+-- owns a subscription (actions_subscription_id_tier_change_subscription_key).
 -- name: GetLiveTierChangeProviderIntent :one
 SELECT * FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
-  AND ((intent_type = 'tier_change' AND rail <> 'solana') OR intent_type = 'initial_membership')
-  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable');
+  AND ((intent_type = 'tier_change' AND rail <> 'solana') OR intent_type IN ('initial_membership', 'stripe_subscription_item'))
+  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+ORDER BY created_at DESC, id DESC
+LIMIT 1;
 
 -- name: LockProviderIntentForCollectionCompletion :one
 -- Call after acquiring the domain's customer/invoice locks, matching admission's

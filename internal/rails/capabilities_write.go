@@ -751,19 +751,30 @@ type StripeSubscriptionSummary struct {
 	ScheduleID      string
 }
 
+// StripeSubscriptionItemState is one Stripe subscription item (si_…) read back
+// or returned by Stripe's Subscription Items API.
+type StripeSubscriptionItemState struct {
+	ID             string `json:"id"`
+	SubscriptionID string `json:"subscription_id,omitempty"`
+	PriceID        string `json:"price_id,omitempty"`
+	Quantity       *int   `json:"quantity,omitempty"`
+	Deleted        bool   `json:"deleted,omitempty"`
+}
+
 // StripeSubscriptionState is one Stripe subscription read back by its exact id.
 // Field JSON tags are persisted in tier-change operation evidence.
 type StripeSubscriptionState struct {
-	ID              string `json:"id"`
-	Status          string `json:"status"`
-	ItemID          string `json:"item_id"`
-	PriceID         string `json:"price_id"`
-	InternalPriceID string `json:"internal_price_id,omitempty"`
-	TierChangeKey   string `json:"tier_change_key,omitempty"`
-	ScheduleID      string `json:"schedule_id,omitempty"`
-	LatestInvoiceID string `json:"latest_invoice_id,omitempty"`
-	PeriodStart     int64  `json:"period_start,omitempty"`
-	PeriodEnd       int64  `json:"period_end,omitempty"`
+	ID              string                        `json:"id"`
+	Status          string                        `json:"status"`
+	ItemID          string                        `json:"item_id"`
+	PriceID         string                        `json:"price_id"`
+	Items           []StripeSubscriptionItemState `json:"items,omitempty"`
+	InternalPriceID string                        `json:"internal_price_id,omitempty"`
+	TierChangeKey   string                        `json:"tier_change_key,omitempty"`
+	ScheduleID      string                        `json:"schedule_id,omitempty"`
+	LatestInvoiceID string                        `json:"latest_invoice_id,omitempty"`
+	PeriodStart     int64                         `json:"period_start,omitempty"`
+	PeriodEnd       int64                         `json:"period_end,omitempty"`
 }
 
 // ErrTierChangeMismatch reports a provider object that exists but does not
@@ -901,6 +912,39 @@ type SubscriptionChangeAdapter interface {
 	UpdateScheduleAmount(ctx context.Context, target PSPTarget, subscriptionRef, currency string, amountMinor moneyutil.Cents, planPayments int) error
 	UpdateSchedulePlan(ctx context.Context, target PSPTarget, subscriptionRef, planID string) error
 	VerifyNamedPlan(ctx context.Context, target PSPTarget, planID, currency string, amountMinor moneyutil.Cents, hours, months *int) (bool, error)
+}
+
+// StripeCreateSubscriptionItemParams carries frozen inputs for POST /v1/subscription_items.
+type StripeCreateSubscriptionItemParams struct {
+	SubscriptionID    string
+	StripePriceID     string
+	Quantity          *int
+	ProrationBehavior string
+	IdempotencyKey    string
+}
+
+// StripeUpdateSubscriptionItemParams carries frozen inputs for POST /v1/subscription_items/{si_id}.
+type StripeUpdateSubscriptionItemParams struct {
+	ItemID            string
+	StripePriceID     string
+	Quantity          *int
+	ProrationBehavior string
+	IdempotencyKey    string
+}
+
+// StripeDeleteSubscriptionItemParams carries frozen inputs for DELETE /v1/subscription_items/{si_id}.
+type StripeDeleteSubscriptionItemParams struct {
+	ItemID            string
+	ProrationBehavior string
+	IdempotencyKey    string
+}
+
+// StripeSubscriptionItemAdapter executes provider-billed Stripe subscription
+// item mutations (add, update, remove) through Stripe's Subscription Items API.
+type StripeSubscriptionItemAdapter interface {
+	CreateSubscriptionItem(ctx context.Context, target PSPTarget, params StripeCreateSubscriptionItemParams) (StripeSubscriptionItemState, error)
+	UpdateSubscriptionItem(ctx context.Context, target PSPTarget, params StripeUpdateSubscriptionItemParams) (StripeSubscriptionItemState, error)
+	DeleteSubscriptionItem(ctx context.Context, target PSPTarget, params StripeDeleteSubscriptionItemParams) (StripeSubscriptionItemState, error)
 }
 
 // PriceMigrationBlockedError reports a deterministic provider refusal when

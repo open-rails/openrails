@@ -224,8 +224,15 @@ var operationShapes = func() map[string]shape {
 			"new_subscription_pda plan_owner treasury plan_id:plan mint_symbol amount_base_units:amount period_hours plan_created_at amount:amount currency upgrade " +
 			"first_charge_base_units:amount first_charge_micros:amount prepared_at"),
 		"tier_change.solana.result_evidence": keys("transaction_id never_landed").with(map[string]shape{"operator_resolution": resolution}),
-		"refund.payload":                     refundPayload,
-		"refund.result_evidence":             refundEvidence,
+		"stripe_subscription_item.payload": keys("action subscription_id customer_id stripe_subscription_id item_id rail_item_id price_id product_id product_name " +
+			"stripe_price_id from_price_id from_quantity quantity proration_behavior revoke_access currency amount_due_now:amount next_charge_amount:amount " +
+			"period_end request_digest:digest reason").with(map[string]shape{
+			"staff": keys("invoker reason"),
+		}),
+		"stripe_subscription_item.result_evidence": keys("action subscription_item_id rail_item_id stripe_price_id message via_verifier declined refusal refusal_code refusal_status destructive_before_effect").
+			with(map[string]shape{"operator_resolution": resolution}),
+		"refund.payload":         refundPayload,
+		"refund.result_evidence": refundEvidence,
 		"refund.ccbill.result_evidence": keys("rail_subscription_id amount results refund_refused raw_status timesRebilled refundsIssued voidsIssued " +
 			"chargebacksIssued via_verifier booked refund_sent_at refund_confirmed_at provider_reference destructive_no_effect destructive_before_effect").
 			with(map[string]shape{"operator_resolution": resolution}),
