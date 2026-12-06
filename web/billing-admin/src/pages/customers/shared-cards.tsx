@@ -5,6 +5,7 @@ import { Link } from "#orba/router"
 
 import { CursorPager } from "#orba/components/cursor-pager"
 import { CustomerName } from "#orba/components/customer-name"
+import { Button } from "#orba/components/ui/button"
 import {
   Card,
   CardContent,
@@ -20,6 +21,7 @@ import {
   TableRow,
 } from "#orba/components/ui/table"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
+import { errorText } from "#orba/lib/error-text"
 import {
   formatCard,
   formatCardExpiry,
@@ -36,10 +38,10 @@ import type {
 export function SharedCardsPage() {
   const { adminQueries } = useAdminServices()
   const pages = useUrlCursor(25)
-  const { data, isPending, isFetching } = useQuery(
+  const query = useQuery(
     adminQueries.sharedCards({}, pages.size, pages.cursor)
   )
-  const groups = data?.data ?? []
+  const groups = query.data?.data ?? []
   return (
     <div className="flex flex-col gap-4">
       <div className="grid gap-1">
@@ -54,10 +56,26 @@ export function SharedCardsPage() {
           />
         </p>
       </div>
-      {isPending ? (
+      {query.isPending ? (
         <p className="text-sm text-muted-foreground">
           <AdminMessage id={"Loading…"} />
         </p>
+      ) : query.error ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 text-sm text-destructive"
+        >
+          <span>{errorText(query.error).text}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            <AdminMessage id={"Retry"} />
+          </Button>
+        </div>
       ) : !groups.length ? (
         <p className="text-sm text-muted-foreground">
           <AdminMessage id={"No card is shared by two subscribed customers."} />
@@ -67,12 +85,14 @@ export function SharedCardsPage() {
           <SharedCardGroup key={`${pages.cursor}:${i}`} group={group} />
         ))
       )}
-      <CursorPager
-        pages={pages}
-        rows={groups.length}
-        nextCursor={data?.next_cursor}
-        busy={isFetching}
-      />
+      {!query.error && (
+        <CursorPager
+          pages={pages}
+          rows={groups.length}
+          nextCursor={query.data?.next_cursor}
+          busy={query.isFetching}
+        />
+      )}
     </div>
   )
 }

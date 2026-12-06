@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "#orba/components/ui/dialog"
 import { Input } from "#orba/components/ui/input"
+import { SecretInput } from "#orba/components/secret-input"
 import { Label } from "#orba/components/ui/label"
 import { Switch } from "#orba/components/ui/switch"
 import {
@@ -715,11 +716,9 @@ function CustodianDialog({
                   `; ${text(providerName)} ${text("last accepted it ")}${formatDate(apiKey.validated_at)}`}
               </p>
             )}
-            <Input
+            <SecretInput
               id={adminId("vault-private-key")}
-              type="password"
               name="private_key"
-              autoComplete="new-password"
               placeholder={text(
                 apiKey?.configured ? "Leave blank to keep" : ""
               )}

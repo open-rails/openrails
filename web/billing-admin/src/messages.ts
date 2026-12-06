@@ -234,8 +234,8 @@ export const billingAdminMessages = {
   " · exp ": " · exp ",
   " · owed": " · owed",
   " · theirs": " · theirs",
-  '"Not sent to provider" is fixed by publishing the catalog. Everything else is fixed under Settings, Payment providers.':
-    '"Not sent to provider" is fixed by publishing the catalog. Everything else is fixed under Settings, Payment providers.',
+  "Configure or enable a payment provider under Settings › PSPs, or update this price's selling methods.":
+    "Configure or enable a payment provider under Settings › PSPs, or update this price's selling methods.",
   ", an edit set": ", an edit set",
   ", before another action.": ", before another action.",
   ", deleted: ": ", deleted: ",
@@ -347,6 +347,10 @@ export const billingAdminMessages = {
     "This catalog comes from a file: change the file and apply it. You can still browse products and prices.",
   "Category / reason": "Category / reason",
   Change: "Change",
+  "Checkout not found": "Checkout not found",
+  "Checkout session": "Checkout session",
+  "Checkout sessions": "Checkout sessions",
+  "Choose a meter": "Choose a meter",
   "Choose a price": "Choose a price",
   "Choose a product": "Choose a product",
   Clear: "Clear",
@@ -614,8 +618,10 @@ export const billingAdminMessages = {
   "Leave blank to use the meter key.": "Leave blank to use the meter key.",
   "Leave the final limit blank for the unbounded tier.":
     "Leave the final limit blank for the unbounded tier.",
+  "Line items": "Line items",
   Lines: "Lines",
   "Loading billing…": "Loading billing…",
+  "Loading checkout…": "Loading checkout…",
   "Loading grants…": "Loading grants…",
   "Loading invoice profile…": "Loading invoice profile…",
   "Loading invoice…": "Loading invoice…",
@@ -678,6 +684,8 @@ export const billingAdminMessages = {
   "No active subscriptions.": "No active subscriptions.",
   "No contact": "No contact",
   "No billing activity yet.": "No billing activity yet.",
+  "No checkout sessions match these filters.":
+    "No checkout sessions match these filters.",
   "No wallet grants in this currency.": "No wallet grants in this currency.",
   "No declines in this range.": "No declines in this range.",
   "No default rate. Usage is recorded but is not billed by this meter.":
@@ -876,6 +884,8 @@ export const billingAdminMessages = {
   "Refund payment": "Refund payment",
   Refunded: "Refunded",
   Refunds: "Refunds",
+  "Refuse — further requests are refused once the allowance is exhausted.":
+    "Refuse — further requests are refused once the allowance is exhausted.",
   "Register event properties used by filters or matrix rates.":
     "Register event properties used by filters or matrix rates.",
   Remaining: "Remaining",
@@ -934,6 +944,7 @@ export const billingAdminMessages = {
   "Step ": "Step ",
   "Still matches": "Still matches",
   Subject: "Subject",
+  Submitted: "Submitted",
   Subscription: "Subscription",
   "Subscription not found.": "Subscription not found.",
   "Subscription:": "Subscription:",
@@ -1009,11 +1020,13 @@ export const billingAdminMessages = {
   "View all ": "View all ",
   "View billing details": "View billing details",
   "View customer usage invoices": "View customer usage invoices",
+  "View paid invoice": "View paid invoice",
   "View user account": "View user account",
   Volume: "Volume",
   Webhook: "Webhook",
   Webhooks: "Webhooks",
   "What the customer asked for": "What the customer asked for",
+  "When used up": "When used up",
   "Which provider would take the money if someone bought this right now, and why the others were passed over. This asks the same question a real purchase asks, without starting one.":
     "Which provider would take the money if someone bought this right now, and why the others were passed over. This asks the same question a real purchase asks, without starting one.",
   Why: "Why",

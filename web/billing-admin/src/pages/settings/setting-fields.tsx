@@ -25,7 +25,8 @@ export function ReadOnlyNotice() {
 }
 
 // EditActions is a section's Edit button, or Cancel and Save while editing.
-// Without edits it renders nothing.
+// Without edits it renders nothing. `form` must be the exact DOM id of the
+// target <form> (already wrapped with adminId(...) when the form uses adminId).
 export function EditActions({
   edits,
   editing,

@@ -4,9 +4,11 @@ import {
   CreditCardIcon,
   DashboardCircleIcon,
   Database01Icon,
+  Invoice01Icon,
   PackageIcon,
   RepeatIcon,
   Settings01Icon,
+  ShoppingCart01Icon,
   UserGroupIcon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons"
@@ -78,13 +80,13 @@ const billing: Entry[] = [
   {
     title: "Checkout sessions",
     path: "/checkout-sessions",
-    icon: CreditCardIcon,
+    icon: ShoppingCart01Icon,
     grant: support,
   },
   {
     title: "Invoices",
     path: "/invoices",
-    icon: CreditCardIcon,
+    icon: Invoice01Icon,
     grant: support,
     items: [
       { title: "Invoices", path: "/invoices" },
@@ -118,11 +120,10 @@ const billing: Entry[] = [
     ],
   },
   {
-    title: "Data",
+    title: "Provider imports",
     path: "/data/provider-imports",
     icon: Database01Icon,
     grant: config,
-    items: [{ title: "Provider imports", path: "/data/provider-imports" }],
   },
 ]
 
