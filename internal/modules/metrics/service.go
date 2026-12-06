@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
@@ -22,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
@@ -64,14 +66,23 @@ type Result = billing.MetricsResult
 // Zone is the accounting timezone of the merchant in context, UTC when no
 // settings are bound.
 func (s *Service) Zone(ctx context.Context) (*time.Location, error) {
+	zone, _, err := s.zoneAndRegistry(ctx)
+	return zone, err
+}
+
+func (s *Service) zoneAndRegistry(ctx context.Context) (*time.Location, currency.Registry, error) {
 	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
 	if errors.Is(err, merchantconfig.ErrNoSettings) {
-		return time.UTC, nil
+		return time.UTC, currency.Registry{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, currency.Registry{}, err
 	}
-	return time.LoadLocation(settings.Config.AccountingTimezone)
+	zone, err := time.LoadLocation(settings.Config.AccountingTimezone)
+	if err != nil {
+		return nil, currency.Registry{}, err
+	}
+	return zone, settings.Currencies, nil
 }
 
 // Execute runs a validated plan and returns the merged tabular result; a
@@ -87,16 +98,24 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.finalizeFreshness(ctx, plan, k, res, s.figures)
+}
+
+func (s *Service) finalizeFreshness(ctx context.Context, plan *Plan, k *known, res *Result, figures func(context.Context, *Plan) (*Result, error)) (*Result, error) {
 	if plan.HasTime {
 		k.markSeries(plan, res.Rows)
 		k.markSeries(plan, res.CompareRows)
-		if err := s.heldBuckets(ctx, plan, k, res.Rows); err != nil {
+		if err := s.heldBucketsWith(ctx, plan, k, res.Rows, figures); err != nil {
 			return nil, err
 		}
-	} else if res, err = s.lastKnown(ctx, plan, k, res); err != nil {
-		return nil, err
+	} else {
+		var err error
+		res, err = s.lastKnownWith(ctx, plan, k, res, figures)
+		if err != nil {
+			return nil, err
+		}
 	}
-	res.Freshness, res.KnownThrough = k.list, k.knownThrough(plan)
+	res.Freshness, res.KnownThrough = slices.Clone(k.list), utcPtr(k.knownThrough(plan))
 	return res, nil
 }
 
@@ -137,8 +156,76 @@ func cloneRows(rows [][]any) [][]any {
 	return out
 }
 
+// ExecuteCTE runs a validated plan strictly via direct CTEs (never temp tables
+// or the result cache). Intended for parity verification against the temp-table
+// execution path.
+func (s *Service) ExecuteCTE(ctx context.Context, plan *Plan) (*Result, error) {
+	k, err := s.knownAt(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.executeCTE(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	return s.finalizeFreshness(ctx, plan, k, res, s.executeCTE)
+}
+
+func (s *Service) figuresCTE(ctx context.Context, plan *Plan) (*Result, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.cacheable(plan, mid.UUID()) {
+		res, err := s.cache.do(ctx, cacheKey(s.db.DataPool().Schema(), mid.UUID(), plan), func(ctx context.Context) (*Result, error) { return s.executeCTE(ctx, plan) })
+		return clone(res), err
+	}
+	return s.executeCTE(ctx, plan)
+}
+
+func (s *Service) executeCTE(ctx context.Context, plan *Plan) (*Result, error) {
+	return s.executeInSession(ctx, nil, plan)
+}
+
 func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
-	rows, truncated, err := s.runCut(ctx, plan)
+	if !usesEventStore(plan) && mrrLogExecutions(plan) >= 2 {
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var del delinquentSet
+		hasDel := false
+		if needsDelinquent(plan) {
+			del, err = s.delinquent(ctx, plan)
+			if err != nil {
+				return nil, err
+			}
+			hasDel = true
+		}
+		reg, hasReg, err := s.preloadRegistry(ctx, plan)
+		if err != nil {
+			return nil, err
+		}
+		var res *Result
+		err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			sess := newMRRSession(tx, mid.UUID(), plan.AsOf, del, hasDel, reg, hasReg)
+			var execErr error
+			res, execErr = s.executeInSession(ctx, sess, plan)
+			if execErr != nil {
+				return execErr
+			}
+			return sess.drop(ctx)
+		})
+		if errors.Is(err, mrrhistory.ErrTempTableUnavailable) {
+			return s.executeCTE(ctx, plan)
+		}
+		return res, err
+	}
+	return s.executeCTE(ctx, plan)
+}
+
+func (s *Service) executeInSession(ctx context.Context, sess *mrrSession, plan *Plan) (*Result, error) {
+	rows, truncated, err := s.runCutInSession(ctx, sess, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +250,7 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 		if prev.HasTime {
 			prev.Buckets, _ = calendarutil.Buckets(prev.From, prev.To, prev.Grain, prev.zone(), MaxBuckets)
 		}
-		prevRows, prevTruncated, err := s.runCut(ctx, &prev)
+		prevRows, prevTruncated, err := s.runCutInSession(ctx, sess, &prev)
 		if err != nil {
 			return nil, err
 		}
@@ -171,7 +258,7 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 		res.CompareRows = prevRows
 		res.Truncated = res.Truncated || prevTruncated
 		if !plan.HasTime {
-			if err := s.levelChanges(ctx, plan, prev.To, res); err != nil {
+			if err := s.levelChangesInSession(ctx, sess, plan, prev.To, res); err != nil {
 				return nil, err
 			}
 		}
@@ -179,14 +266,13 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 	return res, nil
 }
 
-// levelChanges compares a figure's levels by their change: each level's
-// comparison is the level less its change since the comparison window's
-// end, read from the measure its registry entry names (Change), so the
-// difference is the business's: a correction is no growth. A level whose
-// change cannot be read under
-// the query's dimensions and filters has no comparison: never the level
-// then.
-func (s *Service) levelChanges(ctx context.Context, plan *Plan, since time.Time, res *Result) error {
+// levelChangesInSession compares a figure's levels by their change: each
+// level's comparison is the level less its change since the comparison
+// window's end, read from the measure its registry entry names (Change), so
+// the difference is the business's: a correction is no growth. A level whose
+// change cannot be read under the query's dimensions and filters has no
+// comparison: never the level then.
+func (s *Service) levelChangesInSession(ctx context.Context, sess *mrrSession, plan *Plan, since time.Time, res *Result) error {
 	type pair struct{ level, change int }
 	var pairs []pair
 	var changes []*Measure
@@ -216,7 +302,7 @@ func (s *Service) levelChanges(ctx context.Context, plan *Plan, since time.Time,
 	if len(changes) > 0 {
 		sub := *plan
 		sub.Measures, sub.From, sub.To, sub.Compare, sub.Order = changes, since, plan.To, "", nil
-		rows, err := s.run(ctx, &sub)
+		rows, _, err := s.runCutInSession(ctx, sess, &sub)
 		if err != nil {
 			return fmt.Errorf("metrics: level changes: %w", err)
 		}
@@ -389,9 +475,133 @@ func ensureGroup(groups map[string]*group, bucket time.Time, dims []string) *gro
 	return g
 }
 
+// mrrSession pins a single transaction-local set of ON COMMIT DROP temp tables
+// to one merchant and as-of instant, along with pre-fetched per-instant state
+// so statements inside the transaction never open nested transactions.
+type mrrSession struct {
+	tx         pgx.Tx
+	merchantID uuid.UUID
+	asOf       time.Time
+	temps      *mrrhistory.TempTables
+	del        delinquentSet
+	hasDel     bool
+	reg        currency.Registry
+	hasReg     bool
+}
+
+func newMRRSession(tx pgx.Tx, merchantID uuid.UUID, asOf time.Time, del delinquentSet, hasDel bool, reg currency.Registry, hasReg bool) *mrrSession {
+	return &mrrSession{
+		tx:         tx,
+		merchantID: merchantID,
+		asOf:       asOf,
+		temps:      mrrhistory.NewTempTables(tx, merchantID, asOf),
+		del:        del,
+		hasDel:     hasDel,
+		reg:        reg,
+		hasReg:     hasReg,
+	}
+}
+
+func (m *mrrSession) matches(merchantID uuid.UUID, asOf time.Time) bool {
+	return m != nil && m.merchantID == merchantID && m.asOf.Equal(asOf)
+}
+
+func (m *mrrSession) wrap(ctx context.Context, st stmt) (stmt, error) {
+	refs := mrrhistory.ReferencedTables(st.sql)
+	if len(refs) == 0 {
+		return st, nil
+	}
+	if err := m.temps.Ensure(ctx, refs...); err != nil {
+		return stmt{}, err
+	}
+	st.sql = m.temps.Wrap(st.sql, refs...)
+	st.usesTemp = true
+	return st, nil
+}
+
+func (m *mrrSession) drop(ctx context.Context) error {
+	if m == nil || m.temps == nil {
+		return nil
+	}
+	return m.temps.Drop(ctx)
+}
+
+func (s *Service) preloadRegistry(ctx context.Context, plan *Plan) (currency.Registry, bool, error) {
+	if s.db == nil || !slices.ContainsFunc(plan.Measures, func(m *Measure) bool { return m.Unit == UnitMoney }) {
+		return currency.Registry{}, false, nil
+	}
+	reg, err := merchantconfig.NewStore(s.db).Registry(ctx)
+	if err != nil {
+		return currency.Registry{}, false, err
+	}
+	return reg, true, nil
+}
+
 func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 	rows, _, err := s.runCut(ctx, plan)
 	return rows, err
+}
+
+func (s *Service) runCutInSession(ctx context.Context, sess *mrrSession, plan *Plan) ([][]any, bool, error) {
+	if sess == nil {
+		return s.runCut(ctx, plan)
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if !sess.matches(mid.UUID(), plan.AsOf) || usesEventStore(plan) {
+		return s.runCut(ctx, plan)
+	}
+	var del delinquentSet
+	if needsDelinquent(plan) {
+		if !sess.hasDel {
+			return s.runCut(ctx, plan)
+		}
+		del = sess.del
+	}
+	stmts, err := compileRaw(plan, mid.UUID(), nil, del)
+	if err != nil {
+		return nil, false, err
+	}
+	groups := map[string]*group{}
+	if err := s.runForecastInSession(ctx, sess, plan, groups); err != nil {
+		return nil, false, err
+	}
+	for _, st := range stmts {
+		if st.loader {
+			continue
+		}
+		if st.usesLog {
+			st, err = sess.wrap(ctx, st)
+			if err != nil {
+				return nil, false, fmt.Errorf("metrics %s: %w", st.family, err)
+			}
+		}
+		if err := scanStmt(ctx, sess.tx, plan, st, groups); err != nil {
+			return nil, false, fmt.Errorf("metrics %s: %w", st.family, err)
+		}
+	}
+	if err := s.runRevenue(ctx, sess.tx, plan, mid.UUID(), groups); err != nil {
+		return nil, false, fmt.Errorf("metrics revenue: %w", err)
+	}
+	zeroFill(plan, groups)
+	reg := sess.reg
+	if !sess.hasReg {
+		reg, err = s.moneyRegistry(ctx, plan, groups)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	rows, err := assemble(plan, groups, reg)
+	if err != nil {
+		return nil, false, err
+	}
+	orderRows(plan, rows)
+	if len(rows) > plan.Limit {
+		return rows[:plan.Limit], true, nil
+	}
+	return rows, false, nil
 }
 
 // runCut is the plan's rows in its order, at most its limit, and whether
@@ -456,12 +666,12 @@ func (s *Service) runCut(ctx context.Context, plan *Plan) ([][]any, bool, error)
 }
 
 // readTx is the merchant's transaction the plan's statements read in, with
-// no JIT: their aggregates over one merchant's facts run in milliseconds, and
-// the cohort read's estimates (correlated subplans) made PostgreSQL compile
-// it for most of a second.
+// no JIT and a 32MB work_mem floor: aggregates over one merchant's facts run in
+// milliseconds (avoiding JIT compilation overhead and disk spills on mrr_log
+// sorts/hash joins, without lowering any higher DBA-configured work_mem).
 func (s *Service) readTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+		if _, err := tx.Exec(ctx, "SELECT set_config('jit', 'off', true), CASE WHEN pg_size_bytes(current_setting('work_mem')) < 33554432 THEN set_config('work_mem', '32MB', true) END"); err != nil {
 			return err
 		}
 		return fn(ctx, tx)
@@ -505,7 +715,13 @@ type rawRow struct {
 }
 
 func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[string]*group) error {
-	rows, err := tx.Query(ctx, st.sql, st.args...)
+	args := st.args
+	if st.usesTemp {
+		args = make([]any, 0, len(st.args)+1)
+		args = append(args, pgx.QueryExecModeDescribeExec)
+		args = append(args, st.args...)
+	}
+	rows, err := tx.Query(ctx, st.sql, args...)
 	if err != nil {
 		return err
 	}

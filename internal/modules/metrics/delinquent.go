@@ -21,19 +21,14 @@ type delinquentSet struct {
 // delinquent is the set a plan reads: at-risk MRR's delinquent reason and
 // members' at_risk state; none for a plan that reads neither.
 func (s *Service) delinquent(ctx context.Context, plan *Plan) (delinquentSet, error) {
-	reads := false
-	for _, m := range plan.Measures {
-		for _, leaf := range m.components() {
-			switch families[leaf.Family].Kind {
-			case "risk", "members", "member_moves":
-				reads = true
-			}
-		}
-	}
-	if !reads {
+	if !needsDelinquent(plan) {
 		return delinquentSet{}, nil
 	}
-	statuses, err := delinquency.Read(ctx, s.db, nil, plan.AsOf)
+	return s.delinquentAt(ctx, plan.AsOf)
+}
+
+func (s *Service) delinquentAt(ctx context.Context, asOf time.Time) (delinquentSet, error) {
+	statuses, err := delinquency.Read(ctx, s.db, nil, asOf)
 	if err != nil {
 		return delinquentSet{}, err
 	}

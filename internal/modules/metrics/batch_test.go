@@ -3,11 +3,13 @@ package metrics
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 )
 
 func TestGroupDashboardProducts(t *testing.T) {
@@ -37,5 +39,43 @@ func TestGroupDashboardProducts(t *testing.T) {
 	}
 	if got[2].ID != billing.ProductID(id1).String() || got[2].Name != "Legacy" || !got[2].Archived {
 		t.Errorf("[2] = %+v (archived must sort after active)", got[2])
+	}
+}
+
+func TestAllLogStatementsReferenceKnownTempTables(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	mid := uuid.New()
+	rng := &billing.MetricsRange{Last: "90d"}
+	next := &billing.MetricsRange{Next: "12w"}
+	for _, m := range Measures {
+		if m.Internal {
+			continue
+		}
+		q := billing.QueryMetricsParams{Measures: []string{m.Name}, Range: rng}
+		if m.Name == "scheduled_mrr" || m.Name == "renewals_due" || m.Name == "expected_renewal_revenue" {
+			q.Range = next
+		}
+		if m.Name == "cohort_retention" {
+			q.By = []string{"cohort", "months_since_start"}
+		} else if m.Per != "" {
+			q.By = []string{m.Per}
+		}
+		plan, invalid := ValidateIn(&q, now, time.UTC)
+		if invalid != nil {
+			t.Fatalf("%s: unexpected validation error: %+v", m.Name, invalid)
+		}
+		stmts, err := compileRaw(plan, mid, nil, delinquentSet{})
+		if err != nil {
+			t.Fatalf("%s: compileRaw: %v", m.Name, err)
+		}
+		for _, st := range stmts {
+			if !st.usesLog {
+				continue
+			}
+			refs := mrrhistory.ReferencedTables(st.sql)
+			if len(refs) == 0 {
+				t.Errorf("%s (%s): usesLog statement references no known derived MRR temp table", m.Name, st.family)
+			}
+		}
 	}
 }

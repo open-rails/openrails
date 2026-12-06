@@ -260,6 +260,15 @@ func (c *resultCache) computeOnce(ctx context.Context, key string, compute func(
 	return res, nil
 }
 
+// inFlight reports whether key is currently being computed by another caller
+// in this process.
+func (c *resultCache) inFlight(key string) bool {
+	c.mu.Lock()
+	_, ok := c.pending[key]
+	c.mu.Unlock()
+	return ok
+}
+
 // cacheable reports whether plan's results are cached for merchantID.
 func (s *Service) cacheable(plan *Plan, merchantID uuid.UUID) bool {
 	return s.cache != nil && merchantID != uuid.Nil && cached(plan)
