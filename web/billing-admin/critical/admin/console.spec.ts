@@ -694,7 +694,7 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   await expect(row).not.toContainText("_previous")
   await expect(row.getByTestId("psp-status")).toHaveText("Active")
   await expect(row.getByTestId("psp-card-storage")).toHaveText(
-    "Card storage: Stripe"
+    "Card vault: Self-vaulted (Stripe)"
   )
   const takes = row.getByRole("switch", { name: "stripe takes new payments" })
   await expect(takes).not.toBeChecked()
@@ -723,8 +723,11 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
     "Leave blank to keep"
   )
   await expect(edit).toContainText("Saved values are never shown.")
-  // A Stripe account stores its cards at Stripe: shown, not chosen.
-  await expect(edit).toContainText("Card storage")
+  // A Stripe account always renders a real Card vault select with self-vaulting selected.
+  await expect(edit.getByLabel("Card vault")).toHaveValue("")
+  await expect(edit.getByLabel("Card vault")).toContainText(
+    "Self-vaulted (Stripe)"
+  )
   await expect(edit).toContainText(
     "Changing this moves no saved card; existing cards and subscriptions keep where they are."
   )

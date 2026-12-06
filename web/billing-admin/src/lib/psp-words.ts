@@ -107,19 +107,30 @@ export const toneClass: Record<Tone, string> = {
   muted: "",
 }
 
-const VAULT_KINDS: Record<string, string> = {
+export const VAULT_KINDS: Record<string, string> = {
   basis_theory: "Basis Theory",
   hyperswitch: "HyperSwitch",
+  platform: "Platform vault",
 }
 
+export const vaultKindLabel = (kind: string) => VAULT_KINDS[kind] ?? kind
+
+export const selfVaultedLabel = (rail: string) =>
+  `Self-vaulted (${railName(rail)})`
+
+// vaultEnvironmentClass maps a PSP environment (live/test/sandbox/mainnet/...)
+// to the custodian environment class (live or test) used by the backend.
+export const vaultEnvironmentClass = (environment: string): "live" | "test" =>
+  environment === "live" || environment === "mainnet" ? "live" : "test"
+
 // cardStorageLabel names where a PSP stores the cards it takes: its own
-// vault (""), the hosted vault, or one of the merchant's vaults by key.
+// vault (""), the platform vault, or one of the merchant's vaults by key.
 export function cardStorageLabel(
   rail: string,
   custodian: string | undefined,
   vaultKinds: Record<string, string>
 ): string {
-  if (!custodian) return rail === "nmi" ? "NMI customer vault" : railName(rail)
-  if (custodian === "platform") return "Hosted vault"
+  if (!custodian) return selfVaultedLabel(rail)
+  if (custodian === "platform") return VAULT_KINDS.platform
   return `${VAULT_KINDS[vaultKinds[custodian] ?? ""] ?? "Vault"} · ${custodian}`
 }
