@@ -54,7 +54,7 @@ SELECT EXISTS (
                      AND (m.from_price_id = p.id
                           OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
                    WHERE p.merchant_id = s.merchant_id AND p.id = s.price_id)
-        OR EXISTS (SELECT 1 FROM billing.provider_intents i
+        OR EXISTS (SELECT 1 FROM billing.actions i
                    WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
                      AND ((i.intent_type = 'tier_change' AND i.rail <> 'solana') OR i.intent_type = 'initial_membership')
                      AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')))

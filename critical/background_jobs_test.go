@@ -226,10 +226,10 @@ func TestBackgroundJobs(t *testing.T) {
 		// verifier while the customer authenticates.
 		attempt := func() string {
 			var state string
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&state))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "payment_collections"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&state))
 			return state
 		}
-		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt())
+		require.Equal(t, "processing", attempt())
 		// A gate's usage stream that stopped syncing; it is kept 61 days past its last sync.
 		streams := pgx.Identifier{w.schema, "usage_streams"}.Sanitize()
 		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+streams+" (merchant_id, id, created_at, last_sync_at, stored_at) VALUES ($1, $2, $3, $3, now())",
@@ -244,12 +244,12 @@ func TestBackgroundJobs(t *testing.T) {
 		w.clock.Advance(25 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		require.Equal(t, 1, streamCount(), "a stream is kept through the replay horizon")
-		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt(), "only the checkout expiry closes a collection")
+		require.Equal(t, "processing", attempt(), "only the checkout expiry closes a collection")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		// The expired session's challenged sale is canceled at Stripe and
 		// closes unpaid: it no longer holds the session or the customer.
 		var challenge uuid.UUID
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&challenge))
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT action_id FROM "+pgx.Identifier{w.schema, "payment_collections"}.Sanitize()+" WHERE checkout_session_id = $1", waiting.ID.UUID()).Scan(&challenge))
 		runToEnd(t, w, challenge, "failed_terminal")
 		require.Equal(t, "failed_terminal", attempt())
 

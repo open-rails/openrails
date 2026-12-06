@@ -13,7 +13,7 @@ import (
 )
 
 const approveProviderIntents = `-- name: ApproveProviderIntents :many
-UPDATE billing.provider_intents
+UPDATE billing.actions
 SET approved_at = $1::timestamptz,
     approved_by = $2::text,
     approval_reason = $3::text,
@@ -26,7 +26,7 @@ WHERE merchant_id = $4::uuid
   AND id = ANY($5::uuid[])
   AND origin = 'system' AND approved_at IS NULL
   AND status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token, irreversible
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category
 `
 
 type ApproveProviderIntentsParams struct {
@@ -41,7 +41,7 @@ type ApproveProviderIntentsParams struct {
 // runs as that person's request from now. One held, or blocked on the merchant's limited
 // writes or held rebills (which hold only the system's), is due again at once.
 // One that is running, approved before, or not the system's is left.
-func (q *Queries) ApproveProviderIntents(ctx context.Context, arg ApproveProviderIntentsParams) ([]BillingProviderIntent, error) {
+func (q *Queries) ApproveProviderIntents(ctx context.Context, arg ApproveProviderIntentsParams) ([]BillingAction, error) {
 	rows, err := q.db.Query(ctx, approveProviderIntents,
 		arg.Now,
 		arg.ApprovedBy,
@@ -53,9 +53,9 @@ func (q *Queries) ApproveProviderIntents(ctx context.Context, arg ApproveProvide
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingProviderIntent
+	var items []BillingAction
 	for rows.Next() {
-		var i BillingProviderIntent
+		var i BillingAction
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
@@ -64,6 +64,11 @@ func (q *Queries) ApproveProviderIntents(ctx context.Context, arg ApproveProvide
 			&i.SubscriptionID,
 			&i.PaymentID,
 			&i.PriceID,
+			&i.PaymentMethodID,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.Amount,
+			&i.Currency,
 			&i.Payload,
 			&i.IdempotencyKey,
 			&i.Status,
@@ -93,17 +98,9 @@ func (q *Queries) ApproveProviderIntents(ctx context.Context, arg ApproveProvide
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
-			&i.CustomerID,
-			&i.InvoiceID,
-			&i.CheckoutSessionID,
-			&i.Amount,
-			&i.Currency,
-			&i.Reference,
-			&i.TransactionID,
-			&i.RailState,
-			&i.BoundAt,
 			&i.ClaimToken,
 			&i.Irreversible,
+			&i.Category,
 		); err != nil {
 			return nil, err
 		}
@@ -116,7 +113,7 @@ func (q *Queries) ApproveProviderIntents(ctx context.Context, arg ApproveProvide
 }
 
 const listPendingActions = `-- name: ListPendingActions :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token, irreversible FROM billing.provider_intents i
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions i
 WHERE i.merchant_id = $1::uuid
   AND i.status IN ('pending', 'failed_retryable', 'unknown_needs_verify', 'in_flight')
   AND ($2::uuid[] IS NULL OR i.id = ANY($2::uuid[]))
@@ -155,7 +152,7 @@ type ListPendingActionsParams struct {
 // the cursor. A filter's blocker arrives as the predicate it means: the types
 // it names (any when null), whether only waiting system ones (unapproved_system)
 // and whether only ones not yet due.
-func (q *Queries) ListPendingActions(ctx context.Context, arg ListPendingActionsParams) ([]BillingProviderIntent, error) {
+func (q *Queries) ListPendingActions(ctx context.Context, arg ListPendingActionsParams) ([]BillingAction, error) {
 	rows, err := q.db.Query(ctx, listPendingActions,
 		arg.MerchantID,
 		arg.Ids,
@@ -175,9 +172,9 @@ func (q *Queries) ListPendingActions(ctx context.Context, arg ListPendingActions
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingProviderIntent
+	var items []BillingAction
 	for rows.Next() {
-		var i BillingProviderIntent
+		var i BillingAction
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
@@ -186,6 +183,11 @@ func (q *Queries) ListPendingActions(ctx context.Context, arg ListPendingActions
 			&i.SubscriptionID,
 			&i.PaymentID,
 			&i.PriceID,
+			&i.PaymentMethodID,
+			&i.CustomerID,
+			&i.InvoiceID,
+			&i.Amount,
+			&i.Currency,
 			&i.Payload,
 			&i.IdempotencyKey,
 			&i.Status,
@@ -215,17 +217,9 @@ func (q *Queries) ListPendingActions(ctx context.Context, arg ListPendingActions
 			&i.CancelReason,
 			&i.AdmittedAt,
 			&i.BlockedBy,
-			&i.CustomerID,
-			&i.InvoiceID,
-			&i.CheckoutSessionID,
-			&i.Amount,
-			&i.Currency,
-			&i.Reference,
-			&i.TransactionID,
-			&i.RailState,
-			&i.BoundAt,
 			&i.ClaimToken,
 			&i.Irreversible,
+			&i.Category,
 		); err != nil {
 			return nil, err
 		}

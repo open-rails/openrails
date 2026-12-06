@@ -44,7 +44,7 @@ type Agreement struct {
 	PreviousPeriodEnd     *time.Time                `json:"previous_period_end"`
 }
 
-func (a *Agreement) validate(in gen.BillingProviderIntent, p Payload) error {
+func (a *Agreement) validate(in gen.BillingAction, p Payload) error {
 	if a == nil || in.SubscriptionID == nil || a.Row.SubscriptionID != *in.SubscriptionID || a.Row.MerchantID != in.MerchantID || in.PspID == nil || a.Row.PspID != *in.PspID || a.Row.SubscriptionPDA != p.SubscriptionPDA || !a.EpisodeAt.Equal(p.NextPullAt) || !a.Row.NextPullAt.Equal(p.NextPullAt) || a.PriceID == uuid.Nil || a.ProductID == uuid.Nil || a.CustomerID == uuid.Nil || a.PreviousPeriodEnd == nil || a.Amount <= 0 || a.TokenAmount == 0 || a.PeriodHours == 0 || a.PeriodHours > 24*366 {
 		return errors.New("accepted Solana pull agreement does not own this episode")
 	}
@@ -141,7 +141,7 @@ func pullEpisodeState(ctx context.Context, d *db.DB, sub *models.Subscription, n
 // stands now, a due scheduled change applied, and records it on the claimed
 // operation before anything is signed. Only an attempt with nothing signed, or
 // whose signed transaction reverted or expired unseen, freezes.
-func (h *Handler) freezeAgreement(ctx context.Context, in gen.BillingProviderIntent, p Payload, row *models.SolanaSubscription) (*Agreement, error) {
+func (h *Handler) freezeAgreement(ctx context.Context, in gen.BillingAction, p Payload, row *models.SolanaSubscription) (*Agreement, error) {
 	plan, err := h.resolvePlan(ctx, row)
 	if err != nil {
 		return nil, err

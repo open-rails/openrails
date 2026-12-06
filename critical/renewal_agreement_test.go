@@ -45,7 +45,7 @@ func TestRenewalAgreements(t *testing.T) {
 	t.Run("OR-J14-S06/each-paid-period-renews-once-from-its-subscription", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		// A second paid sale at the same boundary, a second collection of the
 		// same purchase: the renewal bills the subscription's price version for
 		// its seats, whatever its operations.

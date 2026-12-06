@@ -100,7 +100,7 @@ func operationRow(t *testing.T, w *world, id uuid.UUID) struct{ Status, LastFail
 	t.Helper()
 	var row struct{ Status, LastFailureReason string }
 	var reason *string
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 		w.alpha.MerchantID().UUID(), id).Scan(&row.Status, &reason))
 	if reason != nil {
 		row.LastFailureReason = *reason
@@ -109,10 +109,10 @@ func operationRow(t *testing.T, w *world, id uuid.UUID) struct{ Status, LastFail
 }
 
 // resolveOperation applies an operator's resolution to operation id.
-func resolveOperation(t *testing.T, w *world, id uuid.UUID, resolution intents.Resolution) (gen.BillingProviderIntent, error) {
+func resolveOperation(t *testing.T, w *world, id uuid.UUID, resolution intents.Resolution) (gen.BillingAction, error) {
 	t.Helper()
 	rt := internalengine.Graph(w.engine).Runtime
-	var row gen.BillingProviderIntent
+	var row gen.BillingAction
 	err := rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
 		var err error
 		row, err = rt.IntentRunner().Resolve(ctx, id, resolution)
@@ -122,10 +122,10 @@ func resolveOperation(t *testing.T, w *world, id uuid.UUID, resolution intents.R
 }
 
 // verifyOperation runs operation id's verifier once.
-func verifyOperation(t *testing.T, w *world, id uuid.UUID) gen.BillingProviderIntent {
+func verifyOperation(t *testing.T, w *world, id uuid.UUID) gen.BillingAction {
 	t.Helper()
 	rt := internalengine.Graph(w.engine).Runtime
-	var row gen.BillingProviderIntent
+	var row gen.BillingAction
 	require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
 		var err error
 		row, err = rt.IntentRunner().VerifyByID(ctx, id)
@@ -318,7 +318,7 @@ func TestCCBillRefundRecovery(t *testing.T) {
 			}
 			return nil
 		}))
-		done := make(chan gen.BillingProviderIntent, 1)
+		done := make(chan gen.BillingAction, 1)
 		go func() {
 			row, _ := runner.ExecuteNowByID(context.WithoutCancel(ctx), operation)
 			done <- row
@@ -338,7 +338,7 @@ func TestCCBillRefundRecovery(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, intents.StatusFailedRetryable, verified.Status, "CCBill shows no refund and none was sent")
 		type execution struct {
-			row gen.BillingProviderIntent
+			row gen.BillingAction
 			err error
 		}
 		b := make(chan execution, 1)

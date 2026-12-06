@@ -57,7 +57,7 @@ func TestTimeConsistency(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, canceled.CanceledAt)
 		var key string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT idempotency_key FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT idempotency_key FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel' AND rail = 'stripe'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&key))
 		// A destructive action names itself after the key.
 		key, _, _ = strings.Cut(key, ":action:")

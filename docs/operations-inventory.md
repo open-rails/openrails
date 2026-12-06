@@ -2,7 +2,7 @@
 
 This source inventory covers the provider calls and local state changes OpenRails' source can make. It records what the code can do, with the initiating path and the external effect. Account configuration, credentials, routing, permissions, and worker deployment determine which paths a running installation uses. The evidence is repository source and configuration documentation.
 
-A **read** retrieves facts or simulates a transaction without submitting it. A **write** creates, changes, cancels, deletes, authorizes, or submits something on the provider side, including writes that move no funds. That distinction is independent of HTTP method. A read can still produce local records and incidents, or record a settlement already confirmed by the provider. A provider intent is an OpenRails ledger entry in `billing.provider_intents`. Some direct calls have other durable records, such as a checkout attempt or capture session. An externally completed action can settle after the initiating OpenRails request returns. [Intent runner](../internal/intents/runner.go) · [Checkout attempts](../internal/modules/checkout/invoice_hosted.go) · [Capture sessions](../internal/modules/checkout/custodian_capture.go)
+A **read** retrieves facts or simulates a transaction without submitting it. A **write** creates, changes, cancels, deletes, authorizes, or submits something on the provider side, including writes that move no funds. That distinction is independent of HTTP method. A read can still produce local records and incidents, or record a settlement already confirmed by the provider. A provider intent is an OpenRails ledger entry in `billing.actions`, while interactive checkout and invoice collection sessions live in `billing.payment_collections`. Some direct calls have other durable records, such as a checkout attempt or capture session. An externally completed action can settle after the initiating OpenRails request returns. [Intent runner](../internal/intents/runner.go) · [Checkout attempts](../internal/modules/checkout/invoice_hosted.go) · [Capture sessions](../internal/modules/checkout/custodian_capture.go)
 
 ## Provider operations
 
@@ -99,7 +99,7 @@ The PostgreSQL examples use the default `billing` and `billing_river` schemas. A
 | Money, credits and metering | Issues, spends, withdraws, gives back or expires wallet grants, each movement an append-only wallet transaction that moves the customer's wallet, moves what customers owe with the usage invoices that bill and settle it, and records the service each paid invoice line sells. Records usage (its raw events in the event store, the rollups the usage rollup job derives from them, what postings took of them in PostgreSQL), posts usage and running charges onto the period's usage invoice, records live usage streams' usage holds, issues usage invoices and their collections, updates delinquency, and records balance and amount-due alerts and settles expired grants. | [Credits](client.md#credits) · [Running charges and usage billing](client.md#usage-and-running-charges) · [Wallets](../internal/db/queries/wallets.sql) · [Receivables](../internal/db/queries/receivables.sql) · [Service periods](../internal/db/queries/revenue.sql) · [Usage posting](../internal/db/queries/usage_posting.sql) · [Usage events](../internal/eventstore/usage.go) · [Usage streams](../internal/db/queries/usage_streams.sql) · [Running charges](../internal/db/queries/running_charges.sql) · [Balance alerts](../internal/db/queries/balance_alerts.sql) |
 | Payment provider configuration | Registers, archives or supersedes PSP and custodian identities. Records credential validation and fingerprints, PSP customer links, whether a provider still sells each bound plan or price, webhook endpoint identity and rollout digests, and provider refresh watermarks. Merchant configuration documents and provider secrets can be written to Vault when they are managed there. | [Merchant configuration](client.md#merchant-configuration-and-psps) · [Vault](standalone.md#vault) · [PSPs](../internal/db/queries/psps.sql) · [Custodians](../internal/db/queries/custodians.sql) · [Bound provider objects](../internal/db/queries/provider_catalog.sql) |
 | Imports and reconciliation | Records each import's source ids and what they landed as, staged provider facts, links and unmatched rows. A book or an explicit apply lands customers, card and customer links, subscriptions awaiting their provider's read and comps; a read of the provider settles them. Provider refresh can recover confirmed receipts and update the local mirror within its gates. Incidents can open, resolve, be acknowledged, snoozed or dismissed. A provider fact that cannot be placed is kept as an orphan of its cause until the cause is fixed. | [Batch import](../internal/billingimport) · [Staged import and apply](../internal/pspimport) · [Refresh and convergence](standalone.md#provider-refresh) · [Imports](../internal/db/queries/imports.sql) · [Reconciliation](../internal/db/queries/reconciliation.sql) · [Orphans](../internal/blocks/orphans.go) |
-| Provider operations and holds | Records accepted intent identity, origin, address, prerequisites, expiry, execution claims, evidence, retry state and outcome: the row is the record of the write. Can schedule a verification, park an operation, supersede it, expire it or complete it. Records destructive admissions, budgets and maintenance run references. | [Provider intents](standalone.md#provider-intents) · [Destructive admission](standalone.md#destructive-action-breaker) · [Intent transitions](../internal/db/queries/provider_intents.sql) · [Maintenance runs](../internal/db/queries/rail_pull_prune.sql) |
+| Provider operations and holds | Records accepted intent identity, origin, address, prerequisites, expiry, execution claims, evidence, retry state and outcome: the row is the record of the write. Can schedule a verification, park an operation, supersede it, discard it, expire it or complete it. Records destructive admissions, budgets and maintenance run references. | [Provider intents](standalone.md#provider-intents) · [Destructive admission](standalone.md#destructive-action-breaker) · [Action transitions](../internal/db/queries/actions.sql) · [Maintenance runs](../internal/db/queries/rail_pull_prune.sql) |
 | Jobs, events and delivery | Inserts and updates River jobs, job claims and retry schedules. Registers each replica and its heartbeat, records webhook deduplication and freshness, advances durable event streams, records host facts in the event log, writes customer notices and records per-request idempotency receipts. Downstream delivery can be email, webhook or an account inbox. | [River inventory](river-jobs.md) · [Event log and delivery](client.md#events) · [Host facts](../internal/hostevents/hostevents.go) · [Webhook events](../internal/db/queries/webhook_events.sql) · [Replicas](../internal/db/queries/replicas.sql) · [Idempotency records](../internal/db/queries/idempotency_keys.sql) |
 | Maintenance and portability | Applies versioned PostgreSQL and River migrations and prunes older operational records. Records migration and archive receipts, sets a merchant's writes readonly when exporting or restoring it, and supports scoped purge and records maintenance runs. Merchant purge can also queue deletion of that merchant's Vault documents. | [Backups and retention](standalone.md#retention) · [Archive and restore](standalone.md#backup-and-restore) · [Migrations](../internal/migrate/migrator.go) · [Retention SQL](../internal/db/queries/retention.sql) · [Prune and maintenance records](../internal/db/queries/rail_pull_prune.sql) · [Vault cleanup worker](../internal/river/jobs_merchant_secret_cleanup.go) |
 
@@ -159,18 +159,19 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 
 | Query source | Statements with explicit writes | Targets |
 | --- | ---: | --- |
+| [actions.sql](../internal/db/queries/actions.sql) | 38 | `actions` |
 | [admission_support.sql](../internal/db/queries/admission_support.sql) | 1 | `customers` |
 | [catalog_applications.sql](../internal/db/queries/catalog_applications.sql) | 1 | `merchants` |
 | [catalog_definitions.sql](../internal/db/queries/catalog_definitions.sql) | 1 | `catalog_meters` |
 | [catalog_state.sql](../internal/db/queries/catalog_state.sql) | 4 | `catalog_meters`, `prices`, `products` |
 | [ccbill_recovery.sql](../internal/db/queries/ccbill_recovery.sql) | 2 | `psp_refresh_watermarks`, `subscriptions` |
 | [merchant_config_changes.sql](../internal/db/queries/merchant_config_changes.sql) | 1 | `merchant_config_changes` |
-| [collections.sql](../internal/db/queries/collections.sql) | 9 | `provider_intents` |
+| [collections.sql](../internal/db/queries/collections.sql) | 10 | `payment_collections` |
 | [allowances.sql](../internal/db/queries/allowances.sql) | 2 | `allowance_balances`, `allowance_log` |
 | [receivables.sql](../internal/db/queries/receivables.sql) | 9 | `receivables` |
 | [wallet_grants.sql](../internal/db/queries/wallet_grants.sql) | 1 | `wallet_grants` |
 | [custodian_capture.sql](../internal/db/queries/custodian_capture.sql) | 3 | `payment_methods` |
-| [custodian_method_delete.sql](../internal/db/queries/custodian_method_delete.sql) | 4 | `payment_methods`, `provider_intents` |
+| [custodian_method_delete.sql](../internal/db/queries/custodian_method_delete.sql) | 4 | `actions`, `payment_methods` |
 | [custodians.sql](../internal/db/queries/custodians.sql) | 1 | `custodians` |
 | [customer_contacts.sql](../internal/db/queries/customer_contacts.sql) | 5 | `customers`, `import_records`, `invoices`, `notifier_contacts`, `payment_methods` |
 | [customer_low_balance.sql](../internal/db/queries/customer_low_balance.sql) | 1 | `customers` |
@@ -182,7 +183,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [disputes.sql](../internal/db/queries/disputes.sql) | 12 | `disputes`, `payment_methods` |
 | [event_log.sql](../internal/db/queries/event_log.sql) | 16 | `customers`, `eventlog_events`, `eventlog_streams`, `payments` |
 | [event_store.sql](../internal/db/queries/event_store.sql) | 2 | `book_identity`, `prices` |
-| [holds.sql](../internal/db/queries/holds.sql) | 2 | `provider_intents`, `psp_reads` |
+| [holds.sql](../internal/db/queries/holds.sql) | 2 | `actions`, `psp_reads` |
 | [incidents.sql](../internal/db/queries/incidents.sql) | 35 | `incident_items`, `incidents` |
 | [idempotency_keys.sql](../internal/db/queries/idempotency_keys.sql) | 6 | `idempotency_keys` |
 | [import_landing.sql](../internal/db/queries/import_landing.sql) | 8 | `customers`, `import_records`, `notifier_contacts`, `subscriptions` |
@@ -197,7 +198,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | none (`pg_timezone_names`) |
 | [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 3 | `book_identity`, `merchants` |
 | [merchant_deletion.sql](../internal/db/queries/merchant_deletion.sql) | 1 | `merchants` |
-| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 21 | `allowance_balances`, `allowance_log`, `checkout_session_lines`, `checkout_sessions`, `customers`, `disputes`, `import_records`, `incident_items`, `invoices`, `mandates`, `notice_circuits`, `notifier_contacts`, `payment_attempts`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `psp_customers`, `receivables`, `subscriptions` |
+| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 22 | `actions`, `allowance_balances`, `allowance_log`, `checkout_session_lines`, `checkout_sessions`, `customers`, `disputes`, `import_records`, `incident_items`, `invoices`, `mandates`, `notice_circuits`, `notifier_contacts`, `payment_attempts`, `payment_collections`, `payment_methods`, `payments`, `product_access`, `psp_customers`, `receivables`, `subscriptions` |
 | [merchant_secret_cleanup.sql](../internal/db/queries/merchant_secret_cleanup.sql) | 2 | `maintenance_runs` |
 | [merchants.sql](../internal/db/queries/merchants.sql) | 4 | `maintenance_runs`, `merchants` |
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |
@@ -208,7 +209,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [payment_attempts.sql](../internal/db/queries/payment_attempts.sql) | 2 | `payment_attempts` |
 | [payment_methods.sql](../internal/db/queries/payment_methods.sql) | 12 | `payment_methods` |
 | [payments.sql](../internal/db/queries/payments.sql) | 10 | `payments` |
-| [pending_actions.sql](../internal/db/queries/pending_actions.sql) | 1 | `provider_intents` |
+| [pending_actions.sql](../internal/db/queries/pending_actions.sql) | 1 | `actions` |
 | [price_migrations.sql](../internal/db/queries/price_migrations.sql) | 3 | `price_migrations` |
 | [price_psp_bindings.sql](../internal/db/queries/price_psp_bindings.sql) | 3 | `price_psp_bindings`, `prices` |
 | [prices.sql](../internal/db/queries/prices.sql) | 6 | `prices` |
@@ -217,7 +218,6 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [profiles.sql](../internal/db/queries/profiles.sql) | 1 | `merchants` |
 | [provider_catalog.sql](../internal/db/queries/provider_catalog.sql) | 1 | `price_psp_bindings` |
 | [provider_facts.sql](../internal/db/queries/provider_facts.sql) | 4 | `import_records`, `subscriptions` |
-| [provider_intents.sql](../internal/db/queries/provider_intents.sql) | 35 | `provider_intents` |
 | [provider_reads.sql](../internal/db/queries/provider_reads.sql) | 1 | `psp_refresh_watermarks` |
 | [provider_recovery.sql](../internal/db/queries/provider_recovery.sql) | 1 | `psp_refresh_watermarks` |
 | [psp_customers.sql](../internal/db/queries/psp_customers.sql) | 2 | `psp_customers` |
@@ -229,11 +229,11 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `incident_items`, `incidents`, `payment_attempts`, `payment_methods`, `psp_refresh_watermarks`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
 | [replicas.sql](../internal/db/queries/replicas.sql) | 3 | `replicas` |
-| [retention.sql](../internal/db/queries/retention.sql) | 10 | `allowance_log`, `usage_streams`, `incident_items`, `incidents`, `provider_intents`, `subscription_changes`, `usage_totals` |
+| [retention.sql](../internal/db/queries/retention.sql) | 11 | `actions`, `allowance_log`, `incident_items`, `incidents`, `payment_collections`, `subscription_changes`, `usage_streams`, `usage_totals` |
 | [revenue.sql](../internal/db/queries/revenue.sql) | 4 | `invoice_lines` |
 | [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
 | [signals.sql](../internal/db/queries/signals.sql) | 3 | `signal_counts` |
-| [solana_pay.sql](../internal/db/queries/solana_pay.sql) | 6 | `provider_intents` |
+| [solana_pay.sql](../internal/db/queries/solana_pay.sql) | 6 | `payment_collections` |
 | [solana_subscriptions.sql](../internal/db/queries/solana_subscriptions.sql) | 1 | `subscriptions` |
 | [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 5 | `payment_methods`, `stored_card_checks` |
 | [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 11 | `psp_reads`, `receivables`, `stored_card_checks`, `subscription_changes` |
@@ -256,9 +256,8 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `invoice_lines`, `invoices`, `usage_streams`
 - `maintenance_runs`, `mandates`
 - `merchants`, `mrr_log`, `receivables`
-- `payment_attempts`, `payment_methods`, `payments`
+- `actions`, `payment_attempts`, `payment_collections`, `payment_methods`, `payments`
 - `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
-- `provider_intents`
 - `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`
 - `replicas`, `running_charges`, `signal_counts`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
 - `stored_card_checks`, `subscription_changes`

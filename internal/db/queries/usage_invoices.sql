@@ -186,7 +186,7 @@ FOR UPDATE;
 -- Points the usage or merchant invoice at its one live collection, its
 -- attempt. Collecting an uncollectible invoice reopens it.
 UPDATE billing.invoices
-SET status = 'open', payment_status = 'processing', operation_id = sqlc.arg(operation_id)::uuid,
+SET status = 'open', payment_status = 'processing', collection_id = sqlc.arg(operation_id)::uuid,
     payment_method_id = sqlc.arg(payment_method_id)::uuid, psp_id = sqlc.arg(psp_id)::uuid,
     next_collection_attempt_at = NULL, dunning_wait = NULL, uncollectible_at = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant')
@@ -200,7 +200,7 @@ UPDATE billing.invoices
 SET status = 'open', payment_status = 'requires_payment_method',
     next_collection_attempt_at = sqlc.narg(next_attempt_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant')
-  AND status = 'open' AND payment_status = 'processing' AND operation_id = sqlc.arg(operation_id)::uuid;
+  AND status = 'open' AND payment_status = 'processing' AND collection_id = sqlc.arg(operation_id)::uuid;
 
 -- name: RecordUsageCollectionFailure :execrows
 -- A declined collection with the dunning case it leaves (collection.Decline):
@@ -221,7 +221,7 @@ SET status = CASE WHEN sqlc.arg(terminal)::boolean AND origin = 'usage' THEN 'un
     uncollectible_at = CASE WHEN sqlc.arg(terminal)::boolean AND origin = 'usage' THEN sqlc.arg(now)::timestamptz END,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin IN ('usage', 'merchant')
-  AND status = 'open' AND payment_status = 'processing' AND operation_id = sqlc.arg(operation_id)::uuid;
+  AND status = 'open' AND payment_status = 'processing' AND collection_id = sqlc.arg(operation_id)::uuid;
 
 -- name: StopUsageCollection :execrows
 -- The collection card carries no customer agreement for a merchant-initiated
@@ -288,7 +288,7 @@ SET amount_paid = amount_paid + sqlc.arg(amount)::bigint,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
   AND status IN ('draft', 'open', 'uncollectible')
-  AND (payment_status <> 'processing' OR operation_id = sqlc.narg(operation_id)::uuid)
+  AND (payment_status <> 'processing' OR collection_id = sqlc.narg(operation_id)::uuid)
   AND amount_paid + sqlc.arg(amount)::bigint <= total
 RETURNING *;
 
@@ -344,7 +344,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 
 -- name: CountInvoiceCollections :one
 -- An invoice's collections so far: a scheduled collection's ordinal.
-SELECT count(*)::bigint FROM billing.provider_intents
+SELECT count(*)::bigint FROM billing.payment_collections
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid;
 
 -- name: InsertInvoicePayment :exec
@@ -373,7 +373,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 SELECT sqlc.embed(i), a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
     a.psp_id AS payment_psp_id, a.rail AS payment_rail, a.transaction_id AS payment_transaction_id, a.amount AS payment_amount,
     a.currency AS payment_currency, a.status AS payment_status
-FROM billing.provider_intents i
+FROM billing.actions i
 LEFT JOIN billing.payments a ON a.merchant_id = i.merchant_id AND a.id = (i.payload->>'payment_id')::uuid
 WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.intent_type = 'invoice_collection'
   AND (sqlc.narg(after_id)::uuid IS NULL OR i.id > sqlc.narg(after_id)::uuid)

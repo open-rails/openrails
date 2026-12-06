@@ -79,7 +79,7 @@ func ValidateRebillPreparation(p subscriptions.ManualRebillPayload, facts Rebill
 
 // LoadRebillPreparation loads and validates the captured rebill preparation
 // snapshot from an operation's durable evidence.
-func LoadRebillPreparation(in gen.BillingProviderIntent) (RebillPreparation, bool, error) {
+func LoadRebillPreparation(in gen.BillingAction) (RebillPreparation, bool, error) {
 	var all map[string]json.RawMessage
 	if len(in.ResultEvidence) == 0 {
 		return RebillPreparation{}, false, nil
@@ -112,7 +112,7 @@ func LoadRebillPreparation(in gen.BillingProviderIntent) (RebillPreparation, boo
 	return facts, true, nil
 }
 
-func loadRebillPreparation(in gen.BillingProviderIntent) (RebillPreparation, bool, error) {
+func loadRebillPreparation(in gen.BillingAction) (RebillPreparation, bool, error) {
 	return LoadRebillPreparation(in)
 }
 
@@ -177,7 +177,7 @@ func (f rebillDecline) decline() RecurringDecline {
 // ValidateManualRebillTerminal is the archive/reload boundary for this exact
 // kind. Unsupported or contradictory evidence refuses export and restore;
 // callers cannot silently drop a retained field to make the record portable.
-func ValidateManualRebillTerminal(in gen.BillingProviderIntent) error {
+func ValidateManualRebillTerminal(in gen.BillingAction) error {
 	if _, err := subscriptions.DecodeManualRebillPayload(in); err != nil {
 		return err
 	}
@@ -201,7 +201,7 @@ func ValidateManualRebillTerminal(in gen.BillingProviderIntent) error {
 	if paid {
 		return errors.New("collected rebill has an incompatible terminal state")
 	}
-	if in.Status != StatusFailedTerminal && in.Status != StatusExpired && in.Status != StatusSuperseded {
+	if in.Status != StatusFailedTerminal && in.Status != StatusExpired && in.Status != StatusSuperseded && in.Status != StatusDiscarded {
 		return errors.New("rebill archive is not terminal")
 	}
 	if in.Status == StatusFailedTerminal && declined {
@@ -227,13 +227,13 @@ func ValidateManualRebillTerminal(in gen.BillingProviderIntent) error {
 			return errors.New("failed rebill has no qualified refusal or pre-submission release")
 		}
 	}
-	if (in.Status == StatusExpired || in.Status == StatusSuperseded) && EvidenceString(in, rebillSubmittedAt) != "" {
-		return errors.New("submitted rebill cannot be an expired or superseded archive")
+	if (in.Status == StatusExpired || in.Status == StatusSuperseded || in.Status == StatusDiscarded) && EvidenceString(in, rebillSubmittedAt) != "" {
+		return errors.New("submitted rebill cannot be an expired, superseded, or discarded archive")
 	}
 	return nil
 }
 
-func loadRebillDecline(in gen.BillingProviderIntent) (rebillDecline, bool, error) {
+func loadRebillDecline(in gen.BillingAction) (rebillDecline, bool, error) {
 	var all map[string]json.RawMessage
 	if len(in.ResultEvidence) == 0 {
 		return rebillDecline{}, false, nil
@@ -260,12 +260,12 @@ func loadRebillDecline(in gen.BillingProviderIntent) (rebillDecline, bool, error
 }
 
 // LoadRecurringDecline exposes only bound, positive refusal facts.
-func LoadRecurringDecline(in gen.BillingProviderIntent) (RecurringDecline, bool, error) {
+func LoadRecurringDecline(in gen.BillingAction) (RecurringDecline, bool, error) {
 	fact, found, err := loadRebillDecline(in)
 	return fact.decline(), found, err
 }
 
-func (s *Store) RetainRecurringDecline(ctx context.Context, in gen.BillingProviderIntent, refusal RecurringDecline) error {
+func (s *Store) RetainRecurringDecline(ctx context.Context, in gen.BillingAction, refusal RecurringDecline) error {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return err

@@ -155,7 +155,7 @@ func (p stripeTierChangeProgress) refused() *stripeTierChangeStep {
 	return nil
 }
 
-func decodeStripeTierChange(in gen.BillingProviderIntent) (StripeTierChangePayload, stripeTierChangeProgress, error) {
+func decodeStripeTierChange(in gen.BillingAction) (StripeTierChangePayload, stripeTierChangeProgress, error) {
 	var p StripeTierChangePayload
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return p, stripeTierChangeProgress{}, fmt.Errorf("invalid tier change payload: %w", err)
@@ -193,17 +193,17 @@ func (*StripeTierChangeAdapter) Rail() string { return string(models.RailStripe)
 func (*StripeTierChangeAdapter) Backoff(attempts int32) time.Duration {
 	return intents.DefaultBackoff.Delay(attempts)
 }
-func (*StripeTierChangeAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (*StripeTierChangeAdapter) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
-func (h *StripeTierChangeAdapter) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *StripeTierChangeAdapter) Execute(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	return h.advance(ctx, in, true)
 }
-func (h *StripeTierChangeAdapter) Verify(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *StripeTierChangeAdapter) Verify(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	return h.advance(ctx, in, false)
 }
 
-func (h *StripeTierChangeAdapter) changer(in gen.BillingProviderIntent) (rails.SubscriptionChangeAdapter, rails.PSPTarget, error) {
+func (h *StripeTierChangeAdapter) changer(in gen.BillingAction) (rails.SubscriptionChangeAdapter, rails.PSPTarget, error) {
 	if h.Collector == nil {
 		return nil, rails.PSPTarget{}, errors.New("tier change service unavailable")
 	}
@@ -239,7 +239,7 @@ func stripeRefusalIsDefinitive(err error) (*rails.CardRefusal, bool) {
 
 type stripeStepRun struct {
 	ctx      context.Context
-	in       gen.BillingProviderIntent
+	in       gen.BillingAction
 	p        StripeTierChangePayload
 	progress *stripeTierChangeProgress
 	store    *intents.Store
@@ -277,7 +277,7 @@ func (r *stripeStepRun) save(name string, step *stripeTierChangeStep) error {
 func (*StripeTierChangeAdapter) CommitsTerminalOutcome() bool { return true }
 func (*StripeTierChangeAdapter) PrunePolicy() (bool, bool)    { return true, true }
 
-func (h *StripeTierChangeAdapter) advance(ctx context.Context, in gen.BillingProviderIntent, send bool) intents.Outcome {
+func (h *StripeTierChangeAdapter) advance(ctx context.Context, in gen.BillingAction, send bool) intents.Outcome {
 	if h.Collector == nil || h.Collector.deps.subscriptions == nil {
 		return intents.Parked("tier change service unavailable")
 	}
@@ -310,7 +310,7 @@ func (h *StripeTierChangeAdapter) advance(ctx context.Context, in gen.BillingPro
 	return h.advanceUpgrade(run)
 }
 
-func (h *StripeTierChangeAdapter) refusedOutcome(ctx context.Context, in gen.BillingProviderIntent, progress stripeTierChangeProgress, step *stripeTierChangeStep) intents.Outcome {
+func (h *StripeTierChangeAdapter) refusedOutcome(ctx context.Context, in gen.BillingAction, progress stripeTierChangeProgress, step *stripeTierChangeStep) intents.Outcome {
 	reason := "stripe refused the tier change: " + step.Refusal
 	if step.Resolution != nil {
 		reason = "tier change closed by operator: " + step.Refusal
@@ -565,7 +565,7 @@ func (h *StripeTierChangeAdapter) requireFrozenSubscription(ctx context.Context,
 // have mirrored the same Stripe subscription first: a subscription already on
 // the target price is complete, and only a period older than the receipt's
 // is brought up to it.
-func (h *StripeTierChangeAdapter) finalizeUpgrade(ctx context.Context, in gen.BillingProviderIntent, p StripeTierChangePayload, receipt rails.StripeSubscriptionState, outcome intents.Outcome) error {
+func (h *StripeTierChangeAdapter) finalizeUpgrade(ctx context.Context, in gen.BillingAction, p StripeTierChangePayload, receipt rails.StripeSubscriptionState, outcome intents.Outcome) error {
 	start, end, ok := receipt.Period()
 	if !ok {
 		return fmt.Errorf("price change receipt for %s carries no billing period", receipt.ID)
@@ -614,7 +614,7 @@ func (h *StripeTierChangeAdapter) finalizeUpgrade(ctx context.Context, in gen.Bi
 	})
 }
 
-func (h *StripeTierChangeAdapter) finalizeDowngrade(ctx context.Context, in gen.BillingProviderIntent, p StripeTierChangePayload, outcome intents.Outcome) error {
+func (h *StripeTierChangeAdapter) finalizeDowngrade(ctx context.Context, in gen.BillingAction, p StripeTierChangePayload, outcome intents.Outcome) error {
 	database := h.Collector.deps.db
 	now := h.Collector.now()
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -672,7 +672,7 @@ func (h *StripeTierChangeAdapter) result(p StripeTierChangePayload, progress str
 // receipt, or provider-confirmed non-execution of it. A receipt is read back
 // by its exact id and must match the frozen operation; non-execution is
 // refused while the provider shows the step's effect.
-func (h *StripeTierChangeAdapter) Resolve(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *StripeTierChangeAdapter) Resolve(ctx context.Context, in gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	if h.Collector == nil || h.Collector.deps.subscriptions == nil {
 		return intents.Outcome{}, errors.New("tier change service unavailable")
 	}
@@ -807,7 +807,7 @@ func (h *StripeTierChangeAdapter) Resolve(ctx context.Context, in gen.BillingPro
 }
 
 // ResolveUnsent releases an operation that never crossed a submission fence.
-func (h *StripeTierChangeAdapter) ResolveUnsent(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *StripeTierChangeAdapter) ResolveUnsent(ctx context.Context, in gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	if !resolution.NotExecuted {
 		return intents.Outcome{}, fmt.Errorf("%w: a never-submitted tier change accepts only --not-executed", intents.ErrResolutionInvalid)
 	}
@@ -834,7 +834,7 @@ func (s *Collector) enqueueStripeTierChange(ctx context.Context, existingSub *mo
 		IntentType: TypeTierChange, SubscriptionID: &existingSub.ID, PriceID: &payload.PriceID,
 		Payload: payload, IdempotencyKey: key, NextAttemptAt: s.now(), Origin: intents.OriginUser,
 		OriginReason: "customer tier " + payload.Action,
-	}, func(row gen.BillingProviderIntent) error { return tierChangeOwnedBy(row, payload.subject()) })
+	}, func(row gen.BillingAction) error { return tierChangeOwnedBy(row, payload.subject()) })
 	var conflict *pgconn.PgError
 	if errors.As(err, &conflict) && conflict.Code == "23505" && conflict.ConstraintName == tierChangeSubjectConstraint {
 		return nil, s.tierChangeInFlight(ctx, existingSub.ID)
@@ -846,7 +846,7 @@ func (s *Collector) enqueueStripeTierChange(ctx context.Context, existingSub *mo
 }
 
 // stripeTierChangeResponse renders a Stripe tier change (tierChangeResponse).
-func stripeTierChangeResponse(in gen.BillingProviderIntent, priceID billing.PriceID) (*TierChangeResponse, error) {
+func stripeTierChangeResponse(in gen.BillingAction, priceID billing.PriceID) (*TierChangeResponse, error) {
 	var p StripeTierChangePayload
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return nil, err

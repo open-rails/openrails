@@ -70,7 +70,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.collection_policy = 'eng
 -- Whether the subscription's renewal pull is signed and unresolved, or due
 -- by now: a plan change then waits for it.
 SELECT EXISTS (
-    SELECT 1 FROM billing.provider_intents p
+    SELECT 1 FROM billing.actions p
     WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.subscription_id = sqlc.arg(subscription_id)::uuid AND p.intent_type = 'solana_pull'
       AND (p.status IN ('in_flight', 'unknown_needs_verify')
            OR (p.status IN ('pending', 'failed_retryable') AND (p.next_attempt_at <= sqlc.arg(now)::timestamptz OR p.result_evidence ? 'transaction_id')))

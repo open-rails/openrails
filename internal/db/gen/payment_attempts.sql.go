@@ -88,7 +88,7 @@ func (q *Queries) GetCycleCardStanding(ctx context.Context, arg GetCycleCardStan
 }
 
 const getPaymentAttempt = `-- name: GetPaymentAttempt :one
-SELECT id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, reason, action, response_code, response_text, transaction_id, avs_result, cvv_result, card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target, subscription_id, payment_method_id, payment_id, provider_intent_id, step, created_at, renewal_due_at, provider_listed_at, card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id, checkout_session_id, outcome, decline_cause, advice_code, network_advice_code, client_network FROM billing.payment_attempts
+SELECT id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, reason, action, response_code, response_text, transaction_id, avs_result, cvv_result, card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target, subscription_id, payment_method_id, payment_id, action_id, step, created_at, renewal_due_at, provider_listed_at, card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id, checkout_session_id, outcome, decline_cause, advice_code, network_advice_code, client_network FROM billing.payment_attempts
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -129,7 +129,7 @@ func (q *Queries) GetPaymentAttempt(ctx context.Context, arg GetPaymentAttemptPa
 		&i.SubscriptionID,
 		&i.PaymentMethodID,
 		&i.PaymentID,
-		&i.ProviderIntentID,
+		&i.ActionID,
 		&i.Step,
 		&i.CreatedAt,
 		&i.RenewalDueAt,
@@ -155,7 +155,7 @@ INSERT INTO billing.payment_attempts (
     id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via,
     outcome, decline_cause, reason, action, response_code, response_text, transaction_id, avs_result, cvv_result,
     card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target,
-    subscription_id, payment_method_id, payment_id, provider_intent_id, step, renewal_due_at,
+    subscription_id, payment_method_id, payment_id, action_id, step, renewal_due_at,
     card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id,
     advice_code, network_advice_code, client_network, checkout_session_id
 ) VALUES (
@@ -314,7 +314,7 @@ func (q *Queries) LatestPaymentCollectionAttempt(ctx context.Context, arg Latest
 }
 
 const listPaymentAttempts = `-- name: ListPaymentAttempts :many
-SELECT a.id, a.merchant_id, a.customer_id, a.psp_id, a.rail, a.kind, a.owner, a.card_entry, a.source, a.observed_via, a.reason, a.action, a.response_code, a.response_text, a.transaction_id, a.avs_result, a.cvv_result, a.card_brand, a.card_last4, a.token_type, a.amount, a.currency, a.attempted_at, a.purchase_id, a.purchase_target, a.subscription_id, a.payment_method_id, a.payment_id, a.provider_intent_id, a.step, a.created_at, a.renewal_due_at, a.provider_listed_at, a.card_bin, a.issuer_code, a.issuer_text, a.mandate_id, a.sent_initial_transaction_id, a.invoice_id, a.checkout_session_id, a.outcome, a.decline_cause, a.advice_code, a.network_advice_code, a.client_network
+SELECT a.id, a.merchant_id, a.customer_id, a.psp_id, a.rail, a.kind, a.owner, a.card_entry, a.source, a.observed_via, a.reason, a.action, a.response_code, a.response_text, a.transaction_id, a.avs_result, a.cvv_result, a.card_brand, a.card_last4, a.token_type, a.amount, a.currency, a.attempted_at, a.purchase_id, a.purchase_target, a.subscription_id, a.payment_method_id, a.payment_id, a.action_id, a.step, a.created_at, a.renewal_due_at, a.provider_listed_at, a.card_bin, a.issuer_code, a.issuer_text, a.mandate_id, a.sent_initial_transaction_id, a.invoice_id, a.checkout_session_id, a.outcome, a.decline_cause, a.advice_code, a.network_advice_code, a.client_network
 FROM billing.payment_attempts a
 WHERE a.merchant_id = $1::uuid
   AND ($2::text[] IS NULL OR a.kind = ANY($2::text[]))
@@ -435,7 +435,7 @@ func (q *Queries) ListPaymentAttempts(ctx context.Context, arg ListPaymentAttemp
 			&i.SubscriptionID,
 			&i.PaymentMethodID,
 			&i.PaymentID,
-			&i.ProviderIntentID,
+			&i.ActionID,
 			&i.Step,
 			&i.CreatedAt,
 			&i.RenewalDueAt,
@@ -464,7 +464,7 @@ func (q *Queries) ListPaymentAttempts(ctx context.Context, arg ListPaymentAttemp
 }
 
 const listPaymentAttemptsByIDs = `-- name: ListPaymentAttemptsByIDs :many
-SELECT id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, reason, action, response_code, response_text, transaction_id, avs_result, cvv_result, card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target, subscription_id, payment_method_id, payment_id, provider_intent_id, step, created_at, renewal_due_at, provider_listed_at, card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id, checkout_session_id, outcome, decline_cause, advice_code, network_advice_code, client_network FROM billing.payment_attempts
+SELECT id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, reason, action, response_code, response_text, transaction_id, avs_result, cvv_result, card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target, subscription_id, payment_method_id, payment_id, action_id, step, created_at, renewal_due_at, provider_listed_at, card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id, checkout_session_id, outcome, decline_cause, advice_code, network_advice_code, client_network FROM billing.payment_attempts
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY attempted_at DESC, id DESC
 `
@@ -512,7 +512,7 @@ func (q *Queries) ListPaymentAttemptsByIDs(ctx context.Context, arg ListPaymentA
 			&i.SubscriptionID,
 			&i.PaymentMethodID,
 			&i.PaymentID,
-			&i.ProviderIntentID,
+			&i.ActionID,
 			&i.Step,
 			&i.CreatedAt,
 			&i.RenewalDueAt,
@@ -541,7 +541,7 @@ func (q *Queries) ListPaymentAttemptsByIDs(ctx context.Context, arg ListPaymentA
 }
 
 const listRenewalAttempts = `-- name: ListRenewalAttempts :many
-SELECT id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, reason, action, response_code, response_text, transaction_id, avs_result, cvv_result, card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target, subscription_id, payment_method_id, payment_id, provider_intent_id, step, created_at, renewal_due_at, provider_listed_at, card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id, checkout_session_id, outcome, decline_cause, advice_code, network_advice_code, client_network FROM billing.payment_attempts
+SELECT id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, reason, action, response_code, response_text, transaction_id, avs_result, cvv_result, card_brand, card_last4, token_type, amount, currency, attempted_at, purchase_id, purchase_target, subscription_id, payment_method_id, payment_id, action_id, step, created_at, renewal_due_at, provider_listed_at, card_bin, issuer_code, issuer_text, mandate_id, sent_initial_transaction_id, invoice_id, checkout_session_id, outcome, decline_cause, advice_code, network_advice_code, client_network FROM billing.payment_attempts
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
   AND renewal_due_at = $3::timestamptz
 ORDER BY attempted_at, id
@@ -592,7 +592,7 @@ func (q *Queries) ListRenewalAttempts(ctx context.Context, arg ListRenewalAttemp
 			&i.SubscriptionID,
 			&i.PaymentMethodID,
 			&i.PaymentID,
-			&i.ProviderIntentID,
+			&i.ActionID,
 			&i.Step,
 			&i.CreatedAt,
 			&i.RenewalDueAt,

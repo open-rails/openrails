@@ -392,7 +392,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		deleteAt := sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin)
 		// Its window ends half an hour after it is due.
 		window := deleteAt.Add(30 * time.Minute)
-		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET expires_at = $2 WHERE merchant_id = $1 AND intent_type = 'provider_cancel'",
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" SET expires_at = $2 WHERE merchant_id = $1 AND intent_type = 'provider_cancel'",
 			a.alpha.MerchantID().UUID(), window)
 		require.NoError(t, err)
 
@@ -757,7 +757,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		}
 		require.Len(t, p.core.Vaults(), 2)
 		setPosture(t, a, "limited")
-		rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND intent_type = 'nmi_vault_discard' AND origin = 'system'", a.alpha.MerchantID().UUID())
 		require.NoError(t, err)
 		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])

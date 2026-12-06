@@ -629,7 +629,7 @@ func TestMRRRisk(t *testing.T) {
 		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID), "read from state, it keeps no case")
 
 		// Only the renewal of its current period counts.
-		intentsTable := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		intentsTable := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		var original []byte
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+intentsTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), row.ID).Scan(&original))
 		_, err = a.pool.Exec(t.Context(), "UPDATE "+intentsTable+" SET payload = jsonb_set(payload, '{previous_period_end}', to_jsonb($3::timestamptz)) WHERE merchant_id = $1 AND id = $2",

@@ -236,7 +236,7 @@ func (p *SolanaPayPoller) PollOnce(ctx context.Context) error {
 	if err != nil || len(refs) == 0 {
 		return err
 	}
-	byMerchant := map[uuid.UUID][]gen.BillingProviderIntent{}
+	byMerchant := map[uuid.UUID][]gen.BillingPaymentCollection{}
 	for _, r := range refs {
 		byMerchant[r.MerchantID] = append(byMerchant[r.MerchantID], r)
 	}
@@ -266,7 +266,7 @@ func (p *SolanaPayPoller) PollOnce(ctx context.Context) error {
 // release hands claimed watches back when the poller stops before reading
 // them, so the next process reads them at once instead of after the lease.
 // It undoes ClaimDue, on a fresh connection: the pass's may be gone.
-func (p *SolanaPayPoller) release(ctx context.Context, rows []gen.BillingProviderIntent) {
+func (p *SolanaPayPoller) release(ctx context.Context, rows []gen.BillingPaymentCollection) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	now, q := p.clock.Now(), p.db.GenDirectory()
@@ -281,7 +281,7 @@ func (p *SolanaPayPoller) release(ctx context.Context, rows []gen.BillingProvide
 
 // pollMerchant reads each of one merchant's claimed watches, adding each
 // failed read or reschedule to failed.
-func (p *SolanaPayPoller) pollMerchant(ctx context.Context, rows []gen.BillingProviderIntent, failed *failures.Tally) {
+func (p *SolanaPayPoller) pollMerchant(ctx context.Context, rows []gen.BillingPaymentCollection, failed *failures.Tally) {
 	for i, r := range rows {
 		if ctx.Err() != nil {
 			p.release(ctx, rows[i:])
@@ -307,7 +307,7 @@ func (p *SolanaPayPoller) pollMerchant(ctx context.Context, rows []gen.BillingPr
 
 // check reads one watched collection's reference and returns when to read it
 // again, or that its watch ended: past its end, or a subscribe once paid.
-func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingProviderIntent) (time.Duration, bool, error) {
+func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentCollection) (time.Duration, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return 0, false, err

@@ -57,7 +57,7 @@ func validatePaymentMethodDeleteAuthority(ctx context.Context, p EnqueueParams) 
 // Admission establishes this attribution from verified context and locked
 // ownership. Recovery needs no live caller session; operator/system work and
 // malformed or unattributed rows retain the maintenance gate.
-func isSelfServicePaymentMethodDelete(in gen.BillingProviderIntent) bool {
+func isSelfServicePaymentMethodDelete(in gen.BillingAction) bool {
 	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.Origin != string(OriginUser) || in.Actor == nil {
 		return false
 	}
@@ -80,7 +80,7 @@ func isSelfServicePaymentMethodDelete(in gen.BillingProviderIntent) bool {
 // autonomous maintenance sweep. Only the request-only executor supplies this
 // context, and the persisted admin action is still checked before the provider
 // effect. It does not grant a worker permission to execute a queued deletion.
-func requestedPaymentMethodDelete(ctx context.Context, in gen.BillingProviderIntent) bool {
+func requestedPaymentMethodDelete(ctx context.Context, in gen.BillingAction) bool {
 	if isSelfServicePaymentMethodDelete(in) {
 		return true
 	}

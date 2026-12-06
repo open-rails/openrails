@@ -402,7 +402,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.NoError(t, err)
 				require.False(t, access.Entitlements["nmi:engine"])
 				var collections, refunds int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE intent_type='subscription_collection'),count(*) FILTER (WHERE intent_type='refund') FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1", sub.ID.UUID()).Scan(&collections, &refunds))
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE intent_type='subscription_collection'),count(*) FILTER (WHERE intent_type='refund') FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE subscription_id=$1", sub.ID.UUID()).Scan(&collections, &refunds))
 				require.Equal(t, 1, collections)
 				require.Zero(t, refunds)
 				require.Empty(t, incidentsOf(t, a.alpha, incidents.ChargeUnexpected, intents.ChargeAfterCancel, ""))
@@ -534,7 +534,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			require.Equal(t, sub.ID.String(), owner)
 			require.Equal(t, "resume", hint)
 			var refunds int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'refund'").Scan(&refunds))
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE intent_type = 'refund'").Scan(&refunds))
 			require.Zero(t, refunds, "the late charge is kept")
 		})
 	})
@@ -656,7 +656,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				var count int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection'", sub.ID.UUID()).Scan(&count))
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection'", sub.ID.UUID()).Scan(&count))
 				require.Equal(t, 1, count)
 				p.money(t, 1, 1000)
 			})

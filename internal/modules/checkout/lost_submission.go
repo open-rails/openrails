@@ -34,7 +34,7 @@ const unresolvedRenewalGraceKey = "unresolved_renewal_grace_at"
 // charge is unresolved past the settle delay, under suspend only (keep already holds
 // access). The marker and grant commit together under the completion path's
 // lock order.
-func (h *SubscriptionCollectionHandler) keepUnresolvedRenewalAccess(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload) error {
+func (h *SubscriptionCollectionHandler) keepUnresolvedRenewalAccess(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload) error {
 	if in.Rail != "nmi" || intents.EvidenceString(in, "submitted_at") == "" || intents.EvidenceString(in, unresolvedRenewalGraceKey) != "" {
 		return nil
 	}
@@ -77,7 +77,7 @@ func (h *SubscriptionCollectionHandler) keepUnresolvedRenewalAccess(ctx context.
 // no documented visibility bound, and dup_seconds is processor-dependent;
 // absence cannot prove nonexecution. Stripe alone can replay its original
 // provider idempotency key inside its retention window.
-func (h *SubscriptionCollectionHandler) lostSubmission(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload) intents.Outcome {
+func (h *SubscriptionCollectionHandler) lostSubmission(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload) intents.Outcome {
 	history, err := intents.LoadSubmissionHistory(in)
 	if err != nil {
 		return h.unresolved(ctx, in, p, err.Error())
@@ -114,7 +114,7 @@ const duplicateLookback = 24 * time.Hour
 // obligation's order: the matching charge is another order's or not yet
 // visible, so the operation stays unknown and is never resent. The finding
 // names the vault's matching charges for the operator.
-func (h *SubscriptionCollectionHandler) duplicateUnresolved(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, refused time.Time) intents.Outcome {
+func (h *SubscriptionCollectionHandler) duplicateUnresolved(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, refused time.Time) intents.Outcome {
 	txns, err := intents.ReadNMIVaultTransactions(ctx, in, h.railRegistry(), refused.Add(-duplicateLookback))
 	if err != nil {
 		return h.unresolved(ctx, in, p, "NMI refused the charge as a duplicate and the vault read is inconclusive: "+err.Error())
@@ -136,7 +136,7 @@ func (h *SubscriptionCollectionHandler) duplicateUnresolved(ctx context.Context,
 }
 
 // armedResend returns the resend attempt the operation is armed for, or 0.
-func armedResend(in gen.BillingProviderIntent) int {
+func armedResend(in gen.BillingAction) int {
 	history, err := intents.LoadSubmissionHistory(in)
 	if err != nil || history.Armed != history.Resends+1 {
 		return 0
@@ -146,7 +146,7 @@ func armedResend(in gen.BillingProviderIntent) int {
 
 // closeChangedResend ends a Stripe retry whose obligation changed after its
 // provider lookup returned no payment inside the key retention window.
-func (h *SubscriptionCollectionHandler) closeChangedResend(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, attempt int, cause error) intents.Outcome {
+func (h *SubscriptionCollectionHandler) closeChangedResend(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, attempt int, cause error) intents.Outcome {
 	if !errors.Is(cause, errEngineObligationChanged) && !errors.Is(cause, payments.ErrInstrumentChanged) {
 		return intents.Parked("fence engine resend: " + cause.Error())
 	}
@@ -159,7 +159,7 @@ func (h *SubscriptionCollectionHandler) closeChangedResend(ctx context.Context, 
 
 // unresolved keeps the operation unknown. Once the settle delay has passed it
 // is also a standing operator finding, closed when the operation completes.
-func (h *SubscriptionCollectionHandler) unresolved(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, reason string) intents.Outcome {
+func (h *SubscriptionCollectionHandler) unresolved(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, reason string) intents.Outcome {
 	if history, err := intents.LoadSubmissionHistory(in); err != nil || history.Settled(h.now()) {
 		evidence, _ := json.Marshal(map[string]any{"operation_id": in.ID, "subscription_id": p.Renewal.SubscriptionID, "rail": in.Rail, "order_reference": p.OrderReference, "reason": reason})
 		action := fmt.Sprintf("a submitted renewal charge for subscription %s cannot be settled from the provider (%s). No further charge is sent while this stands; confirm the charge at the provider and resolve the operation", p.Renewal.SubscriptionID, reason)

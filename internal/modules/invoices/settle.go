@@ -600,7 +600,7 @@ func (s *Service) Declined(ctx context.Context, d *db.DB, invoiceID, operationID
 	if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{MerchantID: invoice.MerchantID, ID: operationID, Status: models.OperationFailed, Reason: textOrNil(string(failure.Reason)), Now: now}); err != nil {
 		return err
 	}
-	if invoice.OperationID == nil || *invoice.OperationID != operationID || !invoice.Live() {
+	if invoice.CollectionID == nil || *invoice.CollectionID != operationID || !invoice.Live() {
 		return nil
 	}
 	raw, err := json.Marshal(failure)

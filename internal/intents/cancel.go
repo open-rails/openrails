@@ -46,12 +46,12 @@ type CancelRequest struct {
 // executing or reached their provider.
 type CancelResult struct {
 	Canceled []CanceledIntent
-	Skipped  []gen.BillingProviderIntent
+	Skipped  []gen.BillingAction
 }
 
 // CanceledIntent is one canceled intent, as it now is, with its status before.
 type CanceledIntent struct {
-	Intent gen.BillingProviderIntent
+	Intent gen.BillingAction
 	Was    string
 }
 
@@ -152,13 +152,12 @@ var cancelFences = []string{
 	"update", "schedule", "phases", // a Stripe tier change's steps
 }
 
-// Cancelable reports an intent an operator may cancel: waiting, never past a
-// fence, never a collection (a renewal's, or one an invoice or checkout
-// session is bound to: its bill would be left processing), and never a Solana
-// plan change the wallet's transaction may still settle.
-func Cancelable(in gen.BillingProviderIntent) bool {
+// Cancelable reports an action an operator may cancel: waiting, never past a
+// fence, never a collection (a renewal's, or one bound to an invoice), and
+// never a Solana plan change the wallet's transaction may still settle.
+func Cancelable(in gen.BillingAction) bool {
 	if in.Status != StatusPending && in.Status != StatusFailedRetryable || in.IntentType == subscriptions.TypeSubscriptionCollection ||
-		in.InvoiceID != nil || in.CheckoutSessionID != nil {
+		in.InvoiceID != nil {
 		return false
 	}
 	var evidence map[string]json.RawMessage
@@ -167,6 +166,11 @@ func Cancelable(in gen.BillingProviderIntent) bool {
 	}
 	for _, fence := range cancelFences {
 		if _, ok := evidence[fence]; ok {
+			return false
+		}
+	}
+	if in.IntentType == "solana_pull" {
+		if _, signed := evidence["transaction_id"]; signed {
 			return false
 		}
 	}
@@ -180,8 +184,8 @@ func Cancelable(in gen.BillingProviderIntent) bool {
 
 // cancelPage cancels ids in one transaction with the destructive actions
 // they end.
-func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string, by billing.LogActor, reason string) ([]gen.BillingProviderIntent, error) {
-	var canceled []gen.BillingProviderIntent
+func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string, by billing.LogActor, reason string) ([]gen.BillingAction, error) {
+	var canceled []gen.BillingAction
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		rows, err := q.CancelProviderIntents(ctx, gen.CancelProviderIntentsParams{Reason: note, CanceledBy: string(by), CancelReason: reason, MerchantID: mid, Ids: ids, Fences: cancelFences})
@@ -233,7 +237,7 @@ func finishCanceledAction(ctx context.Context, tx pgx.Tx, mid, action uuid.UUID)
 }
 
 // View is an intent on the wire.
-func View(in gen.BillingProviderIntent) billing.ProviderOperation {
+func View(in gen.BillingAction) billing.ProviderOperation {
 	v := billing.ProviderOperation{ID: billing.ProviderOperationID(in.ID), Type: in.IntentType, Rail: billing.Rail(in.Rail),
 		Status: billing.ProviderOperationStatus(in.Status), Origin: billing.ProviderOperationOrigin(in.Origin),
 		OriginReason: in.OriginReason, LastFailureReason: in.LastFailureReason, CreatedAt: in.CreatedAt.UTC()}

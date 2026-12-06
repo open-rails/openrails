@@ -99,18 +99,18 @@ func TestOutboxIntentTypesAreOneList(t *testing.T) {
 		}
 	}
 	if covered == nil {
-		t.Fatal("no migration creates provider_intents_updated_at_idx")
+		t.Fatal("no migration creates actions_updated_at_idx")
 	}
 	for _, typ := range want {
 		if !slices.Contains(covered, typ) {
-			t.Errorf("provider_intents_updated_at_idx does not cover %q: its cleanup cannot use the index", typ)
+			t.Errorf("actions_updated_at_idx does not cover %q: its cleanup cannot use the index", typ)
 		}
 	}
 }
 
 var (
 	outboxList  = regexp.MustCompile(`pi\.intent_type IN \(([^)]*)\)`)
-	outboxIndex = regexp.MustCompile(`(?s)CREATE INDEX provider_intents_updated_at_idx\b[^;]*?intent_type IN \(([^)]*)\)`)
+	outboxIndex = regexp.MustCompile(`(?s)CREATE INDEX actions_updated_at_idx\b[^;]*?intent_type IN \(([^)]*)\)`)
 )
 
 // quotedList is a SQL list of string literals, sorted.

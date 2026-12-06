@@ -15,7 +15,7 @@ import (
 // ValidateNMIRecurringConfirmationTerminal preserves the accepted confirmation
 // and its answer at export/restore. It never turns unfinished work into a
 // portable success or discards evidence to make an archive pass.
-func ValidateNMIRecurringConfirmationTerminal(in gen.BillingProviderIntent) error {
+func ValidateNMIRecurringConfirmationTerminal(in gen.BillingAction) error {
 	p, err := DecodeConfirmation(in)
 	if err != nil {
 		return err
@@ -77,7 +77,7 @@ func ValidateNMIRecurringConfirmationTerminal(in gen.BillingProviderIntent) erro
 
 // DecodeNMIRecurringConfirmation reads a confirmation's accepted terms
 // whatever became of it: one that expired or was set aside keeps only those.
-func DecodeNMIRecurringConfirmation(in gen.BillingProviderIntent) error {
+func DecodeNMIRecurringConfirmation(in gen.BillingAction) error {
 	_, err := DecodeConfirmation(in)
 	return err
 }

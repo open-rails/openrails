@@ -41,7 +41,7 @@ func rebillPaymentAlreadyObserved(ctx context.Context, d *db.DB, merchantID uuid
 }
 
 func acceptedRebillPaymentOverlaps(row gen.ListCompletedManualRebillPaymentCoverageRow, target subscriptions.ManualRebillPayload) (bool, error) {
-	in := row.BillingProviderIntent
+	in := row.BillingAction
 	accepted, err := subscriptions.DecodeManualRebillPayload(in)
 	if err != nil {
 		return false, err

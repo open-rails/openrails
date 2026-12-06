@@ -326,27 +326,29 @@ func PaymentMethodsFromGen(rows []gen.BillingPaymentMethod) ([]*PaymentMethod, e
 	return out, nil
 }
 
-// CollectionFromGen is an operation as the collection it is.
-func CollectionFromGen(c gen.BillingProviderIntent) (*Collection, error) {
+// CollectionFromGen is a payment collection row as a domain Collection.
+func CollectionFromGen(c gen.BillingPaymentCollection) (*Collection, error) {
+	amount := c.Amount
+	currency := c.Currency
 	m := &Collection{
 		ID:                c.ID,
-		CustomerID:        DerefUUID(c.CustomerID),
+		CustomerID:        c.CustomerID,
 		InvoiceID:         c.InvoiceID,
 		CheckoutSessionID: c.CheckoutSessionID,
-		IntentType:        c.IntentType,
+		IntentType:        c.CollectionType,
 		Rail:              Rail(c.Rail),
 		Status:            c.Status,
-		Amount:            c.Amount,
-		Currency:          c.Currency,
+		Amount:            &amount,
+		Currency:          &currency,
 		ExpiresAt:         c.ExpiresAt,
 		Reference:         c.Reference,
 		TransactionID:     c.TransactionID,
 		PaymentID:         c.PaymentID,
-		PspID:             DerefUUID(c.PspID),
+		PspID:             c.PspID,
 		CreatedAt:         c.CreatedAt,
 		UpdatedAt:         c.UpdatedAt,
 	}
-	if err := FromJSONB(c.RailState, &m.RailState, "provider_intents.rail_state"); err != nil {
+	if err := FromJSONB(c.RailState, &m.RailState, "payment_collections.rail_state"); err != nil {
 		return nil, err
 	}
 	if err := m.ValidateTerms(); err != nil {

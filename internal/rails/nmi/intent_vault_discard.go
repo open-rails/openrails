@@ -31,14 +31,14 @@ func (h *NMIVaultDiscardHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
-func (h *NMIVaultDiscardHandler) CheckRelevance(_ context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *NMIVaultDiscardHandler) CheckRelevance(_ context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	if _, err := decodeVaultDiscard(intent); err != nil {
 		return intents.SupersededBy("unusable vault discard: " + err.Error()), nil
 	}
 	return intents.StillRelevant(), nil
 }
 
-func (h *NMIVaultDiscardHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMIVaultDiscardHandler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	p, err := decodeVaultDiscard(intent)
 	if err != nil {
 		return intents.Terminal(err.Error())
@@ -67,7 +67,7 @@ func (h *NMIVaultDiscardHandler) Execute(ctx context.Context, intent gen.Billing
 	return intents.Succeeded(map[string]any{"deleted": true, "vault_id": p.VaultID})
 }
 
-func (h *NMIVaultDiscardHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMIVaultDiscardHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	p, err := decodeVaultDiscard(intent)
 	if err != nil {
 		return intents.Terminal(err.Error())
@@ -86,7 +86,7 @@ func (h *NMIVaultDiscardHandler) Verify(ctx context.Context, intent gen.BillingP
 	return intents.Succeeded(map[string]any{"verified_absent": true, "vault_id": p.VaultID})
 }
 
-func (h *NMIVaultDiscardHandler) client(ctx context.Context, intent gen.BillingProviderIntent) (*nmiint.NMIClient, error) {
+func (h *NMIVaultDiscardHandler) client(ctx context.Context, intent gen.BillingAction) (*nmiint.NMIClient, error) {
 	client, ok, err := resolveIntentClient(ctx, h.Resolver, intent)
 	if err != nil {
 		return nil, fmt.Errorf("nmi rail not armable (fail closed): %w", err)
@@ -102,7 +102,7 @@ func vaultDiscardPresent(ctx context.Context, client *nmiint.NMIClient, p intent
 	return found, err
 }
 
-func decodeVaultDiscard(intent gen.BillingProviderIntent) (intents.NMIVaultDiscardPayload, error) {
+func decodeVaultDiscard(intent gen.BillingAction) (intents.NMIVaultDiscardPayload, error) {
 	var p intents.NMIVaultDiscardPayload
 	if err := json.Unmarshal(intent.Payload, &p); err != nil {
 		return p, fmt.Errorf("decode vault discard: %w", err)
@@ -113,7 +113,7 @@ func decodeVaultDiscard(intent gen.BillingProviderIntent) (intents.NMIVaultDisca
 	return p, nil
 }
 
-func pspOf(in gen.BillingProviderIntent) uuid.UUID {
+func pspOf(in gen.BillingAction) uuid.UUID {
 	if in.PspID == nil {
 		return uuid.Nil
 	}

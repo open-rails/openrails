@@ -74,7 +74,8 @@ SELECT
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.wallet_grants c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid AND r.deleted_at IS NULL)
-  OR EXISTS(SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.payment_id = sqlc.arg(payment_id)::uuid)
+  OR EXISTS(SELECT 1 FROM billing.actions pi WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.payment_id = sqlc.arg(payment_id)::uuid)
+  OR EXISTS(SELECT 1 FROM billing.payment_collections pc WHERE pc.merchant_id = sqlc.arg(merchant_id)::uuid AND pc.payment_id = sqlc.arg(payment_id)::uuid)
   AS protected;
 
 -- name: PruneSoftDeleteAccessBySubscription :many

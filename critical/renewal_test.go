@@ -125,7 +125,7 @@ func TestRenewal(t *testing.T) {
 		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		operations := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		var id uuid.UUID
 		eventually(t, func() bool {
 			return a.pool.QueryRow(t.Context(), "SELECT id FROM "+operations+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND status='unknown_needs_verify' AND lease_expires_at IS NULL", sub.ID.UUID()).Scan(&id) == nil
@@ -135,7 +135,7 @@ func TestRenewal(t *testing.T) {
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		var evidence []byte
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT result_evidence FROM "+operations+" WHERE id=$1", id).Scan(&evidence))
-		submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(gen.BillingProviderIntent{ResultEvidence: evidence}, "submitted_at"))
+		submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(gen.BillingAction{ResultEvidence: evidence}, "submitted_at"))
 		require.NoError(t, err)
 		for _, tc := range []struct{ age, delay time.Duration }{
 			{time.Minute, 2 * time.Minute},
@@ -145,7 +145,7 @@ func TestRenewal(t *testing.T) {
 			{24 * time.Hour, 2 * time.Hour},
 		} {
 			a.clock.advanceTo(submitted.Add(tc.age))
-			var row gen.BillingProviderIntent
+			var row gen.BillingAction
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
 				row, err = rt.IntentRunner().VerifyByID(ctx, id)
@@ -164,14 +164,14 @@ func TestRenewal(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t, suspendHeld)
 		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		rt := internalengine.Graph(a.engine).Runtime
-		var row gen.BillingProviderIntent
+		var row gen.BillingAction
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			var err error
 			row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
 			return err
 		}))
 		// Admission uses database time; align it before delaying the first send.
-		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET created_at=$1 WHERE id=$2", a.clock.Now(), row.ID)
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" SET created_at=$1 WHERE id=$2", a.clock.Now(), row.ID)
 		require.NoError(t, err)
 		a.clock.Advance(16*time.Hour + 40*time.Minute)
 		p.core.DropSaleResponses(1)

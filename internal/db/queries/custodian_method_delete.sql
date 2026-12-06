@@ -11,16 +11,16 @@ WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.custodian_id = sqlc.arg(custodian_id)::uuid
   AND pm.rail_method_ref = sqlc.arg(method_ref)::text
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   );
 
 -- name: CustodianMethodDeletionState :one
 -- Retain the decision so a delayed save cannot restore an erased handle.
-SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded','expired')),false)::boolean AS pending,
+SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded','discarded','expired')),false)::boolean AS pending,
        COALESCE(bool_or(status='succeeded' AND payload->>'detach_only' IS DISTINCT FROM 'true'),false)::boolean AS erased
-FROM billing.provider_intents
+FROM billing.actions
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid
   AND custodian_id=sqlc.arg(custodian_id)::uuid AND custodian_id IS NOT NULL
   AND intent_type = 'method_delete'
@@ -41,13 +41,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 FOR SHARE;
 
 -- name: LockCustodianMethodDelete :one
-SELECT * FROM billing.provider_intents
+SELECT * FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND intent_type = 'method_delete' AND custodian_id IS NOT NULL
 FOR UPDATE;
 
 -- name: CompleteCustodianMethodDelete :execrows
-UPDATE billing.provider_intents
+UPDATE billing.actions
 SET status = 'succeeded', result_evidence = sqlc.arg(evidence)::jsonb,
     lease_expires_at = NULL, executed_at = sqlc.arg(now)::timestamptz,
     updated_at = sqlc.arg(now)::timestamptz, last_failure_reason = NULL
@@ -56,16 +56,16 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status IN ('in_flight', 'unknown_needs_verify');
 
 -- name: LockNativeMethodDelete :one
-SELECT * FROM billing.provider_intents
+SELECT * FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND intent_type = 'method_delete' AND psp_id IS NOT NULL
 FOR UPDATE;
 
 -- name: NativeVaultDeletionState :one
-SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded','expired')),false)::boolean AS pending,
+SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded','discarded','expired')),false)::boolean AS pending,
        COALESCE(bool_or(status='succeeded' AND
          (payload->>'billing_entry_only' IS DISTINCT FROM 'true' OR payload->>'rail_method_ref'=sqlc.arg(method_ref)::text)),false)::boolean AS erased
-FROM billing.provider_intents
+FROM billing.actions
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND psp_id=sqlc.arg(psp_id)::uuid AND psp_id IS NOT NULL
   AND intent_type='method_delete' AND payload->>'rail_customer_ref'=sqlc.arg(customer_ref)::text;
 
@@ -76,7 +76,7 @@ SELECT count(*) FROM billing.payment_methods pm
 WHERE pm.merchant_id=sqlc.arg(merchant_id)::uuid AND pm.psp_id=sqlc.arg(psp_id)::uuid
   AND pm.rail_customer_ref=sqlc.arg(customer_ref)::text
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )

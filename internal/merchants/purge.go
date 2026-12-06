@@ -41,7 +41,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
 	"payment_attempts", "mandates",
-	"provider_intents",
+	"payment_collections", "actions",
 	"product_access", "allowance_log", "allowance_balances", "customer_limits", "charge_checkpoints", "disputes", "payments", "subscription_discounts", "subscriptions",
 	"checkout_session_lines", "checkout_sessions",
 	// receivables: their settings; what is owed stays.
@@ -108,8 +108,10 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsMandates(ctx, id)
 	case "psp_customers":
 		return q.CountMerchantRowsRailCustomers(ctx, id)
-	case "provider_intents":
-		return q.CountMerchantRowsProviderIntents(ctx, id)
+	case "payment_collections":
+		return q.CountMerchantRowsPaymentCollections(ctx, id)
+	case "actions":
+		return q.CountMerchantRowsActions(ctx, id)
 	case "receivables":
 		return q.CountMerchantRowsReceivables(ctx, id)
 	case "notifier_contacts":
@@ -190,8 +192,10 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsMandates(ctx, id)
 	case "psp_customers":
 		return q.PurgeMerchantRowsRailCustomers(ctx, id)
-	case "provider_intents":
-		return q.PurgeMerchantRowsProviderIntents(ctx, id)
+	case "payment_collections":
+		return q.PurgeMerchantRowsPaymentCollections(ctx, id)
+	case "actions":
+		return q.PurgeMerchantRowsActions(ctx, id)
 	case "receivables":
 		return q.PurgeMerchantRowsReceivables(ctx, id)
 	case "notifier_contacts":
@@ -252,11 +256,11 @@ func notCaptured(counts map[string]int, secrets int) []string {
 			"CHECKOUTS (%d sessions, %d lines to delete). The purge deletes unreferenced sessions and their lines, "+
 				"and clears personal checkout data from sessions kept with invoice history.", n, counts["checkout_session_lines"]))
 	}
-	if n := counts["provider_intents"]; n > 0 {
+	if actions, colls := counts["actions"], counts["payment_collections"]; actions+colls > 0 {
 		out = append(out, fmt.Sprintf(
-			"THE PROVIDER-WRITE AUDIT TRAIL (%d provider_intents rows). "+
-				"The record of every external write this deployment attempted for the merchant is "+
-				"destroyed with it, including intents queued but never fired.", n))
+			"THE ACTION AND COLLECTION AUDIT TRAIL (%d actions rows, %d payment_collections rows). "+
+				"The record of every external write and checkout/invoice collection this deployment attempted for the merchant is "+
+				"destroyed with it, including actions queued but never fired.", actions, colls))
 	}
 	out = append(out,
 		"PROVIDER-SIDE STATE. Subscriptions, plans, customer vaults and webhook endpoints at "+

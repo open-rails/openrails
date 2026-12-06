@@ -90,7 +90,7 @@ func TestBatchedProviderReads(t *testing.T) {
 
 		// Read-only: nothing reached NMI but reads, and nothing waits to.
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
-		require.Zero(t, c.count(t, "provider_intents", "true"), "no provider write, the account updater's included, is queued")
+		require.Zero(t, c.count(t, "actions", "true"), "no provider write, the account updater's included, is queued")
 	})
 	t.Run("OR-J60-S14/a-read-writes-mrr-history-at-what-the-provider-charged-and-flags-a-price-that-differs-once", func(t *testing.T) {
 		c := newClaimWorld(t)

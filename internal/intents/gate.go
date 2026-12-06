@@ -17,7 +17,7 @@ import (
 // OpenRails initiates (system origin) waits on the held rebills; one its
 // customer started, or a person approved, never does. held is false when it
 // may run.
-func RebillHold(ctx context.Context, view controls.View, in gen.BillingProviderIntent) (out Outcome, held bool) {
+func RebillHold(ctx context.Context, view controls.View, in gen.BillingAction) (out Outcome, held bool) {
 	if ActingOrigin(in) != OriginSystem {
 		return Outcome{}, false
 	}
@@ -33,7 +33,7 @@ func RebillHold(ctx context.Context, view controls.View, in gen.BillingProviderI
 
 // ActingOrigin is the origin an intent's gates read: a person's approval of a
 // waiting system intent makes it that person's request.
-func ActingOrigin(in gen.BillingProviderIntent) Origin {
+func ActingOrigin(in gen.BillingAction) Origin {
 	if Origin(in.Origin) == OriginSystem && in.ApprovedAt != nil {
 		return OriginAdmin
 	}
@@ -47,7 +47,7 @@ type ModeView = controls.Reader
 // Work is in as the gate asks of it (holds.Check): a provider write, its PSP,
 // whether it is the system's own, a rebill, a write the merchant's
 // destructive arming holds, and the breaker class it spends from.
-func Work(ctx context.Context, in gen.BillingProviderIntent) holds.Work {
+func Work(ctx context.Context, in gen.BillingAction) holds.Work {
 	system := ActingOrigin(in) == OriginSystem
 	w := holds.Work{Merchant: in.MerchantID, Write: true, PSP: in.PspID, System: system,
 		Rebill: slices.Contains(RebillTypes(), in.IntentType), Armed: WaitsOnArming(in) && !requestedPaymentMethodDelete(ctx, in)}

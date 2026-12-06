@@ -9,7 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
-func (h *ManualRebillHandler) Resolve(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *ManualRebillHandler) Resolve(ctx context.Context, in gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	ctx = intents.PinIntentAddress(ctx, in)
 	p, err := subscriptions.DecodeManualRebillPayload(in)
 	if err != nil {

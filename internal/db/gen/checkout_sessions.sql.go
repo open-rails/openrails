@@ -143,7 +143,7 @@ VALUES (
     $23::text, $24::text, $25::text
 )
 ON CONFLICT DO NOTHING
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code
 `
 
 type CreateCheckoutSessionParams struct {
@@ -218,7 +218,7 @@ func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutS
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.OperationID,
+		&i.CollectionID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -366,10 +366,10 @@ WHERE (c.merchant_id, c.id) IN (
     SELECT pending.merchant_id, pending.id
     FROM billing.checkout_sessions pending
     WHERE pending.merchant_id = $1::uuid AND pending.status = 'expired'
-      AND pending.payment_id IS NULL AND pending.operation_id IS NULL
+      AND pending.payment_id IS NULL AND pending.collection_id IS NULL
       AND pending.expired_at < $2::timestamptz
       AND NOT EXISTS (
-          SELECT 1 FROM billing.provider_intents ca
+          SELECT 1 FROM billing.payment_collections ca
           WHERE ca.merchant_id = pending.merchant_id AND ca.checkout_session_id = pending.id
       )
       AND NOT EXISTS (
@@ -473,7 +473,7 @@ SET status = 'open', draft_lines = NULL, draft_discount_code = NULL, currency = 
     attribution_content = $19::text, attribution_referrer = $20::text,
     attribution_affiliate = $21::text
 WHERE merchant_id = $22::uuid AND id = $23::uuid AND status = 'draft'
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code
 `
 
 type FreezeCheckoutDraftParams struct {
@@ -545,7 +545,7 @@ func (q *Queries) FreezeCheckoutDraft(ctx context.Context, arg FreezeCheckoutDra
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.OperationID,
+		&i.CollectionID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -586,7 +586,7 @@ func (q *Queries) FreezeCheckoutDraft(ctx context.Context, arg FreezeCheckoutDra
 
 const getCheckoutDraft = `-- name: GetCheckoutDraft :one
 
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND status = 'draft'
 `
 
@@ -614,7 +614,7 @@ func (q *Queries) GetCheckoutDraft(ctx context.Context, arg GetCheckoutDraftPara
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.OperationID,
+		&i.CollectionID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -654,7 +654,7 @@ func (q *Queries) GetCheckoutDraft(ctx context.Context, arg GetCheckoutDraftPara
 }
 
 const getCheckoutSession = `-- name: GetCheckoutSession :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -680,7 +680,7 @@ func (q *Queries) GetCheckoutSession(ctx context.Context, arg GetCheckoutSession
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.OperationID,
+		&i.CollectionID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -720,7 +720,7 @@ func (q *Queries) GetCheckoutSession(ctx context.Context, arg GetCheckoutSession
 }
 
 const getCheckoutSessionByKey = `-- name: GetCheckoutSessionByKey :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND idempotency_key = $2::text
 `
 
@@ -746,7 +746,7 @@ func (q *Queries) GetCheckoutSessionByKey(ctx context.Context, arg GetCheckoutSe
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.OperationID,
+		&i.CollectionID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -814,7 +814,7 @@ func (q *Queries) GetCheckoutSessionMerchant(ctx context.Context, id uuid.UUID) 
 }
 
 const getOpenCheckoutSessionByLines = `-- name: GetOpenCheckoutSessionByLines :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND lines_digest = $3::bytea AND status = 'open'
 `
@@ -842,7 +842,7 @@ func (q *Queries) GetOpenCheckoutSessionByLines(ctx context.Context, arg GetOpen
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.OperationID,
+		&i.CollectionID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -981,7 +981,7 @@ func (q *Queries) ListCheckoutSessionLinesByIDs(ctx context.Context, arg ListChe
 }
 
 const listCheckoutSessions = `-- name: ListCheckoutSessions :many
-SELECT s.merchant_id, s.id, s.customer_id, s.origin, s.status, s.currency, s.total, s.draft_lines, s.revision, s.idempotency_key, s.request_digest, s.lines_digest, s.invoice_id, s.operation_id, s.payment_id, s.payment_method_id, s.psp_id, s.payment_status, s.last_payment_error, s.expires_at, s.completed_at, s.expired_at, s.created_at, s.updated_at, s.pay_url_secret_hash, s.success_url, s.cancel_url, s.saved_payment_methods, s.embedded, s.customer_type, s.purchase_number, s.opened_at, s.submitted_at, s.billing_country, s.ip_country, s.language, s.attribution_source, s.attribution_medium, s.attribution_campaign, s.attribution_term, s.attribution_content, s.attribution_referrer, s.attribution_affiliate, s.subtotal, s.discount_amount, s.discount_id, s.discount_code_id, s.draft_discount_code
+SELECT s.merchant_id, s.id, s.customer_id, s.origin, s.status, s.currency, s.total, s.draft_lines, s.revision, s.idempotency_key, s.request_digest, s.lines_digest, s.invoice_id, s.collection_id, s.payment_id, s.payment_method_id, s.psp_id, s.payment_status, s.last_payment_error, s.expires_at, s.completed_at, s.expired_at, s.created_at, s.updated_at, s.pay_url_secret_hash, s.success_url, s.cancel_url, s.saved_payment_methods, s.embedded, s.customer_type, s.purchase_number, s.opened_at, s.submitted_at, s.billing_country, s.ip_country, s.language, s.attribution_source, s.attribution_medium, s.attribution_campaign, s.attribution_term, s.attribution_content, s.attribution_referrer, s.attribution_affiliate, s.subtotal, s.discount_amount, s.discount_id, s.discount_code_id, s.draft_discount_code
 FROM billing.checkout_sessions s
 WHERE s.merchant_id = $1::uuid AND s.status <> 'draft'
   AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
@@ -1038,7 +1038,7 @@ func (q *Queries) ListCheckoutSessions(ctx context.Context, arg ListCheckoutSess
 			&i.RequestDigest,
 			&i.LinesDigest,
 			&i.InvoiceID,
-			&i.OperationID,
+			&i.CollectionID,
 			&i.PaymentID,
 			&i.PaymentMethodID,
 			&i.PspID,
@@ -1119,7 +1119,7 @@ func (q *Queries) ListDueCheckoutSessions(ctx context.Context, arg ListDueChecko
 }
 
 const lockCheckoutDraft = `-- name: LockCheckoutDraft :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND status = 'draft'
 FOR UPDATE
 `
@@ -1146,7 +1146,7 @@ func (q *Queries) LockCheckoutDraft(ctx context.Context, arg LockCheckoutDraftPa
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.OperationID,
+		&i.CollectionID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -1186,7 +1186,7 @@ func (q *Queries) LockCheckoutDraft(ctx context.Context, arg LockCheckoutDraftPa
 }
 
 const lockCheckoutSession = `-- name: LockCheckoutSession :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -1213,7 +1213,7 @@ func (q *Queries) LockCheckoutSession(ctx context.Context, arg LockCheckoutSessi
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.OperationID,
+		&i.CollectionID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -1262,7 +1262,7 @@ VALUES (
 )
 ON CONFLICT (merchant_id, customer_id) WHERE status = 'draft'
 DO UPDATE SET draft_lines = billing.checkout_sessions.draft_lines
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, draft_lines, revision, idempotency_key, request_digest, lines_digest, invoice_id, collection_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate, subtotal, discount_amount, discount_id, discount_code_id, draft_discount_code
 `
 
 type LockOrCreateCheckoutDraftParams struct {
@@ -1298,7 +1298,7 @@ func (q *Queries) LockOrCreateCheckoutDraft(ctx context.Context, arg LockOrCreat
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.OperationID,
+		&i.CollectionID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -1500,7 +1500,7 @@ UPDATE billing.checkout_sessions
 SET payment_status = 'requires_payment_method', last_payment_error = $1::jsonb,
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
-  AND status = 'open' AND operation_id = $5::uuid
+  AND status = 'open' AND collection_id = $5::uuid
 `
 
 type SetCheckoutPaymentFailedParams struct {
@@ -1529,7 +1529,7 @@ const setCheckoutPaymentPending = `-- name: SetCheckoutPaymentPending :execrows
 UPDATE billing.checkout_sessions
 SET payment_status = $1::text, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
-  AND status = 'open' AND operation_id = $5::uuid
+  AND status = 'open' AND collection_id = $5::uuid
   AND $1::text IN ('requires_action', 'processing')
 `
 
@@ -1557,7 +1557,7 @@ func (q *Queries) SetCheckoutPaymentPending(ctx context.Context, arg SetCheckout
 
 const startCheckoutCollection = `-- name: StartCheckoutCollection :execrows
 UPDATE billing.checkout_sessions
-SET payment_status = 'processing', operation_id = $1::uuid,
+SET payment_status = 'processing', collection_id = $1::uuid,
     payment_method_id = $2::uuid, psp_id = $3::uuid,
     last_payment_error = NULL, updated_at = $4::timestamptz
 WHERE merchant_id = $5::uuid AND id = $6::uuid AND status = 'open'

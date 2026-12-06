@@ -758,7 +758,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		// The charge keeps its request's captcha subjects for its worker; no
 		// client address is among them.
 		var payload []byte
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND payload ? 'order_captcha_subjects' ORDER BY created_at DESC LIMIT 1", a.alpha.MerchantID().UUID()).Scan(&payload))
 		require.NotContains(t, string(payload), client)
 		var kept struct {

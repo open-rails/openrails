@@ -59,7 +59,7 @@ type Change struct {
 }
 
 // DecodeChange reads a pending change's frozen agreement.
-func DecodeChange(intent gen.BillingProviderIntent) (Change, error) {
+func DecodeChange(intent gen.BillingAction) (Change, error) {
 	var c Change
 	if intent.IntentType != ChangeType || intent.Rail != string(models.RailSolana) || len(intent.Payload) == 0 {
 		return c, errors.New("not a Solana plan change")
@@ -78,14 +78,14 @@ const pendingChangePage = 100
 
 // PendingChanges are the subscription's plan changes whose chain outcome is
 // not settled: prepared, and neither recorded nor proven never to have landed.
-func PendingChanges(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) ([]gen.BillingProviderIntent, error) {
+func PendingChanges(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) ([]gen.BillingAction, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
 	kind := ChangeType
 	rail := string(models.RailSolana)
-	var pending []gen.BillingProviderIntent
+	var pending []gen.BillingAction
 	for offset := int64(0); ; offset += pendingChangePage {
 		page, err := d.Gen(ctx).ListProviderIntents(ctx, gen.ListProviderIntentsParams{
 			MerchantID: mid.UUID(), Rail: &rail, IntentType: &kind, SubscriptionID: &subscriptionID, PageOffset: offset, PageLimit: pendingChangePage,

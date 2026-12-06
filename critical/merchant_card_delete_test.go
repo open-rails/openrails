@@ -92,7 +92,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 					require.NotContains(t, string(raw), "try again")
 				}
 				var intents int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND payload->>'payment_method_id' = $2", a.alpha.MerchantID().UUID(), methodID.String()).Scan(&intents))
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'method_delete' AND payload->>'payment_method_id' = $2", a.alpha.MerchantID().UUID(), methodID.String()).Scan(&intents))
 				require.Zero(t, intents)
 				var cardStatus string
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methods+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID).Scan(&cardStatus))
@@ -238,7 +238,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			removal := readCardRemoval(t, raw)
 			var operationStatus, cardStatus string
 			var operation uuid.UUID
-			intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+			intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 			methods := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
 			err = a.pool.QueryRow(t.Context(), `SELECT i.id, i.status, m.status FROM `+intents+` i JOIN `+methods+` m ON i.idempotency_key = 'payment_method_delete:' || m.id::text AND m.merchant_id = i.merchant_id WHERE i.intent_type = 'method_delete' AND m.id = $1`, method.ID.UUID()).Scan(&operation, &operationStatus, &cardStatus)
 			require.NoError(t, err)
@@ -350,7 +350,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			status, raw = a.request(t, http.MethodDelete, path, a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
 			require.EqualValues(t, 1, deletes.Load(), "retry after an already completed removal only reads its receipt")
-			intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+			intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 			var ids []string
 			require.NoError(t, a.pool.QueryRow(t.Context(), `SELECT array_agg(id::text) FROM `+intents+` WHERE intent_type = 'method_delete' AND payload->>'payment_method_id' = $1`, method.ID.UUID().String()).Scan(&ids))
 			require.Equal(t, []string{removal.Reference.UUID().String()}, ids)
@@ -444,7 +444,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 				TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"},
 			})
 			require.NoError(t, err)
-			operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+			operations := pgx.Identifier{a.schema, "actions"}.Sanitize()
 			saveCard := func(token string) (billing.PaymentMethod, string) {
 				t.Helper()
 				status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", token, billing.CreatePaymentMethodParams{

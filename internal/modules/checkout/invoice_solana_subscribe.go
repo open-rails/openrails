@@ -205,7 +205,7 @@ func (s *Collector) enrollSolanaInvoice(ctx context.Context, attempt *models.Col
 			if err != nil {
 				return err
 			}
-			if invoice.Status == string(billing.InvoicePaid) && invoice.OperationID != nil && *invoice.OperationID == attempt.ID {
+			if invoice.Status == string(billing.InvoicePaid) && invoice.CollectionID != nil && *invoice.CollectionID == attempt.ID {
 				return nil
 			}
 			if live, err := solanaInvoiceLive(ctx, d, attempt); err != nil || !live {
@@ -261,7 +261,7 @@ func (s *Collector) enrollSolanaInvoice(ctx context.Context, attempt *models.Col
 // confirmInvoiceSolana reads the chain for the invoice's Solana attempt now. A
 // subscription's first payment named by signature enrolls at once; anything
 // else is the poller's next read.
-func (s *Collector) confirmInvoiceSolana(ctx context.Context, row gen.BillingProviderIntent, signature string) error {
+func (s *Collector) confirmInvoiceSolana(ctx context.Context, row gen.BillingPaymentCollection, signature string) error {
 	attempt, err := models.CollectionFromGen(row)
 	if err != nil {
 		return err

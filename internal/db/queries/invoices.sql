@@ -208,7 +208,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- potentially billable work look like a cart that still needs a payment method.
 -- name: StartInvoiceCollection :execrows
 UPDATE billing.invoices
-SET payment_status = 'processing', operation_id = sqlc.arg(operation_id)::uuid, payment_method_id = sqlc.narg(payment_method_id)::uuid,
+SET payment_status = 'processing', collection_id = sqlc.arg(operation_id)::uuid, payment_method_id = sqlc.narg(payment_method_id)::uuid,
     psp_id = sqlc.arg(psp_id)::uuid, last_payment_error = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'open' AND payment_status <> 'processing';
 
@@ -219,7 +219,7 @@ UPDATE billing.invoices
 SET payment_status = sqlc.arg(payment_status)::text,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND operation_id = sqlc.arg(operation_id)::uuid AND status = 'open'
+  AND collection_id = sqlc.arg(operation_id)::uuid AND status = 'open'
   AND sqlc.arg(payment_status)::text IN ('requires_action', 'processing');
 
 -- name: SetInvoiceDeclined :execrows
@@ -227,7 +227,7 @@ UPDATE billing.invoices
 SET status = 'open', payment_status = 'requires_payment_method', last_payment_error = sqlc.arg(last_payment_error)::jsonb,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND operation_id = sqlc.arg(operation_id)::uuid AND status = 'open';
+  AND collection_id = sqlc.arg(operation_id)::uuid AND status = 'open';
 
 -- name: SetInvoicePaymentMethod :execrows
 -- The card a new card's charge saved, once it exists.
@@ -280,7 +280,7 @@ SELECT merchant_id FROM (
     WHERE status = 'open' AND payment_status <> 'processing' AND expires_at <= sqlc.arg(now)::timestamptz
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
     UNION
-    SELECT merchant_id FROM billing.provider_intents
+    SELECT merchant_id FROM billing.payment_collections
     WHERE status = 'requires_action' AND expires_at < sqlc.arg(now)::timestamptz AND checkout_session_id IS NULL
       AND merchant_id > sqlc.arg(after_merchant_id)::uuid
 ) due
@@ -328,20 +328,20 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = sqlc.arg(c
        OR a.source_type = 'grant' AND a.ends_at IS NULL AND a.starts_at <= sqlc.arg(now)::timestamptz)
 UNION ALL
 SELECT 'checkout_session'::text, ca.checkout_session_id, l.product_id, NULL::text, l.claim_key, ca.status
-FROM billing.provider_intents ca
+FROM billing.payment_collections ca
 JOIN billing.checkout_sessions cs ON cs.merchant_id = ca.merchant_id AND cs.id = ca.checkout_session_id AND cs.status = 'open'
 JOIN billing.checkout_session_lines l ON l.merchant_id = ca.merchant_id AND l.checkout_session_id = ca.checkout_session_id
 WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid AND ca.customer_id = sqlc.arg(customer_id)::uuid
-  AND ca.status IN ('pending', 'in_flight', 'requires_action', 'unknown_needs_verify', 'failed_retryable')
+  AND ca.status IN ('requires_action', 'processing')
   AND ca.bound_at > sqlc.arg(since)::timestamptz AND ca.checkout_session_id <> sqlc.arg(except_id)::uuid
   AND l.claim_key = ANY(sqlc.arg(claim_keys)::text[])
 UNION ALL
 SELECT 'invoice'::text, ca.invoice_id, l.product_id, NULL::text, l.claim_key, ca.status
-FROM billing.provider_intents ca
+FROM billing.payment_collections ca
 JOIN billing.invoices i ON i.merchant_id = ca.merchant_id AND i.id = ca.invoice_id AND i.origin = 'merchant' AND i.status = 'open'
 JOIN billing.invoice_lines l ON l.merchant_id = ca.merchant_id AND l.invoice_id = ca.invoice_id
 WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid AND ca.customer_id = sqlc.arg(customer_id)::uuid
-  AND ca.status IN ('pending', 'in_flight', 'requires_action', 'unknown_needs_verify', 'failed_retryable')
+  AND ca.status IN ('requires_action', 'processing')
   AND ca.bound_at > sqlc.arg(since)::timestamptz AND ca.invoice_id <> sqlc.arg(except_id)::uuid
   AND l.claim_key = ANY(sqlc.arg(claim_keys)::text[]);
 

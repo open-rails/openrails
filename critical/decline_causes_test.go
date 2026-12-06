@@ -916,7 +916,7 @@ func declinedNMIEngineRenewal(t *testing.T, refuse func(*nmiJournal)) (*authorit
 		if recorded() {
 			return true
 		}
-		err := a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		err := a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE subscription_id = $1 AND intent_type = 'subscription_collection'", sub.ID.UUID()).Scan(&status)
 		return err == nil && status != "pending" && status != "in_flight"
 	}, 30*time.Second, 50*time.Millisecond)

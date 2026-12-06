@@ -69,7 +69,7 @@ var errCCBillSaleWaits = errors.New("ccbill sale waits: another payment on the i
 
 var ccbillPageLapsed = &billing.PaymentFailure{Reason: billing.DeclinePaymentPageExpired, Message: "The payment page expired before you paid."}
 
-func ccbillPageLive(attempt gen.BillingProviderIntent, now time.Time) bool {
+func ccbillPageLive(attempt gen.BillingPaymentCollection, now time.Time) bool {
 	return ccbillCollection(attempt) && attempt.Status == models.OperationRequiresAction && attempt.ExpiresAt != nil && now.Before(*attempt.ExpiresAt)
 }
 
@@ -165,8 +165,8 @@ func (s *Collector) payCCBill(ctx context.Context, in InvoicePayInput, target pa
 			return err
 		}
 		now := s.now()
-		if current.PaymentStatus == string(billing.PaymentIntentRequiresAction) && current.OperationID != nil {
-			live, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: *current.OperationID})
+		if current.PaymentStatus == string(billing.PaymentIntentRequiresAction) && current.CollectionID != nil {
+			live, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: *current.CollectionID})
 			if err != nil {
 				return err
 			}
@@ -188,7 +188,7 @@ func (s *Collector) payCCBill(ctx context.Context, in InvoicePayInput, target pa
 		}
 		expires := now.Add(ccbillPageTTL)
 		if err := q.CreateCollection(ctx, gen.CreateCollectionParams{ID: attemptID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: &invoice.ID,
-			Rail: string(models.RailCCBill), IntentType: models.CollectionCCBillFlexForm, Amount: current.Total, Currency: current.Currency,
+			Rail: string(models.RailCCBill), CollectionType: models.CollectionCCBillFlexForm, Amount: current.Total, Currency: current.Currency,
 			ExpiresAt: expires, RailState: state, PspID: option.PSPID, Now: now}); err != nil {
 			return err
 		}
@@ -208,11 +208,11 @@ func (s *Collector) payCCBill(ctx context.Context, in InvoicePayInput, target pa
 // the invoice takes another payment. A sale CCBill reports for it later
 // settles as a late sale.
 func (s *Collector) releaseLapsedCCBill(ctx context.Context, d *db.DB, current *gen.BillingInvoice, now time.Time) error {
-	if s.deps.invoices == nil || current.Status != string(billing.InvoiceOpen) || current.PaymentStatus != string(billing.PaymentIntentRequiresAction) || current.OperationID == nil {
+	if s.deps.invoices == nil || current.Status != string(billing.InvoiceOpen) || current.PaymentStatus != string(billing.PaymentIntentRequiresAction) || current.CollectionID == nil {
 		return nil
 	}
 	q := d.Gen(ctx)
-	attempt, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: current.MerchantID, ID: *current.OperationID})
+	attempt, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: current.MerchantID, ID: *current.CollectionID})
 	if err != nil {
 		return err
 	}
@@ -236,11 +236,11 @@ func (s *Collector) releaseLapsedCCBill(ctx context.Context, d *db.DB, current *
 // releaseLapsedCheckoutCCBill frees a session whose provider page lapsed.
 func (s *Collector) releaseLapsedCheckoutCCBill(ctx context.Context, d *db.DB, current *gen.BillingCheckoutSession, now time.Time) error {
 	if s.sessions == nil || current.Status != string(billing.CheckoutSessionOpen) ||
-		current.PaymentStatus != string(billing.PaymentIntentRequiresAction) || current.OperationID == nil {
+		current.PaymentStatus != string(billing.PaymentIntentRequiresAction) || current.CollectionID == nil {
 		return nil
 	}
 	q := d.Gen(ctx)
-	attempt, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: current.MerchantID, ID: *current.OperationID})
+	attempt, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: current.MerchantID, ID: *current.CollectionID})
 	if err != nil {
 		return err
 	}
@@ -263,13 +263,13 @@ func (s *Collector) releaseLapsedCheckoutCCBill(ctx context.Context, d *db.DB, c
 // closeLapsed ends a page collection whose window passed unpaid as expired,
 // as the expiry pass does, whichever closes it first; its payable's decline
 // then leaves it so.
-func closeLapsed(ctx context.Context, q *gen.Queries, collection gen.BillingProviderIntent, now time.Time) error {
+func closeLapsed(ctx context.Context, q *gen.Queries, collection gen.BillingPaymentCollection, now time.Time) error {
 	reason := "the payment page expired before it was paid"
 	_, err := q.CloseCollection(ctx, gen.CloseCollectionParams{MerchantID: collection.MerchantID, ID: collection.ID, Status: models.OperationExpired, Reason: &reason, Now: now})
 	return err
 }
 
-func (s *Collector) confirmCheckoutCCBill(ctx context.Context, attempt gen.BillingProviderIntent) (InvoiceCharge, error) {
+func (s *Collector) confirmCheckoutCCBill(ctx context.Context, attempt gen.BillingPaymentCollection) (InvoiceCharge, error) {
 	if ccbillPageLive(attempt, s.now()) || attempt.CheckoutSessionID == nil {
 		return InvoiceCharge{}, nil
 	}
@@ -280,7 +280,7 @@ func (s *Collector) confirmCheckoutCCBill(ctx context.Context, attempt gen.Billi
 			return err
 		}
 		current, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: attempt.MerchantID, ID: *attempt.CheckoutSessionID})
-		if err != nil || current.OperationID == nil || *current.OperationID != attempt.ID {
+		if err != nil || current.CollectionID == nil || *current.CollectionID != attempt.ID {
 			return err
 		}
 		return s.releaseLapsedCheckoutCCBill(ctx, d, &current, s.now())
@@ -291,7 +291,7 @@ func (s *Collector) confirmCheckoutCCBill(ctx context.Context, attempt gen.Billi
 // confirmInvoiceCCBill answers a customer back from CCBill: the sale settles
 // when CCBill reports it, so a live page waits, and a lapsed one frees the
 // invoice.
-func (s *Collector) confirmInvoiceCCBill(ctx context.Context, attempt gen.BillingProviderIntent) (InvoiceCharge, error) {
+func (s *Collector) confirmInvoiceCCBill(ctx context.Context, attempt gen.BillingPaymentCollection) (InvoiceCharge, error) {
 	if ccbillPageLive(attempt, s.now()) || attempt.InvoiceID == nil {
 		return InvoiceCharge{}, nil
 	}
@@ -376,7 +376,7 @@ func (s *Collector) SettleInvoiceCCBill(ctx context.Context, attemptID uuid.UUID
 			// Another payment in flight holds a live session; one past its
 			// expiry settles the sale as late money (checkout.Service.Settle).
 			if checkoutRow.Status == string(billing.CheckoutSessionOpen) &&
-				(checkoutRow.OperationID == nil || *checkoutRow.OperationID != attemptID) &&
+				(checkoutRow.CollectionID == nil || *checkoutRow.CollectionID != attemptID) &&
 				(checkoutRow.PaymentStatus == string(billing.PaymentIntentProcessing) ||
 					checkoutRow.PaymentStatus == string(billing.PaymentIntentRequiresAction) && checkoutRow.ExpiresAt.After(now)) {
 				return errCCBillSaleWaits
@@ -395,7 +395,7 @@ func (s *Collector) SettleInvoiceCCBill(ctx context.Context, attemptID uuid.UUID
 		if err != nil {
 			return err
 		}
-		ours := invoice.OperationID != nil && *invoice.OperationID == attemptID
+		ours := invoice.CollectionID != nil && *invoice.CollectionID == attemptID
 		charge := invoices.Charge{PaymentID: paymentID, OperationID: attemptID, PSPID: pspOf(attempt),
 			Rail: string(models.RailCCBill), TransactionID: sale.TransactionID, Amount: invoice.Total, Currency: invoice.Currency, PurchasedAt: start, Card: sale.Card,
 			Metadata: s.saleMetadata(sale)}
@@ -449,11 +449,11 @@ func (s *Collector) saleMetadata(sale payments.CCBillSale) map[string]any {
 
 // ccbillSaleContradicts is why a sale is not the one its collection offered:
 // another currency, amount, FlexForm or customer.
-func ccbillSaleContradicts(attempt gen.BillingProviderIntent, sale payments.CCBillSale) string {
-	if attempt.Amount == nil || attempt.Currency == nil || !strings.EqualFold(*attempt.Currency, sale.Currency) {
+func ccbillSaleContradicts(attempt gen.BillingPaymentCollection, sale payments.CCBillSale) string {
+	if !strings.EqualFold(attempt.Currency, sale.Currency) {
 		return fmt.Sprintf("billed currency %s is not the invoice's", sale.Currency)
 	}
-	minor, err := moneyutil.NativeToRailMinorExact(*attempt.Currency, *attempt.Amount)
+	minor, err := moneyutil.NativeToRailMinorExact(attempt.Currency, attempt.Amount)
 	if err != nil {
 		return err.Error()
 	}

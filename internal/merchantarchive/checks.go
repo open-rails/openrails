@@ -79,7 +79,8 @@ var preflightChecks = []rowCheck{
 	{"incident_items", "cleared_at IS NULL AND type = 'ledger.unbooked' AND key LIKE 'solana-pay:%'"},
 	// A Solana pull scheduled ahead and never attempted moves with its
 	// subscription; restore queues its wake.
-	{"provider_intents", "status IN ('pending','in_flight','requires_action','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
+	{"actions", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
+	{"payment_collections", "status IN ('requires_action','processing')"},
 	{"payments", "status='pending'"},
 	{"webhook_events", "completed_at IS NULL"},
 	// A provider fact kept for its cause (an orphan) is no read's to restore:
@@ -101,7 +102,8 @@ var orphanTypes = func() string {
 var restoredStateChecks = []rowCheck{
 	{"payments", "status='pending'"},
 	{"webhook_events", "completed_at IS NULL"},
-	{"provider_intents", "status IN ('pending','in_flight','requires_action','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
+	{"actions", "status IN ('pending','in_flight','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
+	{"payment_collections", "status IN ('requires_action','processing')"},
 }
 
 func validateRestoredState(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
@@ -198,55 +200,60 @@ var referenceChecks = []rowCheck{
         AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=wallet_grants.amount
         AND (l.amount - l.discount_amount)=wallet_grants.paid_amount))`},
 
-	{"provider_intents", `intent_type='method_delete' AND rail='nmi' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
-          (m.id::text=(CASE WHEN provider_intents.intent_type='initial_membership' THEN provider_intents.payload->'terms'->>'payment_method_id' ELSE provider_intents.payload->>'payment_method_id' END) OR
-           (m.custodian='nmi' AND m.psp_id=provider_intents.psp_id AND m.rail_customer_ref=provider_intents.payload->>'rail_customer_ref' AND
-            NOT EXISTS(SELECT 1 FROM billing.provider_intents e WHERE e.merchant_id=$1 AND e.idempotency_key='payment_method_delete:' || m.id::text AND e.status='succeeded') AND
-            (provider_intents.payload->>'billing_entry_only' IS DISTINCT FROM 'true' OR m.rail_method_ref=provider_intents.payload->>'rail_method_ref')))
-          AND NOT (m.id::text=provider_intents.payload->>'payment_method_id'
-            AND m.customer_id::text=provider_intents.payload->>'user_id'
-            AND m.custodian='nmi' AND m.psp_id=provider_intents.psp_id
-            AND COALESCE(m.rail_customer_ref,'')=COALESCE(provider_intents.payload->>'rail_customer_ref','')
-            AND COALESCE(m.rail_method_ref,'')=COALESCE(provider_intents.payload->>'rail_method_ref','')
+	{"actions", `intent_type='method_delete' AND rail='nmi' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
+          (m.id::text=(CASE WHEN actions.intent_type='initial_membership' THEN actions.payload->'terms'->>'payment_method_id' ELSE actions.payload->>'payment_method_id' END) OR
+           (m.custodian='nmi' AND m.psp_id=actions.psp_id AND m.rail_customer_ref=actions.payload->>'rail_customer_ref' AND
+            NOT EXISTS(SELECT 1 FROM billing.actions e WHERE e.merchant_id=$1 AND e.idempotency_key='payment_method_delete:' || m.id::text AND e.status='succeeded') AND
+            (actions.payload->>'billing_entry_only' IS DISTINCT FROM 'true' OR m.rail_method_ref=actions.payload->>'rail_method_ref')))
+          AND NOT (m.id::text=actions.payload->>'payment_method_id'
+            AND m.customer_id::text=actions.payload->>'user_id'
+            AND m.custodian='nmi' AND m.psp_id=actions.psp_id
+            AND COALESCE(m.rail_customer_ref,'')=COALESCE(actions.payload->>'rail_customer_ref','')
+            AND COALESCE(m.rail_method_ref,'')=COALESCE(actions.payload->>'rail_method_ref','')
             AND m.status IN ('removed','closed','replaced')
-            AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text))`},
+            AND actions.idempotency_key = 'payment_method_delete:' || m.id::text))`},
 	// A removal that ran names the card it removed; one set aside, expired or
 	// refused removed nothing.
-	{"provider_intents", fmt.Sprintf(`intent_type='method_delete' AND rail IN (%s) AND status='succeeded' AND NOT EXISTS (
+	{"actions", fmt.Sprintf(`intent_type='method_delete' AND rail IN (%s) AND status='succeeded' AND NOT EXISTS (
  SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1
- AND m.id::text=provider_intents.payload->>'payment_method_id'
- AND m.customer_id::text=provider_intents.payload->>'customer_id'
- AND m.custodian=provider_intents.rail AND m.custodian_id=provider_intents.custodian_id
- AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'
- AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text
+ AND m.id::text=actions.payload->>'payment_method_id'
+ AND m.customer_id::text=actions.payload->>'customer_id'
+ AND m.custodian=actions.rail AND m.custodian_id=actions.custodian_id
+ AND m.rail_method_ref=actions.payload->'instrument'->>'rail_method_ref'
+ AND actions.idempotency_key = 'payment_method_delete:' || m.id::text
  AND m.status IN ('removed','closed','replaced'))`, sqlKindList(custodians.KindsByCaptureMode(custodians.CaptureTokenIntent)))},
-	{"provider_intents", fmt.Sprintf(`intent_type='method_delete' AND rail IN (%s) AND status='succeeded' AND
-          (NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id::text=provider_intents.payload->>'customer_id') OR
+	{"actions", fmt.Sprintf(`intent_type='method_delete' AND rail IN (%s) AND status='succeeded' AND
+          (NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id::text=actions.payload->>'customer_id') OR
            EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
-             (m.id::text=(CASE WHEN provider_intents.intent_type='initial_membership' THEN provider_intents.payload->'terms'->>'payment_method_id' ELSE provider_intents.payload->>'payment_method_id' END) OR
-              (provider_intents.payload->>'detach_only'='false' AND m.custodian_id=provider_intents.custodian_id AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'))
-             AND NOT (m.id::text=provider_intents.payload->>'payment_method_id'
-               AND m.customer_id::text=provider_intents.payload->>'customer_id'
-               AND m.custodian=provider_intents.rail AND m.custodian_id=provider_intents.custodian_id
-               AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'
-               AND m.rail_customer_ref=provider_intents.payload->'instrument'->>'rail_customer_ref'
+             (m.id::text=(CASE WHEN actions.intent_type='initial_membership' THEN actions.payload->'terms'->>'payment_method_id' ELSE actions.payload->>'payment_method_id' END) OR
+              (actions.payload->>'detach_only'='false' AND m.custodian_id=actions.custodian_id AND m.rail_method_ref=actions.payload->'instrument'->>'rail_method_ref'))
+             AND NOT (m.id::text=actions.payload->>'payment_method_id'
+               AND m.customer_id::text=actions.payload->>'customer_id'
+               AND m.custodian=actions.rail AND m.custodian_id=actions.custodian_id
+               AND m.rail_method_ref=actions.payload->'instrument'->>'rail_method_ref'
+               AND m.rail_customer_ref=actions.payload->'instrument'->>'rail_customer_ref'
                AND m.status IN ('removed','closed','replaced')
-               AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text)))`, sqlKindList(custodians.KindsByCaptureMode(custodians.CaptureSession)))},
+               AND actions.idempotency_key = 'payment_method_delete:' || m.id::text)))`, sqlKindList(custodians.KindsByCaptureMode(custodians.CaptureSession)))},
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
 	 OR NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=usage_totals.price_id AND p.kind='metered')`},
-	// A settled Solana pull is one signed transaction: the operation that
+	// A settled Solana pull is one signed transaction: the action that
 	// fenced its execution is the collection of the invoice its bill records.
 	{"invoices", `source_kind = 'solana_pull' AND EXISTS (
- SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id=$1 AND i.id::text=invoices.source_key AND i.result_evidence ? 'execution')
+ SELECT 1 FROM billing.actions i WHERE i.merchant_id=$1 AND i.id::text=invoices.source_key AND i.result_evidence ? 'execution')
  AND NOT EXISTS (
- SELECT 1 FROM billing.provider_intents i
+ SELECT 1 FROM billing.actions i
+ JOIN billing.payment_collections pc ON pc.merchant_id=i.merchant_id AND pc.action_id=i.id
  WHERE i.merchant_id=$1 AND i.id::text=invoices.source_key AND i.intent_type='solana_pull' AND i.psp_id=invoices.psp_id
- AND i.invoice_id=invoices.id AND i.transaction_id=i.result_evidence->'execution'->>'signature')`},
-	{"provider_intents", `(subscription_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id=$1 AND s.id=provider_intents.subscription_id))
-	 OR (payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=provider_intents.payment_id))
-	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=provider_intents.price_id))
-	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=provider_intents.invoice_id))
-	 OR (checkout_session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id=$1 AND c.id=provider_intents.checkout_session_id))`},
+ AND pc.invoice_id=invoices.id AND pc.transaction_id=i.result_evidence->'execution'->>'signature')`},
+	{"actions", `(subscription_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id=$1 AND s.id=actions.subscription_id))
+	 OR (payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=actions.payment_id))
+	 OR (payment_method_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payment_methods pm WHERE pm.merchant_id=$1 AND pm.id=actions.payment_method_id))
+	 OR (price_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=actions.price_id))
+	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=actions.invoice_id))`},
+	{"payment_collections", `(payment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=payment_collections.payment_id))
+	 OR (action_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.actions a WHERE a.merchant_id=$1 AND a.id=payment_collections.action_id))
+	 OR (invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.invoices o WHERE o.merchant_id=$1 AND o.id=payment_collections.invoice_id))
+	 OR (checkout_session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM billing.checkout_sessions c WHERE c.merchant_id=$1 AND c.id=payment_collections.checkout_session_id))`},
 }
 
 func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, now time.Time) error {
@@ -266,11 +273,11 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, n
 	// only by its removal's confirmed erasure, or as one the vault reported gone
 	// (removed with no removal at all). Erased cards retain their billing history.
 	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "payment_methods", fmt.Sprintf(`custodian IN (%s) AND NOT EXISTS (
- SELECT 1 FROM billing.provider_intents d WHERE d.merchant_id=payment_methods.merchant_id
+ SELECT 1 FROM billing.actions d WHERE d.merchant_id=payment_methods.merchant_id
  AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text
  AND d.intent_type='method_delete' AND d.rail=payment_methods.custodian AND d.status='succeeded')
  AND NOT (status='removed' AND NOT EXISTS (
- SELECT 1 FROM billing.provider_intents d WHERE d.merchant_id=payment_methods.merchant_id
+ SELECT 1 FROM billing.actions d WHERE d.merchant_id=payment_methods.merchant_id
  AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text))`, sqlKindList(custodians.HostedKinds()))); err != nil {
 		return err
 	}
@@ -306,10 +313,10 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, n
 		}
 		for _, row := range rows {
 			if !invoiceCollectionCanonical(row) {
-				return &Error{Code: "unsupported_state", Table: "payments", Err: fmt.Errorf("invoice collection %s does not name its canonical payment", row.BillingProviderIntent.ID)}
+				return &Error{Code: "unsupported_state", Table: "payments", Err: fmt.Errorf("invoice collection %s does not name its canonical payment", row.BillingAction.ID)}
 			}
 		}
-		next := rows[len(rows)-1].BillingProviderIntent.ID
+		next := rows[len(rows)-1].BillingAction.ID
 		after = &next
 	}
 }
@@ -318,7 +325,7 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, n
 // the payment its payload names agree: a settled one wrote exactly its
 // receipt's payment, any other wrote none.
 func invoiceCollectionCanonical(row gen.ListInvoiceCollectionsForArchiveRow) bool {
-	operation := row.BillingProviderIntent
+	operation := row.BillingAction
 	p, err := intents.DecodeInvoiceCollectionPayload(operation)
 	if err != nil {
 		return false

@@ -24,7 +24,7 @@ FROM (
       AND f.type = ANY (sqlc.arg(types)::text[])
       AND NOT EXISTS (
           SELECT 1 FROM billing.incident_items i
-          JOIN billing.provider_intents p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
+          JOIN billing.actions p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
           WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded')
     ORDER BY f.id
     LIMIT sqlc.arg(row_limit)::int
@@ -44,7 +44,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.type = 'operation.unsettled' AND n.subject = 'stuck'
   AND s.cleared_at IS NULL
   AND NOT EXISTS (
-      SELECT 1 FROM billing.provider_intents pi
+      SELECT 1 FROM billing.actions pi
       WHERE pi.merchant_id = s.merchant_id
         AND pi.id::text = s.key AND pi.blocked_by IS NULL
         AND ((pi.status = 'pending' AND pi.last_failure_reason IS NULL AND pi.next_attempt_at <= sqlc.arg(action_cutoff)::timestamptz)
@@ -82,8 +82,10 @@ SELECT p.live::boolean AS live,
               AND pay.transaction_id=sqlc.narg(transaction_id)::text AND pay.deleted_at IS NULL)
      OR EXISTS(SELECT 1 FROM billing.invoices o
             WHERE o.merchant_id=p.merchant_id AND sqlc.narg(reference_id)::uuid IS NOT NULL AND o.id=sqlc.narg(reference_id)::uuid)
-     OR EXISTS(SELECT 1 FROM billing.provider_intents i
+     OR EXISTS(SELECT 1 FROM billing.actions i
             WHERE i.merchant_id=p.merchant_id AND sqlc.narg(reference_id)::uuid IS NOT NULL AND i.id=sqlc.narg(reference_id)::uuid)
+     OR EXISTS(SELECT 1 FROM billing.payment_collections c
+            WHERE c.merchant_id=p.merchant_id AND sqlc.narg(reference_id)::uuid IS NOT NULL AND c.id=sqlc.narg(reference_id)::uuid)
      OR EXISTS(SELECT 1 FROM billing.subscriptions s
             WHERE s.merchant_id=p.merchant_id AND sqlc.narg(reference_id)::uuid IS NOT NULL AND s.id=sqlc.narg(reference_id)::uuid)
     )::boolean AS named
@@ -108,7 +110,7 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
        price.billing_interval_hours AS price_billing_interval_hours,
        price.billing_interval_months AS price_billing_interval_months,
        COALESCE(subscriptions.terms_source, '')::text AS accepted_schedule_source,
-       EXISTS (SELECT 1 FROM billing.provider_intents ri
+       EXISTS (SELECT 1 FROM billing.actions ri
                WHERE ri.merchant_id = subscriptions.merchant_id AND ri.subscription_id = subscriptions.id
                  AND ri.intent_type = 'tier_change' AND ri.rail = 'nmi'
                  AND ri.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS tier_change_pending
@@ -177,14 +179,14 @@ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.psp_id = sqlc.arg(psp_id
 -- name: ReconcilePSPHasExecutingOperations :one
 -- Whether one of the PSP's provider operations is executing: claimed, its
 -- lease live on the database's clock.
-SELECT EXISTS(SELECT 1 FROM billing.provider_intents
+SELECT EXISTS(SELECT 1 FROM billing.actions
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
    AND status = 'in_flight' AND lease_expires_at > now())::boolean;
 
 -- name: ReconcileExecutingOperations :many
 -- Of ids, the PSP's provider operations executing, their leases live on the
 -- database's clock.
-SELECT id FROM billing.provider_intents
+SELECT id FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
   AND id = ANY (sqlc.arg(ids)::uuid[])
   AND status = 'in_flight' AND lease_expires_at > now();
@@ -317,7 +319,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- A provider's decline is no abandoned action: nothing moved, and the invoice
 -- or dunning that asked for it owns what follows.
 -- name: ListAbandonedProviderIntents :many
-SELECT id, intent_type, status, rail FROM billing.provider_intents
+SELECT id, intent_type, status, rail FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (
         (status IN ('failed_terminal', 'expired') AND updated_at > sqlc.arg(since)::timestamptz
@@ -337,7 +339,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.type = 'operation.unsettled' AND n.subject = 'abandoned'
   AND s.cleared_at IS NULL
   AND NOT EXISTS (
-      SELECT 1 FROM billing.provider_intents pi
+      SELECT 1 FROM billing.actions pi
       WHERE pi.merchant_id = s.merchant_id AND 'provider_intent:' || pi.id::text = s.key
         AND ((pi.status IN ('failed_terminal', 'expired')
               AND NOT (pi.status = 'failed_terminal' AND pi.result_evidence->>'declined' IS NOT DISTINCT FROM 'true'))
@@ -493,8 +495,9 @@ WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > sqlc.arg(after_mer
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.status = 'unverified' AND s.deleted_at IS NULL)
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.collection_policy = 'engine'
                AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL AND s.current_period_ends_at <= sqlc.arg(held_before)::timestamptz)
-    OR EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = m.id AND i.updated_at > sqlc.arg(active_since)::timestamptz)
-    OR EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = m.id
+    OR EXISTS (SELECT 1 FROM billing.actions i WHERE i.merchant_id = m.id AND i.updated_at > sqlc.arg(active_since)::timestamptz)
+    OR EXISTS (SELECT 1 FROM billing.payment_collections c WHERE c.merchant_id = m.id AND c.updated_at > sqlc.arg(active_since)::timestamptz)
+    OR EXISTS (SELECT 1 FROM billing.actions i WHERE i.merchant_id = m.id
                AND i.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
                AND CASE WHEN i.status = 'pending' AND i.last_failure_reason IS NULL THEN i.next_attempt_at ELSE i.created_at END <= sqlc.arg(stuck_before)::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.product_access e WHERE e.merchant_id = m.id AND e.deleted_at IS NULL

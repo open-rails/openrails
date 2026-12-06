@@ -21,7 +21,7 @@ func InvoiceCaptchaSubjects(ctx context.Context) []string {
 	return subjects
 }
 
-func (r *Runner) recordInvoiceCardDecline(ctx context.Context, in gen.BillingProviderIntent) {
+func (r *Runner) recordInvoiceCardDecline(ctx context.Context, in gen.BillingAction) {
 	if r.CardAbuseGuard == nil || in.Origin != string(OriginUser) {
 		return
 	}

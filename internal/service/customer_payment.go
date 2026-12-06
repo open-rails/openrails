@@ -52,7 +52,7 @@ func (s *Service) RetrySubscriptionNow(ctx context.Context, customer billing.Cus
 		if err != nil {
 			return err
 		}
-		var result gen.BillingProviderIntent
+		var result gen.BillingAction
 		if accepted.Status == intents.StatusUnknownNeedsVerify {
 			result, err = rt.IntentRunner().VerifyByID(ctx, accepted.ID)
 		} else {
@@ -236,7 +236,7 @@ type CustomerPaymentRefusal struct {
 
 func (r *CustomerPaymentRefusal) Error() string { return "customer payment was refused" }
 
-func customerPaymentRefusal(row gen.BillingProviderIntent) error {
+func customerPaymentRefusal(row gen.BillingAction) error {
 	if row.Status != intents.StatusFailedTerminal {
 		return nil
 	}

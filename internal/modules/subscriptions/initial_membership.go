@@ -94,7 +94,7 @@ func (p InitialMembershipPayload) Upgrade() bool { return p.Terms.Replaces != ni
 // tier upgrade or a seat increase.
 func (p InitialMembershipPayload) Change() bool { _, ok := p.Terms.Changed(); return ok }
 
-func DecodeInitialMembershipPayload(in gen.BillingProviderIntent) (InitialMembershipPayload, error) {
+func DecodeInitialMembershipPayload(in gen.BillingAction) (InitialMembershipPayload, error) {
 	var p InitialMembershipPayload
 	decoder := json.NewDecoder(bytes.NewReader(in.Payload))
 	decoder.DisallowUnknownFields()

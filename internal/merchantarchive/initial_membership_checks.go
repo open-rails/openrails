@@ -27,7 +27,7 @@ func validateInitialEnrollmentReferences(ctx context.Context, tx pgx.Tx, mid bil
 		}
 		for _, op := range rows {
 			if err := validateInitialEnrollmentReference(ctx, q, op); err != nil {
-				return &Error{Code: "unsupported_state", Table: "provider_intents", Count: 1, Err: err}
+				return &Error{Code: "unsupported_state", Table: "actions", Count: 1, Err: err}
 			}
 		}
 		id := rows[len(rows)-1].ID
@@ -35,7 +35,7 @@ func validateInitialEnrollmentReferences(ctx context.Context, tx pgx.Tx, mid bil
 	}
 }
 
-func validateInitialEnrollmentReference(ctx context.Context, q *gen.Queries, op gen.BillingProviderIntent) error {
+func validateInitialEnrollmentReference(ctx context.Context, q *gen.Queries, op gen.BillingAction) error {
 	if err := intents.ValidateInitialMembershipTerminal(op); err != nil {
 		return err
 	}

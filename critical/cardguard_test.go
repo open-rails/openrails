@@ -141,7 +141,7 @@ func TestCardGuard(t *testing.T) {
 			refused("/v1/me/payment-methods", billing.CreatePaymentMethodParams{PSPID: psp, Token: token, BillingDetails: holding(field, plusPAN)}, "billing_details."+field, map[string]string{"Idempotency-Key": "firewall-plus-save-" + field})
 			refused("/v1/me/checkout-sessions", checkout(billing.PaymentParams{Token: token, BillingDetails: holding(field, plusPAN)}, ptr(false)), "payment.billing_details."+field, map[string]string{"Idempotency-Key": "firewall-plus-invoice-" + field})
 		}
-		for _, table := range []string{"provider_intents", "idempotency_keys"} {
+		for _, table := range []string{"actions", "idempotency_keys"} {
 			var count int
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id=$1", a.alpha.MerchantID().UUID()).Scan(&count))
 			require.Zero(t, count, table)

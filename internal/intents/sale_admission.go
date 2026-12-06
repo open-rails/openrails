@@ -14,8 +14,8 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingProviderIntent, error) {
-	var row gen.BillingProviderIntent
+func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingAction, error) {
+	var row gen.BillingAction
 	mid, err := merchant.Require(ctx)
 	if err != nil || mid.UUID() != p.MerchantID {
 		return row, errors.New("sale merchant does not match context")
@@ -79,6 +79,11 @@ func (s *Store) enqueueSale(ctx context.Context, p EnqueueParams) (gen.BillingPr
 			}
 		}
 		p.operationID = p.OperationID
+		p.CustomerID = &customer
+		p.InvoiceID = uuidPtrOrNil(terms.InvoiceID)
+		amount := terms.Amount
+		p.Amount = &amount
+		p.Currency = terms.Currency
 		row, err = store.enqueue(ctx, p)
 		if err != nil {
 			return err

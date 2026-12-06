@@ -78,7 +78,7 @@ type heldDelete struct {
 // nmiDeletes is the world's NMI deletes, oldest first.
 func nmiDeletes(t *testing.T, w *world) []heldDelete {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT status, attempts, next_attempt_at, last_failure_reason, blocked_by, updated_at FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	rows, err := w.pool.Query(t.Context(), "SELECT status, attempts, next_attempt_at, last_failure_reason, blocked_by, updated_at FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" WHERE intent_type = 'provider_cancel' ORDER BY id")
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[heldDelete])

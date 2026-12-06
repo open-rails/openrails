@@ -22,8 +22,8 @@ type stripeAuthentication struct {
 	ClientSecret    string
 }
 
-func (s *Collector) ownedStripeEngineOperation(ctx context.Context, id uuid.UUID, principal billingauth.Payer) (gen.BillingProviderIntent, error) {
-	var empty gen.BillingProviderIntent
+func (s *Collector) ownedStripeEngineOperation(ctx context.Context, id uuid.UUID, principal billingauth.Payer) (gen.BillingAction, error) {
+	var empty gen.BillingAction
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return empty, err
@@ -96,7 +96,7 @@ func (s *Collector) stripeAuthentication(ctx context.Context, id uuid.UUID, prin
 
 // authenticateAction is the next action of a Stripe engine payment awaiting
 // its customer's authentication; nil when none is outstanding.
-func (s *Collector) authenticateAction(ctx context.Context, in gen.BillingProviderIntent, principal billingauth.Payer, railReg *rails.Registry) (*billing.NextAction, error) {
+func (s *Collector) authenticateAction(ctx context.Context, in gen.BillingAction, principal billingauth.Payer, railReg *rails.Registry) (*billing.NextAction, error) {
 	auth, err := s.stripeAuthentication(ctx, in.ID, principal, railReg)
 	if err != nil || auth.ClientSecret == "" {
 		return nil, err
@@ -108,13 +108,13 @@ func (s *Collector) authenticateAction(ctx context.Context, in gen.BillingProvid
 
 // confirmStripeAuthentication ignores browser outcome assertions and drives
 // the verifier against the original provider payment identity.
-func (s *Collector) confirmStripeAuthentication(ctx context.Context, id uuid.UUID, principal billingauth.Payer) (gen.BillingProviderIntent, error) {
+func (s *Collector) confirmStripeAuthentication(ctx context.Context, id uuid.UUID, principal billingauth.Payer) (gen.BillingAction, error) {
 	in, err := s.ownedStripeEngineOperation(ctx, id, principal)
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
 	if s.deps.intents == nil {
-		return gen.BillingProviderIntent{}, errors.New("payment verifier unavailable")
+		return gen.BillingAction{}, errors.New("payment verifier unavailable")
 	}
 	return s.deps.intents.VerifyByID(ctx, in.ID)
 }

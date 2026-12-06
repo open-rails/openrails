@@ -778,7 +778,7 @@ SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail
 WHERE pm.merchant_id = $1::uuid
   AND pm.customer_id = $2::uuid
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )
@@ -849,7 +849,7 @@ WHERE pm.merchant_id = $1::uuid
   AND ($3::timestamptz IS NULL
        OR (pm.created_at, pm.id) < ($3::timestamptz, $4::uuid))
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )
@@ -929,7 +929,7 @@ SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail
 WHERE pm.merchant_id = $2::uuid AND pm.customer_id = $1
   AND pm.rail = ANY($3::text[])
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )
@@ -1170,7 +1170,7 @@ SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail
 WHERE pm.merchant_id = $1::uuid AND pm.psp_id = $2::uuid AND pm.rail = 'nmi'
   AND pm.rail_customer_ref = $3::text
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status <> 'succeeded'
   )

@@ -55,7 +55,7 @@ type UsageCollectionRequest struct {
 // whether the key's first request started it.
 type UsageCollection struct {
 	Replayed  bool
-	Operation gen.BillingProviderIntent
+	Operation gen.BillingAction
 }
 
 // DefaultPaymentMethod is the customer's default card, nil without one.
@@ -256,8 +256,8 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 			if !opts.manual {
 				return nil
 			}
-			if invoice.OperationID != nil {
-				live, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: tid.UUID(), ID: *invoice.OperationID})
+			if invoice.CollectionID != nil {
+				live, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: tid.UUID(), ID: *invoice.CollectionID})
 				if err == nil && live.Status == intents.StatusUnknownNeedsVerify {
 					return ErrCollectionOutcomeUnknown
 				}
@@ -266,8 +266,8 @@ func (s *Collector) enqueueUsageCollection(ctx context.Context, customer billing
 		}
 		// A page the customer opened on it may still be paid: nothing else
 		// collects the invoice until its provider says.
-		if invoice.PaymentStatus == string(billing.PaymentIntentRequiresAction) && invoice.OperationID != nil {
-			waiting, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: tid.UUID(), ID: *invoice.OperationID})
+		if invoice.PaymentStatus == string(billing.PaymentIntentRequiresAction) && invoice.CollectionID != nil {
+			waiting, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: tid.UUID(), ID: *invoice.CollectionID})
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}

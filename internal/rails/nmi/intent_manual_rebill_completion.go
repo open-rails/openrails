@@ -20,7 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
-func (h *ManualRebillHandler) retainDecline(ctx context.Context, in gen.BillingProviderIntent, refusal intents.RecurringDecline) error {
+func (h *ManualRebillHandler) retainDecline(ctx context.Context, in gen.BillingAction, refusal intents.RecurringDecline) error {
 	return intents.NewStore(h.DB).RetainRecurringDecline(ctx, in, refusal)
 }
 
@@ -31,7 +31,7 @@ func (h *ManualRebillHandler) lifecycle(d *db.DB) *subscriptions.SubscriptionLif
 	return lifecycle
 }
 
-func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, receipt intents.CollectedReceipt) intents.Outcome {
+func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.BillingAction, p subscriptions.ManualRebillPayload, receipt intents.CollectedReceipt) intents.Outcome {
 	ctx = intents.PinIntentAddress(ctx, in)
 	retained, err := intents.NewStore(h.DB).RetainCollectedReceipt(ctx, in, receipt)
 	if err != nil {
@@ -77,7 +77,7 @@ func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.Billin
 	return outcome
 }
 
-func (h *ManualRebillHandler) finalizeDecline(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload) intents.Outcome {
+func (h *ManualRebillHandler) finalizeDecline(ctx context.Context, in gen.BillingAction, p subscriptions.ManualRebillPayload) intents.Outcome {
 	ctx = intents.PinIntentAddress(ctx, in)
 	refusal, found, err := intents.LoadRecurringDecline(in)
 	if err != nil || !found {
@@ -139,7 +139,7 @@ func (h *ManualRebillHandler) finalizeDecline(ctx context.Context, in gen.Billin
 	return outcome
 }
 
-func (h *ManualRebillHandler) finalizeNotExecuted(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, reason string) intents.Outcome {
+func (h *ManualRebillHandler) finalizeNotExecuted(ctx context.Context, in gen.BillingAction, p subscriptions.ManualRebillPayload, reason string) intents.Outcome {
 	ctx = intents.PinIntentAddress(ctx, in)
 	outcome := intents.TerminalWithEvidence(reason, map[string]any{"declined": false, "not_executed": true})
 	ctx, cancel := intents.LedgerWriteContext(ctx)

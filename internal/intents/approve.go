@@ -32,20 +32,20 @@ type ApproveRequest struct {
 // ApproveResult is what an approval did: the operations it approved, and the
 // named ones it left (not waiting, not the system's, or approved before).
 type ApproveResult struct {
-	Approved []gen.BillingProviderIntent
-	Skipped  []gen.BillingProviderIntent
+	Approved []gen.BillingAction
+	Skipped  []gen.BillingAction
 }
 
 // Submitted reports an operation whose attempt may have reached its
 // provider: it is read back, never sent again. A malformed record counts.
-func Submitted(in gen.BillingProviderIntent) bool {
+func Submitted(in gen.BillingAction) bool {
 	submitted, err := hasSubmissionEvidence(in)
 	return submitted || err != nil
 }
 
 // Approvable reports a waiting system operation no person approved yet, that
 // has not reached its provider.
-func Approvable(in gen.BillingProviderIntent) bool {
+func Approvable(in gen.BillingAction) bool {
 	if Origin(in.Origin) != OriginSystem || in.ApprovedAt != nil {
 		return false
 	}
@@ -92,7 +92,7 @@ func (s *Store) Approve(ctx context.Context, req ApproveRequest) (ApproveResult,
 		if err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			local := s.withTxDB(s.db.NewWithPgxTx(tx))
 			q := gen.New(tx)
-			var rows []gen.BillingProviderIntent
+			var rows []gen.BillingAction
 			var approvable []uuid.UUID
 			for _, id := range ids {
 				row, err := q.GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: mid.UUID(), ID: id})

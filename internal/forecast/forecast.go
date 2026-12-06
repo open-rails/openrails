@@ -503,7 +503,7 @@ func (r *run) queued(ctx context.Context) error {
 	}
 }
 
-func (r *run) queuedOne(ctx context.Context, row gen.BillingProviderIntent, item billing.ForecastItem, method *billing.ForecastPaymentMethod) {
+func (r *run) queuedOne(ctx context.Context, row gen.BillingAction, item billing.ForecastItem, method *billing.ForecastPaymentMethod) {
 	item.Kind, item.Reason, item.At, item.PaymentMethod = row.IntentType, row.IntentType, row.NextAttemptAt.UTC(), method
 	if row.OriginReason != nil {
 		item.Reason = *row.OriginReason
@@ -609,7 +609,7 @@ func (r *run) passBlockers(category billing.ForecastCategory) []billing.PendingA
 // systemWriteBlockers are the controls that hold a system operation of
 // intentType on rail now.
 func (r *run) systemWriteBlockers(ctx context.Context, intentType, rail string) []billing.PendingActionBlocker {
-	return Blockers(ctx, gen.BillingProviderIntent{IntentType: intentType, Rail: rail, Origin: string(intents.OriginSystem)}, r.current)
+	return Blockers(ctx, gen.BillingAction{IntentType: intentType, Rail: rail, Origin: string(intents.OriginSystem)}, r.current)
 }
 
 // usageBlockers: the usage pass queues no collection below full writes, nor

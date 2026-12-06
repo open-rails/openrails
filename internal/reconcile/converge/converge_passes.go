@@ -364,7 +364,7 @@ const (
 // cardDeletionTarget names the card and customer a card removal acts on,
 // from its payload: customer_id, or user_id on a native vault removal; and
 // vault, the NMI vault of a native one.
-func cardDeletionTarget(si *gen.BillingProviderIntent) (card, customer, vault string) {
+func cardDeletionTarget(si *gen.BillingAction) (card, customer, vault string) {
 	var target struct {
 		PaymentMethodID uuid.UUID `json:"payment_method_id"`
 		CustomerID      uuid.UUID `json:"customer_id"`
@@ -387,7 +387,7 @@ func cardDeletionTarget(si *gen.BillingProviderIntent) (card, customer, vault st
 
 // stuckIntentFinding diagnoses one stuck rail intent. SubjectKey is the bare
 // intent id; Provider is the intent's own rail.
-func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFinding {
+func stuckIntentFinding(si *gen.BillingAction, now time.Time) ConvergeFinding {
 	age := now.Sub(si.CreatedAt)
 	ev := map[string]any{
 		"intent_id":       si.ID.String(),

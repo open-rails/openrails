@@ -141,7 +141,7 @@ func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args payments.Sto
 
 // request records the card's account-updater request and runs its first
 // attempt. One attempted already runs on its own backoff.
-func (w *StoredCardRefreshWorker) request(ctx context.Context, method gen.BillingPaymentMethod, declined bool, now time.Time) (gen.BillingProviderIntent, error) {
+func (w *StoredCardRefreshWorker) request(ctx context.Context, method gen.BillingPaymentMethod, declined bool, now time.Time) (gen.BillingAction, error) {
 	ref := models.DerefStr(method.RailMethodRef)
 	checked := "never"
 	if method.AccountUpdaterCheckedAt != nil {
@@ -214,7 +214,7 @@ func (h *AccountUpdaterHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
-func decodeAccountUpdaterPayload(in gen.BillingProviderIntent) (accountUpdaterPayload, error) {
+func decodeAccountUpdaterPayload(in gen.BillingAction) (accountUpdaterPayload, error) {
 	var p accountUpdaterPayload
 	if err := json.Unmarshal(in.Payload, &p); err != nil || p.PaymentMethodID == uuid.Nil || p.RailMethodRef == "" {
 		return p, errors.New("account updater intent payload is incomplete")
@@ -239,7 +239,7 @@ func (h *AccountUpdaterHandler) method(ctx context.Context, p accountUpdaterPayl
 	return m, m.Status == payments.CardStatusActive && models.DerefStr(m.RailMethodRef) == p.RailMethodRef, nil
 }
 
-func (h *AccountUpdaterHandler) CheckRelevance(ctx context.Context, in gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *AccountUpdaterHandler) CheckRelevance(ctx context.Context, in gen.BillingAction) (intents.Relevance, error) {
 	p, err := decodeAccountUpdaterPayload(in)
 	if err != nil {
 		return intents.StillRelevant(), nil // Execute reports it
@@ -257,7 +257,7 @@ func (h *AccountUpdaterHandler) CheckRelevance(ctx context.Context, in gen.Billi
 // Execute asks the vault once. A transient failure (timeout, throttling,
 // 5xx, transport) retries on the intent's backoff under the same key until the
 // vault's idempotency window closes; it never marks the card checked.
-func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	p, err := decodeAccountUpdaterPayload(in)
 	if err != nil {
 		return intents.Terminal(err.Error())
@@ -316,7 +316,7 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 
 // apply records the answer as a card version and stamps the card checked, in
 // one transaction.
-func (h *AccountUpdaterHandler) apply(ctx context.Context, in gen.BillingProviderIntent, m gen.BillingPaymentMethod, update payments.AccountUpdate) (payments.CardChange, error) {
+func (h *AccountUpdaterHandler) apply(ctx context.Context, in gen.BillingAction, m gen.BillingPaymentMethod, update payments.AccountUpdate) (payments.CardChange, error) {
 	now := workerNow(h.Clock)
 	var life payments.CardLifecycle
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -383,7 +383,7 @@ func (h *AccountUpdaterHandler) unapplied(ctx context.Context, m gen.BillingPaym
 
 // Verify never runs: every failure above is retryable under the vault's
 // idempotency key.
-func (h *AccountUpdaterHandler) Verify(context.Context, gen.BillingProviderIntent) intents.Outcome {
+func (h *AccountUpdaterHandler) Verify(context.Context, gen.BillingAction) intents.Outcome {
 	return intents.Retryable("account updater requests repeat under their idempotency key")
 }
 

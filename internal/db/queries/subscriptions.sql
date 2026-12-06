@@ -369,7 +369,7 @@ FROM (
        AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status IN ('active', 'past_due') AND s.rail = ANY(sqlc.arg(rails)::text[])
        AND (s.collection_policy = 'nmi_schedule' OR sqlc.arg(include_engine)::boolean)
        AND NOT EXISTS (
-             SELECT 1 FROM billing.provider_intents p
+             SELECT 1 FROM billing.actions p
               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
                 AND p.intent_type IN ('subscription_collection', 'manual_rebill')
                 AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
@@ -390,7 +390,7 @@ FROM (
                 AND i.period_starts_at = s.current_period_ends_at AND i.status = 'open'
                 AND (i.next_collection_attempt_at IS NOT NULL OR i.dunning_wait IS NOT NULL OR i.collection_method <> 'charge_automatically'))
        AND NOT EXISTS (
-             SELECT 1 FROM billing.provider_intents p
+             SELECT 1 FROM billing.actions p
               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
                 AND p.intent_type = 'subscription_collection'
                 AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
@@ -443,7 +443,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL A
   AND (
         -- A case's retry or a held renewal's re-send.
         (c.next_collection_attempt_at IS NOT NULL AND sub.status IN ('active', 'past_due')
-         AND NOT EXISTS (SELECT 1 FROM billing.provider_intents p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
+         AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND p.intent_type IN ('subscription_collection', 'manual_rebill') AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
          AND EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND NOT m.rebills_held)
          AND (sub.collection_policy = 'engine'
@@ -452,7 +452,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL A
         -- invoice, or one charged automatically with no next attempt or wait.
      OR (c.dunning_wait IS NULL AND c.next_collection_attempt_at IS NULL AND COALESCE(c.collection_method, 'charge_automatically') = 'charge_automatically'
          AND sub.collection_policy = 'engine' AND sub.status IN ('active', 'awaiting_method')
-         AND NOT EXISTS (SELECT 1 FROM billing.provider_intents p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
+         AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                            AND p.intent_type = 'subscription_collection' AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
          AND EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = sub.merchant_id AND NOT m.rebills_held))
         -- A dunning wait that has ended.

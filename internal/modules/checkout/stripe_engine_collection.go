@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/rails"
 )
 
-func (h *SubscriptionCollectionHandler) stripeEngineAdapter(in gen.BillingProviderIntent) (rails.CardEngineAdapter, rails.PSPTarget, error) {
+func (h *SubscriptionCollectionHandler) stripeEngineAdapter(in gen.BillingAction) (rails.CardEngineAdapter, rails.PSPTarget, error) {
 	if h.Resolver == nil || h.Resolver.Rails == nil {
 		return nil, rails.PSPTarget{}, errors.New("Stripe engine resolver unavailable")
 	}
@@ -35,7 +35,7 @@ func (h *SubscriptionCollectionHandler) stripeEngineAdapter(in gen.BillingProvid
 	}, nil
 }
 
-func (h *SubscriptionCollectionHandler) executeStripeEngine(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload) intents.Outcome {
+func (h *SubscriptionCollectionHandler) executeStripeEngine(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload) intents.Outcome {
 	engine, target, err := h.stripeEngineAdapter(in)
 	if err != nil {
 		return intents.Parked(err.Error())
@@ -62,7 +62,7 @@ func (h *SubscriptionCollectionHandler) executeStripeEngine(ctx context.Context,
 
 // dispatchStripe creates the PaymentIntent under the operation's idempotency
 // key. Only the writer of a fresh submission or resend fence calls it.
-func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, engine rails.CardEngineAdapter, target rails.PSPTarget, params rails.EnginePaymentParams, proof intents.CollectionNonexecutionProof) intents.Outcome {
+func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, engine rails.CardEngineAdapter, target rails.PSPTarget, params rails.EnginePaymentParams, proof intents.CollectionNonexecutionProof) intents.Outcome {
 	if err := h.hit(ctx, in, failpoint.BeforeProvider); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
@@ -116,7 +116,7 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 	return h.executeStripeEngineDecline(ctx, in)
 }
 
-func (h *SubscriptionCollectionHandler) verifyStripeEngine(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, reference string) intents.Outcome {
+func (h *SubscriptionCollectionHandler) verifyStripeEngine(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, reference string) intents.Outcome {
 	engine, target, err := h.stripeEngineAdapter(in)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -174,7 +174,7 @@ func (h *SubscriptionCollectionHandler) verifyStripeEngine(ctx context.Context, 
 
 // Cancellation uses the original submission fence and the normal Execute lease.
 // Recovery always reads the same payment before considering another cancel.
-func (h *SubscriptionCollectionHandler) executeStripeEngineDecline(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *SubscriptionCollectionHandler) executeStripeEngineDecline(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	current, err := intents.NewStore(h.DB).Get(ctx, in.ID)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -246,7 +246,7 @@ func (h *SubscriptionCollectionHandler) executeStripeEngineDecline(ctx context.C
 // resendLostStripeSubmission sends an armed resend with the original key only
 // inside its retention window. Persistent PaymentIntent readback remains usable
 // after that window; an empty read never permits an expired-key resend.
-func (h *SubscriptionCollectionHandler) resendLostStripeSubmission(ctx context.Context, in gen.BillingProviderIntent, engine rails.CardEngineAdapter, target rails.PSPTarget, params rails.EnginePaymentParams) intents.Outcome {
+func (h *SubscriptionCollectionHandler) resendLostStripeSubmission(ctx context.Context, in gen.BillingAction, engine rails.CardEngineAdapter, target rails.PSPTarget, params rails.EnginePaymentParams) intents.Outcome {
 	attempt := armedResend(in)
 	if attempt == 0 {
 		return h.Verify(ctx, in)

@@ -39,7 +39,7 @@ type waitingOp struct {
 // opsOf are alpha's operations of intentType, oldest first.
 func opsOf(t *testing.T, w *world, intentType string) []waitingOp {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT id, status, attempts, blocked_by, updated_at FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	rows, err := w.pool.Query(t.Context(), "SELECT id, status, attempts, blocked_by, updated_at FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = $2 ORDER BY id", w.alpha.MerchantID().UUID(), intentType)
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[waitingOp])

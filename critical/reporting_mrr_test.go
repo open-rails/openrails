@@ -639,7 +639,7 @@ func mrrOnFacts(t *testing.T) {
 	// the attempts in their window, each with the first line of the invoice
 	// or checkout session it tried to pay.
 	readable := []string{"mrr_log", "subscriptions", "customers", "receivables", "payment_methods", "subscription_changes", "price_migrations",
-		"prices", "products", "provider_intents", "payment_attempts", "invoice_lines", "checkout_session_lines"}
+		"prices", "products", "actions", "payment_attempts", "invoice_lines", "checkout_session_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
 		"net_new_mrr", "net_new_mrr_at_risk",

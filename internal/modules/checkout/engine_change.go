@@ -265,7 +265,7 @@ func (s *Collector) enqueueEngineChange(ctx context.Context, req *SubscriptionCh
 		reason = "customer seat increase"
 	}
 	database := s.deps.db
-	var operation gen.BillingProviderIntent
+	var operation gen.BillingAction
 	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := database.NewWithPgxTx(tx)
 		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: terms.CustomerID}); err != nil {
@@ -325,7 +325,7 @@ func (s *Collector) enqueueEngineChange(ctx context.Context, req *SubscriptionCh
 		return nil, s.engineUpgradeRefusal(ctx, err, sub)
 	}
 	subject := tierChangeSubject{UserID: terms.CustomerID.String(), SubscriptionID: sub.ID, RequestedPrice: requested, PriceID: terms.PriceID, Quantity: subscriptions.CloneQuantity(terms.Quantity)}
-	current, err := s.deps.intents.EnqueueOwnedAndExecute(ctx, initialMembershipReplayParams(operation), func(in gen.BillingProviderIntent) error { return tierChangeOwnedBy(in, subject) })
+	current, err := s.deps.intents.EnqueueOwnedAndExecute(ctx, initialMembershipReplayParams(operation), func(in gen.BillingAction) error { return tierChangeOwnedBy(in, subject) })
 	if err != nil {
 		return nil, err
 	}
@@ -582,7 +582,7 @@ func seatsText(q *int) string {
 // engineChangeResponse renders an engine change charged now: the same
 // membership while unresolved and once paid, mutated in place with its new
 // plan or seats.
-func engineChangeResponse(in gen.BillingProviderIntent, priceID billing.PriceID) (*TierChangeResponse, error) {
+func engineChangeResponse(in gen.BillingAction, priceID billing.PriceID) (*TierChangeResponse, error) {
 	p, err := subscriptions.DecodeInitialMembershipPayload(in)
 	if err != nil {
 		return nil, err
@@ -620,7 +620,7 @@ func engineChangeResponse(in gen.BillingProviderIntent, priceID billing.PriceID)
 		}
 		resp.Message = intents.EvidenceString(in, "message")
 		return resp, nil
-	case intents.StatusFailedTerminal, intents.StatusExpired, intents.StatusSuperseded:
+	case intents.StatusFailedTerminal, intents.StatusExpired, intents.StatusSuperseded, intents.StatusDiscarded:
 		var evidence struct {
 			Declined bool `json:"declined"`
 		}

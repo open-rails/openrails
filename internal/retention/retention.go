@@ -107,7 +107,7 @@ func Days(period time.Duration) int32 {
 // nothing paid, can no longer take money: a Stripe Checkout Session closes
 // with its page, and a Solana reference stops being watched. A CCBill
 // FlexForm link never expires, so its collection is kept for a sale on it.
-// provider_intents_abandoned_idx and DeleteAbandonedCollectionsBefore list the
+// payment_collections_abandoned_idx and DeleteAbandonedCollectionsBefore list the
 // same types.
 var AbandonedCollectionTypes = []string{"stripe_checkout", "solana_pay"}
 
@@ -116,7 +116,7 @@ var AbandonedCollectionTypes = []string{"stripe_checkout", "solana_pay"}
 // after ProviderWrites. Every other intent type is the record of money moved
 // or refused, a membership enrolled, a card erased or a checkout origin
 // registered, and is permanent. The cleanup queries name exactly these types
-// and the partial index provider_intents_updated_at_idx covers them
+// and the partial index actions_updated_at_idx covers them
 // (TestOutboxIntentTypesAreOneList); a handler runs each
 // (TestOutboxIntentTypesHaveHandlers in internal/app).
 var OutboxIntentTypes = []string{

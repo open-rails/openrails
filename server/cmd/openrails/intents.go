@@ -321,7 +321,7 @@ var intentsStatusFilters = map[string]string{
 // executesUnder reports the weakest write posture that lets an intent attempt
 // its provider write (the GateExecution matrix, for its acting origin: a
 // person's approval makes a system intent theirs).
-func executesUnder(row gen.BillingProviderIntent) string {
+func executesUnder(row gen.BillingAction) string {
 	if intents.ActingOrigin(row) == intents.OriginSystem {
 		return "full"
 	}
@@ -372,7 +372,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 		// created_at DESC and cap at limit. For a single concrete status (or
 		// --status=all) this is exactly one round trip.
 		var total int64
-		var rows []gen.BillingProviderIntent
+		var rows []gen.BillingAction
 		for _, statusFilter := range statusFilters {
 			n, err := q.CountProviderIntents(ctx, gen.CountProviderIntentsParams{
 				MerchantID: merchantID.UUID(),

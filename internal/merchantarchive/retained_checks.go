@@ -22,7 +22,7 @@ import (
 // decision; a refund's accepted terms. One that never ran to its outcome,
 // expired or was set aside keeps only its request. The sale, membership and
 // collection checks are validateReferences'.
-var retainedChecks = map[string]func(gen.BillingProviderIntent) error{
+var retainedChecks = map[string]func(gen.BillingAction) error{
 	solanasubs.PullType:                  pull.ValidateRetained,
 	subscriptions.TypeManualRebill:       intents.ValidateManualRebillTerminal,
 	intents.TypeNMIRecurringConfirmation: confirmation,
@@ -30,7 +30,7 @@ var retainedChecks = map[string]func(gen.BillingProviderIntent) error{
 	intents.TypeRefund:                   refundTerms,
 }
 
-func removal(op gen.BillingProviderIntent) error {
+func removal(op gen.BillingAction) error {
 	if op.Status != intents.StatusSucceeded {
 		return intents.DecodeMethodDeleteRequest(op)
 	}
@@ -38,14 +38,14 @@ func removal(op gen.BillingProviderIntent) error {
 	return err
 }
 
-func confirmation(op gen.BillingProviderIntent) error {
+func confirmation(op gen.BillingAction) error {
 	if op.Status != intents.StatusSucceeded && op.Status != intents.StatusFailedTerminal {
 		return intents.DecodeNMIRecurringConfirmation(op)
 	}
 	return intents.ValidateNMIRecurringConfirmationTerminal(op)
 }
 
-func refundTerms(op gen.BillingProviderIntent) error {
+func refundTerms(op gen.BillingAction) error {
 	_, err := intents.DecodeRefundPayload(op)
 	return err
 }
@@ -67,7 +67,7 @@ func validateRetainedOperations(ctx context.Context, tx pgx.Tx, mid billing.Merc
 		}
 		for _, op := range rows {
 			if err := retainedChecks[op.IntentType](op); err != nil {
-				return &Error{Code: code, Table: "provider_intents", Count: 1, Err: err}
+				return &Error{Code: code, Table: "actions", Count: 1, Err: err}
 			}
 		}
 		next := rows[len(rows)-1].ID

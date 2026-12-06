@@ -275,7 +275,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Equal(t, billing.PaymentMethodRemovalNeedsSupport, removal.Status)
 		var cardStatus string
 		var operation uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT m.status, i.id FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" m JOIN "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT m.status, i.id FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" m JOIN "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" i ON i.merchant_id = m.merchant_id AND i.idempotency_key = 'payment_method_delete:' || m.id::text WHERE m.merchant_id = $1 AND m.id = $2",
 			a.alpha.MerchantID().UUID(), saved.ID.UUID()).Scan(&cardStatus, &operation))
 		require.Equal(t, "removed", cardStatus, "the unconfirmed removal ends the card")

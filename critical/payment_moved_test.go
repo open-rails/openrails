@@ -34,7 +34,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		require.Equal(t, billing.AttemptDeclined, tried.Items[0].Outcome)
 		require.Nil(t, tried.Items[0].PaymentID)
 		require.Zero(t, recoveryCount(t, nmi.world, "payments", "customer_id = $2", customer.UUID()), "a decline writes no payment row")
-		require.Equal(t, 1, recoveryCount(t, nmi.world, "provider_intents", "checkout_session_id = $2 AND intent_type = 'nmi_sale' AND status = 'failed_terminal' AND payment_id IS NULL", declined.ID.UUID()),
+		require.Equal(t, 1, recoveryCount(t, nmi.world, "payment_collections", "checkout_session_id = $2 AND collection_type = 'card_charge' AND status = 'failed_terminal' AND payment_id IS NULL", declined.ID.UUID()),
 			"its collection records the decline")
 		listed, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), nmi.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
@@ -74,7 +74,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionOpen, waiting.Status)
 		require.Equal(t, billing.PaymentIntentProcessing, waiting.Payment.Status)
 		require.Zero(t, recoveryCount(t, nmi.world, "payments", "customer_id = $2", customer.UUID()), "no payment before the money is known to have moved")
-		require.Equal(t, 1, recoveryCount(t, nmi.world, "provider_intents", "checkout_session_id = $2 AND status IN ('in_flight', 'unknown_needs_verify') AND payment_id IS NULL", waiting.ID.UUID()),
+		require.Equal(t, 1, recoveryCount(t, nmi.world, "payment_collections", "checkout_session_id = $2 AND status = 'processing' AND payment_id IS NULL", waiting.ID.UUID()),
 			"the collection is the record of trying")
 		recover := func() billing.CheckoutSession {
 			t.Helper()
@@ -96,7 +96,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 		require.Equal(t, 1, recoveryCount(t, nmi.world, "payments", "customer_id = $2", customer.UUID()), "exactly one payment")
 		require.Equal(t, 1, recoveryCount(t, nmi.world, "payments", "id = $2 AND transaction_id = $3 AND status IS NULL AND amount = 700000", charge, sale.TransactionID),
 			"the payment is NMI's sale")
-		require.Equal(t, 1, recoveryCount(t, nmi.world, "provider_intents", "checkout_session_id = $2 AND status = 'succeeded' AND payment_id = $3", waiting.ID.UUID(), charge),
+		require.Equal(t, 1, recoveryCount(t, nmi.world, "payment_collections", "checkout_session_id = $2 AND status = 'succeeded' AND payment_id = $3", waiting.ID.UUID(), charge),
 			"the collection names the payment it became")
 		require.Equal(t, 1, settledEvents(t, nmi, charge))
 		// Another pass changes nothing: no second payment, no second fact.

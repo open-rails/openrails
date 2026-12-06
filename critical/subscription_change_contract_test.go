@@ -256,7 +256,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, "succeeded", added.Status, string(raw))
 		require.Equal(t, "Now 5 seats", added.Message)
 		var message string
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT result_evidence->>'message' FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id=$1 AND subscription_id=$2 AND payload->'terms'->'adds' IS NOT NULL", w.alpha.MerchantID().UUID(), team.UUID()).Scan(&message))
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT result_evidence->>'message' FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+" WHERE merchant_id=$1 AND subscription_id=$2 AND payload->'terms'->'adds' IS NOT NULL", w.alpha.MerchantID().UUID(), team.UUID()).Scan(&message))
 		require.Equal(t, "Now 5 seats", message)
 		status, raw = w.request(t, http.MethodPost, "/v1/me/subscriptions/"+team.String()+"/change", w.aliceToken, map[string]any{"quantity": 5}, map[string]string{"Idempotency-Key": "more-seats"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -472,7 +472,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		// Accepted before upgrades kept their membership, the operation names
 		// the successor it would have created.
 		successor := uuid.New()
-		tag, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		tag, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" SET payload = jsonb_set(payload, '{terms,subscription_id}', to_jsonb($3::text)) WHERE merchant_id = $1 AND subscription_id = $2 AND payload->'terms'->'replaces' IS NOT NULL",
 			mid, sub.ID.UUID(), successor.String())
 		require.NoError(t, err)
@@ -700,7 +700,7 @@ func TestEngineInPlaceUpgrades(t *testing.T) {
 		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		var intentID uuid.UUID
-		require.NoError(t, a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id=$1 AND subscription_id=$2 AND intent_type='initial_membership' ORDER BY created_at DESC LIMIT 1",
 			a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&intentID))
 		intentRow, err := rt.IntentRunner().Store.Get(ctx, intentID)

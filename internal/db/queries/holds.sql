@@ -1,4 +1,4 @@
--- Holds: work parked on a holding incident (provider_intents.blocked_by,
+-- Holds: work parked on a holding incident (actions.blocked_by,
 -- psp_reads.blocked_by) and the open holding incidents the gate reads
 -- (internal/holds).
 
@@ -19,20 +19,22 @@ WHERE id = sqlc.arg(id)::uuid AND state = 'open'
 FOR SHARE;
 
 -- name: ReleaseHeldOperations :many
--- CROSS-MERCHANT: a batch of the operations a closed holding incident held,
--- each due now, in creation order, for their wakes.
+-- CROSS-MERCHANT: a batch of the actions a closed holding incident held,
+-- each unblocked and due now, in creation order, for paced River wave release.
+-- next_attempt_at stays in business-clock coordinates (LEAST with now()) so
+-- wall-clock River ScheduledAt paces drain without colliding with frozen clocks.
 WITH batch AS (
-    SELECT merchant_id, id FROM billing.provider_intents
+    SELECT merchant_id, id FROM billing.actions
     WHERE blocked_by = sqlc.arg(incident_id)::uuid
     ORDER BY merchant_id, id
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE
 )
-UPDATE billing.provider_intents pi
+UPDATE billing.actions pi
 SET blocked_by = NULL, next_attempt_at = LEAST(pi.next_attempt_at, now()), updated_at = now()
 FROM batch
 WHERE pi.merchant_id = batch.merchant_id AND pi.id = batch.id
-RETURNING pi.merchant_id, pi.id;
+RETURNING pi.merchant_id, pi.id, now()::timestamptz AS released_at;
 
 -- name: ReleaseHeldReads :many
 -- The PSP reads a closed holding incident held, each due now; each PSP once,
@@ -47,7 +49,7 @@ SELECT DISTINCT merchant_id, psp_id FROM released ORDER BY merchant_id, psp_id;
 
 -- name: CountHeldOperations :many
 -- The operations parked on a holding incident, by type.
-SELECT intent_type, count(*)::bigint AS operations FROM billing.provider_intents
+SELECT intent_type, count(*)::bigint AS operations FROM billing.actions
 WHERE blocked_by = sqlc.arg(incident_id)::uuid
 GROUP BY intent_type
 ORDER BY intent_type;
@@ -60,7 +62,7 @@ SELECT count(*)::bigint FROM billing.psp_reads WHERE blocked_by = sqlc.arg(incid
 -- Whether anything still waits on a holding incident: an operation or a read
 -- parked on it, or an open item but its own (a held renewal or ending).
 SELECT (EXISTS (
-    SELECT 1 FROM billing.provider_intents WHERE blocked_by = sqlc.arg(incident_id)::uuid
+    SELECT 1 FROM billing.actions WHERE blocked_by = sqlc.arg(incident_id)::uuid
 ) OR EXISTS (
     SELECT 1 FROM billing.psp_reads WHERE blocked_by = sqlc.arg(incident_id)::uuid
 ) OR EXISTS (
@@ -100,7 +102,7 @@ WHERE type = sqlc.arg(type)::text AND subject = sqlc.arg(subject)::text
 
 -- name: ListHeldOperations :many
 -- The operations parked on a holding incident, oldest first.
-SELECT id FROM billing.provider_intents
+SELECT id FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND blocked_by = sqlc.arg(incident_id)::uuid
 ORDER BY id
 LIMIT sqlc.arg(row_limit)::int;

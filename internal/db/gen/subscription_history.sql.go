@@ -39,7 +39,7 @@ WITH changes AS (
            ''::text AS from_status, ''::text AS to_status, ''::text AS cancel_type,
            NULL::timestamptz AS from_period_end, NULL::timestamptz AS to_period_end,
            a.outcome AS category, COALESCE(a.decline_cause, '')::text AS decline_cause, COALESCE(a.action, '')::text AS action, a.observed_via, a.source AS origin,
-           a.provider_intent_id AS operation_id, a.invoice_id, a.payment_id,
+           a.action_id AS operation_id, a.invoice_id, a.payment_id,
            a.renewal_due_at,
            a.payment_method_id,
            a.psp_id, a.amount, COALESCE(a.currency, '')::text AS currency, NULL::timestamptz AS executed_at,
@@ -66,7 +66,7 @@ WITH changes AS (
            ''::text AS executor,
            NULL::uuid AS from_payment_method_id, NULL::uuid AS to_payment_method_id, NULL::timestamptz AS from_grace_ends_at, NULL::timestamptz AS to_grace_ends_at,
            NULL::text AS from_price_id, NULL::text AS to_price_id, NULL::uuid AS price_migration_id
-    FROM billing.provider_intents i
+    FROM billing.actions i
     WHERE i.merchant_id = $2::uuid AND i.subscription_id = $3::uuid
       AND ($4::timestamptz IS NULL
            OR (i.created_at, 3::int, i.id) < ($4::timestamptz, $5::int, $6::uuid))

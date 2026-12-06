@@ -54,10 +54,10 @@ func nmiRefundRequest(r *http.Request) bool {
 	return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/refund")
 }
 
-func refundOperation(t *testing.T, a *authorityWorld, payment billing.PaymentID, key string, verify bool) gen.BillingProviderIntent {
+func refundOperation(t *testing.T, a *authorityWorld, payment billing.PaymentID, key string, verify bool) gen.BillingAction {
 	t.Helper()
 	rt := internalengine.Graph(a.engine).Runtime
-	var row gen.BillingProviderIntent
+	var row gen.BillingAction
 	require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 		var err error
 		row, err = intents.NewStore(rt.DB).GetByIdempotencyKey(ctx, intents.RefundIdempotencyKey(payment.UUID(), key))

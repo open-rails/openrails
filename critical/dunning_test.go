@@ -157,7 +157,7 @@ func TestDunning(t *testing.T) {
 			eventually(t, func() bool {
 				var id uuid.UUID
 				var status string
-				err := a.pool.QueryRow(t.Context(), "SELECT id, status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+				err := a.pool.QueryRow(t.Context(), "SELECT id, status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 					" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'subscription_collection' ORDER BY created_at DESC LIMIT 1",
 					a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&id, &status)
 				if err != nil || status != intents.StatusUnknownNeedsVerify {
@@ -219,7 +219,7 @@ func TestDunning(t *testing.T) {
 		stuckDue, memberDue := *stuck.CurrentPeriodEndsAt, *member.CurrentPeriodEndsAt
 		// Alpha's member can be neither renewed nor recorded as refused, so
 		// every pass that reaches it fails.
-		storageFault(t, a.world, a.schema, "provider_intents", fmt.Sprintf("NEW.subscription_id = '%s'", stuck.ID.UUID()))
+		storageFault(t, a.world, a.schema, "actions", fmt.Sprintf("NEW.subscription_id = '%s'", stuck.ID.UUID()))
 		storageFault(t, a.world, a.schema, "incident_items", fmt.Sprintf("NEW.key = '%s'", stuck.ID.UUID()))
 		a.clock.advanceTo(stuckDue)
 		// The fleet's own periodic schedule queues the billing pass on start;
@@ -525,7 +525,7 @@ func TestDunning(t *testing.T) {
 		subscriptionState(t, a, sub.ID, "unverified")
 		require.Len(t, p.charges(), charges, "the card is never charged after the window")
 		var retries int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE subscription_id = $1 AND intent_type = 'manual_rebill'", sub.ID.UUID()).Scan(&retries))
 		require.Equal(t, 1, retries)
 	})
@@ -553,10 +553,10 @@ func scheduleRecordRead(sub *billing.Subscription) func(*http.Request) bool {
 }
 
 // recoveryRetry is sub's one recovery retry, as stored.
-func recoveryRetry(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) gen.BillingProviderIntent {
+func recoveryRetry(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) gen.BillingAction {
 	t.Helper()
 	var id uuid.UUID
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 		" WHERE subscription_id = $1 AND intent_type = 'manual_rebill'", sub.UUID()).Scan(&id))
 	row, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Get(merchant.WithID(t.Context(), a.alpha.MerchantID()), id)
 	require.NoError(t, err)
@@ -566,7 +566,7 @@ func recoveryRetry(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) 
 // retryStatus is operation id's stored status, "" when it cannot be read.
 func retryStatus(a *authorityWorld, id uuid.UUID) string {
 	var status string
-	if err := a.pool.QueryRow(context.Background(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE id = $1", id).Scan(&status); err != nil {
+	if err := a.pool.QueryRow(context.Background(), "SELECT status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE id = $1", id).Scan(&status); err != nil {
 		return ""
 	}
 	return status

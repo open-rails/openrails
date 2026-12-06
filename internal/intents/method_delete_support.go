@@ -20,7 +20,7 @@ func MethodDeleteKeyMatches(key string, id uuid.UUID) bool {
 	return methodDeleteKeyMatches(key, id)
 }
 
-func DeletedMethodActorMatches(in gen.BillingProviderIntent, customer uuid.UUID) bool {
+func DeletedMethodActorMatches(in gen.BillingAction, customer uuid.UUID) bool {
 	return deletedMethodActorMatches(in, customer)
 }
 
@@ -28,7 +28,7 @@ func PaymentMethodDeleteAuthority(ctx context.Context, customer uuid.UUID) (Orig
 	return paymentMethodDeleteAuthority(ctx, customer)
 }
 
-func MethodDeleteRevivable(in gen.BillingProviderIntent) bool {
+func MethodDeleteRevivable(in gen.BillingAction) bool {
 	return revivable(in)
 }
 
@@ -69,7 +69,7 @@ func CheckDeletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid
 	return nil
 }
 
-func MethodRemovalMatchesCard(in gen.BillingProviderIntent, card gen.BillingPaymentMethod) bool {
+func MethodRemovalMatchesCard(in gen.BillingAction, card gen.BillingPaymentMethod) bool {
 	return removalOf(in, card)
 }
 
@@ -81,6 +81,6 @@ func MarkMethodRemovalErased(ctx context.Context, q *gen.Queries, merchantID, me
 	return removalErased(ctx, q, merchantID, methodID, now)
 }
 
-func FinishIntentActionTx(ctx context.Context, tx pgx.Tx, in gen.BillingProviderIntent, outcome destructive.Outcome) error {
+func FinishIntentActionTx(ctx context.Context, tx pgx.Tx, in gen.BillingAction, outcome destructive.Outcome) error {
 	return finishIntentActionTx(ctx, tx, in, outcome)
 }

@@ -65,7 +65,7 @@ func (*CCBillCancelAdapter) Rail() string { return string(models.RailCCBill) }
 // CheckRelevance: the remote cancel applies while the subscription is still
 // locally canceled. Re-checked at execution time so a reactivation between
 // enqueue and drain can never cancel a live subscription remotely.
-func (h *CCBillCancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *CCBillCancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -79,7 +79,7 @@ func (h *CCBillCancelAdapter) CheckRelevance(ctx context.Context, intent gen.Bil
 	return intents.StillRelevant(), nil
 }
 
-func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	client, err := dataLinkForMerchant(ctx, h.Log, controls.View{DB: h.DB}.Posture(ctx, intent.MerchantID).ReadOnly(), h.Rails, h.DataLinkBaseURL)
 	if err != nil {
 		return intents.ParkedBeforeEffect("ccbill rail not armable (fail closed): " + err.Error())
@@ -138,7 +138,7 @@ func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingPro
 
 // stopped releases the slot the canceled subscription held while CCBill could
 // still rebill it.
-func (h *CCBillCancelAdapter) stopped(ctx context.Context, intent gen.BillingProviderIntent, psid string, evidence map[string]any) intents.Outcome {
+func (h *CCBillCancelAdapter) stopped(ctx context.Context, intent gen.BillingAction, psid string, evidence map[string]any) intents.Outcome {
 	if err := intents.ReleaseProviderStop(ctx, h.DB, intent, psid, timeutil.FirstClock(h.Clock).Now()); err != nil {
 		return intents.Ambiguous("ccbill rebilling stopped, but local release failed: " + err.Error())
 	}
@@ -148,7 +148,7 @@ func (h *CCBillCancelAdapter) stopped(ctx context.Context, intent gen.BillingPro
 // Verify resolves an ambiguous cancel by reading: not-rebilling means the
 // cancel (whenever it happened) is done; still-rebilling means it definitely
 // has not happened and the executor may retry.
-func (h *CCBillCancelAdapter) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *CCBillCancelAdapter) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	client, cerr := dataLinkForMerchant(ctx, h.Log, true, h.Rails, h.DataLinkBaseURL)
 	if cerr != nil {
 		return intents.Ambiguous("ccbill rail not armable; cannot verify: " + cerr.Error())
@@ -202,7 +202,7 @@ func verifiedEvidence(psid string, status ccbillint.SubscriptionStatusResult, vi
 	return ev
 }
 
-func (h *CCBillCancelAdapter) loadSubscription(ctx context.Context, intent gen.BillingProviderIntent) (*models.Subscription, error) {
+func (h *CCBillCancelAdapter) loadSubscription(ctx context.Context, intent gen.BillingAction) (*models.Subscription, error) {
 	if intent.SubscriptionID == nil {
 		return nil, fmt.Errorf("intent has no subscription_id")
 	}

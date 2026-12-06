@@ -304,7 +304,7 @@ var retryable = map[incidents.Action]bool{incidents.ActionRefundCharge: true, in
 // failedWork reports an operation that ended without succeeding: final, and
 // never reached its provider to effect.
 func failedWork(status string) bool {
-	return status == intents.StatusFailedTerminal || status == intents.StatusSuperseded || status == intents.StatusExpired
+	return status == intents.StatusFailedTerminal || status == intents.StatusSuperseded || status == intents.StatusDiscarded || status == intents.StatusExpired
 }
 
 // ApprovalEnd is how an approval's work ended once none of it may still run:

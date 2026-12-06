@@ -148,7 +148,7 @@ func TestPaymentPageMismatch(t *testing.T) {
 		require.NotNil(t, charge.InvoiceID)
 		require.Equal(t, short, *charge.InvoiceID)
 		var collected string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND payment_id = $2",
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND payment_id = $2",
 			a.alpha.MerchantID().UUID(), paymentID.UUID()).Scan(&collected))
 		require.Equal(t, "succeeded", collected, "the page's collection names the money it took")
 

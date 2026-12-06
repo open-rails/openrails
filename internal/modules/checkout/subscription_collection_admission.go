@@ -38,7 +38,7 @@ var ErrEngineCollectionSettledZero = fmt.Errorf("%w: engine subscription renewed
 
 // AdmitDueSubscriptionCollection freezes one due engine obligation. Existing
 // accepted work is recovered before a hold can refuse a new admission.
-func (s *Collector) AdmitDueSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time) (gen.BillingProviderIntent, error) {
+func (s *Collector) AdmitDueSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time) (gen.BillingAction, error) {
 	in, _, err := s.admitSubscriptionCollection(ctx, subscriptionID, admittedAt, uuid.Nil, "", nil)
 	return in, err
 }
@@ -46,25 +46,25 @@ func (s *Collector) AdmitDueSubscriptionCollection(ctx context.Context, subscrip
 // AdmitCustomerSubscriptionCollection uses the same locked obligation and
 // receipt custody as scheduled collection. A verified customer may bypass only
 // retry delay after a released attempt, never unresolved financial ownership.
-func (s *Collector) AdmitCustomerSubscriptionCollection(ctx context.Context, subscriptionID, customer uuid.UUID, key string, method *uuid.UUID, principal billingauth.Payer) (gen.BillingProviderIntent, bool, error) {
+func (s *Collector) AdmitCustomerSubscriptionCollection(ctx context.Context, subscriptionID, customer uuid.UUID, key string, method *uuid.UUID, principal billingauth.Payer) (gen.BillingAction, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingProviderIntent{}, false, err
+		return gen.BillingAction{}, false, err
 	}
 	if billingauth.ValidatePayer(&principal) != nil || principal.CredentialClass != billingauth.CredentialClassUserSession || principal.Invoker != "" || principal.MerchantID != mid || principal.SubjectID != customer.String() {
-		return gen.BillingProviderIntent{}, false, ErrCustomerSessionRequired
+		return gen.BillingAction{}, false, ErrCustomerSessionRequired
 	}
 	if customer == uuid.Nil || strings.TrimSpace(key) == "" || len(key) > 255 || (method != nil && *method == uuid.Nil) {
-		return gen.BillingProviderIntent{}, false, errors.New("customer and a 1-255 byte retry key required")
+		return gen.BillingAction{}, false, errors.New("customer and a 1-255 byte retry key required")
 	}
 	return s.admitSubscriptionCollection(ctx, subscriptionID, s.now(), customer, payments.CustomerPaymentKey(subscriptions.TypeManualRebill, customer, strings.TrimSpace(key)), method)
 }
 
-func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time, customer uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
+func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time, customer uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingAction, bool, error) {
 	replayed := false
 	settledZero := false
 
-	var accepted gen.BillingProviderIntent
+	var accepted gen.BillingAction
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return accepted, replayed, err
@@ -188,7 +188,7 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 		if err != nil {
 			return err
 		}
-		if invoice.OperationID == nil || *invoice.OperationID != accepted.ID {
+		if invoice.CollectionID == nil || *invoice.CollectionID != accepted.ID {
 			if err := invoices.StartRenewalCollection(ctx, q, invoice, accepted.ID, instrument.PSPID, &method.ID, admittedAt); err != nil {
 				return err
 			}

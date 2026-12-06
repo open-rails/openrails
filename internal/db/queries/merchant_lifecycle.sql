@@ -131,11 +131,17 @@ SELECT count(*) FROM billing.psp_customers WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsRailCustomers :exec
 DELETE FROM billing.psp_customers WHERE merchant_id = $1;
 
--- name: CountMerchantRowsProviderIntents :one
-SELECT count(*) FROM billing.provider_intents WHERE merchant_id = $1;
+-- name: CountMerchantRowsPaymentCollections :one
+SELECT count(*) FROM billing.payment_collections WHERE merchant_id = $1;
 
--- name: PurgeMerchantRowsProviderIntents :exec
-DELETE FROM billing.provider_intents WHERE merchant_id = $1;
+-- name: PurgeMerchantRowsPaymentCollections :exec
+DELETE FROM billing.payment_collections WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsActions :one
+SELECT count(*) FROM billing.actions WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsActions :exec
+DELETE FROM billing.actions WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsReceivables :one
 -- The receivables whose settings a purge clears; what they owe stays with

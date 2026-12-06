@@ -122,7 +122,7 @@ func invoicePage(t *testing.T, a *authorityWorld, config map[string]any, browser
 func collections(t *testing.T, w *world, id billing.InvoiceID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE invoice_id = $1", id.UUID()).Scan(&n))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+" WHERE invoice_id = $1", id.UUID()).Scan(&n))
 	return n
 }
 
@@ -160,7 +160,7 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 			pgx.Identifier{s.schema, "checkout_sessions"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2",
 			s.alpha.MerchantID().UUID(), customer.UUID()).Scan(&checkouts))
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+
-			pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2",
+			pgx.Identifier{s.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2",
 			s.alpha.MerchantID().UUID(), customer.UUID()).Scan(&attempts))
 		require.Equal(t, 1, checkouts)
 		require.Zero(t, attempts, "opening checkout starts no payment")

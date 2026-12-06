@@ -129,7 +129,7 @@ func (s *Collector) ConfirmSubscriptionChange(ctx context.Context, subscriptionI
 	if subject, err := decodeTierChangeSubject(live); err != nil || !sameCustomer(subject.UserID, user.ID) {
 		return nil, ErrTierChangeNoSubscription
 	}
-	var current gen.BillingProviderIntent
+	var current gen.BillingAction
 	if live.IntentType == TypeInitialMembership && live.Rail == string(models.RailStripe) {
 		current, err = s.confirmStripeAuthentication(ctx, live.ID, payer)
 	} else if s.deps.intents != nil {

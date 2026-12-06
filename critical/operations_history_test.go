@@ -53,7 +53,7 @@ func scanWriteRecord(row pgx.CollectableRow) (writeRecord, error) {
 // other process sees committed.
 func writeRecordOf(t *testing.T, w *world, id uuid.UUID) writeRecord {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT "+writeRecordColumns+" FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE id = $1", id)
+	rows, err := w.pool.Query(t.Context(), "SELECT "+writeRecordColumns+" FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+" WHERE id = $1", id)
 	require.NoError(t, err)
 	r, err := pgx.CollectExactlyOneRow(rows, scanWriteRecord)
 	require.NoError(t, err)
@@ -64,7 +64,7 @@ func writeRecordOf(t *testing.T, w *world, id uuid.UUID) writeRecord {
 // breaker sent.
 func intentAttempt(t *testing.T, w *world, id uuid.UUID) (status string, attempts int32, sent *int32) {
 	t.Helper()
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status, attempts, sent_attempt FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE id = $1", id).
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status, attempts, sent_attempt FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+" WHERE id = $1", id).
 		Scan(&status, &attempts, &sent))
 	return status, attempts, sent
 }
@@ -159,7 +159,7 @@ func TestOperationsHistory(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
 
-		rows, err := a.pool.Query(t.Context(), "SELECT "+writeRecordColumns+" FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		rows, err := a.pool.Query(t.Context(), "SELECT "+writeRecordColumns+" FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 ORDER BY created_at DESC, id DESC", a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.NoError(t, err)
 		written, err := pgx.CollectRows(rows, scanWriteRecord)
@@ -357,7 +357,7 @@ func TestOperationsHistory(t *testing.T) {
 		}
 		var mu sync.Mutex
 		var seen []observed
-		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		journal.core.Intercept(func(r *http.Request) bool {
 			return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/v5/customers/"+vaults[0].ID)
 		}, func(r *http.Request, next func() *http.Response) (*http.Response, error) {
@@ -492,7 +492,7 @@ func TestOperationsHistory(t *testing.T) {
 			t.Fatal("the delete never reached NMI")
 		}
 		var intent uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE intent_type = 'method_delete' AND payload->>'payment_method_id' = $1", method.ID.UUID().String()).Scan(&intent))
 		state, attempts, sent := intentAttempt(t, a.world, intent)
 		require.Equal(t, "in_flight", state)

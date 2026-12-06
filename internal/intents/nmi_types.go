@@ -44,7 +44,7 @@ func NMIDeleteIdempotencyKey(subscriptionID, pspID uuid.UUID, reference string) 
 }
 
 // AcceptedNMIDeleteTarget decodes and validates an NMI provider_cancel payload.
-func AcceptedNMIDeleteTarget(in gen.BillingProviderIntent) (NMIDeletePayload, error) {
+func AcceptedNMIDeleteTarget(in gen.BillingAction) (NMIDeletePayload, error) {
 	var target NMIDeletePayload
 	if in.SubscriptionID == nil || in.PspID == nil || *in.PspID == uuid.Nil {
 		return target, fmt.Errorf("NMI delete has no accepted subscription/provider address")
@@ -58,7 +58,7 @@ func AcceptedNMIDeleteTarget(in gen.BillingProviderIntent) (NMIDeletePayload, er
 	return target, nil
 }
 
-func acceptedNMIDeleteTarget(in gen.BillingProviderIntent) (NMIDeletePayload, error) {
+func acceptedNMIDeleteTarget(in gen.BillingAction) (NMIDeletePayload, error) {
 	return AcceptedNMIDeleteTarget(in)
 }
 
@@ -257,7 +257,7 @@ func (t *PaymentSourceUpdateThrough) ExecutePaymentSourceUpdate(ctx context.Cont
 }
 
 func swapInProgress(err error) error {
-	if constraint, ok := db.UniqueViolation(err); ok && constraint == "provider_intents_open_payment_source_update_key" {
+	if constraint, ok := db.UniqueViolation(err); ok && constraint == "actions_open_payment_source_update_key" {
 		return subscriptions.ErrPaymentSourceSwapInProgress
 	}
 	return err
@@ -383,7 +383,7 @@ func (t *PaymentSourceUpdateThrough) swapParams(ctx context.Context, d *db.DB, s
 	}, nil
 }
 
-func swapOutcome(row gen.BillingProviderIntent) PaymentSourceUpdateOutcome {
+func swapOutcome(row gen.BillingAction) PaymentSourceUpdateOutcome {
 	out := PaymentSourceUpdateOutcome{}
 	if row.LastFailureReason != nil {
 		out.Reason = *row.LastFailureReason
@@ -391,7 +391,7 @@ func swapOutcome(row gen.BillingProviderIntent) PaymentSourceUpdateOutcome {
 	switch row.Status {
 	case StatusSucceeded:
 		out.Done = true
-	case StatusFailedTerminal, StatusSuperseded, StatusExpired:
+	case StatusFailedTerminal, StatusSuperseded, StatusDiscarded, StatusExpired:
 		out.Terminal = true
 		out.Code = EvidenceString(row, "code")
 	}
@@ -402,7 +402,7 @@ func ptr[T any](v T) *T { return &v }
 
 // RecordRebillAttempt records an OpenRails rebill's answer for its cycle in
 // the completion transaction.
-func RecordRebillAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, sub *models.Subscription, a payments.Attempt, at time.Time) error {
+func RecordRebillAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p subscriptions.ManualRebillPayload, sub *models.Subscription, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Renewal.CustomerID, p.Instrument.PSPID, p.Rail
 	a.Kind, a.Owner, a.At, a.Step = payments.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), payments.OwnerOf(sub.CollectionPolicy), at, "charge"
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID

@@ -159,7 +159,7 @@ func (o *orphanedSchedule) stops(t *testing.T) []billing.ProviderOperationID {
 // providerStops are sub's provider stops, oldest first.
 func providerStops(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []billing.ProviderOperationID {
 	t.Helper()
-	rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+	rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel' ORDER BY id", a.alpha.MerchantID().UUID(), sub.UUID())
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowTo[billing.ProviderOperationID])

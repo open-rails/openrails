@@ -86,7 +86,7 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 	if err != nil {
 		return checkout.InvoiceCharge{}, false, renewalRefusal(err)
 	}
-	var result gen.BillingProviderIntent
+	var result gen.BillingAction
 	if accepted.Status == intents.StatusUnknownNeedsVerify {
 		result, err = rt.IntentRunner().VerifyByID(ctx, accepted.ID)
 	} else {

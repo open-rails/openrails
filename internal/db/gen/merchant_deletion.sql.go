@@ -62,7 +62,8 @@ WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.permission_group_id IS 
   AND NOT EXISTS (SELECT 1 FROM billing.custodians x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.webhook_events x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.webhook_endpoints x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_intents x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.actions x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.payment_collections x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.products x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.catalog_meters x WHERE x.merchant_id = m.id)
@@ -189,8 +190,10 @@ SELECT
   EXISTS (SELECT 1 FROM billing.invoices WHERE merchant_id = $1::uuid AND status = 'open')::boolean AS invoices,
   EXISTS (SELECT 1 FROM billing.checkout_sessions WHERE merchant_id = $1::uuid AND status = 'open'
           AND (expires_at > $2::timestamptz OR payment_status = 'processing'))::boolean AS checkouts,
-  EXISTS (SELECT 1 FROM billing.provider_intents WHERE merchant_id = $1::uuid
-          AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS operations
+  (EXISTS (SELECT 1 FROM billing.actions WHERE merchant_id = $1::uuid
+          AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
+   OR EXISTS (SELECT 1 FROM billing.payment_collections WHERE merchant_id = $1::uuid
+          AND status IN ('requires_action', 'processing')))::boolean AS operations
 `
 
 type MerchantLiveBillingParams struct {

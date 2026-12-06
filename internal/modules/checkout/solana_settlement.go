@@ -49,11 +49,8 @@ func (s *Collector) SettleSolanaTransfer(ctx context.Context, collectionID uuid.
 		if err != nil {
 			return err
 		}
-		if unlocked.CustomerID == nil {
-			return fmt.Errorf("solana collection %s names no customer", collectionID)
-		}
 		// The customer first, as every spend of theirs locks it.
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: *unlocked.CustomerID}); err != nil {
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: unlocked.CustomerID}); err != nil {
 			return err
 		}
 		w, row, err := solanamodule.LockWatch(ctx, d, collectionID)
@@ -145,7 +142,7 @@ func checkoutTakesSolana(ctx context.Context, d *db.DB, attempt *models.Collecti
 		return false, err
 	}
 	if row.Status == string(billing.CheckoutSessionOpen) &&
-		(row.OperationID == nil || *row.OperationID != attempt.ID) &&
+		(row.CollectionID == nil || *row.CollectionID != attempt.ID) &&
 		(row.PaymentStatus == string(billing.PaymentIntentProcessing) || row.PaymentStatus == string(billing.PaymentIntentRequiresAction)) {
 		return false, invoices.ErrInProgress
 	}
@@ -189,10 +186,10 @@ func (s *Collector) creditSolanaTransfer(ctx context.Context, d *db.DB, session 
 // transactionIDConstraints are the unique indexes a transfer's transaction id
 // collides with when it already settled another payment or purchase.
 var transactionIDConstraints = map[string]bool{
-	"payments_channel_transaction_id_key":        true,
-	"payments_psp_id_transaction_id_key":         true,
-	"provider_intents_psp_id_transaction_id_key": true,
-	"provider_intents_solana_transaction_id_key": true,
+	"payments_channel_transaction_id_key":           true,
+	"payments_psp_id_transaction_id_key":            true,
+	"payment_collections_psp_id_transaction_id_key": true,
+	"payment_collections_solana_transaction_id_key": true,
 }
 
 // transientSettleError is a failure another attempt can get past: the
