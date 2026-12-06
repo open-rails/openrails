@@ -168,10 +168,9 @@ func netExpansion(t *testing.T) {
 	a.clock.Advance(time.Hour)
 	late := &billing.MetricsRange{From: from, To: a.clock.Now().Format(time.RFC3339)}
 	require.Equal(t, map[string]int64{"expansion": 15_000_000, "contraction": -30_000_000}, byMovement(late), "downgrades win")
-	row := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr", "net_expansion_rate", "nrr"}, Range: late, Filters: usd}))
+	row := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr", "nrr"}, Range: late, Filters: usd}))
 	require.EqualValues(t, -15_000_000, whole(t, row["net_expansion_mrr"]))
-	require.InDelta(t, -15.0/85, fraction(t, row["net_expansion_rate"]), 1e-9, "of the opening base's $85")
-	require.InDelta(t, 1+fraction(t, row["net_expansion_rate"]), fraction(t, row["nrr"]), 1e-9, "no one in the base churned: nrr is one and net expansion")
+	require.InDelta(t, 1-15.0/85, fraction(t, row["nrr"]), 1e-9, "no one in the base churned: nrr is one plus net expansion over opening base's $85")
 
 	// The plan movement matrix: of each plan's subscriptions as day 5 began,
 	// the share that moved to the other. Erin's and Dave's subscriptions
@@ -181,11 +180,6 @@ func netExpansion(t *testing.T) {
 		matrix[r["from_plan"].(string)+" > "+r["to_plan"].(string)] = fmt.Sprintf("%d %.4f", whole(t, r["plan_moves"]), fraction(t, r["plan_move_rate"]))
 	}
 	require.Equal(t, map[string]string{"basic:basic-plan > pro:pro-plan": "1 1.0000", "pro:pro-plan > basic:basic-plan": "2 0.6667"}, matrix)
-	holders := map[string]int64{}
-	for _, r := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_holders"}, By: []string{"from_plan"}, Range: late}) {
-		holders[r["from_plan"].(string)] = whole(t, r["plan_holders"])
-	}
-	require.Equal(t, map[string]int64{"basic:basic-plan": 1, "pro:pro-plan": 3}, holders)
 	kinds := map[string]int64{}
 	for _, r := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_moves"}, By: []string{"plan_move"}, Range: late}) {
 		kinds[r["plan_move"].(string)] = whole(t, r["plan_moves"])
@@ -193,16 +187,10 @@ func netExpansion(t *testing.T) {
 	require.Equal(t, map[string]int64{"upgrade": 1, "downgrade": 2}, kinds)
 
 	// New customers by the plan they began on, and what they began with.
-	entry := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"entries", "entry_mrr", "entry_arpa"}, By: []string{"plan"}, Range: late, Filters: usd}))
+	entry := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"entries", "entry_arpa"}, By: []string{"plan"}, Range: late, Filters: usd}))
 	require.Equal(t, "basic:basic-plan", entry["plan"])
 	require.EqualValues(t, 1, whole(t, entry["entries"]), "Erin; Dave came back")
-	require.EqualValues(t, 10_000_000, whole(t, entry["entry_mrr"]))
 	require.EqualValues(t, 10_000_000, whole(t, entry["entry_arpa"]))
-	upgraded := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"first_upgrade_days"}, Range: late}))
-	require.InDelta(t, 10, fraction(t, upgraded["first_upgrade_days"]), 1e-6, "of Alice's 10, Erin's 1 and Dave's 15 days since they first paid")
-	none := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"first_upgrade_days"},
-		Range: &billing.MetricsRange{From: t0.Add(20 * day).Format(time.RFC3339), To: a.clock.Now().Format(time.RFC3339)}}))
-	require.Nil(t, none["first_upgrade_days"], "no first upgrade from day 20: unknown, never zero")
 	basicUp := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_move_rate"}, Range: early,
 		Filters: map[string][]string{"from_plan": {"basic:basic-plan"}, "plan_move": {"upgrade"}}}))
 	require.InDelta(t, 1, fraction(t, basicUp["plan_move_rate"]), 1e-9, "Basic's upgrade rate to day 20")
@@ -212,16 +200,13 @@ func netExpansion(t *testing.T) {
 	// customer's holding of each, so a move between them is churn on one
 	// and new on the other, no expansion of either.
 	level := map[string][]string{"currency": {"USD"}, "product_group": {"tier_group:level"}}
-	grouped := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr", "net_expansion_rate", "nrr", "entries", "entry_arpa"},
+	grouped := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr", "nrr", "entries", "entry_arpa"},
 		By: []string{"product_group"}, Range: late, Filters: usd}))
 	require.Equal(t, "tier_group:level", grouped["product_group"])
 	require.EqualValues(t, -15_000_000, whole(t, grouped["net_expansion_mrr"]))
-	require.InDelta(t, -15.0/85, fraction(t, grouped["net_expansion_rate"]), 1e-9)
-	require.InDelta(t, 1+fraction(t, grouped["net_expansion_rate"]), fraction(t, grouped["nrr"]), 1e-9)
+	require.InDelta(t, 1-15.0/85, fraction(t, grouped["nrr"]), 1e-9)
 	require.EqualValues(t, 1, whole(t, grouped["entries"]), "Erin; Dave came back to the group")
 	require.EqualValues(t, 10_000_000, whole(t, grouped["entry_arpa"]))
-	require.InDelta(t, 10, fraction(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"first_upgrade_days"}, Range: late,
-		Filters: map[string][]string{"product_group": {"tier_group:level"}}}))["first_upgrade_days"]), 1e-6)
 	require.EqualValues(t, -15_000_000, sumOf(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, Range: late, Filters: level}), "net_expansion_mrr"))
 	require.Zero(t, sumOf(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, By: []string{"product_id"}, Range: late, Filters: usd}), "net_expansion_mrr"),
 		"each product apart: the moves between them are churn and new")
@@ -229,7 +214,7 @@ func netExpansion(t *testing.T) {
 		Filters: map[string][]string{"currency": {"USD"}, "product_id": {productOf(t, a, pro)}}}), "net_expansion_mrr"))
 
 	// The section's tiles read the same over the range, against nothing
-	// the period before; rate and time-to-first-upgrade remain queryable directly.
+	// the period before.
 	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	for id, want := range map[string]int64{"kpi-net-expansion": -15_000_000, "kpi-entry-arpa": 10_000_000} {
@@ -242,14 +227,6 @@ func netExpansion(t *testing.T) {
 		if measure == "net_expansion_mrr" {
 			require.Zero(t, whole(t, before[measure]), "%s: nothing moved before day 5", id)
 		}
-	}
-	for measure, want := range map[string]float64{"net_expansion_rate": -15.0 / 85, "first_upgrade_days": 10} {
-		q := billing.QueryMetricsParams{Measures: []string{measure}, Range: late, Compare: "previous_period"}
-		if measure == "net_expansion_rate" {
-			q.Filters = usd
-		}
-		now, _ := compared(t, a.alpha, q)
-		require.InDelta(t, want, fraction(t, now[measure]), 1e-6, measure)
 	}
 	moves := widget(t, board.Widgets, "plan-moves")
 	require.Equal(t, "matrix", moves.Viz)

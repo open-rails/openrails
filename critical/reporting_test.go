@@ -132,7 +132,7 @@ func orderRefusals(t *testing.T) {
 	w := newWorld(t)
 	_, err := invoke[*billing.MetricsResult](t.Context(), w.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"rebills"}, By: []string{"outcome"},
 		Range: &billing.MetricsRange{Last: "30d"}, Order: []billing.MetricsOrder{
-			{Measure: "rebills", Dimension: "outcome"}, {Measure: "rebills", Dir: "up"}, {Measure: "purchases"}, {Dimension: "currency"},
+			{Measure: "rebills", Dimension: "outcome"}, {Measure: "rebills", Dir: "up"}, {Measure: "attempts"}, {Dimension: "currency"},
 		}})
 	refusals := metricRefusals(t, err)
 	for _, param := range []string{"order[0]", "order[1].dir", "order[2].measure", "order[3].dimension"} {
@@ -312,17 +312,6 @@ func consolidatedMeasures(t *testing.T) {
 	require.Equal(t, answered, split(t, attempts, "outcome", "attempts"))
 	rates = only(t, query([]string{"authorization_rate"}, closed))
 	require.InDelta(t, float64(answered["approved"])/float64(answered["approved"]+answered["declined"]), fraction(t, rates["authorization_rate"]), 1e-12)
-
-	// purchases by outcome are what failed_purchases, purchase_recovery_rate
-	// and settled_purchases counted: one recovered, one failed once quiet an
-	// hour, none open.
-	purchases := split(t, query([]string{"purchases"}, closed, "outcome"), "outcome", "purchases")
-	require.Equal(t, int64(1), purchases["recovered"])
-	require.Equal(t, int64(1), purchases["failed"])
-	require.Zero(t, purchases["open"])
-	require.GreaterOrEqual(t, purchases["approved"], int64(3), "the membership and two invoices were approved at once")
-	total := whole(t, only(t, query([]string{"purchases"}, closed))["purchases"])
-	require.Equal(t, purchases["approved"]+2, total)
 
 	// rebills is rebills_due; by outcome and first_outcome it is
 	// rebills_open, rebills_missed and rebill_first_failures.

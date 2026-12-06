@@ -107,11 +107,8 @@ func TestCheckoutFailures(t *testing.T) {
 		}
 
 		window := &billing.MetricsRange{From: start.Add(-time.Hour).Format(time.RFC3339), To: start.Add(time.Hour).Format(time.RFC3339)}
-		figures := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"card_testers", "card_test_attempts", "card_trying_customers", "card_trying_attempts"}, Range: window}))
+		figures := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"card_testers"}, Range: window}))
 		require.EqualValues(t, 1, whole(t, figures["card_testers"]), "Bob")
-		require.EqualValues(t, 4, whole(t, figures["card_test_attempts"]))
-		require.EqualValues(t, 1, whole(t, figures["card_trying_customers"]), "Alice")
-		require.EqualValues(t, 2, whole(t, figures["card_trying_attempts"]))
 
 		// Bob's declines are no customer's failed payment and no checkout.
 		failed := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"failed_first_payments"}, Range: window}))

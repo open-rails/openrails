@@ -21,10 +21,30 @@ func TestRegistry(t *testing.T) {
 		}
 	}
 	slices.Sort(ops)
-	want := []string{"entitled_customers", "open_incidents", "verification_pressure",
+	want := []string{"unconfirmed_mrr", "verification_pressure",
 		"verification_pressure_age_seconds", "webhook_drift_events", "webhook_rejects", "webhook_silence_age_seconds"}
 	if !slices.Equal(ops, want) {
 		t.Fatalf("ops measures = %v, want %v", ops, want)
+	}
+	if inc := measureByName["open_incidents"]; inc == nil || inc.Internal || inc.Group != GroupBusiness {
+		t.Fatalf("open_incidents = %+v, want public GroupBusiness", inc)
+	}
+	if em := measureByName["entry_mrr"]; em == nil || !em.Internal {
+		t.Fatalf("entry_mrr = %+v, want Internal=true", em)
+	}
+	if ea := measureByName["entry_arpa"]; ea == nil || ea.Internal || ea.Group != GroupBusiness {
+		t.Fatalf("entry_arpa = %+v, want public GroupBusiness", ea)
+	}
+	removed := []string{
+		"entitled_customers", "repeat_topup_rate", "checkout_customers", "customer_conversion_rate",
+		"checkout_submission_rate", "checkout_value", "repeat_purchase_rate", "dispute_win_rate",
+		"net_expansion_rate", "plan_holders", "first_upgrade_days", "at_risk_recovery_rate",
+		"card_test_attempts", "card_trying_customers", "card_trying_attempts", "purchases",
+	}
+	for _, name := range removed {
+		if measureByName[name] != nil {
+			t.Errorf("removed measure %q is still in registry", name)
+		}
 	}
 	for _, name := range Deferred {
 		if measureByName[name] != nil {
@@ -224,5 +244,101 @@ func TestOpenIncidentsExcludesOpsAudience(t *testing.T) {
 		if !strings.Contains(sql, "'"+opsType+"'") {
 			t.Errorf("open_incidents SQL missing excluded ops type %q:\n%s", opsType, sql)
 		}
+	}
+}
+
+func TestSchemaForOpsFilteringAndReadsOps(t *testing.T) {
+	now := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.UTC)
+	full := SchemaFor(true)
+	biz := SchemaFor(false)
+
+	wantOps := map[string]bool{
+		"unconfirmed_mrr":                   true,
+		"verification_pressure":             true,
+		"verification_pressure_age_seconds": true,
+		"webhook_drift_events":              true,
+		"webhook_rejects":                   true,
+		"webhook_silence_age_seconds":       true,
+	}
+
+	fullOps := map[string]bool{}
+	for _, m := range full.Measures {
+		if m.Group == GroupOps {
+			fullOps[m.Name] = true
+		}
+	}
+	if len(fullOps) != len(wantOps) {
+		t.Fatalf("SchemaFor(true) ops measures = %v, want %v", fullOps, wantOps)
+	}
+	for name := range wantOps {
+		if !fullOps[name] {
+			t.Errorf("SchemaFor(true) missing ops measure %q", name)
+		}
+	}
+
+	var bizHasOpenIncidents bool
+	for _, m := range biz.Measures {
+		if m.Group == GroupOps || wantOps[m.Name] {
+			t.Errorf("SchemaFor(false) leaked ops measure %q", m.Name)
+		}
+		if m.Name == "open_incidents" {
+			bizHasOpenIncidents = true
+		}
+	}
+	if !bizHasOpenIncidents {
+		t.Errorf("SchemaFor(false) missing merchant-audience open_incidents")
+	}
+	if len(full.Measures)-len(biz.Measures) != len(wantOps) {
+		t.Errorf("SchemaFor(true) has %d measures, SchemaFor(false) has %d, want diff %d", len(full.Measures), len(biz.Measures), len(wantOps))
+	}
+
+	// Shared dimensions (currency, rail, psp) and time must remain in SchemaFor(false).
+	bizDims := map[string]bool{}
+	for _, d := range biz.Dimensions {
+		bizDims[d.Name] = true
+	}
+	for _, wantDim := range []string{"time", "currency", "rail", "psp", "incident_group"} {
+		if !bizDims[wantDim] {
+			t.Errorf("SchemaFor(false) dropped business/shared dimension %q", wantDim)
+		}
+	}
+	if bizDims["entitlement"] {
+		t.Errorf("SchemaFor(false) still exposes removed entitlement dimension")
+	}
+	for _, ex := range biz.Examples {
+		if exampleReadsOps(ex) {
+			t.Errorf("SchemaFor(false) leaked ops example %q", ex.Intent)
+		}
+	}
+
+	// Plan.ReadsOps()
+	for name := range wantOps {
+		plan, verr := ValidateAt(&Query{Measures: []string{name}, Range: &QueryRange{Last: "7d"}}, now)
+		if verr != nil {
+			t.Fatalf("ValidateAt(%s): %v", name, verr)
+		}
+		if !plan.ReadsOps() {
+			t.Errorf("plan for %q: ReadsOps() = false, want true", name)
+		}
+	}
+	mixed, verr := ValidateAt(&Query{Measures: []string{"mrr", "unconfirmed_mrr"}, Range: &QueryRange{Last: "7d"}}, now)
+	if verr != nil {
+		t.Fatalf("ValidateAt(mixed): %v", verr)
+	}
+	if !mixed.ReadsOps() {
+		t.Errorf("mixed business+ops plan: ReadsOps() = false, want true")
+	}
+	for _, name := range []string{"mrr", "open_incidents", "entry_arpa", "card_testers", "buyers", "checkout_loss_rate", "failed_first_payments"} {
+		plan, verr := ValidateAt(&Query{Measures: []string{name}, Range: &QueryRange{Last: "7d"}}, now)
+		if verr != nil {
+			t.Fatalf("ValidateAt(%s): %v", name, verr)
+		}
+		if plan.ReadsOps() {
+			t.Errorf("plan for business measure %q: ReadsOps() = true, want false", name)
+		}
+	}
+	// Internalized entry_mrr is rejected as unknown_measure.
+	if _, verr := ValidateAt(&Query{Measures: []string{"entry_mrr"}, Range: &QueryRange{Last: "7d"}}, now); verr == nil {
+		t.Errorf("internalized entry_mrr was accepted by ValidateAt")
 	}
 }

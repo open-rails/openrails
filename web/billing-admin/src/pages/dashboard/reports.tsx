@@ -1,18 +1,13 @@
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
-// Dashboard › Reports: an explorer that charts any measure in the metrics
-// registry with its dimensions, the daily subscription report and the
-// monthly renewal report over the dashboard's range, each with a CSV
-// download.
+// Dashboard › Reports: three URL-synced tabs (?tab=revenue | subscribers |
+// explore) for the accountant revenue close, monthly renewals & daily
+// subscribers, and the ad-hoc business measure explorer.
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Download01Icon } from "@hugeicons/core-free-icons"
 import * as React from "react"
-import { Navigate } from "#orba/router"
-import {
-  keepPreviousData,
-  useQuery,
-  type UseQueryResult,
-} from "@tanstack/react-query"
+import { Navigate, useSearchParams } from "#orba/router"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 
 import { Button } from "#orba/components/ui/button"
 import {
@@ -33,6 +28,12 @@ import {
   TableHeader,
   TableRow,
 } from "#orba/components/ui/table"
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "#orba/components/ui/tabs"
 import { ApiError } from "#orba/lib/api/client"
 import { useAccess } from "#orba/lib/capabilities"
 import { downloadCsv } from "#orba/lib/csv"
@@ -46,6 +47,7 @@ import {
 } from "#orba/components/ui/select"
 import {
   CHART_VIZ,
+  type MetricsPageProduct,
   type MetricsResult,
   type WidgetViz,
 } from "#orba/lib/api/metrics"
@@ -114,6 +116,16 @@ const suffix = (result: MetricsResult) => {
   return dates ? `-${dates.from}-to-${dates.to}` : ""
 }
 
+type ReportsTab = "revenue" | "subscribers" | "explore"
+
+function reportsTab(value: string | null): ReportsTab {
+  if (value === "subscribers" || value === "explore") return value
+  return "revenue"
+}
+
+const LINE_TAB =
+  "h-8 flex-none px-0 after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary pointer-coarse:h-10"
+
 export function ReportsPage() {
   const access = useAccess()
   const [range] = useDashboardRange()
@@ -124,24 +136,70 @@ export function ReportsPage() {
 
 function Reports({ range }: { range: DashboardRange }) {
   const { adminQueries } = useAdminServices()
-  const renewals = useQuery(adminQueries.widgetMetrics(renewalsQuery(range)))
-  const dates = renewals.data ? resolvedDates(renewals.data) : undefined
+  const [params, setParams] = useSearchParams()
+  const tab = reportsTab(params.get("tab"))
+  const page = useQuery({
+    ...adminQueries.metricsPage({ range: metricsRange(range), currency: "" }),
+    placeholderData: keepPreviousData,
+  })
+  const dates = page.data ? resolvedDates(page.data) : undefined
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">
           <AdminMessage id={"Reports"} />
         </h1>
-        <RangePicker dates={dates} />
+        {tab !== "revenue" ? <RangePicker dates={dates} /> : null}
       </div>
-      <Explorer range={range} />
-      <DailyReport range={range} />
-      <MonthlyReport range={range} renewals={renewals} />
-      <RevenueReportCard
-        timeZone={
-          renewals.data?.timezone ?? (renewals.isError ? "UTC" : undefined)
-        }
-      />
+      <Tabs
+        value={tab}
+        onValueChange={(next) => {
+          const updated = new URLSearchParams(params)
+          if (!next || next === "revenue") updated.delete("tab")
+          else updated.set("tab", next)
+          setParams(updated)
+        }}
+        className="flex flex-col gap-4"
+      >
+        <div className="overflow-x-auto">
+          <TabsList
+            variant="line"
+            className="w-max min-w-full justify-start gap-6 rounded-none p-0"
+          >
+            <TabsTrigger value="revenue" className={LINE_TAB}>
+              <AdminMessage id={"Revenue"} />
+            </TabsTrigger>
+            <TabsTrigger value="subscribers" className={LINE_TAB}>
+              <AdminMessage id={"Subscribers & renewals"} />
+            </TabsTrigger>
+            <TabsTrigger value="explore" className={LINE_TAB}>
+              <AdminMessage id={"Explore"} />
+            </TabsTrigger>
+          </TabsList>
+        </div>
+        <TabsContent value="revenue">
+          {tab === "revenue" ? (
+            <RevenueReportCard
+              timeZone={
+                page.data?.timezone ?? (page.isError ? "UTC" : undefined)
+              }
+            />
+          ) : null}
+        </TabsContent>
+        <TabsContent value="subscribers" className="flex flex-col gap-4">
+          {tab === "subscribers" ? (
+            <>
+              <MonthlyReport range={range} />
+              <DailyReport range={range} />
+            </>
+          ) : null}
+        </TabsContent>
+        <TabsContent value="explore">
+          {tab === "explore" ? (
+            <Explorer range={range} offeredProducts={page.data?.products} />
+          ) : null}
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }
@@ -229,22 +287,22 @@ function ReportState({
 
 const EXPLORE_VIZ = CHART_VIZ.filter((v) => v !== "kpi" && v !== "stat")
 
-// Explorer charts any measure of the registry over the page's range and
-// products, split by its dimensions, with its table as CSV.
-function Explorer({ range }: { range: DashboardRange }) {
+// Explorer charts business measures from the registry over the page's range
+// and products, split by their dimensions, with their table as CSV.
+function Explorer({
+  range,
+  offeredProducts,
+}: {
+  range: DashboardRange
+  offeredProducts?: MetricsPageProduct[]
+}) {
   const { id: adminId, text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
   const registry = useRegistry()
   const [picked] = useDashboardProducts()
-  // The products the picker offers, and what a picked tier group holds:
-  // the merchant's whatever the range, kept while a new one settles.
-  const { data: page } = useQuery({
-    ...adminQueries.metricsPage({ range: metricsRange(range), currency: "" }),
-    placeholderData: keepPreviousData,
-  })
   const view = React.useMemo(
-    () => ({ range, products: picked, offered: page?.products }),
-    [range, picked, page?.products]
+    () => ({ range, products: picked, offered: offeredProducts }),
+    [range, picked, offeredProducts]
   )
   const products = React.useMemo(() => productsInView(undefined, view), [view])
   const [draft, setDraft] = React.useState<Draft>(() =>
@@ -302,10 +360,10 @@ function Explorer({ range }: { range: DashboardRange }) {
             onChange={setDraft}
             registry={registry}
             range={metricsRange(range)}
-            products={page?.products}
+            products={offeredProducts}
           />
           <div className="flex flex-col gap-1.5">
-            <ProductPicker products={page?.products} />
+            <ProductPicker products={offeredProducts} />
             <label htmlFor={adminId("explore-viz")} className="text-sm">
               <AdminMessage id={"Chart type"} />
             </label>
@@ -462,17 +520,12 @@ function DailyReport({ range }: { range: DashboardRange }) {
   )
 }
 
-function MonthlyReport({
-  range,
-  renewals,
-}: {
-  range: DashboardRange
-  renewals: UseQueryResult<MetricsResult>
-}) {
+function MonthlyReport({ range }: { range: DashboardRange }) {
   const { text: adminText } = useAdminUI()
 
   const { adminQueries } = useAdminServices()
 
+  const renewals = useQuery(adminQueries.widgetMetrics(renewalsQuery(range)))
   const churn = useQuery(adminQueries.widgetMetrics(churnQuery(range)))
   const rows =
     renewals.data && churn.data ? monthlyRows(renewals.data, churn.data) : []

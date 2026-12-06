@@ -917,6 +917,36 @@ func (e *Env) permCan(r *httprequest.Request, merchantName, rootName billing.Per
 	return nil
 }
 
+// rootPermCan answers whether the request's admitted caller holds perm in the
+// Authenticator's root scope. The in-process host always does. subject names
+// what requires perm in the refusal message.
+func (e *Env) rootPermCan(r *httprequest.Request, perm billing.Permission, subject string) error {
+	ctx := r.Request.Context()
+	staff, admitted := billingauth.StaffFromContext(ctx)
+	if !admitted {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	if staff.Identity.Issuer == billingauth.HostIssuer && staff.Identity.Subject == hostSubject {
+		return nil
+	}
+	v, verified := billingauth.VerifiedFrom(ctx)
+	if !verified {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	root, err := rootScope(ctx, e.Auth)
+	if err != nil {
+		return err
+	}
+	name := asked(e.Auth, Pair{Root: perm}).Root
+	switch allowed, err := can(ctx, v, root, string(name)); {
+	case err != nil:
+		return err
+	case !allowed:
+		return billingauth.Refusal(billing.CodePermissionRequired, subject+" need "+string(perm))
+	}
+	return nil
+}
+
 // rootCan answers whether the request's admitted caller holds its route's
 // root: permission in the Authenticator's root scope (handlers.RootCan): the
 // deployment's incidents are a root's alone. The in-process host does.
@@ -930,22 +960,17 @@ func (e *Env) rootCan(r *httprequest.Request) error {
 		return nil
 	}
 	route, ok := routeByKey(staff.Route)
-	v, verified := billingauth.VerifiedFrom(ctx)
-	if !ok || !verified {
+	if !ok {
 		return billingauth.Refusal(billing.CodeAuthenticationRequired)
 	}
-	root, err := rootScope(ctx, e.Auth)
-	if err != nil {
-		return err
-	}
-	name := asked(e.Auth, route.Needs()).Root
-	switch allowed, err := can(ctx, v, root, string(name)); {
-	case err != nil:
-		return err
-	case !allowed:
-		return billingauth.Refusal(billing.CodePermissionRequired, "the deployment's incidents need "+string(route.Needs().Root))
-	}
-	return nil
+	return e.rootPermCan(r, route.Needs().Root, "the deployment's incidents")
+}
+
+// rootMetricsCan answers whether the request's admitted caller holds
+// root:metrics:read in the Authenticator's root scope (handlers.RootCan):
+// operator metrics are a root's alone. The in-process host does.
+func (e *Env) rootMetricsCan(r *httprequest.Request) error {
+	return e.rootPermCan(r, billing.RootMetricsRead, "operator metrics")
 }
 
 // routeByKey reads the catalog at request time: the catalog's declarations

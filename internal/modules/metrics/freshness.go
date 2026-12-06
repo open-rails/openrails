@@ -560,7 +560,7 @@ func (p *Plan) cutAt(at time.Time) *Plan {
 func snapshot(m *Measure) bool {
 	for _, leaf := range m.components() {
 		switch leaf.Family {
-		case FamMRR, FamCommitted, FamUnconfirmed, FamMembers, FamSubsSnapshot, FamEntitlSnapshot, FamRisk, FamBalances:
+		case FamMRR, FamCommitted, FamUnconfirmed, FamMembers, FamSubsSnapshot, FamRisk, FamBalances:
 		default:
 			return false
 		}
@@ -601,7 +601,7 @@ func fromBookMRR(m *Measure) bool {
 			continue
 		}
 		switch leaf.Family {
-		case FamMRR, FamMRRFlows, FamMRRBase, FamMRRTrailing, FamExpansion, FamPlanMoves, FamEntries, FamFirstUpgrade, FamCommitted, FamCancellations:
+		case FamMRR, FamMRRFlows, FamMRRBase, FamMRRTrailing, FamExpansion, FamPlanMoves, FamEntries, FamCommitted, FamCancellations:
 		default:
 			return false
 		}

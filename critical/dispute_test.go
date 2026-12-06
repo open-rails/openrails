@@ -1030,8 +1030,6 @@ func disputeMetrics(t *testing.T) {
 	require.Equal(t, map[string]int64{"initial": 3}, by("disputes", "kind", nil), "every disputed charge was a first sale")
 	require.Equal(t, map[string]int64{"recorded": 1}, by("fraud_warnings", "outcome", nil))
 	require.Equal(t, map[string]int64{"duplicate": 1}, by("payments", "refund_reason", map[string][]string{"payment_kind": {"refund"}}))
-	win := only(t, metricTable(t, s.a.alpha, billing.QueryMetricsParams{Measures: []string{"dispute_win_rate"}, Range: window}))
-	require.InDelta(t, 1, fraction(t, win["dispute_win_rate"]), 1e-12, "one won of one decided")
 	rates := metricTable(t, s.a.alpha, billing.QueryMetricsParams{Measures: []string{"chargeback_rate"}, By: []string{"network"}, Range: window})
 	require.Len(t, rates, 1)
 	require.Equal(t, "visa", rates[0]["network"])

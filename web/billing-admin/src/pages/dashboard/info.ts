@@ -59,11 +59,8 @@ const MEASURE_INFO: Record<string, string> = {
     "Net MRR change across new, expansion, reactivation, contraction, and churn.",
   net_expansion_mrr:
     "Net MRR change from upgrades, downgrades, and seat or price changes.",
-  net_expansion_rate:
-    "Net expansion MRR as a share of starting MRR from existing customers.",
   entry_arpa: "Average starting MRR per new customer, excluding reactivations.",
   entries: "New customers by starting plan, excluding reactivations.",
-  first_upgrade_days: "Median days from first payment to first upgrade.",
   plan_move_rate:
     "Share of starting subscriptions on each plan that switched plans.",
   plan_moves: "Existing subscriptions that switched plans in the window.",
@@ -101,12 +98,6 @@ const UNSPLIT_CHARGE = new Set([
   "authorization_rate",
   "issuer_discretion_decline_rate",
 ])
-const UNSPLIT_NETWORK = new Set([
-  "vamp_count",
-  "vamp_sales",
-  "ecm_count",
-  "ecm_prior_sales",
-])
 const UNSPLIT_USAGE = new Set([
   "usage_charged",
   "usage_units",
@@ -117,11 +108,7 @@ const UNSPLIT_USAGE = new Set([
 function unsplitReason(measures: string[], registry: Registry): string {
   if (measures.some((m) => UNSPLIT_CHARGE.has(m)))
     return "one charge may cover several products."
-  if (
-    measures.some(
-      (m) => UNSPLIT_NETWORK.has(m) || Boolean(registry.measure(m)?.program)
-    )
-  )
+  if (measures.some((m) => Boolean(registry.measure(m)?.program)))
     return "card network monitors count the whole merchant."
   if (measures.some((m) => UNSPLIT_USAGE.has(m)))
     return "usage is metered per customer, not per product."

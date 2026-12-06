@@ -10,27 +10,18 @@ export const MEASURE_NAMES: Record<string, string> = {
   refund_rate: "Refund rate",
   chargeback_rate: "Chargeback rate",
   disputes: "Disputes",
-  dispute_win_rate: "Dispute win rate",
   fraud_warnings: "Fraud warnings",
   vamp_ratio: "Visa fraud and dispute ratio (VAMP)",
   ecm_ratio: "Mastercard chargeback ratio (ECM)",
   // Checkout
   checkouts: "Checkouts",
-  checkout_value: "Checkout value",
   checkout_conversion_rate: "Checkout conversion",
-  checkout_submission_rate: "Checkouts submitted",
-  checkout_customers: "Customers at checkout",
-  customer_conversion_rate: "Customer conversion",
   sales: "Sales",
   sales_customers: "Customers who bought",
-  repeat_purchase_rate: "Repeat purchase rate",
   failed_first_payments: "Failed first payments",
   buyers: "Customers who tried to buy",
   checkout_loss_rate: "Checkout loss rate",
   card_testers: "Suspected card testers",
-  card_test_attempts: "Card attempts by suspected testers",
-  card_trying_customers: "Customers trying cards",
-  card_trying_attempts: "Card attempts by customers",
   // Recurring revenue
   mrr: "Monthly recurring revenue (MRR)",
   subscribers: "Paying subscribers",
@@ -54,17 +45,12 @@ export const MEASURE_NAMES: Record<string, string> = {
   net_new_members: "Net new members",
   mrr_at_risk: "MRR at risk",
   net_new_mrr_at_risk: "Change in MRR at risk",
-  at_risk_recovery_rate: "At-risk MRR recovered",
   // Plans
   net_expansion_mrr: "Upgrades less downgrades",
-  net_expansion_rate: "Upgrades less downgrades, as a share",
   plan_moves: "Plan moves",
-  plan_holders: "Subscriptions on each plan",
   plan_move_rate: "Plan move rate",
   entries: "New customers by plan",
-  entry_mrr: "MRR new customers began with",
   entry_arpa: "New customers' average MRR",
-  first_upgrade_days: "Time to first upgrade",
   // Renewals and their forecast
   renewals_due: "Renewals due",
   scheduled_renewal_loss: "Renewals lost to scheduled cancels and downgrades",
@@ -73,21 +59,16 @@ export const MEASURE_NAMES: Record<string, string> = {
   expected_rebill_rate: "Expected renewal success rate",
   expected_renewal_revenue: "Expected renewal revenue",
   expected_renewal_loss: "Renewals expected to be lost",
-  undated_renewals: "Renewals with no known date",
-  undated_renewal_mrr: "MRR renewing on no known date",
-  estimated_renewals_due: "Renewals estimated from MRR",
   rebills: "Renewals",
   rebill_rate: "Renewal success rate",
   first_try_rebill_approval_rate: "Renewals paid at the first try",
   dunning_recovery_rate: "Failed renewals recovered",
   // Card attempts
   attempts: "Payment attempts",
-  purchases: "Purchases",
   authorization_rate: "Authorization rate",
   issuer_discretion_decline_rate: "Declines by the card's bank",
   // Credits and usage
   credits_sold: "Credits sold",
-  repeat_topup_rate: "Repeat top-up rate",
   usage_charged: "Usage charged",
   usage_units: "Usage units",
   active_customers: "Active customers",
@@ -96,9 +77,6 @@ export const MEASURE_NAMES: Record<string, string> = {
   recognized_revenue: "Recognised revenue",
   scheduled_revenue: "Revenue still to recognise",
   balance: "Account balance",
-  // Imports
-  unpriced_subscriptions: "Subscriptions with no known price",
-  unpriced_purchases: "Imported sales with no amount",
   // Operations
   open_incidents: "Open incidents",
   verification_pressure: "Subscriptions awaiting their provider",
@@ -106,7 +84,6 @@ export const MEASURE_NAMES: Record<string, string> = {
   webhook_silence_age_seconds: "Time since the last webhook",
   webhook_rejects: "Webhooks rejected",
   webhook_drift_events: "Changes only a provider read found",
-  entitled_customers: "Customers with access",
 }
 
 export const DIM_NAMES: Record<string, string> = {
@@ -196,7 +173,6 @@ const TERMS = new Map<string, string>([
   ["entry_arpa", "entry ARPA (average revenue per account)"],
   ["issuer_discretion_decline_rate", "issuer-discretion decline rate"],
   ["net_expansion_mrr", "net expansion MRR"],
-  ["net_expansion_rate", "net expansion rate"],
   ["dunning_recovery_rate", "dunning recovery rate"],
 ])
 

@@ -628,7 +628,6 @@ const HEALTH_MEASURES = new Set([
   "attempts",
   "authorization_rate",
   "issuer_discretion_decline_rate",
-  "purchases",
   "rebills",
   "rebill_rate",
   "first_try_rebill_approval_rate",
@@ -637,9 +636,6 @@ const HEALTH_MEASURES = new Set([
   "buyers",
   "checkout_loss_rate",
   "card_testers",
-  "card_test_attempts",
-  "card_trying_customers",
-  "card_trying_attempts",
 ])
 
 // deepLinkFor maps a widget to the admin page carrying the same filter: health
@@ -659,7 +655,7 @@ export function deepLinkFor(
     return "/subscriptions?view=recently_canceled"
   if (has("cash", "payments", "refund_rate", "chargeback_rate"))
     return "/payments"
-  if (has("entitled_customers", "members")) return "/customers?members=true"
+  if (has("members")) return "/customers?members=true"
   return null
 }
 

@@ -1226,7 +1226,7 @@ test("console-reports-count-renewals-paid-by-the-month-they-came-due", async ({
     due: string
     paid: string
   }>(page)
-  await open(page, `/reports?from=${fx.from}&to=${fx.to}`)
+  await open(page, `/reports?tab=subscribers&from=${fx.from}&to=${fx.to}`)
   const report = page.locator('[data-report="monthly-renewals"]')
   await expect(
     report.locator(`tr[data-month="${fx.due}"] [data-cell="renewals"]`)
@@ -1239,7 +1239,7 @@ test("console-reports-count-renewals-paid-by-the-month-they-came-due", async ({
 test("console-range-presets-count-back-in-their-own-unit", async ({ page }) => {
   // One rule: a preset counts back in the unit its label names, three
   // calendar months for Last 3 months and twelve for Last 12 months.
-  await open(page, "/reports?range=3m")
+  await open(page, "/reports?tab=subscribers&range=3m")
   const picker = page.getByRole("combobox", { name: "Date range" })
   await expect(picker).toHaveText("Last 3 months")
   await picker.click()
@@ -1260,6 +1260,7 @@ test("console-explorer-reads-plain-names-and-picks-a-product-by-name", async ({
   // words, and picks a product by its name, never its id.
   const fx = await fixture<{ product: string }>(page)
   await open(page, "/reports")
+  await page.getByRole("tab", { name: "Explore", exact: true }).click()
   const measure = page.getByRole("combobox", { name: "Measure" })
   await expect(measure).toHaveText("Net cash collected")
   await measure.click()
@@ -1269,6 +1270,9 @@ test("console-explorer-reads-plain-names-and-picks-a-product-by-name", async ({
       exact: true,
     })
   ).toHaveCount(1)
+  await expect(
+    page.getByRole("option", { name: /\(operations\)/i })
+  ).toHaveCount(0)
   await page.keyboard.press("Escape")
   const where = page.getByRole("combobox", { name: "Only where" })
   await where.click()

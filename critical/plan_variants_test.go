@@ -78,9 +78,9 @@ func providerVariants(t *testing.T) {
 	require.Equal(t, "ccbill-member:member-monthly", entry["plan"], "began on the merchant's plan, not its FlexForm")
 	require.EqualValues(t, 1, whole(t, entry["entries"]))
 	since := &billing.MetricsRange{From: now.Add(-5 * day).Format(time.RFC3339), To: now.Add(time.Hour).Format(time.RFC3339)}
-	held := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_holders"}, By: []string{"from_plan"}, Range: since}))
+	held := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_move_rate"}, By: []string{"from_plan"}, Range: since}))
 	require.Equal(t, "ccbill-member:member-monthly", held["from_plan"])
-	require.EqualValues(t, 1, whole(t, held["plan_holders"]))
+	require.InDelta(t, 0, fraction(t, held["plan_move_rate"]), 1e-9)
 
 	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: read.ProductID, Key: "ccbill-monthly-15", PSP: "ccbill", FlexID: "critical-flex-15",
 		Currency: "USD", UnitAmount: ptr(decUSD(15_000_000)), BillingIntervalHours: ptr(720)})

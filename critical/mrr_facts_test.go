@@ -204,7 +204,6 @@ func atRiskFollowsAPriceChange(t *testing.T) {
 		"SELECT amount::bigint FROM mrr_rk WHERE subscription_id = $2 AND reason = 'any' AND amount > 0 ORDER BY at", sub.ID.UUID()), pgx.RowTo[int64])
 	require.NoError(t, err)
 	require.Equal(t, []int64{weeklyTenMRR, weeklyTwentyMRR}, amounts, "the case's MRR whatever its reasons, at each amount")
-	require.Equal(t, map[string]float64{"USD": 1}, recoveryRate(t, a.alpha, riskWindow(began, a.clock.Now())))
 }
 
 // restatedHistoryIsTheLiveOne gives two customers the same two

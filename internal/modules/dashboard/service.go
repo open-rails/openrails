@@ -68,7 +68,8 @@ func (s *Service) Get(ctx context.Context) (*Dashboard, error) {
 
 // Put validates and replaces the merchant's dashboard. Every widget query must
 // pass the metrics compiler; errors return widget-indexed and all-at-once.
-func (s *Service) Put(ctx context.Context, widgets []Widget, updatedBy string) (*Dashboard, error) {
+// When allow is non-nil, it is called for every validated plan before saving.
+func (s *Service) Put(ctx context.Context, widgets []Widget, updatedBy string, now time.Time, allow func(*metrics.Plan) error) (*Dashboard, error) {
 	zone := time.UTC
 	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
 	switch {
@@ -80,8 +81,16 @@ func (s *Service) Put(ctx context.Context, widgets []Widget, updatedBy string) (
 	case !errors.Is(err, merchantconfig.ErrNoSettings):
 		return nil, fmt.Errorf("dashboard: settings: %w", err)
 	}
-	if verr := ValidateWidgets(widgets, zone); verr != nil {
+	plans, verr := ValidateWidgetsPlans(widgets, now, zone)
+	if verr != nil {
 		return nil, verr
+	}
+	if allow != nil {
+		for _, plan := range plans {
+			if err := allow(plan); err != nil {
+				return nil, err
+			}
+		}
 	}
 	merchantID, err := merchant.Require(ctx)
 	if err != nil {

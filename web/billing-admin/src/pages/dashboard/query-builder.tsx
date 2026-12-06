@@ -1,9 +1,8 @@
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
-// Build a metrics query from the registry: any measure, over time at a
-// grain, split by the dimensions its measures share, filtered by one of
-// them. The widget editor and the Reports page's explorer both use it, so
-// every measure in GET /v1/metrics/schema can be charted.
-import type { ReactNode } from "react"
+// Build a metrics query from the registry: curated business measures, over
+// time at a grain, split by the dimensions its measures share, filtered by
+// one of them. Both the widget editor and the Reports page's explorer use it.
+import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useAdminServices } from "#orba/context"
 import { Button } from "#orba/components/ui/button"
@@ -13,7 +12,10 @@ import { Switch } from "#orba/components/ui/switch"
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "#orba/components/ui/select"
@@ -30,6 +32,72 @@ import { usePSPKeys } from "./widget-viz"
 
 const NONE = "none"
 const GRAINS = ["auto", "day", "week", "month", "quarter", "year"]
+
+// Curated merchant business measures shown in the picker, grouped by topic.
+// Operator telemetry (group === "ops") and open_incidents are never offered
+// in merchant pickers.
+const MEASURE_GROUPS: readonly {
+  label: string
+  measures: readonly string[]
+}[] = [
+  {
+    label: "Revenue & balances",
+    measures: ["cash", "recognized_revenue", "balance", "scheduled_revenue"],
+  },
+  {
+    label: "MRR & subscribers",
+    measures: [
+      "mrr",
+      "net_new_mrr",
+      "mrr_movements",
+      "cmrr",
+      "mrr_at_risk",
+      "expected_renewal_revenue",
+      "members",
+      "subscribers",
+      "subscriber_movements",
+    ],
+  },
+  {
+    label: "Retention & plans",
+    measures: [
+      "cancellations",
+      "subscriber_churn_rate",
+      "nrr",
+      "grr",
+      "cohort_retention",
+      "net_expansion_mrr",
+      "plan_moves",
+      "arpa",
+      "ltv",
+    ],
+  },
+  {
+    label: "Checkouts & sales",
+    measures: [
+      "checkouts",
+      "checkout_conversion_rate",
+      "sales",
+      "sales_customers",
+    ],
+  },
+  {
+    label: "Payments & usage",
+    measures: [
+      "authorization_rate",
+      "rebill_rate",
+      "dunning_recovery_rate",
+      "refund_rate",
+      "chargeback_rate",
+      "credits_sold",
+      "usage_charged",
+      "usage_units",
+      "active_customers",
+    ],
+  },
+]
+
+const CURATED_MEASURES = new Set(MEASURE_GROUPS.flatMap((g) => g.measures))
 
 // Draft is a query being built: its measures, whether it runs over time
 // and at what grain, up to two dimensions to split by, and one filter.
@@ -118,7 +186,7 @@ function Field({
 }: {
   id: string
   label: string
-  children: ReactNode
+  children: React.ReactNode
 }) {
   return (
     <div className="flex flex-col gap-1.5">
@@ -161,6 +229,48 @@ function Choice({
   )
 }
 
+function GroupedChoice({
+  id,
+  value,
+  groups,
+  onChange,
+  label,
+}: {
+  id: string
+  value: string
+  groups: { label: string; items: { value: string; label: string }[] }[]
+  onChange: (value: string) => void
+  label?: string
+}) {
+  const items = groups.flatMap((g) => g.items)
+  return (
+    <Select
+      items={items}
+      value={value}
+      onValueChange={(next) => next && onChange(next)}
+    >
+      <SelectTrigger id={id} className="w-full" aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {groups.map((group, index) => (
+          <React.Fragment key={group.label}>
+            {index > 0 ? <SelectSeparator /> : null}
+            <SelectGroup>
+              <SelectLabel>{group.label}</SelectLabel>
+              {group.items.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </React.Fragment>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
 export function QueryBuilder({
   draft,
   onChange,
@@ -181,19 +291,30 @@ export function QueryBuilder({
 }) {
   const { id: adminId, text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
-  const byName = (a: { label: string }, b: { label: string }) =>
-    a.label.localeCompare(b.label)
-  const named = (group: "business" | "ops") =>
-    registry.measures
-      .filter((m) => (m.group === "ops") === (group === "ops"))
-      .map((m) => ({
-        value: m.name,
-        label: `${adminText(measureLabel(m.name))}${
-          group === "ops" ? ` (${adminText("operations")})` : ""
-        }`,
-      }))
-      .sort(byName)
-  const measureItems = [...named("business"), ...named("ops")]
+  const isMerchantMeasure = (name: string) => {
+    const m = registry.measure(name)
+    return !!m && m.group !== "ops" && m.name !== "open_incidents"
+  }
+  const measureGroups = MEASURE_GROUPS.map((group) => ({
+    label: adminText(group.label),
+    items: group.measures
+      .filter(isMerchantMeasure)
+      .map((name) => ({ value: name, label: adminText(measureLabel(name)) })),
+  })).filter((group) => group.items.length > 0)
+  // Keep any non-curated business measure already on a saved widget editable.
+  const extras = [...new Set(draft.measures)].filter(
+    (name) => !CURATED_MEASURES.has(name) && isMerchantMeasure(name)
+  )
+  if (extras.length > 0) {
+    measureGroups.push({
+      label: adminText("Other"),
+      items: extras.map((name) => ({
+        value: name,
+        label: adminText(measureLabel(name)),
+      })),
+    })
+  }
+  const measureItems = measureGroups.flatMap((g) => g.items)
   const dims = registry.dims(draft.measures).filter((d) => d !== "currency")
   const dimItems = [
     { value: NONE, label: adminText("Nothing") },
@@ -273,10 +394,10 @@ export function QueryBuilder({
             label={i === 0 ? adminText("Measure") : adminText("And")}
           >
             <div className="flex gap-1">
-              <Choice
+              <GroupedChoice
                 id={adminId(`measure-${i}`)}
                 value={name}
-                items={measureItems}
+                groups={measureGroups}
                 onChange={(next) => setMeasure(i, next)}
               />
               {i > 0 ? (

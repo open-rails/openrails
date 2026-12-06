@@ -135,8 +135,8 @@ func planLines(m, e, to, asOf, scope, key string) string {
 // movement's one subscription leaving a plan and one entering another (an
 // engine upgrade replacing it), an upgrade when MRR rose and a downgrade
 // when it fell. Only the subscriptions holding a plan as the period began
-// count (plan_holders), each's first step in it: a new subscription's move,
-// a cancel and a move at an equal MRR (no movement) are none.
+// count, each's first step in it: a new subscription's move, a cancel and a
+// move at an equal MRR (no movement) are none.
 func compilePlanMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	b := &binder{}
 	edges := []time.Time{plan.From}
@@ -306,71 +306,4 @@ func compileEntries(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 		sql += "\nGROUP BY " + strings.Join(group, ", ")
 	}
 	return stmt{family: FamEntries, sql: sql, args: b.args, leaves: leaves, hasTime: plan.HasTime}, nil
-}
-
-// compileFirstUpgrade is the median time to a first upgrade: of the
-// customers whose first upgrade (a plan move at a higher MRR, as plan_moves
-// reads one, any subscription of theirs, new ones too) falls in the period,
-// the days from their first line in its currency (when they first had MRR)
-// to it. A period with none is unknown. Customers come from their
-// subscriptions. Filtered to products, their lines alone (a move out of them
-// is no upgrade in them); by product, each customer's holding of each.
-func compileFirstUpgrade(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
-	b := &binder{}
-	edges := []time.Time{plan.From}
-	if plan.HasTime {
-		edges = plan.Buckets
-	}
-	m, e := b.arg(merchantID), b.arg(edges)
-	to, asOf, from := b.arg(plan.To), b.arg(plan.AsOf), b.arg(plan.From)
-	scope, key, unit, same := "", "", "", ""
-	if byProducts(plan) {
-		sc := bindProducts(plan, b)
-		scope = sc.in("l")
-		if sc.by != "" {
-			key, unit, same = sc.keyCol("l"), ", product", " AND cs.product = f.product"
-		}
-	}
-	sel, group, keys, on := []string{}, []string{"e.k", "e.edge"}, "", ""
-	if plan.HasTime {
-		sel = append(sel, "e.edge AS bucket")
-	}
-	for _, d := range plan.Dims {
-		sel = append(sel, "pk.product AS dim_"+d)
-	}
-	if unit != "" {
-		group, keys, on = append(group, "pk.product"), "\nCROSS JOIN (SELECT DISTINCT cs.product FROM cs) pk", " AND y.product = pk.product"
-	}
-	for _, l := range leaves {
-		sel = append(sel, l.Expr+" AS m_"+l.Name)
-	}
-	sql := planLines(m, e, to, asOf, scope, key) + `, sc AS MATERIALIZED (
-  SELECT s.id, s.customer_id FROM billing.subscriptions s WHERE s.merchant_id = ` + m + `
-), cl AS (
-  SELECT sl.*, sc.customer_id FROM sl JOIN sc ON sc.id = sl.subscription_id
-), cs AS (
-  SELECT cl.customer_id, cl.currency` + unit + `, min(cl.occurred_at) AS began
-  FROM cl GROUP BY cl.customer_id, cl.currency` + unit + `
-), up AS (
-  SELECT cl.customer_id, cl.currency` + unit + `, cl.occurred_at AS at FROM cl
-  WHERE cl.step = 'change' AND cl.mrr_after > cl.mrr_before
-  UNION ALL
-  SELECT (array_agg(cl.customer_id) FILTER (WHERE cl.step = 'leave'))[1], (array_agg(cl.currency) FILTER (WHERE cl.step = 'leave'))[1]` + unit + `, max(cl.occurred_at)
-  FROM cl WHERE cl.movement_id IS NOT NULL AND cl.step IN ('leave', 'enter')
-  GROUP BY cl.movement_id` + unit + `
-  HAVING count(*) FILTER (WHERE cl.step = 'leave') = 1 AND count(*) FILTER (WHERE cl.step = 'enter') = 1
-     AND (array_agg(cl.plan) FILTER (WHERE cl.step = 'leave'))[1] <> (array_agg(cl.plan) FILTER (WHERE cl.step = 'enter'))[1]
-     AND sum(cl.mrr_after) FILTER (WHERE cl.step = 'enter') > sum(cl.mrr_before) FILTER (WHERE cl.step = 'leave')
-), f AS (
-  SELECT up.customer_id, up.currency` + unit + `, min(up.at) AS at FROM up GROUP BY up.customer_id, up.currency` + unit + `
-), y AS (
-  SELECT width_bucket(f.at, ` + e + `::timestamptz[]) AS k` + strings.ReplaceAll(unit, "product", "f.product") + `, (EXTRACT(EPOCH FROM f.at - cs.began) / 86400)::float8 AS days
-  FROM f JOIN cs ON cs.customer_id = f.customer_id AND cs.currency = f.currency` + same + `
-  WHERE f.at >= ` + from + `
-)
-SELECT ` + strings.Join(sel, ", ") + `
-FROM unnest(` + e + `::timestamptz[]) WITH ORDINALITY AS e(edge, k)` + keys + `
-LEFT JOIN y ON y.k = e.k` + on + `
-GROUP BY ` + strings.Join(group, ", ")
-	return stmt{family: FamFirstUpgrade, sql: sql, args: b.args, leaves: leaves, hasTime: plan.HasTime, unknownNull: true}, nil
 }

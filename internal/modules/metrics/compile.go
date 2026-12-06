@@ -131,8 +131,6 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 			st, err = compilePlanMoves(plan, merchantID, leaves)
 		case "entries":
 			st, err = compileEntries(plan, merchantID, leaves)
-		case "first_upgrade":
-			st, err = compileFirstUpgrade(plan, merchantID, leaves)
 		case "scheduled":
 			st, err = compileScheduled(plan, merchantID, leaves)
 		case "cohort":
@@ -172,9 +170,9 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 
 // logFamilies read what the MRR log derives (mrrhistory.Derived).
 var logFamilies = map[Family]bool{
-	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true, FamFirstUpgrade: true,
+	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true,
 	FamMRRTrailing: true, FamScheduled: true, FamCommitted: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
-	FamRisk: true, FamRiskFlows: true, FamRiskMoves: true, FamRenewalsDue: true, FamForecast: true,
+	FamRisk: true, FamRiskMoves: true, FamRenewalsDue: true, FamForecast: true,
 }
 
 // onLog is st after the CTEs reading the merchant's MRR log by asOf: one
@@ -193,46 +191,41 @@ var edgeKinds = map[string]bool{"snapshot": true, "depletion": true, "mrr": true
 // merchantCols: explicit merchant predicate per family (the merchant scope,
 // and it anchors the (merchant_id, time) indexes).
 var merchantCols = map[Family]string{
-	FamPayments:       "p.merchant_id",
-	FamGrants:         "g.merchant_id",
-	FamSubsSnapshot:   "s.merchant_id",
-	FamEntitlSnapshot: "e.merchant_id",
-	FamCreditsSold:    "cl.merchant_id",
-	FamWebhookHealth:  "wh.merchant_id",
-	FamSignals:        "sg.merchant_id",
-	FamAttempts:       "a.merchant_id",
-	FamPurchases:      "ck.merchant_id",
-	FamFirstPayments:  "a.merchant_id",
-	FamBuyers:         "a.merchant_id",
-	FamCardTesting:    "a.merchant_id",
-	FamRebillCycles:   "cy.merchant_id",
-	FamIncidents:      "f.merchant_id",
-	FamCheckouts:      "o.merchant_id",
-	FamSales:          "o.merchant_id",
-	FamDisputes:       "d.merchant_id",
-	FamFraudWarnings:  "fw.merchant_id",
-	FamNetwork:        "na.merchant_id",
-	FamNetworkPrior:   "nap.merchant_id",
-	FamRisk:           "e.merchant_id",
-	FamRiskFlows:      "c.merchant_id",
-	FamRiskMoves:      "x.merchant_id",
-	FamMRR:            "m.merchant_id",
-	FamMRRTrailing:    "m.merchant_id",
-	FamMRRFlows:       "m.merchant_id",
-	FamMRRBase:        "m.merchant_id",
-	FamExpansion:      "m.merchant_id",
-	FamPlanMoves:      "l.merchant_id",
-	FamEntries:        "m.merchant_id",
-	FamFirstUpgrade:   "l.merchant_id",
-	FamScheduled:      "m.merchant_id",
-	FamCommitted:      "l.merchant_id",
-	FamUnconfirmed:    "t.merchant_id",
-	FamMembers:        "pa.merchant_id",
-	FamMemberMoves:    "mm.merchant_id",
-	FamCohort:         "m.merchant_id",
-	FamCancellations:  "sc.merchant_id",
-	FamRenewalsDue:    "s.merchant_id",
-	FamForecast:       "s.merchant_id",
+	FamPayments:      "p.merchant_id",
+	FamSubsSnapshot:  "s.merchant_id",
+	FamCreditsSold:   "cl.merchant_id",
+	FamWebhookHealth: "wh.merchant_id",
+	FamSignals:       "sg.merchant_id",
+	FamAttempts:      "a.merchant_id",
+	FamFirstPayments: "a.merchant_id",
+	FamBuyers:        "a.merchant_id",
+	FamCardTesting:   "a.merchant_id",
+	FamRebillCycles:  "cy.merchant_id",
+	FamIncidents:     "f.merchant_id",
+	FamCheckouts:     "o.merchant_id",
+	FamSales:         "o.merchant_id",
+	FamDisputes:      "d.merchant_id",
+	FamFraudWarnings: "fw.merchant_id",
+	FamNetwork:       "na.merchant_id",
+	FamNetworkPrior:  "nap.merchant_id",
+	FamRisk:          "e.merchant_id",
+	FamRiskMoves:     "x.merchant_id",
+	FamMRR:           "m.merchant_id",
+	FamMRRTrailing:   "m.merchant_id",
+	FamMRRFlows:      "m.merchant_id",
+	FamMRRBase:       "m.merchant_id",
+	FamExpansion:     "m.merchant_id",
+	FamPlanMoves:     "l.merchant_id",
+	FamEntries:       "m.merchant_id",
+	FamScheduled:     "m.merchant_id",
+	FamCommitted:     "l.merchant_id",
+	FamUnconfirmed:   "t.merchant_id",
+	FamMembers:       "pa.merchant_id",
+	FamMemberMoves:   "mm.merchant_id",
+	FamCohort:        "m.merchant_id",
+	FamCancellations: "sc.merchant_id",
+	FamRenewalsDue:   "s.merchant_id",
+	FamForecast:      "s.merchant_id",
 }
 
 func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
