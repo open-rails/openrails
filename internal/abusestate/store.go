@@ -58,8 +58,7 @@ func New(logger *slog.Logger, rdb redis.UniversalClient) *Store {
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
 
 // Count adds n to key's current window, a clock-aligned span of window, and
-// returns the window's count and the time until it ends. What memory counted
-// while Redis was down still counts once it answers again.
+// returns the window's count and the time until it ends.
 func (s *Store) Count(ctx context.Context, key string, n int64, window time.Duration) (int64, time.Duration) {
 	now := s.now()
 	k, end := windowKey(key, window, now)
@@ -70,7 +69,7 @@ func (s *Store) Count(ctx context.Context, key string, n int64, window time.Dura
 		incr := pipe.IncrBy(ctx, k, n)
 		_, err := pipe.Exec(ctx)
 		if err == nil {
-			return incr.Val() + s.counts.get(k, now), ttl
+			return incr.Val(), ttl
 		}
 		s.fail(ctx, err)
 	}
@@ -100,19 +99,16 @@ func (s *Store) Hold(ctx context.Context, key string, ttl time.Duration) {
 	s.holds.set(key, now.Add(ttl), now)
 }
 
-// Held is how long key is still held; zero when it is not. A hold memory took
-// while Redis was down still counts once it answers again.
+// Held is how long key is still held; zero when it is not.
 func (s *Store) Held(ctx context.Context, key string) time.Duration {
-	left := s.holds.left(key, s.now())
 	if s.redis() {
 		d, err := s.rdb.PTTL(ctx, key).Result()
-		if err != nil {
-			s.fail(ctx, err)
-		} else if d > left {
-			left = d
+		if err == nil {
+			return max(d, 0)
 		}
+		s.fail(ctx, err)
 	}
-	return left
+	return s.holds.left(key, s.now())
 }
 
 // Release ends keys' holds. Memory releases them at once; the error is a
@@ -131,17 +127,13 @@ return 0`)
 
 // Claim takes key's slot when it is open at now, the caller's clock, and
 // keeps it until next; otherwise it answers when the slot opens. One caller
-// takes a slot, across instances with Redis. A slot memory took while Redis
-// was down still holds once it answers again. Slots keep whole milliseconds,
+// takes a slot, across instances with Redis. Slots keep whole milliseconds,
 // next rounded up, so a slot never opens before next.
 func (s *Store) Claim(ctx context.Context, key string, now, next time.Time) (time.Time, bool) {
 	if ms := time.UnixMilli(next.UnixMilli()).UTC(); ms.Before(next) {
 		next = ms.Add(time.Millisecond)
 	}
 	keep := max(2*next.Sub(now), time.Second) // the record outlives its slot; the instant decides
-	if held, ok := s.slots.held(key, now.UnixMilli(), s.now()); ok {
-		return time.UnixMilli(held).UTC(), false
-	}
 	if s.redis() {
 		held, err := claimSlot.Run(ctx, s.rdb, []string{key}, now.UnixMilli(), next.UnixMilli(), keep.Milliseconds()).Int64()
 		if err == nil {
@@ -159,22 +151,23 @@ func (s *Store) Claim(ctx context.Context, key string, now, next time.Time) (tim
 }
 
 // Opens answers when key's slot opens; ok=false when it is open at now, the
-// caller's clock. A slot memory took while Redis was down still holds.
+// caller's clock.
 func (s *Store) Opens(ctx context.Context, key string, now time.Time) (time.Time, bool) {
-	held, ok := s.slots.held(key, now.UnixMilli(), s.now())
 	if s.redis() {
 		v, err := s.rdb.Get(ctx, key).Int64()
 		switch {
-		case err == nil && v > now.UnixMilli() && v > held:
-			held, ok = v, true
-		case err != nil && !errors.Is(err, redis.Nil):
+		case err == nil && v > now.UnixMilli():
+			return time.UnixMilli(v).UTC(), true
+		case err == nil || errors.Is(err, redis.Nil):
+			return time.Time{}, false
+		default:
 			s.fail(ctx, err)
 		}
 	}
-	if !ok {
-		return time.Time{}, false
+	if held, ok := s.slots.held(key, now.UnixMilli(), s.now()); ok {
+		return time.UnixMilli(held).UTC(), true
 	}
-	return time.UnixMilli(held).UTC(), true
+	return time.Time{}, false
 }
 
 // Reopen opens key's slot at once. Memory opens it whatever Redis answers.
@@ -202,9 +195,6 @@ return {at, 1}`)
 // slot opens. Claim and Defer keep the same slots.
 func (s *Store) Reserve(ctx context.Context, key string, now time.Time, spacing, ahead time.Duration) (time.Time, bool) {
 	from := now.UnixMilli()
-	if held, ok := s.slots.held(key, from, s.now()); ok {
-		from = held
-	}
 	step, within := max(spacing.Milliseconds(), 1), max(ahead.Milliseconds(), 0)
 	if s.redis() {
 		got, err := reserveSlot.Run(ctx, s.rdb, []string{key}, now.UnixMilli(), from, step, within).Int64Slice()
@@ -292,19 +282,18 @@ func (s *Store) Keep(ctx context.Context, key string, value []byte, ttl time.Dur
 
 // Take spends key's value: at most one caller gets it, before its ttl ends.
 func (s *Store) Take(ctx context.Context, key string) ([]byte, bool) {
-	if v, ok := s.values.take(key, s.now()); ok {
-		return v, true
-	}
 	if s.redis() {
 		v, err := s.rdb.GetDel(ctx, key).Bytes()
 		switch {
 		case err == nil:
 			return v, true
-		case !errors.Is(err, redis.Nil):
+		case errors.Is(err, redis.Nil):
+			return nil, false
+		default:
 			s.fail(ctx, err)
 		}
 	}
-	return nil, false
+	return s.values.take(key, s.now())
 }
 
 // A Mark puts Member in Set until TTL passes; marking it again restarts it.
@@ -333,13 +322,9 @@ func (s *Store) Mark(ctx context.Context, now time.Time, marks ...Mark) {
 	}
 }
 
-// Marked is how many members each set holds at now, the caller's clock: in
-// Redis, and in memory what was marked while Redis was down.
+// Marked is how many members each set holds at now, the caller's clock.
 func (s *Store) Marked(ctx context.Context, now time.Time, sets ...string) []int64 {
 	out := make([]int64, len(sets))
-	for i, set := range sets {
-		out[i] = int64(s.marks.members(set, now))
-	}
 	if s.redis() {
 		pipe := s.rdb.Pipeline()
 		live := "(" + strconv.FormatInt(now.UnixMilli(), 10)
@@ -347,13 +332,17 @@ func (s *Store) Marked(ctx context.Context, now time.Time, sets ...string) []int
 		for i, set := range sets {
 			counts[i] = pipe.ZCount(ctx, set, live, "+inf")
 		}
-		if _, err := pipe.Exec(ctx); err != nil {
-			s.fail(ctx, err)
+		if _, err := pipe.Exec(ctx); err == nil {
+			for i, c := range counts {
+				out[i] = c.Val()
+			}
 			return out
+		} else {
+			s.fail(ctx, err)
 		}
-		for i, c := range counts {
-			out[i] += c.Val()
-		}
+	}
+	for i, set := range sets {
+		out[i] = int64(s.marks.members(set, now))
 	}
 	return out
 }
@@ -441,13 +430,28 @@ func (s *Store) record(err error) {
 	defer s.mu.Unlock()
 	first, wasUp := !s.observed, s.err == nil
 	s.observed, s.err = true, err
+	recovered := err == nil && !first && !wasUp
+	if recovered {
+		s.clearFallback()
+	}
 	s.down.Store(err != nil)
+	if recovered {
+		s.clearFallback()
+	}
 	switch {
 	case err != nil && (first || wasUp):
 		s.Log.Error("redis: unreachable; abuse state is in this process's memory until it answers", logx.Err(err))
-	case err == nil && !first && !wasUp:
+	case recovered:
 		s.Log.Info("redis: reachable")
 	}
+}
+
+func (s *Store) clearFallback() {
+	s.counts.clear()
+	s.holds.clear()
+	s.marks.clear()
+	s.values.clear()
+	s.slots.clear()
 }
 
 // windowKey is key's window of window at now, and when it ends.

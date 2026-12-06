@@ -502,7 +502,11 @@ func (s *Collector) creditSolanaPayable(ctx context.Context, d *db.DB, attempt *
 // once: the customer says the wallet sent the transfer. An unwatched one has
 // nothing to read.
 func (s *Collector) pollSolanaInvoiceNow(ctx context.Context, attempt gen.BillingPaymentCollection) error {
-	return solanamodule.ScheduleWatch(ctx, s.deps.db.Gen(ctx), attempt.MerchantID, attempt.ID, s.now())
+	now := s.now()
+	if !attempt.NextAttemptAt.After(now) {
+		return nil
+	}
+	return solanamodule.ScheduleWatch(ctx, s.deps.db.Gen(ctx), attempt.MerchantID, attempt.ID, attempt.NextAttemptAt, now)
 }
 
 // railStateText is one text field of a collection's stored rail state.

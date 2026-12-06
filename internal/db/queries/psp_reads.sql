@@ -66,12 +66,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.a
   AND (sqlc.arg(full_read)::boolean OR reasons = '{unverified}');
 
 -- name: ExpeditePSPReads :many
--- An operator refresh makes the merchant's queued reads due now, a failed
--- one's backoff and a blocked one included (its job blocks it again while its
--- cause holds), and answers their PSPs, each once.
+-- An operator refresh makes the merchant's unblocked queued reads due now, a
+-- failed one's backoff included, leaving reads parked on a holding incident
+-- blocked until that hold closes, and answers their PSPs, each once.
 WITH expedited AS (
-    UPDATE billing.psp_reads SET due_at = LEAST(due_at, sqlc.arg(now)::timestamptz), blocked_by = NULL, updated_at = now()
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+    UPDATE billing.psp_reads SET due_at = LEAST(due_at, sqlc.arg(now)::timestamptz), updated_at = now()
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND blocked_by IS NULL
     RETURNING psp_id
 )
 SELECT DISTINCT psp_id FROM expedited ORDER BY psp_id;

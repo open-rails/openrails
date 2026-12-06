@@ -116,7 +116,7 @@ func (r *Rail) VerifyPosture(ctx context.Context, target rails.PSPTarget) (rails
 		return rails.PostureResult{CredentialsUnavailable: true}, err
 	}
 	if client.LoopbackFixture && !client.Live() {
-		return rails.PostureResult{Settled: true}, nil
+		return rails.PostureResult{Settled: true, Armed: true}, nil
 	}
 	return rails.PostureResult{
 		Status:  client.VerifyPosture(ctx),

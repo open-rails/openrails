@@ -44,17 +44,6 @@ func (t *table) add(key string, n int64, expires, now time.Time) int64 {
 	return n
 }
 
-// get is key's value; zero when absent.
-func (t *table) get(key string, now time.Time) int64 {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.sweep(now)
-	if e, ok := t.entries[key]; ok {
-		return e.value
-	}
-	return 0
-}
-
 // set holds key until expires.
 func (t *table) set(key string, expires, now time.Time) {
 	t.mu.Lock()
@@ -219,6 +208,18 @@ func (t *table) remove(keys []string) {
 			t.drop(heap.Remove(&t.expiry, e.index).(*entry))
 		}
 	}
+}
+
+// clear drops every entry held in the table.
+func (t *table) clear() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	clear(t.entries)
+	clear(t.sets)
+	for i := range t.expiry {
+		t.expiry[i] = nil
+	}
+	t.expiry = t.expiry[:0]
 }
 
 func (t *table) insert(key, set string, value int64, expires time.Time) {

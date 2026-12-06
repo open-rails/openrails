@@ -272,7 +272,7 @@ func (p *SolanaPayPoller) release(ctx context.Context, rows []gen.BillingPayment
 	now, q := p.clock.Now(), p.db.GenDirectory()
 	held := failures.New("claimed watches")
 	for _, r := range rows {
-		held.Add(r.MerchantID.String()+"/"+r.ID.String(), ScheduleWatch(ctx, q, r.MerchantID, r.ID, now))
+		held.Add(r.MerchantID.String()+"/"+r.ID.String(), ScheduleWatch(ctx, q, r.MerchantID, r.ID, r.NextAttemptAt, now))
 	}
 	if err := held.Err(); err != nil {
 		p.Log.WarnContext(ctx, "Solana Pay: claimed watches wait out their lease", logx.Err(err))
@@ -299,7 +299,7 @@ func (p *SolanaPayPoller) pollMerchant(ctx context.Context, rows []gen.BillingPa
 		} else if ended {
 			continue
 		}
-		if err := ScheduleWatch(ctx, p.db.Gen(ctx), r.MerchantID, r.ID, p.clock.Now().Add(next)); err != nil {
+		if err := ScheduleWatch(ctx, p.db.Gen(ctx), r.MerchantID, r.ID, r.NextAttemptAt, p.clock.Now().Add(next)); err != nil {
 			failed.Add(id, fmt.Errorf("reschedule: %w", err))
 		}
 	}
@@ -312,6 +312,7 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 	if err != nil {
 		return 0, false, err
 	}
+	lease := row.NextAttemptAt
 	w, err := WatchOf(row)
 	if err != nil {
 		return 0, false, err
@@ -335,7 +336,7 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 			return errRPCNotArmed
 		}
 		if w.Kind == ReferencePurchase {
-			return p.settlePurchase(ctx, rpc, w, session)
+			return p.settlePurchase(ctx, rpc, w, session, lease)
 		}
 		if w.Paid() {
 			return nil
@@ -365,10 +366,11 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 	now := p.clock.Now()
 	next, end := watchStep(w, began, readErr)
 	if end {
-		return 0, true, EndWatch(ctx, p.db.Gen(ctx), mid.UUID(), w.ID, now)
+		_, err := EndWatch(ctx, p.db.Gen(ctx), mid.UUID(), w.ID, lease, now)
+		return 0, true, err
 	}
 	if why := unreadable(w, began, readErr); why != "" {
-		if err := p.abandon(ctx, mid, w, session.PspID, why, now); err != nil {
+		if err := p.abandon(ctx, mid, w, session.PspID, lease, why, now); err != nil {
 			return 0, false, errors.Join(readErr, err)
 		}
 		return 0, true, nil
@@ -399,8 +401,8 @@ func unreadable(w Watch, now time.Time, readErr error) string {
 
 // abandon ends a watch no read can finish and raises it for a person to read
 // the chain. No evidence, no action: the collection is neither settled nor
-// expired by it.
-func (p *SolanaPayPoller) abandon(ctx context.Context, mid billing.MerchantID, w Watch, psp uuid.UUID, why string, now time.Time) error {
+// expired by it. If another replica took over the lease, nothing is raised.
+func (p *SolanaPayPoller) abandon(ctx context.Context, mid billing.MerchantID, w Watch, psp uuid.UUID, lease time.Time, why string, now time.Time) error {
 	body, err := json.Marshal(map[string]any{"operation_id": billing.ProviderOperationID(w.ID).String(), "reference": w.Reference,
 		"watch_ended_at": w.EndsAt.UTC().Format(time.RFC3339), "reason": why})
 	if err != nil {
@@ -414,10 +416,11 @@ func (p *SolanaPayPoller) abandon(ctx context.Context, mid billing.MerchantID, w
 		w.Reference, billing.ProviderOperationID(w.ID), why)
 	return p.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if err := EndWatch(ctx, q, mid.UUID(), w.ID, now); err != nil {
+		ended, err := EndWatch(ctx, q, mid.UUID(), w.ID, lease, now)
+		if err != nil || !ended {
 			return err
 		}
-		_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: pspID, Type: incidents.OperationUnsettled, Subject: incidents.OperationUnwatched,
+		_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: pspID, Type: incidents.OperationUnsettled, Subject: incidents.OperationUnwatched,
 			Action: action, Evidence: body}, incidents.Item{Key: w.ID.String(), Body: body})
 		return err
 	})
@@ -467,7 +470,7 @@ var errHistoryGap = errors.New("solana: node does not hold the reference's histo
 // otherwise newer signatures arrived and the walk goes down again. A short
 // answer is trusted only from a node that holds both its cursor and the
 // newest signature already processed.
-func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session *models.Collection) error {
+func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session *models.Collection, lease time.Time) error {
 	seen, below, stack := w.SeenUntil, w.ScanBelow, append([]string{}, w.ScanStack...)
 	if len(stack) == 0 {
 		stack, below = []string{""}, ""
@@ -476,7 +479,7 @@ func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPC
 		if seen == w.SeenUntil && below == w.ScanBelow && slices.Equal(stack, w.ScanStack) {
 			return nil
 		}
-		return SaveScan(ctx, p.db, w.ID, seen, stack, below)
+		return SaveScan(ctx, p.db, w.ID, lease, seen, stack, below)
 	}
 	for range pagesPerPass {
 		cursor := stack[len(stack)-1]

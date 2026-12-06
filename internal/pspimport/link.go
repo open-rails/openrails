@@ -54,7 +54,7 @@ func (im *Importer) Link(ctx context.Context, id billing.PSPImportID, p billing.
 		if err := setManualLinks(ctx, q, locked, p.Links); err != nil {
 			return err
 		}
-		if out, err = q.SetPSPImportStatus(ctx, gen.SetPSPImportStatusParams{MerchantID: row.MerchantID, ID: row.ID, Status: string(billing.PSPImportPulling)}); err != nil {
+		if out, err = q.RequestPSPImportRelink(ctx, gen.RequestPSPImportRelinkParams{MerchantID: row.MerchantID, ID: row.ID}); err != nil {
 			return inFlight(err)
 		}
 		_, err = d.InsertRiverJob(ctx, JobArgs{MerchantID: row.MerchantID, ImportID: row.ID, Step: StepRelink}, nil)

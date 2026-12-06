@@ -44,7 +44,8 @@ LIMIT 1;
 -- name: ScheduleSolanaPayWatch :exec
 UPDATE billing.payment_collections SET next_attempt_at = sqlc.arg(next_attempt_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at';
+  AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
+  AND next_attempt_at = sqlc.arg(expected_lease)::timestamptz;
 
 -- name: SaveSolanaPayScan :exec
 -- How far the reference's history is read: scan holds whichever of
@@ -52,7 +53,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 UPDATE billing.payment_collections
 SET rail_state = (rail_state - ARRAY['seen_until', 'scan_stack', 'scan_below']::text[]) || sqlc.arg(scan)::jsonb
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at';
+  AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
+  AND next_attempt_at = sqlc.arg(expected_lease)::timestamptz;
 
 -- name: StoreSolanaPayBuiltTransaction :execrows
 -- Compare-and-set on the previous build, so two concurrent wallet POSTs
@@ -64,12 +66,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND collection_type = 'solana_pay' AND status = 'requires_action' AND transaction_id IS NULL AND rail_state ? 'watch_ends_at'
   AND (rail_state ->> 'built_valid_height')::bigint IS NOT DISTINCT FROM sqlc.narg(previous_valid_height)::bigint;
 
--- name: EndSolanaPayWatch :exec
+-- name: EndSolanaPayWatch :execrows
 -- The watch is over: its keys go and the poller reads the reference no more.
 UPDATE billing.payment_collections
 SET rail_state = rail_state - ARRAY['watch_ends_at', 'seen_until', 'scan_stack', 'scan_below', 'built_transaction', 'built_valid_height']::text[],
     updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND collection_type = 'solana_pay';
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
+  AND next_attempt_at = sqlc.arg(expected_lease)::timestamptz;
 
 -- name: SolanaTransferSettledElsewhere :one
 -- Whether the transfer settled another of the merchant's collections.
