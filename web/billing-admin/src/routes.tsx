@@ -81,9 +81,6 @@ const routes = [
   page("/settings/tax", () =>
     import("./pages/settings/tax").then((m) => m.TaxSettingsPage)
   ),
-  page("/settings/webhooks", () =>
-    import("./pages/settings/webhooks").then((m) => m.WebhooksSettingsPage)
-  ),
   page("/settings", () =>
     import("./pages/settings").then((m) => m.SettingsPage)
   ),

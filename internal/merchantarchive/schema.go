@@ -55,8 +55,6 @@ var excludedTables = map[string]string{
 	"signal_counts":            "telemetry",
 	"stored_card_checks":       "derived: re-planned from subscriptions",
 	"usage_streams":            "gates' usage streams: a live one refuses the archive, and gates sync new ones at the destination",
-	"webhook_deliveries":       "transient delivery attempts of deployment outbound webhook endpoints",
-	"webhook_endpoints":        "deployment outbound webhook destinations whose signing secrets live in Vault and whose cursors track deployment-local eventlog_streams",
 }
 
 // omittedColumns lists deployment-local or transient columns omitted from

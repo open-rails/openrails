@@ -41,13 +41,7 @@ func (s *Service) captureSecretCleanup(ctx context.Context, id billing.MerchantI
 	if err != nil {
 		return nil, fmt.Errorf("inventory merchant configuration: %w", err)
 	}
-	webhookKeys, err := vault.ListWebhookEndpointSecretKeys(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("inventory webhook endpoint secrets: %w", err)
-	}
-	names := append(documentNames(set), webhookKeys...)
-	sort.Strings(names)
-	return &SecretCleanupPlan{Backend: "vault", Root: vault.MerchantPath(id), Names: names}, nil
+	return &SecretCleanupPlan{Backend: "vault", Root: vault.MerchantPath(id), Names: documentNames(set)}, nil
 }
 
 func documentNames(set merchantdocs.Set) []string {
@@ -79,13 +73,6 @@ func (s *Service) cleanupSecrets(ctx context.Context, id billing.MerchantID, pla
 	}
 	if left := documentNames(remaining); len(left) > 0 {
 		return 0, fmt.Errorf("configuration cleanup still has %d documents", len(left))
-	}
-	remainingWebhooks, err := vault.ListWebhookEndpointSecretKeys(ctx, id)
-	if err != nil {
-		return 0, fmt.Errorf("verify webhook endpoint secret cleanup: %w", err)
-	}
-	if len(remainingWebhooks) > 0 {
-		return 0, fmt.Errorf("configuration cleanup still has %d webhook endpoint secrets", len(remainingWebhooks))
 	}
 	return int64(len(plan.Names)), nil
 }

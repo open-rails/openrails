@@ -26,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
-	"github.com/open-rails/openrails/internal/modules/webhookendpoints"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/vaultconn"
@@ -43,20 +42,13 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 	}
 	r.Vault = conn
 	var source merchantdocs.Source = merchantdocs.NewFileSource()
-	var webhookSecrets webhookendpoints.SecretStore
 	if conn.KV != nil {
 		if source, err = merchantdocs.NewVaultSource(r.Log, conn.KV, r.Config.Vault.ScopePrefix); err != nil {
 			// vault.scope_prefix is malformed, so Vault is unusable
 			// (vaultconn.Open): the default prefix is never read.
 			source, _ = merchantdocs.NewVaultSource(r.Log, conn.KV, "")
 		}
-		if ws, wsErr := webhookendpoints.NewVaultSecretStore(conn.KV, r.Config.Vault.ScopePrefix); wsErr == nil {
-			webhookSecrets = ws
-		} else {
-			webhookSecrets, _ = webhookendpoints.NewVaultSecretStore(conn.KV, "")
-		}
 	}
-	r.WebhookEndpoints = webhookendpoints.NewService(r.Log, r.DB, webhookSecrets, r.Clock)
 	cache := merchantdocs.NewCache(r.Log, source)
 	r.MerchantConfig = cache
 	svc, err := merchants.NewService(r.Log, r.DB.DataPool(), cache, r.Config)

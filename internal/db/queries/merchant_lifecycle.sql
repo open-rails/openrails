@@ -217,18 +217,6 @@ SELECT count(*) FROM billing.notice_circuits WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsNoticeCircuits :exec
 DELETE FROM billing.notice_circuits WHERE merchant_id = $1;
 
--- name: CountMerchantRowsWebhookDeliveries :one
-SELECT count(*) FROM billing.webhook_deliveries WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsWebhookDeliveries :exec
-DELETE FROM billing.webhook_deliveries WHERE merchant_id = $1;
-
--- name: CountMerchantRowsWebhookEndpoints :one
-SELECT count(*) FROM billing.webhook_endpoints WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsWebhookEndpoints :exec
-DELETE FROM billing.webhook_endpoints WHERE merchant_id = $1;
-
 -- name: CountMerchantRowsCustomerSessions :one
 SELECT count(*) FROM billing.customer_sessions WHERE merchant_id = $1;
 

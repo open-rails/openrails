@@ -209,5 +209,3 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `usage_period_closed` | 409 | `invalid_request_error` | An issued usage invoice already closes the period covering this event; closed periods cannot be mutated. |
 | `usage_value_missing` | 422 | `invalid_request_error` | The usage event lacks the property its sum meter reads as its value (value_property, by default value). |
 | `webhook_account_mismatch` | 400 | `invalid_request_error` | The webhook's account does not match its payload. |
-| `webhook_endpoint_limit_reached` | 409 | `invalid_request_error` | The merchant has reached the maximum number of active webhook endpoints. |
-| `webhook_invalid` | 400 | `invalid_request_error` | The outbound webhook is invalid. |

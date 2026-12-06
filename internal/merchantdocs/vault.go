@@ -209,26 +209,11 @@ func (v *VaultSource) put(ctx context.Context, rel string, doc any, cas int64) (
 	return written, nil
 }
 
-// ListWebhookEndpointSecretKeys lists the merchant's webhook endpoint secret
-// document paths relative to the merchant's Vault subtree.
-func (v *VaultSource) ListWebhookEndpointSecretKeys(ctx context.Context, id billing.MerchantID) ([]string, error) {
-	const dir = "webhook_endpoints/"
-	names, err := v.kv.ListDocuments(ctx, v.MerchantPath(id)+"/"+dir)
-	if err != nil {
-		return nil, unavailable(err)
-	}
-	out := make([]string, 0, len(names))
-	for _, name := range names {
-		if trimmed := strings.TrimSuffix(name, "/"); trimmed != "" {
-			out = append(out, dir+trimmed)
-		}
-	}
-	return out, nil
-}
-
 // Delete removes every document of the merchant, every version.
 func (v *VaultSource) Delete(ctx context.Context, id billing.MerchantID) error {
 	base := v.MerchantPath(id) + "/"
+	// Include "webhook_endpoints/" to sweep any legacy pre-0025 outbound webhook
+	// signing secrets on merchant purge; ListDocuments returns (nil, nil) when absent.
 	for _, dir := range []string{pspDir, custodianDir, "webhook_endpoints/"} {
 		names, err := v.kv.ListDocuments(ctx, base+dir)
 		if err != nil {

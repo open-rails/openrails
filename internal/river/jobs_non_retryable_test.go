@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"testing"
 	"time"
 
@@ -313,21 +312,6 @@ func TestCustomerNoticeOutcomeDoesNotSnoozeForeverOnUnclassifiedErrors(t *testin
 	})
 }
 
-func TestWebhookStatusTerminal410Only(t *testing.T) {
-	require.True(t, webhookStatusTerminal(http.StatusGone))
-	for _, status := range []int{
-		http.StatusBadRequest,
-		http.StatusUnauthorized,
-		http.StatusForbidden,
-		http.StatusNotFound,
-		http.StatusUnprocessableEntity,
-		http.StatusTooManyRequests,
-		http.StatusInternalServerError,
-	} {
-		require.False(t, webhookStatusTerminal(status), "status %d must preserve retry behavior", status)
-	}
-}
-
 func TestWorkersCancelOnUnwiredDependenciesAndInvalidArgs(t *testing.T) {
 	ctx := t.Context()
 
@@ -351,6 +335,4 @@ func TestWorkersCancelOnUnwiredDependenciesAndInvalidArgs(t *testing.T) {
 	requireJobCanceled(t, (&IncidentNoticeWorker{}).Work(ctx, &river.Job[incidents.NoticeArgs]{Args: incidents.NoticeArgs{IncidentID: uuid.New()}}))
 	requireJobCanceled(t, (&CustomerNoticeWorker{}).Work(ctx, &river.Job[notice.Args]{Args: notice.Args{MerchantID: uuid.New(), EventID: "evt_1"}}))
 	requireJobCanceled(t, (&PSPImportWorker{}).Work(ctx, &river.Job[pspimport.JobArgs]{Args: pspimport.JobArgs{MerchantID: uuid.New(), ImportID: uuid.New()}}))
-	requireJobCanceled(t, (&WebhookDispatchWorker{}).Work(ctx, &river.Job[jobargs.WebhookDispatchArgs]{Args: jobargs.WebhookDispatchArgs{MerchantID: uuid.New()}}))
-	requireJobCanceled(t, (&WebhookDeliverWorker{}).Work(ctx, &river.Job[jobargs.WebhookDeliverArgs]{Args: jobargs.WebhookDeliverArgs{MerchantID: uuid.New(), DeliveryID: uuid.New()}}))
 }

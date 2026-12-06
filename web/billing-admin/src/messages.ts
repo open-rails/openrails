@@ -1350,8 +1350,8 @@ export const billingAdminMessages = {
   armed: "armed",
   disarmed: "disarmed",
   "Pending actions": "Pending actions",
-  "Concrete staged actions waiting on controls, held webhooks, and held customer notices. Approve or discard items individually with a reason.":
-    "Concrete staged actions waiting on controls, held webhooks, and held customer notices. Approve or discard items individually with a reason.",
+  "Concrete staged actions waiting on controls and held customer notices. Approve or discard items individually with a reason.":
+    "Concrete staged actions waiting on controls and held customer notices. Approve or discard items individually with a reason.",
   "Book": "Book",
   "This database is a disarmed copy of the billing book. Nothing runs until the book is armed.":
     "This database is a disarmed copy of the billing book. Nothing runs until the book is armed.",
@@ -1376,8 +1376,8 @@ export const billingAdminMessages = {
     "Confirm single-action destructive admission for selected destructive items",
   "Destructive confirmation clears disarmed only for the approved actions you selected.":
     "Destructive confirmation clears disarmed only for the approved actions you selected.",
-  "Discarding permanently cancels unsubmitted staged actions, held webhooks, or held customer notices and suppresses re-staging.":
-    "Discarding permanently cancels unsubmitted staged actions, held webhooks, or held customer notices and suppresses re-staging.",
+  "Discarding permanently cancels unsubmitted staged actions or held customer notices and suppresses re-staging.":
+    "Discarding permanently cancels unsubmitted staged actions or held customer notices and suppresses re-staging.",
   "Explain why you are taking this action": "Explain why you are taking this action",
   "Select all visible": "Select all visible",
   "Select item": "Select item",
@@ -1862,13 +1862,4 @@ export const billingAdminMessages = {
   "Manual tax rates": "Manual tax rates",
   "Create tax rate": "Create tax rate",
   "Edit tax rate": "Edit tax rate",
-  "Add endpoint": "Add endpoint",
-  "Add webhook endpoint": "Add webhook endpoint",
-  "Edit webhook endpoint": "Edit webhook endpoint",
-  "Rotate secret": "Rotate secret",
-  "Rotate signing secret": "Rotate signing secret",
-  "Send test": "Send test",
-  "Delivery log": "Delivery log",
-  Deliveries: "Deliveries",
-  Replay: "Replay",
 } as const

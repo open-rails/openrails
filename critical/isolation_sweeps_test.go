@@ -52,7 +52,7 @@ func (p party) add(kind string, values ...string) {
 // the collection segment before it.
 var pathKinds = map[string]string{
 	"{customer_id}": "CustomerID", "{price_id}": "PriceID", "{currency}": "currency", "{action}": "action",
-	"{item_id}": "SubscriptionItemID", "{delivery_id}": "WebhookDeliveryID", "{address_id}": "AddressID",
+	"{item_id}": "SubscriptionItemID", "{address_id}": "AddressID",
 }
 
 var collectionKinds = map[string]string{
@@ -62,7 +62,7 @@ var collectionKinds = map[string]string{
 	"payment-attempts": "PaymentAttemptID", "disputes": "DisputeID", "renewals": "RenewalID",
 	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "incidents": "IncidentID",
 	"mandates": "MandateID", "meters": "meter", "allowances": "allowance", "card-vaults": "card_vault", "usage-sessions": "reference",
-	"webhook-endpoints": "WebhookEndpointID", "tax-rates": "TaxRateID", "discounts": "DiscountID", "discount-codes": "DiscountCodeID",
+	"tax-rates": "TaxRateID", "discounts": "DiscountID", "discount-codes": "DiscountCodeID",
 	"customer-sessions": "CustomerSessionID", "backfills": "UsageBackfillID", "events": "usage-event", "addresses": "AddressID",
 }
 
@@ -80,8 +80,8 @@ var idTypes = func() map[string]reflect.Type {
 	for _, id := range []any{billing.CustomerID{}, billing.ProductID{}, billing.SubscriptionID{}, billing.SubscriptionItemID{}, billing.PaymentID{}, billing.PaymentMethodID{},
 		billing.MandateID{}, billing.PaymentAttemptID{}, billing.PSPID{}, billing.InvoiceID{}, billing.CheckoutSessionID{}, billing.ReservationID{},
 		billing.CreditGrantID{}, billing.CreditNoteID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
-		billing.EntitlementGrantID{}, billing.ProviderOperationID{}, billing.PSPImportID{}, billing.GateSessionID{}, billing.WebhookEndpointID{},
-		billing.WebhookDeliveryID{}, billing.TaxRateID{}, billing.DiscountID{}, billing.DiscountCodeID{}, billing.CustomerSessionID{}, billing.UsageBackfillID{}, billing.AddressID{}} {
+		billing.EntitlementGrantID{}, billing.ProviderOperationID{}, billing.PSPImportID{}, billing.GateSessionID{},
+		billing.TaxRateID{}, billing.DiscountID{}, billing.DiscountCodeID{}, billing.CustomerSessionID{}, billing.UsageBackfillID{}, billing.AddressID{}} {
 		t := reflect.TypeOf(id)
 		out[t.Name()] = t
 	}
@@ -660,7 +660,7 @@ func TestIsolationSweeps(t *testing.T) {
 		s.run(t)
 		s.unchanged(before, read())
 		s.report(t)
-		require.Equal(t, map[string]int{"PriceMigrationID": 2, "WebhookEndpointID": 2}, s.missing, "alpha holds an object of every kind a route names but price migrations and Vault-backed webhook endpoints")
+		require.Equal(t, map[string]int{"PriceMigrationID": 2}, s.missing, "alpha holds an object of every kind a route names but price migrations")
 	})
 
 	t.Run("OR-J01-S45/another-customers-real-ids-reach-nothing-on-any-me-route", func(t *testing.T) {

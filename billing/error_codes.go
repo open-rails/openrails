@@ -298,23 +298,21 @@ const (
 	CodeIncidentNotActionable ErrorCode = "incident_not_actionable"
 	// CodePersonRequired: only a person acting in person, or the in-process
 	// host, takes this action; an API key or service token does not.
-	CodePersonRequired              ErrorCode = "person_required"
-	CodeIncidentActionFailed        ErrorCode = "incident_action_failed"
-	CodePSPExists                   ErrorCode = "psp_exists"
-	CodePSPKeyTaken                 ErrorCode = "psp_key_taken"
-	CodePSPCredentialsRejected      ErrorCode = "psp_credentials_rejected"
-	CodePSPEnvironmentRefused       ErrorCode = "psp_environment_refused"
-	CodePSPLastActive               ErrorCode = "psp_last_active"
-	CodePSPClaimRequiresProof       ErrorCode = "psp_claim_requires_proof"
-	CodeInvalidPSPReference         ErrorCode = "invalid_psp_reference"
-	CodeMerchantConfigReadOnly      ErrorCode = "merchant_config_read_only"
-	CodePlatformVaultUnavailable    ErrorCode = "platform_vault_unavailable"
-	CodePlatformVaultMixedClass     ErrorCode = "platform_vault_mixed_class"
-	CodeWebhookInvalid              ErrorCode = "webhook_invalid"
-	CodeWebhookAccountMismatch      ErrorCode = "webhook_account_mismatch"
-	CodeWebhookEndpointLimitReached ErrorCode = "webhook_endpoint_limit_reached"
-	CodeMetricsQueryInvalid         ErrorCode = "metrics_query_invalid"
-	CodeDashboardInvalid            ErrorCode = "dashboard_invalid"
+	CodePersonRequired           ErrorCode = "person_required"
+	CodeIncidentActionFailed     ErrorCode = "incident_action_failed"
+	CodePSPExists                ErrorCode = "psp_exists"
+	CodePSPKeyTaken              ErrorCode = "psp_key_taken"
+	CodePSPCredentialsRejected   ErrorCode = "psp_credentials_rejected"
+	CodePSPEnvironmentRefused    ErrorCode = "psp_environment_refused"
+	CodePSPLastActive            ErrorCode = "psp_last_active"
+	CodePSPClaimRequiresProof    ErrorCode = "psp_claim_requires_proof"
+	CodeInvalidPSPReference      ErrorCode = "invalid_psp_reference"
+	CodeMerchantConfigReadOnly   ErrorCode = "merchant_config_read_only"
+	CodePlatformVaultUnavailable ErrorCode = "platform_vault_unavailable"
+	CodePlatformVaultMixedClass  ErrorCode = "platform_vault_mixed_class"
+	CodeWebhookAccountMismatch   ErrorCode = "webhook_account_mismatch"
+	CodeMetricsQueryInvalid      ErrorCode = "metrics_query_invalid"
+	CodeDashboardInvalid         ErrorCode = "dashboard_invalid"
 )
 
 // Billing import and archive codes.
@@ -547,9 +545,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeMerchantConfigReadOnly, 409, invalid, "The merchant's configuration is read from a file; change the file."},
 	{CodePlatformVaultUnavailable, 409, invalid, "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared card vault."},
 	{CodePlatformVaultMixedClass, 409, invalid, "PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class."},
-	{CodeWebhookInvalid, 400, invalid, "The outbound webhook is invalid."},
 	{CodeWebhookAccountMismatch, 400, invalid, "The webhook's account does not match its payload."},
-	{CodeWebhookEndpointLimitReached, 409, invalid, "The merchant has reached the maximum number of active webhook endpoints."},
 	{CodeMetricsQueryInvalid, 400, invalid, "The metrics query is invalid; metadata.errors lists why."},
 	{CodeDashboardInvalid, 400, invalid, "The dashboard is invalid; metadata.errors lists why."},
 

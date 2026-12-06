@@ -78,17 +78,6 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
         WHERE ut.merchant_id = m.id
           AND ut.period_starts_at < sqlc.arg(usage_totals_cutoff)::timestamptz
     )
-    OR EXISTS (
-        SELECT 1 FROM billing.webhook_deliveries wd
-        WHERE wd.merchant_id = m.id
-          AND wd.created_at < sqlc.arg(webhook_delivery_cutoff)::timestamptz
-    )
-    OR EXISTS (
-        SELECT 1 FROM billing.webhook_endpoints wep
-        WHERE wep.merchant_id = m.id
-          AND wep.deleted_at IS NOT NULL
-          AND wep.deleted_at < sqlc.arg(webhook_delivery_cutoff)::timestamptz
-    )
   )
 ORDER BY m.id
 LIMIT sqlc.arg(merchant_limit)::int;
@@ -221,31 +210,3 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND (body ? 'event' OR body ? 't
   AND last_seen_at < sqlc.arg(cutoff)::timestamptz
 ORDER BY last_seen_at
 LIMIT sqlc.arg(row_limit)::int;
-
--- Outbound webhook delivery records past their 90-day retention.
--- name: DeleteWebhookDeliveriesBefore :execrows
-DELETE FROM billing.webhook_deliveries wd
-WHERE (wd.merchant_id, wd.id) IN (
-    SELECT e.merchant_id, e.id
-    FROM billing.webhook_deliveries e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND e.created_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY e.created_at
-    LIMIT sqlc.arg(row_limit)::int
-    FOR UPDATE SKIP LOCKED
-);
-
--- Soft-deleted outbound webhook endpoints past their 90-day retention
--- (ON DELETE CASCADE removes any remaining deliveries of those endpoints).
--- name: DeleteSoftDeletedWebhookEndpointsBefore :execrows
-DELETE FROM billing.webhook_endpoints wep
-WHERE (wep.merchant_id, wep.id) IN (
-    SELECT e.merchant_id, e.id
-    FROM billing.webhook_endpoints e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND e.deleted_at IS NOT NULL
-      AND e.deleted_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY e.deleted_at
-    LIMIT sqlc.arg(row_limit)::int
-    FOR UPDATE SKIP LOCKED
-);

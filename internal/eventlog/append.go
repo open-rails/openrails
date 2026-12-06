@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventnotice"
-	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -135,11 +134,6 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 	for _, m := range merchants {
 		if told[m] {
 			if err := eventnotice.Queue(ctx, q, m); err != nil {
-				return err
-			}
-		}
-		if hostMerchants[m] {
-			if err := jobargs.QueueWebhookDispatch(ctx, q, m); err != nil {
 				return err
 			}
 		}

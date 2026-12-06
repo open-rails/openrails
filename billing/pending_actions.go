@@ -39,8 +39,6 @@ const (
 	// PendingActionProviderWrite changes state at a provider or custodian
 	// without charging (schedule cancel/pause, card vault, account updater, refund).
 	PendingActionProviderWrite PendingActionCategory = "provider_write"
-	// PendingActionWebhook delivers an outbound webhook while writes are readonly.
-	PendingActionWebhook PendingActionCategory = "webhook"
 	// PendingActionMessage delivers a customer notice while writes are readonly.
 	PendingActionMessage PendingActionCategory = "message"
 )
@@ -52,7 +50,6 @@ func PendingActionCategories() []PendingActionCategory {
 		PendingActionEnd,
 		PendingActionReconcile,
 		PendingActionProviderWrite,
-		PendingActionWebhook,
 		PendingActionMessage,
 	}
 }
@@ -63,8 +60,6 @@ type PendingActionSource string
 const (
 	// PendingActionSourceAction is a live/held row in billing.actions.
 	PendingActionSourceAction PendingActionSource = "action"
-	// PendingActionSourceWebhook is a pending row in billing.webhook_deliveries held by ReadOnly.
-	PendingActionSourceWebhook PendingActionSource = "webhook"
 	// PendingActionSourceMessage is a scheduled openrails.customer_notice River job held by ReadOnly.
 	PendingActionSourceMessage PendingActionSource = "message"
 )
@@ -130,7 +125,7 @@ type PendingActionTotal struct {
 }
 
 // PendingActions is the merchant's live/held staged action queue across
-// billing.actions, held outbound webhook deliveries, and held customer notices.
+// billing.actions and held customer notices.
 type PendingActions struct {
 	At       time.Time             `json:"at"`
 	Controls PendingActionControls `json:"controls"`
@@ -169,8 +164,8 @@ type ApprovePendingActionsResult struct {
 }
 
 // DiscardPendingActionsParams permanently discards one or more unsubmitted staged
-// actions, held webhook deliveries, or held customer notice jobs. Works under
-// any write posture including ReadOnly.
+// actions or held customer notice jobs. Works under any write posture including
+// ReadOnly.
 type DiscardPendingActionsParams struct {
 	IDs    []string            `json:"ids,omitempty"`
 	Source PendingActionSource `json:"source,omitempty"`

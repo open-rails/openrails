@@ -1,7 +1,7 @@
 // Package openrails is the thin OpenRails Go client SDK. A Client is a handle
 // on one merchant with every merchant-scoped operation (Catalog, Entitlements,
 // Customers, Subscriptions, Checkouts, Invoices, Payments, UsageSessions,
-// Usage, Merchant, WebhookEndpoints, and Events).
+// Usage, Merchant, and Events).
 //
 // NewRemote(baseURL, opts) connects to a standalone or hosted OpenRails server
 // over HTTP, holding a credential per merchant: Remote.Merchant(id) returns a

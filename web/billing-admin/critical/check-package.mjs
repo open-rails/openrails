@@ -341,7 +341,7 @@ try {
     )
   }
 
-  // Verify Discounts, Credit Notes, Tax Rates, and Webhooks nav entries and route + RBAC gating.
+  // Verify Discounts, Credit Notes, and Tax Rates nav entries and route + RBAC gating.
   const fullNav = admin.billingNav(
     {
       admin: "read",
@@ -419,14 +419,6 @@ try {
     ),
     "Settings nav must expose Tax at /settings/tax when merchant_config is granted"
   )
-  assert.ok(
-    fullNav.settings.items?.some(
-      (item) =>
-        item.title === "Webhooks" &&
-        item.href === "/admin/billing/settings/webhooks"
-    ),
-    "Settings nav must expose Webhooks at /settings/webhooks when merchant_config is granted"
-  )
   const noConfigNav = admin.billingNav(
     {
       admin: "read",
@@ -441,7 +433,7 @@ try {
   assert.equal(
     noConfigNav.settings.items,
     undefined,
-    "Settings nav must omit Tax and Webhooks sub-items when merchant_config is none"
+    "Settings nav must omit Tax sub-items when merchant_config is none"
   )
 
   // Verify AdminConsole omits the Settings sidebar section when merchant_config is none
@@ -554,26 +546,6 @@ try {
     },
     {
       route: "/admin/billing/settings/tax",
-      allowAccess: {
-        admin: "none",
-        catalog: "none",
-        merchant_config: "read",
-        pending_actions: "none",
-        deployment_incidents: "none",
-        metrics: false,
-      },
-      denyAccess: {
-        admin: "read",
-        catalog: "read",
-        merchant_config: "none",
-        pending_actions: "none",
-        deployment_incidents: "none",
-        metrics: false,
-      },
-      deniedArea: "merchant configuration",
-    },
-    {
-      route: "/admin/billing/settings/webhooks",
       allowAccess: {
         admin: "none",
         catalog: "none",

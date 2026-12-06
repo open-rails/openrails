@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -35,8 +34,7 @@ const pendingActionsPage = 500
 
 // ListPendingActions reads the merchant's live/held durable action queue
 // directly from billing.actions (without decoding JSONB payloads), unioned with
-// pending billing.webhook_deliveries and scheduled openrails.customer_notice
-// River jobs while writes are ReadOnly.
+// scheduled openrails.customer_notice River jobs while writes are ReadOnly.
 func (s *Service) ListPendingActions(ctx context.Context, params billing.PendingActionsParams) (*billing.PendingActions, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -67,7 +65,7 @@ func (s *Service) ListPendingActions(ctx context.Context, params billing.Pending
 	methods := map[uuid.UUID]*billing.PendingActionPaymentMethod{}
 
 	// 1. Live/held billing.actions rows (read directly from indexed columns).
-	if catFilter == nil || (*catFilter != string(billing.PendingActionWebhook) && *catFilter != string(billing.PendingActionMessage)) {
+	if catFilter == nil || *catFilter != string(billing.PendingActionMessage) {
 		after := uuid.Nil
 		for {
 			rows, err := q.ListPendingActionItems(ctx, gen.ListPendingActionItemsParams{
@@ -93,15 +91,8 @@ func (s *Service) ListPendingActions(ctx context.Context, params billing.Pending
 		}
 	}
 
-	// 2 & 3. While ReadOnly, union held webhook deliveries and held customer notices.
+	// 2. While ReadOnly, union held customer notices.
 	if current.Posture().ReadOnly() {
-		if catFilter == nil || *catFilter == string(billing.PendingActionWebhook) {
-			whItems, err := s.listHeldWebhookDeliveries(ctx, q, mid.UUID())
-			if err != nil {
-				return nil, err
-			}
-			items = append(items, whItems...)
-		}
 		if catFilter == nil || *catFilter == string(billing.PendingActionMessage) {
 			msgItems, err := s.listHeldCustomerNotices(ctx, mid.UUID())
 			if err != nil {
@@ -233,47 +224,6 @@ func loadPendingMethod(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, c
 	return out
 }
 
-func (s *Service) listHeldWebhookDeliveries(ctx context.Context, q *gen.Queries, mid uuid.UUID) ([]billing.PendingActionItem, error) {
-	var items []billing.PendingActionItem
-	after := uuid.Nil
-	for {
-		rows, err := q.ListPendingWebhookDeliveries(ctx, gen.ListPendingWebhookDeliveriesParams{
-			MerchantID: mid,
-			AfterID:    after,
-			RowLimit:   pendingActionsPage,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("pending actions: list webhook deliveries: %w", err)
-		}
-		for _, r := range rows {
-			at := r.CreatedAt.UTC()
-			if r.NextRetryAt != nil {
-				at = r.NextRetryAt.UTC()
-			}
-			nextAt := at
-			items = append(items, billing.PendingActionItem{
-				ID:            billing.WebhookDeliveryID(r.ID).String(),
-				Source:        billing.PendingActionSourceWebhook,
-				Category:      billing.PendingActionWebhook,
-				Kind:          r.EventType,
-				Status:        r.Status,
-				Origin:        string(intents.OriginSystem),
-				Reason:        "outbound webhook delivery to " + r.EndpointUrl,
-				At:            at,
-				NextAttemptAt: &nextAt,
-				Blockers:      []billing.PendingActionBlocker{billing.BlockerReadonly},
-				CanApprove:    false,
-				CanDiscard:    true,
-			})
-		}
-		if len(rows) < pendingActionsPage {
-			break
-		}
-		after = rows[len(rows)-1].ID
-	}
-	return items, nil
-}
-
 func (s *Service) listHeldCustomerNotices(ctx context.Context, mid uuid.UUID) ([]billing.PendingActionItem, error) {
 	var items []billing.PendingActionItem
 	err := s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -397,9 +347,8 @@ func (s *Service) ApprovePendingActions(ctx context.Context, req billing.Approve
 	return out, nil
 }
 
-// DiscardPendingActions permanently discards unsubmitted staged actions,
-// pending webhook deliveries, or held customer notice jobs. Works under any
-// write posture including ReadOnly.
+// DiscardPendingActions permanently discards unsubmitted staged actions or
+// held customer notice jobs. Works under any write posture including ReadOnly.
 func (s *Service) DiscardPendingActions(ctx context.Context, req billing.DiscardPendingActionsParams) (*billing.DiscardPendingActionsResult, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -426,20 +375,12 @@ func (s *Service) DiscardPendingActions(ctx context.Context, req billing.Discard
 		return nil, api.Coded(billing.CodeInvalidParam, fmt.Sprintf("must name 1 to %d items to discard", billing.MaxBatchItems)).WithParam("ids")
 	}
 
-	actor := history.ProvenanceAt(ctx, time.Time{}).Actor
-	note := "discarded by " + strings.TrimPrefix(string(actor), "staff:") + ": " + reason
-
 	// Parse and validate EVERY ref across all sources before performing any writes.
-	type parsedWebhookRef struct {
-		ref billing.PendingActionRef
-		id  uuid.UUID
-	}
 	type parsedMessageRef struct {
 		ref   billing.PendingActionRef
 		jobID int64
 	}
 	var actionIDs []uuid.UUID
-	var webhookRefs []parsedWebhookRef
 	var messageRefs []parsedMessageRef
 	for _, ref := range refs {
 		switch ref.Source {
@@ -449,12 +390,6 @@ func (s *Service) DiscardPendingActions(ctx context.Context, req billing.Discard
 				return nil, api.Coded(billing.CodeInvalidParam, "invalid action id "+ref.ID).WithParam("ids")
 			}
 			actionIDs = append(actionIDs, id)
-		case billing.PendingActionSourceWebhook:
-			id, perr := parseWebhookRefID(ref.ID)
-			if perr != nil {
-				return nil, api.Coded(billing.CodeInvalidParam, "invalid webhook delivery id "+ref.ID).WithParam("ids")
-			}
-			webhookRefs = append(webhookRefs, parsedWebhookRef{ref: ref, id: id})
 		case billing.PendingActionSourceMessage:
 			jobID, perr := strconv.ParseInt(strings.TrimSpace(ref.ID), 10, 64)
 			if perr != nil || jobID <= 0 {
@@ -501,32 +436,6 @@ func (s *Service) DiscardPendingActions(ctx context.Context, req billing.Discard
 					ID:     billing.ProviderOperationID(id).String(),
 					Source: billing.PendingActionSourceAction,
 					Reason: "action not found or already terminal",
-				})
-			}
-		}
-	}
-
-	if len(webhookRefs) > 0 {
-		q := s.rt.DB.Gen(ctx)
-		for _, wref := range webhookRefs {
-			n, derr := q.MarkWebhookDeliveryDiscarded(ctx, gen.MarkWebhookDeliveryDiscardedParams{
-				MerchantID:      mid.UUID(),
-				ID:              wref.id,
-				LastErrorDetail: note,
-			})
-			if derr != nil {
-				return nil, fmt.Errorf("discard webhook delivery %s: %w", wref.ref.ID, derr)
-			}
-			if n == 1 {
-				out.Discarded = append(out.Discarded, billing.PendingActionRef{
-					ID:     billing.WebhookDeliveryID(wref.id).String(),
-					Source: billing.PendingActionSourceWebhook,
-				})
-			} else {
-				out.Skipped = append(out.Skipped, billing.PendingActionSkip{
-					ID:     wref.ref.ID,
-					Source: billing.PendingActionSourceWebhook,
-					Reason: "webhook delivery not found or no longer pending",
 				})
 			}
 		}
@@ -617,8 +526,6 @@ func resolveDiscardRefs(req billing.DiscardPendingActionsParams) ([]billing.Pend
 
 func inferPendingSource(id string) billing.PendingActionSource {
 	switch {
-	case strings.HasPrefix(id, "whd_"):
-		return billing.PendingActionSourceWebhook
 	case strings.HasPrefix(id, "pop_"):
 		return billing.PendingActionSourceAction
 	default:
@@ -631,13 +538,6 @@ func inferPendingSource(id string) billing.PendingActionSource {
 
 func parseActionRefID(raw string) (uuid.UUID, error) {
 	if id, err := billing.ParseProviderOperationID(raw); err == nil && !id.IsZero() {
-		return id.UUID(), nil
-	}
-	return uuid.Parse(strings.TrimSpace(raw))
-}
-
-func parseWebhookRefID(raw string) (uuid.UUID, error) {
-	if id, err := billing.ParseWebhookDeliveryID(raw); err == nil && !id.IsZero() {
 		return id.UUID(), nil
 	}
 	return uuid.Parse(strings.TrimSpace(raw))

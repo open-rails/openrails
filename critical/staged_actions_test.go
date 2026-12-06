@@ -191,25 +191,13 @@ func TestStagedActions(t *testing.T) {
 			dueAt, a.alpha.MerchantID().UUID(), inv.ID.UUID())
 		require.NoError(t, err)
 
-		// 4. Held webhook endpoint & pending delivery
-		var epID uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"INSERT INTO "+pgx.Identifier{a.schema, "webhook_endpoints"}.Sanitize()+
-				" (merchant_id, url, event_types, secret_hint) VALUES ($1, $2, ARRAY['*'], 'abcd') RETURNING id",
-			a.alpha.MerchantID().UUID(), "https://merchant.example.test/webhooks/staged").Scan(&epID))
-		var whID uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"INSERT INTO "+pgx.Identifier{a.schema, "webhook_deliveries"}.Sanitize()+
-				" (merchant_id, endpoint_id, event_id, event_type, status, next_retry_at) VALUES ($1, $2, $3, 'invoice.paid', 'pending', $4) RETURNING id",
-			a.alpha.MerchantID().UUID(), epID, "evt_wh_"+uuid.NewString(), dueAt).Scan(&whID))
-
 		// Snapshot baseline provider sales and flip merchant into ReadOnly + DestructiveDisarmed.
 		baselineSales := len(p.core.Sales())
 		ro := ops.ProviderWritesReadOnly
 		disarmed := false
 		setMerchantControls(t, a, &ro, &disarmed, "stage under readonly")
 
-		// 5. Held customer notice River job (scheduled far enough ahead to stay held while ReadOnly)
+		// 4. Held customer notice River job (scheduled far enough ahead to stay held while ReadOnly)
 		_, err = fleet.Insert(t.Context(), notice.Args{
 			MerchantID: a.alpha.MerchantID().UUID(),
 			EventID:    "evt_staged_" + uuid.NewString(),
@@ -285,7 +273,7 @@ func TestStagedActions(t *testing.T) {
 				" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), inv.ID.UUID()).Scan(&invPayStatus))
 		require.NotEqual(t, "processing", invPayStatus, "staged invoice_collection must NOT wedge invoice into processing")
 
-		// ASSERT: GET /v1/pending-actions unions billing.actions (charge, end, reconcile) + webhook + message!
+		// ASSERT: GET /v1/pending-actions unions billing.actions (charge, end, reconcile) + message!
 		pending := getPendingActionsHTTP(t, a, a.aliceToken)
 		require.Equal(t, "readonly", pending.Controls.Writes)
 		require.False(t, pending.Controls.DestructiveArmed)
@@ -302,7 +290,6 @@ func TestStagedActions(t *testing.T) {
 		require.Contains(t, kinds, intents.TypePeriodEndCancel)
 		require.Contains(t, kinds, intents.TypeInvoiceCollection)
 		require.Contains(t, kinds, intents.TypeReconcileApply)
-		require.GreaterOrEqual(t, sources[billing.PendingActionSourceWebhook], 1, "held webhook delivery must appear under ReadOnly")
 		require.GreaterOrEqual(t, sources[billing.PendingActionSourceMessage], 1, "held customer notice must appear under ReadOnly")
 
 		// Check direct indexed columns populated on staged charge.
@@ -423,17 +410,7 @@ func TestStagedActions(t *testing.T) {
 
 		sub := buyNMIEngine(t, a, p, a.aliceToken, "discard-sub", "1111")
 
-		// Seed a pending webhook delivery and a held customer notice job.
-		var epID uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"INSERT INTO "+pgx.Identifier{a.schema, "webhook_endpoints"}.Sanitize()+
-				" (merchant_id, url, event_types, secret_hint) VALUES ($1, $2, ARRAY['*'], 'efgh') RETURNING id",
-			a.alpha.MerchantID().UUID(), "https://merchant.example.test/webhooks/discard").Scan(&epID))
-		var whID uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"INSERT INTO "+pgx.Identifier{a.schema, "webhook_deliveries"}.Sanitize()+
-				" (merchant_id, endpoint_id, event_id, event_type, status, next_retry_at) VALUES ($1, $2, $3, 'subscription.renewed', 'pending', $4) RETURNING id",
-			a.alpha.MerchantID().UUID(), epID, "evt_wh_"+uuid.NewString(), a.clock.Now()).Scan(&whID))
+		// Seed a held customer notice job.
 		noticeJob, err := fleet.Insert(t.Context(), notice.Args{
 			MerchantID: a.alpha.MerchantID().UUID(),
 			EventID:    "evt_discard_" + uuid.NewString(),
@@ -458,31 +435,22 @@ func TestStagedActions(t *testing.T) {
 		}
 		require.NotEmpty(t, chargeID)
 
-		// Discard all 3 sources (action, webhook, message) in one call while ReadOnly!
+		// Discard both sources (action, message) in one call while ReadOnly!
 		discRes, err := a.alpha.Merchant().DiscardPendingActions(t.Context(), billing.DiscardPendingActionsParams{
 			Items: []billing.PendingActionRef{
 				{ID: chargeID, Source: billing.PendingActionSourceAction},
-				{ID: whID.String(), Source: billing.PendingActionSourceWebhook},
 				{ID: strconv.FormatInt(noticeJob.Job.ID, 10), Source: billing.PendingActionSourceMessage},
 			},
 			Reason: "operator discarded before opening controls",
 		})
 		require.NoError(t, err)
-		require.Len(t, discRes.Discarded, 3)
+		require.Len(t, discRes.Discarded, 2)
 		require.Empty(t, discRes.Skipped)
 
-		// Verify DB statuses: action='discarded', webhook='skipped', River job='cancelled'.
+		// Verify DB statuses: action='discarded', River job='cancelled'.
 		opID, err := billing.ParseProviderOperationID(chargeID)
 		require.NoError(t, err)
 		require.Equal(t, "discarded", merchantIntents(t, a)[opID.UUID()].Status)
-
-		var whStatus string
-		var whDetail *string
-		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"SELECT status, last_error_detail FROM "+pgx.Identifier{a.schema, "webhook_deliveries"}.Sanitize()+" WHERE id = $1", whID).Scan(&whStatus, &whDetail))
-		require.Equal(t, "failed", whStatus)
-		require.NotNil(t, whDetail)
-		require.Contains(t, *whDetail, "discarded")
 
 		jobRow, err := fleet.JobGet(t.Context(), noticeJob.Job.ID)
 		require.NoError(t, err)
@@ -703,12 +671,12 @@ func TestStagedActions(t *testing.T) {
 		})
 		require.Error(t, err)
 
-		// H3: Batch containing one valid action ID + one malformed webhook ID must fail validation
+		// H3: Batch containing one valid action ID + one malformed message ID must fail validation
 		// BEFORE mutating the valid action!
 		_, err = a.alpha.Merchant().DiscardPendingActions(t.Context(), billing.DiscardPendingActionsParams{
 			Items: []billing.PendingActionRef{
 				{ID: endOpID.String(), Source: billing.PendingActionSourceAction},
-				{ID: "not-a-valid-webhook-id", Source: billing.PendingActionSourceWebhook},
+				{ID: "not-a-valid-message-id", Source: billing.PendingActionSourceMessage},
 			},
 			Reason: "mixed batch validation check",
 		})

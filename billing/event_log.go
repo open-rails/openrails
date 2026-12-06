@@ -1,7 +1,12 @@
 package billing
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -67,4 +72,34 @@ type EventNoticeData struct {
 	// Position counts the facts ever appended to the merchant's log; it only
 	// grows.
 	Position int64 `json:"position"`
+}
+
+const standardWebhookSecretPrefix = "whsec_"
+
+// SignStandardWebhook produces a Standard Webhooks webhook-signature header
+// value ("v1,<base64(HMAC-SHA256)>") over "<msgID>.<unix_ts>.<payload>".
+// When multiple valid secrets are supplied (e.g., active + non-expired previous
+// secret during rotation), their signatures are joined with a single space.
+func SignStandardWebhook(msgID string, ts time.Time, payload []byte, secrets ...string) string {
+	prefix := msgID + "." + strconv.FormatInt(ts.Unix(), 10) + "."
+	signed := make([]byte, 0, len(prefix)+len(payload))
+	signed = append(signed, prefix...)
+	signed = append(signed, payload...)
+
+	sigs := make([]string, 0, len(secrets))
+	for _, raw := range secrets {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		s = strings.TrimPrefix(s, standardWebhookSecretPrefix)
+		key, err := base64.StdEncoding.DecodeString(s)
+		if err != nil || len(key) == 0 {
+			continue
+		}
+		mac := hmac.New(sha256.New, key)
+		_, _ = mac.Write(signed)
+		sigs = append(sigs, "v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+	}
+	return strings.Join(sigs, " ")
 }

@@ -38,7 +38,7 @@ const (
 )
 
 var (
-	coveredMethod = regexp.MustCompile(`^pkg openrails(?:/embedded)?, method \(\*?(Client|Catalog|Entitlements|Customers|Subscriptions|Checkouts|Invoices|Payments|UsageSessions|Usage|Merchant|WebhookEndpoints|Engine|Remote|Gate|Ticket)\) (\w+)\(`)
+	coveredMethod = regexp.MustCompile(`^pkg openrails(?:/embedded)?, method \(\*?(Client|Catalog|Entitlements|Customers|Subscriptions|Checkouts|Invoices|Payments|UsageSessions|Usage|Merchant|Engine|Remote|Gate|Ticket)\) (\w+)\(`)
 	coveredFunc   = regexp.MustCompile(`^pkg openrails(?:/embedded)?, func (\w+)\(`)
 	upperToken    = regexp.MustCompile(`[A-Z]\w*`)
 )

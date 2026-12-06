@@ -392,28 +392,6 @@ func (q *Queries) CountMerchantRowsUsageRatingWatermarks(ctx context.Context, me
 	return count, err
 }
 
-const countMerchantRowsWebhookDeliveries = `-- name: CountMerchantRowsWebhookDeliveries :one
-SELECT count(*) FROM billing.webhook_deliveries WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsWebhookDeliveries(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsWebhookDeliveries, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countMerchantRowsWebhookEndpoints = `-- name: CountMerchantRowsWebhookEndpoints :one
-SELECT count(*) FROM billing.webhook_endpoints WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsWebhookEndpoints(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsWebhookEndpoints, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const lockMerchantCheckoutSessionsForPurge = `-- name: LockMerchantCheckoutSessionsForPurge :exec
 SELECT id FROM billing.checkout_sessions WHERE merchant_id = $1 ORDER BY id FOR UPDATE
 `
@@ -769,24 +747,6 @@ DELETE FROM billing.usage_rating_watermarks WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsUsageRatingWatermarks(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsUsageRatingWatermarks, merchantID)
-	return err
-}
-
-const purgeMerchantRowsWebhookDeliveries = `-- name: PurgeMerchantRowsWebhookDeliveries :exec
-DELETE FROM billing.webhook_deliveries WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsWebhookDeliveries(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsWebhookDeliveries, merchantID)
-	return err
-}
-
-const purgeMerchantRowsWebhookEndpoints = `-- name: PurgeMerchantRowsWebhookEndpoints :exec
-DELETE FROM billing.webhook_endpoints WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsWebhookEndpoints(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsWebhookEndpoints, merchantID)
 	return err
 }
 

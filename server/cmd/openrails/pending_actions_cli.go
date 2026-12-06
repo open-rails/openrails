@@ -33,9 +33,9 @@ func newMerchantPendingActionsCmd() *cobra.Command {
 		Use:   "pending-actions --merchant NAME [--format table|json] [--category CAT] [--approve id1,id2] [--discard id1,id2]",
 		Short: "Inspect, approve, or discard a merchant's staged pending actions",
 		Long: "Reads the merchant's concrete staged/held action queue directly from billing.actions " +
-			"(unioned with held outbound webhooks and held customer notices while writes are readonly). " +
+			"(unioned with held customer notices while writes are readonly). " +
 			"Use --approve to pre-approve or wake selected system actions (never bypasses readonly or a disarmed book) " +
-			"or --discard to permanently discard unsubmitted actions, webhooks, or notices under any posture.",
+			"or --discard to permanently discard unsubmitted actions or notices under any posture.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if format != "table" && format != "json" {
@@ -156,10 +156,10 @@ func newMerchantPendingActionsCmd() *cobra.Command {
 	cmd.Flags().StringVar(&slug, "merchant", "", "merchant public name or id:<uuid> (required)")
 	_ = cmd.MarkFlagRequired("merchant")
 	cmd.Flags().StringVar(&format, "format", "table", "output format: table or json")
-	cmd.Flags().StringVar(&category, "category", "", "filter by category: charge, end, reconcile, provider_write, webhook, message")
+	cmd.Flags().StringVar(&category, "category", "", "filter by category: charge, end, reconcile, provider_write, message")
 	cmd.Flags().StringSliceVar(&approveIDs, "approve", nil, "comma-separated pending action IDs to approve")
 	cmd.Flags().StringSliceVar(&discardIDs, "discard", nil, "comma-separated pending action IDs to discard")
-	cmd.Flags().StringVar(&source, "source", "action", "item source for --discard: action, webhook, or message")
+	cmd.Flags().StringVar(&source, "source", "action", "item source for --discard: action or message")
 	cmd.Flags().BoolVar(&destructiveConfirmed, "destructive-confirmed", false, "with --approve: record single-action destructive admission to clear disarmed for approved items")
 	cmd.Flags().StringVar(&by, "by", "", "who approves or discards (required with --approve or --discard)")
 	cmd.Flags().StringVar(&reason, "reason", "", "why these actions are approved or discarded (required with --approve or --discard)")

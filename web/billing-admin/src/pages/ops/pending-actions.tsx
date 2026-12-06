@@ -59,7 +59,6 @@ const CATEGORY_ORDER: Category[] = [
   "end",
   "reconcile",
   "provider_write",
-  "webhook",
   "message",
 ]
 
@@ -68,7 +67,6 @@ const CATEGORIES: Record<Category, string> = {
   end: "Ends",
   reconcile: "Reconcile",
   provider_write: "Provider writes",
-  webhook: "Webhooks",
   message: "Messages",
 }
 
@@ -101,7 +99,7 @@ function PendingActionsView() {
           <AdminMessage id="Pending actions" />
         </h1>
         <p className="text-sm text-muted-foreground">
-          <AdminMessage id="Concrete staged actions waiting on controls, held webhooks, and held customer notices. Approve or discard items individually with a reason." />
+          <AdminMessage id="Concrete staged actions waiting on controls and held customer notices. Approve or discard items individually with a reason." />
         </p>
       </div>
       {pending.data && <Controls controls={pending.data.controls} />}
@@ -545,7 +543,7 @@ function PendingActionsSection({
                   <AdminMessage id="Every staged action re-checks live state before executing and self-cancels if state moved." />
                 )
               ) : (
-                <AdminMessage id="Discarding permanently cancels unsubmitted staged actions, held webhooks, or held customer notices and suppresses re-staging." />
+                <AdminMessage id="Discarding permanently cancels unsubmitted staged actions or held customer notices and suppresses re-staging." />
               )}
             </DialogDescription>
           </DialogHeader>
