@@ -67,6 +67,8 @@ export const MEASURE_NAMES: Record<string, string> = {
   attempts: "Payment attempts",
   authorization_rate: "Authorization rate",
   issuer_discretion_decline_rate: "Declines by the card's bank",
+  processing_error_rate: "Processing error rate",
+  merchant_refusal_rate: "Merchant refusal rate",
   // Credits and usage
   credits_sold: "Credits sold",
   usage_charged: "Usage charged",

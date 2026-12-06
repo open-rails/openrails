@@ -17,10 +17,13 @@ export const OWNERS = [
 ] as const
 
 export const RANGES = [
+  { value: "24h", label: "Last 24 hours" },
   { value: "7d", label: "Last 7 days" },
   { value: "30d", label: "Last 30 days" },
   { value: "90d", label: "Last 90 days" },
 ] as const
+
+export const isHourlyScope = (scope: Scope) => scope.last === "24h"
 
 // Scope is the page's controls: owner, PSP id and the trailing range.
 export interface Scope {
@@ -60,6 +63,10 @@ export interface Tile {
   measure: string
   // lower: a rise is bad news.
   better: "lower" | "higher"
+  // highlightNonZero draws extra attention when a non-zero rate signals a
+  // problem excluded from authorization_rate (processing errors or refusals).
+  highlightNonZero?: "error" | "warn"
+  note?: string
   query: (scope: Scope) => QueryMetricsParams
   list?: "attempts" | "cycles"
   listFilters?: Filters
@@ -87,7 +94,7 @@ const comparedPspOnly = (
   compare: "previous_period",
 })
 
-// TILES are the six headline Payment Health KPIs rendered in STAT_TILES_6.
+// TILES are the eight headline Payment Health KPIs rendered in STAT_TILES_4.
 export const TILES: Tile[] = [
   {
     id: "authorization-rate",
@@ -97,6 +104,28 @@ export const TILES: Tile[] = [
     query: (scope) => compared(["authorization_rate"], scope),
     list: "attempts",
     listFilters: {},
+  },
+  {
+    id: "processing-error-rate",
+    title: "Processing error rate",
+    measure: "processing_error_rate",
+    better: "lower",
+    highlightNonZero: "error",
+    note: "Excluded from authorization rate",
+    query: (scope) => compared(["processing_error_rate"], scope),
+    list: "attempts",
+    listFilters: { outcome: ["error"] },
+  },
+  {
+    id: "merchant-refusal-rate",
+    title: "Merchant refusal rate",
+    measure: "merchant_refusal_rate",
+    better: "lower",
+    highlightNonZero: "warn",
+    note: "Excluded from authorization rate",
+    query: (scope) => compared(["merchant_refusal_rate"], scope),
+    list: "attempts",
+    listFilters: { outcome: ["refused"] },
   },
   {
     id: "first-try-rebill",
@@ -142,30 +171,33 @@ export const TILES: Tile[] = [
   },
 ]
 
-export const riskQueries = (scope: Scope) => ({
-  // card_testers takes no psp or owner dimensions.
-  cardTesters: {
-    measures: ["card_testers"],
-    by: ["time"],
-    grain: "auto",
-    range: { last: scope.last },
-  } satisfies QueryMetricsParams,
-  fraudWarnings: {
-    measures: ["fraud_warnings"],
-    by: ["time", "outcome"],
-    grain: "auto",
-    range: { last: scope.last },
-    filters: scopedPspOnly(scope),
-  } satisfies QueryMetricsParams,
-  disputesByReason: {
-    measures: ["disputes"],
-    by: ["dispute_reason"],
-    range: { last: scope.last },
-    filters: scopedPspOnly(scope),
-    order: [{ measure: "disputes", dir: "desc" }],
-    limit: 10,
-  } satisfies QueryMetricsParams,
-})
+export const riskQueries = (scope: Scope) => {
+  const grain = isHourlyScope(scope) ? "hour" : "auto"
+  return {
+    // card_testers takes no psp or owner dimensions.
+    cardTesters: {
+      measures: ["card_testers"],
+      by: ["time"],
+      grain,
+      range: { last: scope.last },
+    } satisfies QueryMetricsParams,
+    fraudWarnings: {
+      measures: ["fraud_warnings"],
+      by: ["time", "outcome"],
+      grain,
+      range: { last: scope.last },
+      filters: scopedPspOnly(scope),
+    } satisfies QueryMetricsParams,
+    disputesByReason: {
+      measures: ["disputes"],
+      by: ["dispute_reason"],
+      range: { last: scope.last },
+      filters: scopedPspOnly(scope),
+      order: [{ measure: "disputes", dir: "desc" }],
+      limit: 10,
+    } satisfies QueryMetricsParams,
+  }
+}
 
 export const acquirerQueries = (scope: Scope) => {
   const by = (dim: "psp" | "card_brand" | "card_bin"): QueryMetricsParams => ({
@@ -227,20 +259,140 @@ export function formatChange(v: TileValue): string {
 }
 
 export const trendQueries = (scope: Scope) => {
-  const weekly = (
+  const hourly = isHourlyScope(scope)
+  const series = (
     measure: string,
     filters: Filters = {}
   ): QueryMetricsParams => ({
     measures: [measure],
     by: ["time", "owner"],
-    grain: "week",
-    range: { last: "12w" },
+    grain: hourly ? "hour" : "week",
+    range: { last: hourly ? "24h" : "12w" },
     filters: scoped(scope, filters),
   })
   return {
-    newCard: weekly("authorization_rate", NEW_CARD),
-    rebill: weekly("first_try_rebill_approval_rate"),
+    newCard: series("authorization_rate", NEW_CARD),
+    rebill: series("first_try_rebill_approval_rate"),
   }
+}
+
+export const CHECKOUT_OUTCOMES = [
+  { key: "paid_first_try", label: "Paid first try", tone: "settled" },
+  { key: "paid_after_failure", label: "Paid after retry", tone: "held" },
+  { key: "lost", label: "Lost", tone: "failed" },
+  { key: "pending", label: "Pending", tone: "muted" },
+] as const
+
+export type CheckoutOutcomeTone = (typeof CHECKOUT_OUTCOMES)[number]["tone"]
+
+export const DECLINE_CAUSE_LABELS: Record<string, string> = {
+  customer: "Customer",
+  issuer: "Issuer",
+  fraud: "Fraud",
+  merchant: "Merchant / gateway",
+  processing: "Processing error",
+  unknown: "Unknown",
+}
+
+// checkoutFrictionQueries reads clean first-purchase buyer outcomes and failed
+// first-payment causes with suspected card testers and renewals excluded.
+export const checkoutFrictionQueries = (scope: Scope) => ({
+  // buyers takes no psp or owner dimension (merchant-wide real buyers).
+  outcomes: {
+    measures: ["buyers"],
+    by: ["checkout_outcome"],
+    range: { last: scope.last },
+  } satisfies QueryMetricsParams,
+  // failed_first_payments supports psp (not owner).
+  failuresByCause: {
+    measures: ["failed_first_payments"],
+    by: ["decline_cause"],
+    range: { last: scope.last },
+    filters: scopedPspOnly(scope),
+    order: [{ measure: "failed_first_payments", dir: "desc" }],
+  } satisfies QueryMetricsParams,
+})
+
+export interface CheckoutOutcomeRow {
+  key: string
+  label: string
+  tone: CheckoutOutcomeTone
+  count: number
+  share: number | null
+}
+
+export interface CheckoutOutcomeSummary {
+  total: number
+  rows: CheckoutOutcomeRow[]
+}
+
+export function checkoutOutcomeSummary(
+  result: MetricsResult | undefined
+): CheckoutOutcomeSummary {
+  if (!result) return { total: 0, rows: [] }
+  const idx = indexColumns(result.columns)
+  const outcomeIdx =
+    idx.dims.find((d) => d.name === "checkout_outcome")?.index ?? -1
+  const countIdx = idx.measures.find((m) => m.name === "buyers")?.index ?? -1
+  if (outcomeIdx < 0 || countIdx < 0) return { total: 0, rows: [] }
+  const counts = new Map<string, number>()
+  for (const r of result.rows) {
+    const k = String(r[outcomeIdx] ?? "")
+    const n = Number(r[countIdx] ?? 0)
+    if (Number.isFinite(n) && n > 0) counts.set(k, (counts.get(k) ?? 0) + n)
+  }
+  const total = CHECKOUT_OUTCOMES.reduce(
+    (sum, o) => sum + (counts.get(o.key) ?? 0),
+    0
+  )
+  return {
+    total,
+    rows: CHECKOUT_OUTCOMES.map((o) => {
+      const count = counts.get(o.key) ?? 0
+      return {
+        key: o.key,
+        label: o.label,
+        tone: o.tone,
+        count,
+        share: total > 0 ? count / total : null,
+      }
+    }),
+  }
+}
+
+export interface FirstPaymentFailureRow {
+  cause: string
+  label: string
+  count: number
+  share: number
+}
+
+export function firstPaymentFailureRows(
+  result: MetricsResult | undefined
+): FirstPaymentFailureRow[] {
+  if (!result) return []
+  const idx = indexColumns(result.columns)
+  const causeIdx =
+    idx.dims.find((d) => d.name === "decline_cause")?.index ?? -1
+  const countIdx =
+    idx.measures.find((m) => m.name === "failed_first_payments")?.index ?? -1
+  if (causeIdx < 0 || countIdx < 0) return []
+  const rows: { cause: string; count: number }[] = []
+  for (const r of result.rows) {
+    const cause = String(r[causeIdx] ?? "")
+    const count = Number(r[countIdx] ?? 0)
+    if (cause && Number.isFinite(count) && count > 0)
+      rows.push({ cause, count })
+  }
+  const total = rows.reduce((sum, r) => sum + r.count, 0)
+  return rows
+    .sort((a, b) => b.count - a.count)
+    .map((r) => ({
+      cause: r.cause,
+      label: DECLINE_CAUSE_LABELS[r.cause] ?? r.cause,
+      count: r.count,
+      share: total > 0 ? r.count / total : 0,
+    }))
 }
 
 export const reasonsQuery = (scope: Scope): QueryMetricsParams => ({

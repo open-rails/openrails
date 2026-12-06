@@ -77,6 +77,10 @@ const MEASURE_INFO: Record<string, string> = {
   authorization_rate: "Share of issuer-answered charges that were approved.",
   issuer_discretion_decline_rate:
     "Share of issuer-answered charges declined by the bank.",
+  processing_error_rate:
+    "Share of payment attempts that failed from PSP, network, or processing errors.",
+  merchant_refusal_rate:
+    "Share of payment attempts refused by merchant or gateway rules before reaching the issuer.",
   vamp_ratio: "Visa's fraud and dispute monitoring ratio.",
   refund_rate: "Refunds as a share of sales.",
   checkout_conversion_rate: "Share of started checkouts that were paid.",
@@ -97,6 +101,8 @@ const UNSPLIT_CHARGE = new Set([
   "attempts",
   "authorization_rate",
   "issuer_discretion_decline_rate",
+  "processing_error_rate",
+  "merchant_refusal_rate",
 ])
 const UNSPLIT_USAGE = new Set([
   "usage_charged",

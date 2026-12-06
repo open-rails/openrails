@@ -255,7 +255,7 @@ var billingCycleExpr = cadence.CycleLabelSQL("COALESCE(pr.billing_interval_hours
 
 // Dimensions is the dimension registry.
 var Dimensions = []Dimension{
-	{Name: "time", Description: "bucket by the query grain (auto|day|week|month|quarter|year), on the calendar of the merchant's accounting timezone"},
+	{Name: "time", Description: "bucket by the query grain (auto|hour|day|week|month|quarter|year), on the calendar of the merchant's accounting timezone"},
 	{Name: "currency", Description: "currency code; added implicitly when a money measure is grouped without a single-currency filter"},
 	{Name: "rail", Description: "payment rail: nmi, ccbill, stripe or solana"},
 	{Name: "psp", Description: "the PSP's id (psp_…), empty when none"},
@@ -1458,6 +1458,14 @@ var declared = []Measure{
 		Num: "attempts", NumSlice: Slice{"outcome": {"declined"}, "decline_cause": {"issuer", "fraud"}}, Den: "attempts", DenSlice: Slice{"outcome": {"approved", "declined"}},
 		Description: "declines at the issuer's discretion (do not honor, generic, not permitted, restricted, suspected fraud) / authorizations the issuer answered",
 		Formula:     "attempts(declined: issuer, fraud) / attempts(approved, declined)"},
+	{Name: "processing_error_rate", Class: ClassRatio, Unit: "ratio", Direction: DownIsGood,
+		Num: "attempts", NumSlice: Slice{"outcome": {"error"}}, Den: "attempts", DenSlice: Slice{"outcome": {"approved", "declined", "refused", "error"}},
+		Description: "attempts that errored before completing (PSP, network, vault, or processing outages) / all payment attempts; isolates processing failures excluded from authorization_rate",
+		Formula:     "attempts(error) / attempts(approved, declined, refused, error)"},
+	{Name: "merchant_refusal_rate", Class: ClassRatio, Unit: "ratio", Direction: DownIsGood,
+		Num: "attempts", NumSlice: Slice{"outcome": {"refused"}}, Den: "attempts", DenSlice: Slice{"outcome": {"approved", "declined", "refused", "error"}},
+		Description: "attempts refused by the merchant or its gateway (config, risk rules, or pre-issuer blocks) / all payment attempts; isolates merchant/gateway refusals excluded from authorization_rate",
+		Formula:     "attempts(refused) / attempts(approved, declined, refused, error)"},
 	{Name: "failed_first_payments", Class: ClassAdditive, Family: FamFirstPayments, Unit: "count", Direction: DownIsGood,
 		Description: "first purchases' card attempts (a customer's charge to start a subscription or buy, kind initial) that did not go through, by decline_cause; a suspected card tester's (card_testers) are left out. Product: the subscription's, its price's, else the first line of its invoice or checkout session",
 		Formula:     "COUNT(first-purchase attempts not approved, card testing left out)",

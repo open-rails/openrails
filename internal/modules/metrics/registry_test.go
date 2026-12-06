@@ -328,7 +328,7 @@ func TestSchemaForOpsFilteringAndReadsOps(t *testing.T) {
 	if !mixed.ReadsOps() {
 		t.Errorf("mixed business+ops plan: ReadsOps() = false, want true")
 	}
-	for _, name := range []string{"mrr", "open_incidents", "entry_arpa", "card_testers", "buyers", "checkout_loss_rate", "failed_first_payments"} {
+	for _, name := range []string{"mrr", "open_incidents", "entry_arpa", "card_testers", "buyers", "checkout_loss_rate", "failed_first_payments", "processing_error_rate", "merchant_refusal_rate"} {
 		plan, verr := ValidateAt(&Query{Measures: []string{name}, Range: &QueryRange{Last: "7d"}}, now)
 		if verr != nil {
 			t.Fatalf("ValidateAt(%s): %v", name, verr)
@@ -340,5 +340,94 @@ func TestSchemaForOpsFilteringAndReadsOps(t *testing.T) {
 	// Internalized entry_mrr is rejected as unknown_measure.
 	if _, verr := ValidateAt(&Query{Measures: []string{"entry_mrr"}, Range: &QueryRange{Last: "7d"}}, now); verr == nil {
 		t.Errorf("internalized entry_mrr was accepted by ValidateAt")
+	}
+}
+
+func TestProcessingErrorAndMerchantRefusalRates(t *testing.T) {
+	now := time.Date(2026, time.December, 6, 15, 30, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name    string
+		outcome string
+	}{
+		{name: "processing_error_rate", outcome: "'error'"},
+		{name: "merchant_refusal_rate", outcome: "'refused'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := measureByName[tc.name]
+			if m == nil {
+				t.Fatalf("%s missing from registry", tc.name)
+			}
+			if m.Internal || m.Group != GroupBusiness || m.Class != ClassRatio || m.Unit != "ratio" || m.Direction != DownIsGood {
+				t.Fatalf("%s metadata = %+v, want public GroupBusiness ClassRatio ratio DownIsGood", tc.name, m)
+			}
+			num := measureByName[m.Num]
+			den := measureByName[m.Den]
+			if num == nil || !num.Internal || !strings.Contains(num.Expr, tc.outcome) {
+				t.Fatalf("%s numerator = %+v, want internal measure filtering %s", tc.name, num, tc.outcome)
+			}
+			if den == nil || !den.Internal || !strings.Contains(den.Expr, "'approved', 'declined', 'refused', 'error'") {
+				t.Fatalf("%s denominator = %+v, want internal measure covering all four outcomes", tc.name, den)
+			}
+			if slices.Contains(m.Dims, "outcome") {
+				t.Errorf("%s should not be groupable by sliced dimension outcome", tc.name)
+			}
+			for _, dim := range []string{"psp", "rail", "kind"} {
+				if !slices.Contains(m.Dims, dim) {
+					t.Errorf("%s missing expected dimension %q", tc.name, dim)
+				}
+			}
+
+			plan, verr := ValidateAt(&Query{
+				Measures: []string{tc.name},
+				By:       []string{"time", "psp", "rail", "kind"},
+				Grain:    "hour",
+				Range:    &QueryRange{Last: "24h"},
+				Compare:  "previous_period",
+			}, now)
+			if verr != nil {
+				t.Fatalf("ValidateAt(%s hourly 24h): %v", tc.name, verr)
+			}
+			if plan.Grain != "hour" {
+				t.Errorf("plan.Grain = %q, want hour", plan.Grain)
+			}
+			if len(plan.Buckets) < 24 || len(plan.Buckets) > 25 {
+				t.Errorf("len(plan.Buckets) = %d, want 24 or 25 for trailing 24h", len(plan.Buckets))
+			}
+			stmts, err := compile(plan, uuid.New(), nil, delinquentSet{})
+			if err != nil {
+				t.Fatalf("compile(%s): %v", tc.name, err)
+			}
+			if len(stmts) != 1 || stmts[0].family != FamAttempts {
+				t.Fatalf("compile(%s): got %d stmts, want 1 over %s", tc.name, len(stmts), FamAttempts)
+			}
+			if !strings.Contains(stmts[0].sql, "date_trunc(") {
+				t.Errorf("compile(%s) missing date_trunc:\n%s", tc.name, stmts[0].sql)
+			}
+			if !regexp.MustCompile(`a\.merchant_id = \$\d`).MatchString(stmts[0].sql) {
+				t.Errorf("compile(%s) missing merchant scope:\n%s", tc.name, stmts[0].sql)
+			}
+			for n := range stmts[0].args {
+				if !regexp.MustCompile(`\$` + strconv.Itoa(n+1) + `\b`).MatchString(stmts[0].sql) {
+					t.Errorf("compile(%s) binds unused $%d:\n%s", tc.name, n+1, stmts[0].sql)
+				}
+			}
+		})
+	}
+
+	// Alert query shape: processing_error_rate + attempts together over last 24h compiles into one FamAttempts statement.
+	alertPlan, verr := ValidateAt(&Query{
+		Measures: []string{"processing_error_rate", "attempts"},
+		Range:    &QueryRange{Last: "24h"},
+	}, now)
+	if verr != nil {
+		t.Fatalf("ValidateAt(alert query): %v", verr)
+	}
+	alertStmts, err := compile(alertPlan, uuid.New(), nil, delinquentSet{})
+	if err != nil {
+		t.Fatalf("compile(alert query): %v", err)
+	}
+	if len(alertStmts) != 1 || alertStmts[0].family != FamAttempts {
+		t.Fatalf("compile(alert query): got %d stmts, want 1 over %s", len(alertStmts), FamAttempts)
 	}
 }

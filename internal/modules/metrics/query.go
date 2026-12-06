@@ -14,7 +14,7 @@ import (
 
 // Grains accepted for the time dimension; auto is day up to 45 days, week up
 // to 26 weeks, then month.
-var Grains = []string{"auto", "day", "week", "month", "quarter", "year"}
+var Grains = []string{"auto", "hour", "day", "week", "month", "quarter", "year"}
 
 // Compares are the comparison windows: the preceding window of equal length,
 // or the same window a year before.

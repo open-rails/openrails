@@ -41,7 +41,7 @@ func SchemaFor(includeOps bool) SchemaDoc {
 		Deferred: Deferred,
 		Caveats:  Caveats,
 		Limits:   SchemaLimits{MaxBuckets: MaxBuckets, MaxLimit: MaxLimit},
-		QueryShape: `POST body: {"measures":[...], "by":[dims incl "time"], "grain":"auto|day|week|month|quarter|year", ` +
+		QueryShape: `POST body: {"measures":[...], "by":[dims incl "time"], "grain":"auto|hour|day|week|month|quarter|year", ` +
 			`"range":{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} or {"last":"7d"} / {"last":"P7D"}, "filters":{dim:[values]}, ` +
 			`"order":[{"measure"|"dimension":name,"dir":"asc|desc"}], "limit":N, "compare":"previous_period|previous_year"}. ` +
 			`Dates are inclusive days in the merchant's accounting timezone (RFC3339 accepted, [from,to)); "last" is a relative trailing window ending today ` +
