@@ -1,3 +1,5 @@
+import { useMemo } from "react"
+import { useQuery } from "@tanstack/react-query"
 import {
   CreditCardIcon,
   DashboardCircleIcon,
@@ -9,6 +11,7 @@ import {
   Wrench01Icon,
 } from "@hugeicons/core-free-icons"
 import type { AdminAccess } from "@openrails/billing-ui/wire"
+import { useAdminContext } from "./context"
 import type { AdminNavItem } from "./shell/admin-shell"
 
 type Grant = (access: AdminAccess, usage: boolean) => boolean
@@ -153,4 +156,21 @@ export function billingNav(
       icon: Settings01Icon,
     },
   }
+}
+
+/**
+ * The billing pages the caller may open, for the host shell's sidebar; null
+ * until their access is known.
+ */
+export function useBillingNav(): {
+  items: AdminNavItem[]
+  settings: AdminNavItem
+} | null {
+  const { services, basePath } = useAdminContext()
+  const access = useQuery(services.adminQueries.access()).data
+  const usage = useQuery(services.adminQueries.config()).data?.usage ?? true
+  return useMemo(
+    () => (access ? billingNav(access, basePath, usage) : null),
+    [access, basePath, usage]
+  )
 }

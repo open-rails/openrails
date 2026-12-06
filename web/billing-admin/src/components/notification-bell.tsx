@@ -23,6 +23,12 @@ import { useMerchantConfig } from "#orba/lib/capabilities"
 // BELL_ITEMS is how many incidents the open bell lists.
 const BELL_ITEMS = 10
 
+/** The incidents bell, for the host shell's top bar. */
+export function BillingNotifications() {
+  const merchantConfig = useMerchantConfig()
+  return merchantConfig ? <NotificationBell /> : null
+}
+
 // The bell is the open incidents that need a person, neither acknowledged nor
 // snoozed, as the server filters them. One leaves it when it closes, by an
 // operator or by itself, or is acknowledged or snoozed. It is read when the

@@ -16,9 +16,15 @@ Requires React 18 or 19 (`>=18 <20`) and `@tanstack/react-query` (`>=5 <6`).
 
 ## Embedding billing pages
 
-`AdminShell` is the admin's shell (merchant switcher, sidebar navigation, top
-bar with breadcrumb, actions, and profile menu). `BillingAdmin` renders the
-billing pages alone, content only, inside your own shell or `AdminShell`:
+There are two ways to embed billing administration inside your own app:
+
+### Quick drop-in (`<BillingAdmin />`)
+
+Mount `<BillingAdmin />` directly at your billing route. By default
+(`navigationChrome="bar"`), it renders a compact built-in billing navigation
+bar (permission-filtered section links, active-section sub-navigation, and the
+`<BillingNotifications />` incident bell) above the active billing page, so
+staff can reach every billing sub-page without extra shell wiring:
 
 ```tsx
 import { BillingAdmin } from "@openrails/billing-admin"
@@ -33,11 +39,59 @@ import "@openrails/billing-admin/styles.css"
 />
 ```
 
-To put billing's navigation and incident bell in `AdminShell`, wrap it in
-`BillingAdminProvider` (same props) and render `BillingAdminPages` as the page;
-inside it `useBillingNav()` returns the Billing section's items and the
-merchant's Settings entry, and `BillingNotifications` renders the bell.
-`billingNav(access, basePath)` returns the same list for a custom shell.
+Pass `navigationChrome="none"` if you want `<BillingAdmin />` to render
+`<BillingAdminPages />` content-only.
+
+### Unified multi-domain host shell
+
+When composing billing alongside other admin domains (such as ContentKit or
+AuthKit) in `<AdminShell>` or your own custom sidebar, lift
+`<BillingAdminProvider>` above your shell so navigation and notifications live
+in the host shell while `<BillingAdminPages />` stays strictly content-only:
+
+```tsx
+import {
+  AdminShell,
+  BillingAdminPages,
+  BillingAdminProvider,
+  BillingNotifications,
+  useBillingNav,
+} from "@openrails/billing-admin"
+import "@openrails/billing-admin/styles.css"
+
+function HostShell({ navigation }: { navigation: BillingAdminNavigation }) {
+  const billing = useBillingNav()
+  const sections = billing
+    ? [
+        { label: "Billing", items: billing.items },
+        { label: "Settings", items: [billing.settings] },
+      ]
+    : []
+  return (
+    <AdminShell
+      navigation={navigation}
+      sections={sections}
+      loading={!billing}
+      actions={<BillingNotifications />}
+    >
+      <BillingAdminPages />
+    </AdminShell>
+  )
+}
+
+<BillingAdminProvider
+  baseUrl="/billing/v1"
+  auth={auth}
+  basePath="/admin/billing"
+  navigation={navigation}
+  appearance={{ theme: "inherit" }}
+>
+  <HostShell navigation={navigation} />
+</BillingAdminProvider>
+```
+
+`billingNav(access, basePath)` returns the same permission-filtered item list
+for custom shells rendered outside `<BillingAdminProvider>`.
 
 ## `AdminConsole`
 

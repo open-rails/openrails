@@ -25,17 +25,18 @@ import { AdminRouter, useLocation } from "./router"
 import { AdminPages, matchAdminRoute, preloadAdminPage } from "./routes"
 import { ConfirmProvider } from "./components/confirm"
 import { NoAccess } from "./components/no-access"
-import { NotificationBell } from "./components/notification-bell"
 import { PageSkeleton } from "./components/page-skeleton"
+import { StandaloneNavBar } from "./components/standalone-nav-bar"
 import { Toaster } from "./components/ui/sonner"
 import { RouteError } from "./components/route-error"
-import { hasAnyArea, useMerchantConfig } from "./lib/capabilities"
+import { hasAnyArea } from "./lib/capabilities"
 import { createAdminQueryClient } from "./lib/query-client"
 import { errorText } from "./lib/error-text"
-import { billingNav } from "./navigation"
-import type { AdminNavItem } from "./shell/admin-shell"
 import type { BillingAdminMerchant, BillingAdminProps } from "./types"
 import { useAdminTheme } from "./theme"
+
+export { BillingNotifications } from "./components/notification-bell"
+export { useBillingNav } from "./navigation"
 
 const merchantFrom = (
   merchant: string | BillingAdminMerchant
@@ -43,19 +44,25 @@ const merchantFrom = (
   typeof merchant === "string" ? { id: merchant, slug: merchant } : merchant
 
 /**
- * Staff billing pages inside the host's app: content only, beneath the
- * host's shell (AdminShell, or its own) at basePath.
+ * Drop-in staff billing administration at `basePath`. Renders a compact
+ * built-in billing navigation bar (permission-filtered links + incident bell)
+ * above `<BillingAdminPages />` by default (`navigationChrome="bar"`). Pass
+ * `navigationChrome="none"` for content-only rendering, or lift
+ * `<BillingAdminProvider>` above your own shell (`<AdminShell>` or custom
+ * sidebar) and render `<BillingAdminPages />` directly.
  */
 export function BillingAdmin(props: BillingAdminProps) {
+  const { className, style, navigationChrome = "bar", ...providerProps } = props
   const theme = useAdminTheme(props.appearance?.theme)
   return (
-    <BillingAdminProvider {...props}>
+    <BillingAdminProvider {...providerProps}>
       <div
         lang={props.language ?? "en"}
-        className={["orba", props.className].filter(Boolean).join(" ")}
+        className={["orba", className].filter(Boolean).join(" ")}
         data-orba-theme={theme}
-        style={{ ...appearanceStyle(props.appearance, "orba"), ...props.style }}
+        style={{ ...appearanceStyle(props.appearance, "orba"), ...style }}
       >
+        {navigationChrome !== "none" && <StandaloneNavBar />}
         <BillingAdminPages />
       </div>
     </BillingAdminProvider>
@@ -69,7 +76,10 @@ export function BillingAdmin(props: BillingAdminProps) {
  * shell around the pages shares them.
  */
 export function BillingAdminProvider(
-  props: Omit<BillingAdminProps, "className" | "style"> & {
+  props: Omit<
+    BillingAdminProps,
+    "className" | "style" | "navigationChrome"
+  > & {
     children: ReactNode
   }
 ) {
@@ -88,7 +98,10 @@ export function BillingAdminProvider(
 }
 
 function ProviderInstance(
-  props: Omit<BillingAdminProps, "className" | "style"> & {
+  props: Omit<
+    BillingAdminProps,
+    "className" | "style" | "navigationChrome"
+  > & {
     children: ReactNode
   }
 ) {
@@ -228,29 +241,6 @@ export const BillingAdminPages = memo(function BillingAdminPages() {
     </Fragment>
   )
 })
-
-/** The incidents bell, for the host shell's top bar. */
-export function BillingNotifications() {
-  const merchantConfig = useMerchantConfig()
-  return merchantConfig ? <NotificationBell /> : null
-}
-
-/**
- * The billing pages the caller may open, for the host shell's sidebar; null
- * until their access is known.
- */
-export function useBillingNav(): {
-  items: AdminNavItem[]
-  settings: AdminNavItem
-} | null {
-  const { services, basePath } = useAdminContext()
-  const access = useQuery(services.adminQueries.access()).data
-  const usage = useQuery(services.adminQueries.config()).data?.usage ?? true
-  return useMemo(
-    () => (access ? billingNav(access, basePath, usage) : null),
-    [access, basePath, usage]
-  )
-}
 
 /** A billing page's placeholders, beneath the host's shell, while its host connects. */
 export function BillingPageSkeleton(
