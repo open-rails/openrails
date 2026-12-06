@@ -934,6 +934,7 @@ func decideApply(s *LocalSubscription, snap *RemoteSnapshot, now time.Time, opts
 		CycleHours:         s.CycleHours,
 		CycleMonths:        s.CycleMonths,
 		Status:             s.Status,
+		CancelAtPeriodEnd:  s.CancelAtPeriodEnd,
 		Rail:               s.Rail,
 		CollectionPolicy:   s.CollectionPolicy,
 		RailSubscriptionID: s.RailSubscriptionID,
@@ -1351,8 +1352,8 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 // chargedAfterCancel: the provider charged a subscription after OpenRails
 // canceled it for good. An expired cancel is excluded: a later provider charge
 // proves that membership alive again.
-func chargedAfterCancel(status, cancelType string, canceledAt *time.Time, at time.Time) bool {
-	if status != string(models.StatusCanceled) || canceledAt == nil || !at.After(*canceledAt) {
+func chargedAfterCancel(status string, cancelAtPeriodEnd bool, cancelType string, canceledAt *time.Time, at time.Time) bool {
+	if (status != string(models.StatusCanceled) && !cancelAtPeriodEnd) || canceledAt == nil || !at.After(*canceledAt) {
 		return false
 	}
 	switch models.CancelType(cancelType) {
@@ -1425,7 +1426,7 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 			action.NextBillingAt = remote.NextBillingAt
 		}
 		t.recordCurrencyProvenance(action.Metadata, inherited, "inherited_from_subscription_price")
-		if chargedAfterCancel(sub.Status, sub.CancelType, sub.CanceledAt, t.OccurredAt) {
+		if chargedAfterCancel(sub.Status, sub.CancelAtPeriodEnd, sub.CancelType, sub.CanceledAt, t.OccurredAt) {
 			action.Metadata["refund_review"] = "charged after cancellation"
 			f.Severity = SeverityCritical
 			// A charge this pass does not record waits for a person, and

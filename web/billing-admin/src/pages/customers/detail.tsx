@@ -326,7 +326,9 @@ function CustomerSubscriptions({ customerId }: { customerId: string }) {
                   </TableCell>
                   <TableCell className="tabular-nums @max-[36rem]/page:whitespace-normal">
                     {formatDay(
-                      s.state === "ended" ? s.ended_at : s.current_period_ends_at
+                      s.status === "canceled"
+                        ? s.ended_at
+                        : s.current_period_ends_at
                     )}
                   </TableCell>
                 </LinkedTableRow>

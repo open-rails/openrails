@@ -23,7 +23,7 @@ func OwnerOf(sub *models.Subscription) lifecycle.Owner {
 
 // SnapshotOf is the part of the row the state machine decides on.
 func SnapshotOf(sub *models.Subscription) lifecycle.Snapshot {
-	s := lifecycle.Snapshot{Status: lifecycle.Status(sub.Status), Owner: OwnerOf(sub)}
+	s := lifecycle.Snapshot{Status: lifecycle.Status(sub.Status), Owner: OwnerOf(sub), CancelAtPeriodEnd: sub.CancelAtPeriodEnd}
 	if sub.CurrentPeriodEndsAt != nil {
 		s.PaidThrough = sub.CurrentPeriodEndsAt.UTC()
 	}
@@ -61,6 +61,7 @@ func Transition(sub *models.Subscription, ev lifecycle.Event, now time.Time) ([]
 
 func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, effects []lifecycle.Effect, now time.Time) {
 	sub.Status = models.SubscriptionStatus(next.Status)
+	sub.CancelAtPeriodEnd = next.CancelAtPeriodEnd
 	if !next.PaidThrough.Equal(before.PaidThrough) {
 		end := next.PaidThrough
 		sub.CurrentPeriodEndsAt = &end
@@ -71,20 +72,33 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 		}
 	}
 	switch {
+	case next.CancelAtPeriodEnd && !before.CancelAtPeriodEnd:
+		kind := modelCancelType(next.CancelKind)
+		canceled := now
+		sub.CancelType, sub.CanceledAt, sub.EndedAt = &kind, &canceled, nil
+	case next.CancelAtPeriodEnd:
+		kind := modelCancelType(next.CancelKind)
+		sub.CancelType, sub.EndedAt = &kind, nil
 	case next.Status == lifecycle.Canceled && before.Status != lifecycle.Canceled:
 		kind := modelCancelType(next.CancelKind)
-		ended, canceled := next.EndedAt, now
-		if ended.Before(canceled) {
-			canceled = ended
+		ended := next.EndedAt
+		sub.CancelType, sub.EndedAt = &kind, &ended
+		if sub.CanceledAt == nil {
+			canceled := now
+			if ended.Before(canceled) {
+				canceled = ended
+			}
+			sub.CanceledAt = &canceled
+		} else if sub.CanceledAt.After(ended) {
+			sub.CanceledAt = &ended
 		}
-		sub.CancelType, sub.EndedAt, sub.CanceledAt = &kind, &ended, &canceled
 	case next.Status == lifecycle.Canceled:
 		kind, ended := modelCancelType(next.CancelKind), next.EndedAt
 		sub.CancelType, sub.EndedAt = &kind, &ended
 		if sub.CanceledAt != nil && sub.CanceledAt.After(ended) {
 			sub.CanceledAt = &ended
 		}
-	case before.Status == lifecycle.Canceled:
+	case before.Status == lifecycle.Canceled || before.CancelAtPeriodEnd:
 		// A pending provider stop is superseded: the schedule bills a live row.
 		sub.CancelType, sub.EndedAt, sub.CanceledAt, sub.DeletionScheduledAt, sub.ProviderEndedAt = nil, nil, nil, nil, nil
 	}

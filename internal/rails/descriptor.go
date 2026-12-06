@@ -289,11 +289,12 @@ func autoBilledAlways(*models.Subscription) bool { return true }
 func cancelReversible(*models.Subscription, time.Time) CancelMode  { return CancelModeReversible }
 func cancelDestructive(*models.Subscription, time.Time) CancelMode { return CancelModeDestructive }
 
-// nmiCancelMode: reversible only while the subscription is canceled, its
-// deferred delete_subscription has not executed (the River finalizer clears
-// DeletionScheduledAt), and the paid period is still ahead.
+// nmiCancelMode: reversible only while the subscription is canceled or
+// scheduled to cancel at period end, its deferred delete_subscription has not
+// executed (the River finalizer clears DeletionScheduledAt), and the paid
+// period is still ahead.
 func nmiCancelMode(sub *models.Subscription, now time.Time) CancelMode {
-	if sub.Status != models.StatusCanceled {
+	if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
 		return CancelModeDestructive
 	}
 	if sub.DeletionScheduledAt == nil || sub.DeletionScheduledAt.IsZero() {

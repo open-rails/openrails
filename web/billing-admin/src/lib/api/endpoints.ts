@@ -94,8 +94,8 @@ export interface CustomerFilter {
 
 export interface SubscriptionFilters {
   status?: string
-  // state is a subscription's state as a merchant reads it (Subscription.state).
-  state?: string
+  // cancel_at_period_end "true" or "false" filters period-end cancellations.
+  cancel_at_period_end?: string
   // dunning "true" keeps the subscriptions past_due or awaiting_method.
   dunning?: string
   rail?: string

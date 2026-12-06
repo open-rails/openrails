@@ -205,7 +205,10 @@ export function SubscriptionsPanel({
             s.rail !== "solana" &&
             (s.collection_policy === "engine" ||
               s.collection_policy === "nmi_schedule")
-          const status = s.cancel_scheduled ? "cancel_scheduled" : s.status
+          const status =
+            s.cancel_at_period_end || s.cancel_scheduled
+              ? "cancel_scheduled"
+              : s.status
           const footer = renderSubscriptionFooter?.(s)
           return (
             <li

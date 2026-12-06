@@ -21,6 +21,7 @@ export function viewFilters(
     case "renewing_soon":
       return {
         status: "active",
+        cancel_at_period_end: "false",
         expires_before: utcDay(subscriptionViews.renewing_soon.days, now),
         sort: "current_period_ends_at",
       }

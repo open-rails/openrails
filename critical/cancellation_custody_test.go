@@ -451,8 +451,8 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 					// A canceled replacement paid through now still holds the slot.
 					status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+replacement.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 					require.Equal(t, http.StatusOK, status, string(raw))
-					replacementState = "canceled"
-					replacement = subscriptionState(t, a, replacement.ID, replacementState)
+					replacement = subscriptionState(t, a, replacement.ID, "active")
+					require.True(t, replacement.CancelAtPeriodEnd)
 				}
 				p.core.Reveal()
 				rt := embedded.Graph(a.engine).Runtime

@@ -42,7 +42,7 @@ func (h *SubscriptionCollectionHandler) keepUnresolvedRenewalAccess(ctx context.
 	if err != nil {
 		return err
 	}
-	if sub.Status != models.StatusActive {
+	if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd {
 		return nil
 	}
 	if policy, err := subscriptions.DunningPolicy(ctx, h.DB); err != nil || !policy.SuspendWhenHeld {
@@ -59,7 +59,7 @@ func (h *SubscriptionCollectionHandler) keepUnresolvedRenewalAccess(ctx context.
 		if err != nil {
 			return err
 		}
-		if sub.Status != models.StatusActive || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
+		if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
 			return nil
 		}
 		if policy, err := subscriptions.DunningPolicy(ctx, d); err != nil || !policy.SuspendWhenHeld {

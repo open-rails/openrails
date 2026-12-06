@@ -8,7 +8,13 @@ Recurring agreements between a customer and one price: start, renewal, cancel an
   `nmi_schedule` (NMI charges, OpenRails duns), `provider` (Stripe Billing or
   CCBill charge and retry; OpenRails mirrors).
 - **Status** (`lifecycle.Status`): `pending`, `active`, `past_due`,
-  `awaiting_method`, `unverified`, `canceled`; the middle four are live.
+  `awaiting_method`, `unverified`, `canceled`; the middle four are live. A
+  period-end cancellation keeps `status = active` with
+  `cancel_at_period_end = true` and `ended_at = NULL` until
+  `current_period_ends_at`, when the billing pass's
+  `openrails.subscription_period_end` scan transitions it to `canceled` with
+  `ended_at = current_period_ends_at` and emits its deferred
+  `subscription_ended` notice and `subscription.ended` host event.
 - **Unverified reason** (`subscriptions.unverified_reason`, `billing.UnverifiedReason`): `awaiting_provider` from entry until a read of the provider succeeds, then `unconfirmed` (the read could not tell). Only `unconfirmed` is at risk and escalates (`subscription.terms`, subject `unverified`).
 - **Renewal terms** (`PrepareRenewalTerms`): the subscription's price version (immutable: a terms edit writes the next one) for its seats, at its cadence; an engine renewal keeps the name and credit promise of its latest invoice line and counts a calendar cadence from its stored anchor (`subscriptions.calendar_anchor_at`: the purchase, the in-place upgrade, or the renewal where its current calendar cadence began, written with that period); a current period off that calendar renews nothing. A due plan change or price migration takes the new price's as they stand, a new calendar cadence counting from that renewal.
 - **Scheduled change** (the subscription's `pending_` columns): the one change of the customer's or staff's own awaiting renewal: a plan or seat change. Scheduling, canceling and applying it are `subscription_changes` of kind `pending_change`. A price migration's move is computed from its rule and reads as the scheduled change (`source` `migration`) while none of its own is pending ([catalog](catalog.md#moving-subscribers-to-other-prices-and-products)).

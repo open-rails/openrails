@@ -111,7 +111,7 @@ var errPullChangePending = errors.New("Solana pull waits for the subscription's 
 // pending. A plan change is prepared under the same lock and refused while
 // a pull is due or signed, so only one of them takes money for a period.
 func pullEpisodeState(ctx context.Context, d *db.DB, sub *models.Subscription, nextPullAt time.Time, agreement *Agreement) error {
-	if sub.Status == models.StatusCanceled || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.RailSubscriptionID != agreement.Row.SubscriptionPDA {
+	if sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.RailSubscriptionID != agreement.Row.SubscriptionPDA {
 		return errPullEpisodeOver
 	}
 	// The episode's due: its renewal invoice's next retry, else the period end.

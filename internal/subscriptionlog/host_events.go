@@ -36,10 +36,23 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 	ver := strconv.FormatInt(s.RowVersion, 10)
 	emittedSpecific := false
 
-	// Transition to canceled (and immediately ended if no future runway remains).
-	if old.Status != "canceled" && s.Status == "canceled" {
+	// Scheduled period-end cancellation: subscription stays active with
+	// cancel_at_period_end = true; subscription.ended waits until period end.
+	if !old.CancelAtPeriodEnd && s.CancelAtPeriodEnd {
 		if err := emit(billing.HostEventSubscriptionCanceled, "subscription.canceled:"+s.ID.String()+":"+ver); err != nil {
 			return err
+		}
+		emittedSpecific = true
+	}
+
+	// Transition to canceled (immediate cancel, expiry, chargeback, or
+	// period-end finalization). A scheduled period-end cancellation already
+	// emitted subscription.canceled when scheduled.
+	if old.Status != "canceled" && s.Status == "canceled" {
+		if !old.CancelAtPeriodEnd {
+			if err := emit(billing.HostEventSubscriptionCanceled, "subscription.canceled:"+s.ID.String()+":"+ver); err != nil {
+				return err
+			}
 		}
 		emittedSpecific = true
 		if subscriptionEndedAt(s, at) {
@@ -57,8 +70,8 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 		emittedSpecific = true
 	}
 
-	// Resumed from canceled back to active.
-	if old.Status == "canceled" && s.Status == "active" {
+	// Resumed from canceled or scheduled period-end cancellation back to active.
+	if (old.Status == "canceled" || old.CancelAtPeriodEnd) && s.Status == "active" && !s.CancelAtPeriodEnd {
 		if err := emit(billing.HostEventSubscriptionResumed, "subscription.resumed:"+s.ID.String()+":"+ver); err != nil {
 			return err
 		}
@@ -88,7 +101,7 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 		emittedSpecific = true
 	}
 
-	otherChanged := old.Status != s.Status || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt)
+	otherChanged := old.Status != s.Status || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt)
 	if termsChanged || (!emittedSpecific && otherChanged) {
 		if err := emit(billing.HostEventSubscriptionUpdated, "subscription.updated:"+s.ID.String()+":"+ver); err != nil {
 			return err
@@ -127,6 +140,7 @@ func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 		CustomerID:            billing.CustomerID(s.CustomerID),
 		ProductID:             billing.ProductID(s.ProductID),
 		Status:                billing.SubscriptionStatus(s.Status),
+		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		Quantity:              s.Quantity,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,

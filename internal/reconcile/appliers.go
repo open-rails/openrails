@@ -68,7 +68,7 @@ func (w *PGLocalWriter) BackfillPayment(ctx context.Context, a BackfillPaymentAc
 		if sub.CancelType != nil {
 			cancelType = string(*sub.CancelType)
 		}
-		if chargedAfterCancel(string(sub.Status), cancelType, sub.CanceledAt, a.PurchasedAt) {
+		if chargedAfterCancel(string(sub.Status), sub.CancelAtPeriodEnd, cancelType, sub.CanceledAt, a.PurchasedAt) {
 			if err := RaiseRefundAfterCancel(ctx, d, sub, a.TransactionID); err != nil {
 				return err
 			}

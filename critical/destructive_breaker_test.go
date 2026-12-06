@@ -686,7 +686,9 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Equal(t, map[int]int{http.StatusOK: 3, http.StatusTooManyRequests: 3}, statuses)
 		canceled := 0
 		for _, m := range members {
-			if statusOf(t, a.alpha, m.sub) == billing.SubscriptionCanceled {
+			sub, err := a.alpha.Subscriptions().Get(t.Context(), m.sub)
+			require.NoError(t, err)
+			if sub.Status == billing.SubscriptionActive && sub.CancelAtPeriodEnd {
 				canceled++
 			}
 		}

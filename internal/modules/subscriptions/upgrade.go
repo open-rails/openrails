@@ -58,12 +58,16 @@ func qualifyReplacedMembership(ctx context.Context, d *db.DB, sub *models.Subscr
 		return ErrUpgradeReplacedChanged
 	}
 	if !admission {
-		if sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && (sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser) {
+		userCanceled := (sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd) && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUser
+		if (!sub.CancelAtPeriodEnd && sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) && !userCanceled {
+			return ErrUpgradeReplacedChanged
+		}
+		if sub.CancelAtPeriodEnd && !userCanceled {
 			return ErrUpgradeReplacedChanged
 		}
 		return nil
 	}
-	if sub.Status != models.StatusActive || !r.PeriodEnd.After(terms.AcceptedAt) || sub.DeletionScheduledAt != nil {
+	if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd || !r.PeriodEnd.After(terms.AcceptedAt) || sub.DeletionScheduledAt != nil {
 		return ErrUpgradeRenewalDue
 	}
 	if charged, err := PaymentMethodOf(ctx, d.Gen(ctx), sub); err != nil {
@@ -181,6 +185,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 		sub.CalendarAnchorAt = nil
 	}
 	sub.Status = models.StatusActive
+	sub.CancelAtPeriodEnd = false
 	sub.CancelType = nil
 	sub.CanceledAt = nil
 	sub.EndedAt = nil
@@ -285,7 +290,7 @@ func (s *SubscriptionLifecycleService) ChangeTierInPlaceTx(ctx context.Context, 
 		return err
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine || sub.RailSubscriptionID != c.RailSubscriptionID || sub.PriceID != c.FromPriceID ||
-		sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(c.PeriodEnd) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) {
+		sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(c.PeriodEnd) || sub.CancelAtPeriodEnd || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) {
 		return fmt.Errorf("subscription changed since the tier change was accepted; the provider schedule already bills the new amount")
 	}
 	if c.Downgrade {

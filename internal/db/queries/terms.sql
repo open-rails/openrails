@@ -53,5 +53,5 @@ ORDER BY subject;
 -- A price's live subscriptions with provider terms.
 SELECT id, psp_id, quantity FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = sqlc.arg(price_id)::uuid AND deleted_at IS NULL
-  AND status <> 'canceled' AND terms_source IS NOT NULL
+  AND status <> 'canceled' AND NOT cancel_at_period_end AND terms_source IS NOT NULL
 ORDER BY id;

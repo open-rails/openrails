@@ -71,30 +71,41 @@ func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID,
 	}
 	return database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
-		if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
-			ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+product.String()+":"+closedAt.Format(time.RFC3339Nano)),
-			CustomerID: customer,
-			EventType:  models.NotificationSubscriptionEnded,
-			CreatedAt:  now,
-			Data: models.NotificationData{
-				Reason:         string(SubscriptionEndReasonAccessEnded),
-				EndedAt:        &closedAt,
-				AccessEnded:    true,
-				ProductID:      product,
-				Source:         source,
-				SubscriptionID: subscription,
-			},
-		}); err != nil {
-			return err
-		}
-		if subscription.IsZero() {
-			return nil
-		}
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return err
 		}
 		q := txdb.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		already, err := q.SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{
+			MerchantID: mid.UUID(), CustomerID: customer, ProductID: product.String(), Since: closedAt,
+		})
+		if err != nil {
+			return err
+		}
+		if !already {
+			if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
+				ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+product.String()+":"+closedAt.Format(time.RFC3339Nano)),
+				CustomerID: customer,
+				EventType:  models.NotificationSubscriptionEnded,
+				CreatedAt:  now,
+				Data: models.NotificationData{
+					Reason:         string(SubscriptionEndReasonAccessEnded),
+					EndedAt:        &closedAt,
+					AccessEnded:    true,
+					ProductID:      product,
+					Source:         source,
+					SubscriptionID: subscription,
+				},
+			}); err != nil {
+				return err
+			}
+		}
+		if subscription.IsZero() {
+			return nil
+		}
 		sub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: subscription.UUID()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil

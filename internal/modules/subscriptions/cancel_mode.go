@@ -95,11 +95,14 @@ func periodEndsInFuture(sub *models.Subscription, now time.Time) bool {
 	return sub.CurrentPeriodEndsAt.After(now)
 }
 
-// CancelScheduled reports whether a subscription is canceled but still paid
-// through the current period, regardless of whether the cancel can be undone.
+// CancelScheduled reports whether a subscription is scheduled to cancel at the
+// end of its current paid period, regardless of whether the cancel can be undone.
 func CancelScheduled(sub *models.Subscription, now time.Time) bool {
 	if sub == nil {
 		return false
+	}
+	if sub.CancelAtPeriodEnd {
+		return true
 	}
 	if sub.Status != models.StatusCanceled {
 		return false
@@ -111,8 +114,8 @@ func CancelScheduled(sub *models.Subscription, now time.Time) bool {
 var ErrNotResumable = apperr.New(http.StatusBadRequest, billing.CodeInvalidParam, "subscription can no longer be resumed")
 
 // Resumable is the one resume gate (handler, worker, DTO and facade): the
-// cancel is reversible on this rail, the subscription is canceled, and its
-// paid period is still in the future.
+// cancel is reversible on this rail, the subscription is scheduled to cancel
+// (or canceled with paid runway), and its paid period is still in the future.
 func Resumable(sub *models.Subscription, now time.Time) bool {
 	if sub == nil {
 		return false
@@ -135,7 +138,7 @@ func Resumable(sub *models.Subscription, now time.Time) bool {
 	if CancelModeFor(sub, now) != CancelModeReversible {
 		return false
 	}
-	if sub.Status != models.StatusCanceled {
+	if !sub.CancelAtPeriodEnd && sub.Status != models.StatusCanceled {
 		return false
 	}
 	return periodEndsInFuture(sub, now)

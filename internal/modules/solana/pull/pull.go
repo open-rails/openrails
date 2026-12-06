@@ -143,7 +143,7 @@ func (h *Handler) CheckRelevance(ctx context.Context, intent gen.BillingProvider
 		}
 		return intents.Relevance{}, err
 	}
-	if sub.Status == models.StatusCanceled {
+	if sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd {
 		return intents.SupersededBy("solana subscription canceled"), nil
 	}
 	// The episode's due: its renewal invoice's next retry, else the period end.

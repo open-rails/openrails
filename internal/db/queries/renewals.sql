@@ -82,7 +82,7 @@ WITH due AS (
      WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
        AND (sqlc.narg(subscription_ids)::uuid[] IS NULL OR s.id = ANY(sqlc.narg(subscription_ids)::uuid[]))
        AND (sqlc.narg(dues)::timestamptz[] IS NULL OR s.current_period_ends_at = ANY(sqlc.narg(dues)::timestamptz[]))
-       AND s.collection_policy = 'engine' AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
+       AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
        AND s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN sqlc.arg(solana_deadline_seconds)::float8 ELSE sqlc.arg(engine_deadline_seconds)::float8 END) <= sqlc.arg(now)::timestamptz
        AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a
                         WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.renewal_due_at = s.current_period_ends_at)

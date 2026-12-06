@@ -159,7 +159,7 @@ func (q *Queries) ListOpenIncidentSubjects(ctx context.Context, arg ListOpenInci
 const listPriceTermsSubscriptions = `-- name: ListPriceTermsSubscriptions :many
 SELECT id, psp_id, quantity FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND price_id = $2::uuid AND deleted_at IS NULL
-  AND status <> 'canceled' AND terms_source IS NOT NULL
+  AND status <> 'canceled' AND NOT cancel_at_period_end AND terms_source IS NOT NULL
 ORDER BY id
 `
 

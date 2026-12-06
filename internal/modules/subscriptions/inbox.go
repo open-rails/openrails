@@ -48,7 +48,7 @@ func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
-	if err != nil || sub.CustomerID != n.CustomerID || sub.Status != string(models.StatusActive) {
+	if err != nil || sub.CustomerID != n.CustomerID || sub.Status != string(models.StatusActive) || sub.CancelAtPeriodEnd {
 		return err
 	}
 	if renewal {
@@ -87,15 +87,16 @@ func clearedNotices(sub *models.Subscription, from models.SubscriptionStatus, ca
 	to := sub.Status
 	var kinds []string
 	unpaid := inDunningStatus(from) || from == models.StatusUnverified
+	canceling := to == models.StatusCanceled || (sub.CancelAtPeriodEnd && !sub.LoadedCancelAtPeriodEnd())
 	switch {
-	case from == to:
+	case from == to && !canceling:
 	case to == models.StatusActive || to == models.StatusCanceled:
 		if unpaid {
 			kinds = append(kinds, noticeFailed, noticeCard)
-		} else if to == models.StatusCanceled && cardAsked {
+		} else if canceling && cardAsked {
 			kinds = append(kinds, noticeCard)
 		}
-		if to == models.StatusActive && (unpaid || from == models.StatusCanceled) {
+		if to == models.StatusActive && !sub.CancelAtPeriodEnd && (unpaid || from == models.StatusCanceled) {
 			kinds = append(kinds, noticeEnded)
 		}
 	case from == models.StatusAwaitingMethod && to == models.StatusPastDue:
@@ -111,11 +112,12 @@ func clearedNotices(sub *models.Subscription, from models.SubscriptionStatus, ca
 // subscriptionNoticesCleared is clearedNotices of sub's unsaved change.
 func subscriptionNoticesCleared(ctx context.Context, d *db.DB, sub *models.Subscription) ([]notice.Ref, error) {
 	from := sub.LoadedStatus()
-	if from == sub.Status {
+	canceling := sub.CancelAtPeriodEnd && !sub.LoadedCancelAtPeriodEnd()
+	if from == sub.Status && !canceling {
 		return nil, nil
 	}
 	asked := false
-	if sub.Status == models.StatusCanceled && from == models.StatusActive {
+	if (sub.Status == models.StatusCanceled || canceling) && from == models.StatusActive {
 		var err error
 		if asked, err = notificationinbox.Open(ctx, d.Gen(ctx), sub.CustomerID, notice.Subscription(sub.ID, noticeCard)); err != nil {
 			return nil, err

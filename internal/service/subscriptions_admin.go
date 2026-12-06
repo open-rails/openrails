@@ -40,12 +40,12 @@ func (s *Service) ListSubscriptions(ctx context.Context, p billing.SubscriptionL
 	}
 	defer release()
 	filters := subscriptions.GetSubscriptionsFilters{
-		CustomerID: p.CustomerID, Status: string(p.Status), PriceID: p.PriceID, Rail: string(p.Rail),
+		CustomerID: p.CustomerID, Status: string(p.Status), CancelAtPeriodEnd: p.CancelAtPeriodEnd, PriceID: p.PriceID, Rail: string(p.Rail),
 		CreatedAfter: timeutil.Instant(p.CreatedAfter), CreatedBefore: timeutil.Instant(p.CreatedBefore), CanceledAfter: timeutil.Instant(p.CanceledAfter),
 		CanceledBefore: timeutil.Instant(p.CanceledBefore), ExpiresBefore: timeutil.Instant(p.ExpiresBefore),
 		ScheduledChangeBefore: timeutil.Instant(p.ScheduledChangeBefore), AtRisk: p.AtRisk, RiskReason: p.RiskReason,
 		Dunning: p.Dunning, Sort: p.Sort,
-		State: p.State, ProductID: p.ProductID, StartedAfter: timeutil.Instant(p.StartedAfter), StartedBefore: timeutil.Instant(p.StartedBefore),
+		ProductID: p.ProductID, StartedAfter: timeutil.Instant(p.StartedAfter), StartedBefore: timeutil.Instant(p.StartedBefore),
 		IDs: uuidutil.Of(ids),
 	}
 	subs, err := svc.ListSubscriptions(ctx, filters, p.PageRequest)

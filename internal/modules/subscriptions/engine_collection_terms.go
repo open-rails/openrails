@@ -168,7 +168,7 @@ func EngineCollectionDue(sub *models.Subscription, next *time.Time, at time.Time
 
 // EngineRenewalDue reports a live engine renewal whose period has ended.
 func EngineRenewalDue(sub *models.Subscription, at time.Time) bool {
-	return sub != nil && sub.CanceledAt == nil && sub.DeletionScheduledAt == nil && sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(at) &&
+	return sub != nil && !sub.CancelAtPeriodEnd && sub.CanceledAt == nil && sub.DeletionScheduledAt == nil && sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(at) &&
 		(sub.Status == models.StatusActive || sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod)
 }
 

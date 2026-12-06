@@ -46,11 +46,12 @@ const (
 	CancelTypeUnknown    CancelType = "unknown"    // Its source recorded the end, not why
 )
 
-// CancelFinal reports a canceled subscription no resume undoes: a merchant's
-// cancel (account deletion included), a chargeback's, one its provider
-// confirmed, a start that never paid, or one OpenRails ended at its provider.
+// CancelFinal reports a canceled or period-end-canceling subscription no resume
+// undoes: a merchant's cancel (account deletion included), a chargeback's, one
+// its provider confirmed, a start that never paid, or one OpenRails ended at
+// its provider.
 func (s *Subscription) CancelFinal() bool {
-	if s == nil || s.Status != StatusCanceled {
+	if s == nil || (s.Status != StatusCanceled && !s.CancelAtPeriodEnd) {
 		return false
 	}
 	if s.ProviderEndedAt != nil {
@@ -126,7 +127,8 @@ type Subscription struct {
 	AccessDurationHoursSnapshot   *int `json:"access_duration_hours_snapshot"`
 	ProviderAccessDefaultSnapshot bool `json:"provider_access_default_snapshot"`
 
-	Status SubscriptionStatus `json:"status"`
+	Status            SubscriptionStatus `json:"status"`
+	CancelAtPeriodEnd bool               `json:"cancel_at_period_end"`
 	// StartedAt is when it began: as its provider states it, else the
 	// earliest evidence OpenRails holds. nil only until a read of its
 	// provider settles it (an import awaiting its first read).
@@ -222,6 +224,7 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 	}
 	s.updateCurrentPeriods(time.Duration(*cycleHours) * time.Hour)
 
+	s.CancelAtPeriodEnd = false
 	s.EndedAt = nil
 	s.CancelType = nil
 	s.CanceledAt = nil
@@ -256,6 +259,7 @@ func (s *Subscription) Validate(amountCents int64, now time.Time) error {
 // it was, so it never makes a staff cancel decided on it stale.
 type Lifecycle struct {
 	status                 SubscriptionStatus
+	cancelAtPeriodEnd      bool
 	periodStart, periodEnd time.Time
 	cancelType             CancelType
 	canceledAt, endedAt    time.Time
@@ -263,7 +267,7 @@ type Lifecycle struct {
 
 // Lifecycle is s's lifecycle state.
 func (s *Subscription) Lifecycle() Lifecycle {
-	f := Lifecycle{status: s.Status}
+	f := Lifecycle{status: s.Status, cancelAtPeriodEnd: s.CancelAtPeriodEnd}
 	if s.CurrentPeriodStartsAt != nil {
 		f.periodStart = s.CurrentPeriodStartsAt.UTC()
 	}
@@ -292,12 +296,16 @@ func (s *Subscription) RememberLifecycle() {
 // subscription that was live and not canceling when read: it left the live
 // statuses or began canceling.
 func (s *Subscription) StoppedBilling() bool {
-	billing := func(f Lifecycle) bool { return f.status.Live() && f.canceledAt.IsZero() }
+	billing := func(f Lifecycle) bool { return f.status.Live() && !f.cancelAtPeriodEnd && f.canceledAt.IsZero() }
 	return billing(s.loaded) && !billing(s.Lifecycle())
 }
 
 // LoadedStatus is the status as persisted when the lifecycle was remembered.
 func (s *Subscription) LoadedStatus() SubscriptionStatus { return s.loaded.status }
+
+// LoadedCancelAtPeriodEnd is whether cancel_at_period_end was set when the
+// lifecycle was remembered.
+func (s *Subscription) LoadedCancelAtPeriodEnd() bool { return s.loaded.cancelAtPeriodEnd }
 
 // LoadedPeriodEnd is the paid-through the row was read at.
 func (s *Subscription) LoadedPeriodEnd() time.Time { return s.loaded.periodEnd }

@@ -73,7 +73,7 @@ func (h *CCBillCancelAdapter) CheckRelevance(ctx context.Context, intent gen.Bil
 		}
 		return intents.Relevance{}, err
 	}
-	if sub.Status != models.StatusCanceled {
+	if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
 		return intents.SupersededBy(fmt.Sprintf("subscription no longer canceled (status=%s) — reactivated", sub.Status)), nil
 	}
 	return intents.StillRelevant(), nil

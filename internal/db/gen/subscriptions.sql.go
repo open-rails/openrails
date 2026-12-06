@@ -17,7 +17,7 @@ UPDATE billing.subscriptions SET payment_method_id = NULL, row_version = row_ver
 WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[]) AND rail = 'stripe'
   AND psp_id = $4::uuid AND payment_method_id = $5::uuid
   AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type ClearStripePaymentMethodSubscriptionsParams struct {
@@ -94,6 +94,7 @@ func (q *Queries) ClearStripePaymentMethodSubscriptions(ctx context.Context, arg
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -113,7 +114,7 @@ WHERE merchant_id=$2::uuid AND id=$3::uuid
   AND rail_subscription_key=billing.rail_subscription_key(rail, $5::text)
   AND deleted_at IS NULL
   AND deletion_scheduled_at IS NOT NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type ClearSubscriptionDeletionMarkerParams struct {
@@ -191,6 +192,7 @@ func (q *Queries) ClearSubscriptionDeletionMarker(ctx context.Context, arg Clear
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -206,7 +208,7 @@ const countPriceCohort = `-- name: CountPriceCohort :many
 SELECT sub.price_id, sub.rail, sub.collection_policy, sub.psp_id, (sub.rail_subscription_id IS NOT NULL)::boolean AS has_rail_reference, count(*) AS subscriptions
 FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.price_id = ANY($2::uuid[])
-  AND sub.status IN ('active', 'past_due', 'awaiting_method')
+  AND sub.status IN ('active', 'past_due', 'awaiting_method') AND NOT sub.cancel_at_period_end
   AND sub.deleted_at IS NULL
 GROUP BY 1, 2, 3, 4, 5
 `
@@ -258,7 +260,7 @@ const createSubscription = `-- name: CreateSubscription :one
 
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
-    access_duration_hours_snapshot, provider_access_default_snapshot, status, started_at,
+    access_duration_hours_snapshot, provider_access_default_snapshot, status, cancel_at_period_end, started_at,
     ended_at, current_period_starts_at, current_period_ends_at, rail,
     rail_subscription_id, payment_method_id,
     cancel_type, canceled_at, deletion_scheduled_at, provider_order_ref,
@@ -268,20 +270,21 @@ INSERT INTO billing.subscriptions (
     $1, $5::uuid, $2, $3, $4,
     $6::int, $7::boolean,
     COALESCE(NULLIF($8::text, ''), 'pending'),
-    $9::timestamptz,
-    $10, $11, $12,
-    $13, NULLIF($14::text, ''),
-    $15,
-    $16, $17,
-    $18, $19::text,
-    $20::timestamptz, $21::timestamptz,
-    $22::uuid,
-    COALESCE(NULLIF($23::text, ''), 'provider'), $24::boolean,
-    $25::int,
+    $9::boolean,
+    $10::timestamptz,
+    $11, $12, $13,
+    $14, NULLIF($15::text, ''),
+    $16,
+    $17, $18,
+    $19, $20::text,
+    $21::timestamptz, $22::timestamptz,
+    $23::uuid,
+    COALESCE(NULLIF($24::text, ''), 'provider'), $25::boolean,
+    $26::int,
     CASE WHEN $8::text = 'unverified' THEN 'awaiting_provider' END,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = $5::uuid AND p.id = $3 FOR SHARE),
-    $26::timestamptz
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at
+    $27::timestamptz
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type CreateSubscriptionParams struct {
@@ -293,6 +296,7 @@ type CreateSubscriptionParams struct {
 	AccessDurationHoursSnapshot   *int32
 	ProviderAccessDefaultSnapshot bool
 	Status                        string
+	CancelAtPeriodEnd             bool
 	StartedAt                     *time.Time
 	EndedAt                       *time.Time
 	CurrentPeriodStartsAt         *time.Time
@@ -327,6 +331,7 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 		arg.AccessDurationHoursSnapshot,
 		arg.ProviderAccessDefaultSnapshot,
 		arg.Status,
+		arg.CancelAtPeriodEnd,
 		arg.StartedAt,
 		arg.EndedAt,
 		arg.CurrentPeriodStartsAt,
@@ -397,12 +402,13 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 		&i.PendingAt,
 		&i.TierChangeReceipt,
 		&i.CalendarAnchorAt,
+		&i.CancelAtPeriodEnd,
 	)
 	return i, err
 }
 
 const getActiveSubscriptionByCustomerAt = `-- name: GetActiveSubscriptionByCustomerAt :one
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions sub
 WHERE sub.merchant_id = $2::uuid AND sub.customer_id = $1
   AND sub.status = 'active'
   AND (sub.current_period_ends_at IS NULL OR sub.current_period_ends_at > $3::timestamptz)
@@ -470,12 +476,13 @@ func (q *Queries) GetActiveSubscriptionByCustomerAt(ctx context.Context, arg Get
 		&i.PendingAt,
 		&i.TierChangeReceipt,
 		&i.CalendarAnchorAt,
+		&i.CancelAtPeriodEnd,
 	)
 	return i, err
 }
 
 const getInitialMembershipForArchive = `-- name: GetInitialMembershipForArchive :one
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions
 WHERE merchant_id=$1::uuid AND id=$2::uuid
 `
 
@@ -537,12 +544,13 @@ func (q *Queries) GetInitialMembershipForArchive(ctx context.Context, arg GetIni
 		&i.PendingAt,
 		&i.TierChangeReceipt,
 		&i.CalendarAnchorAt,
+		&i.CancelAtPeriodEnd,
 	)
 	return i, err
 }
 
 const getInitialMembershipForUpdate = `-- name: GetInitialMembershipForUpdate :one
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions
 WHERE merchant_id=$1::uuid AND id=$2::uuid
 FOR NO KEY UPDATE
 `
@@ -606,12 +614,13 @@ func (q *Queries) GetInitialMembershipForUpdate(ctx context.Context, arg GetInit
 		&i.PendingAt,
 		&i.TierChangeReceipt,
 		&i.CalendarAnchorAt,
+		&i.CancelAtPeriodEnd,
 	)
 	return i, err
 }
 
 const getLifecycleSubscriptionByCustomerAndProduct = `-- name: GetLifecycleSubscriptionByCustomerAndProduct :one
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions sub
 WHERE sub.merchant_id = $3::uuid AND sub.customer_id = $1
   AND sub.product_id = $2
   AND sub.status IN ('active', 'pending', 'past_due', 'awaiting_method')
@@ -680,12 +689,13 @@ func (q *Queries) GetLifecycleSubscriptionByCustomerAndProduct(ctx context.Conte
 		&i.PendingAt,
 		&i.TierChangeReceipt,
 		&i.CalendarAnchorAt,
+		&i.CancelAtPeriodEnd,
 	)
 	return i, err
 }
 
 const getSubscriptionByID = `-- name: GetSubscriptionByID :one
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions WHERE subscriptions.merchant_id = $2::uuid AND id = $1
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions WHERE subscriptions.merchant_id = $2::uuid AND id = $1
   AND deleted_at IS NULL
 `
 
@@ -747,12 +757,13 @@ func (q *Queries) GetSubscriptionByID(ctx context.Context, arg GetSubscriptionBy
 		&i.PendingAt,
 		&i.TierChangeReceipt,
 		&i.CalendarAnchorAt,
+		&i.CancelAtPeriodEnd,
 	)
 	return i, err
 }
 
 const getSubscriptionByIDForUpdate = `-- name: GetSubscriptionByIDForUpdate :one
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions WHERE subscriptions.merchant_id = $2::uuid AND id = $1
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions WHERE subscriptions.merchant_id = $2::uuid AND id = $1
   AND deleted_at IS NULL
 FOR NO KEY UPDATE
 `
@@ -819,12 +830,13 @@ func (q *Queries) GetSubscriptionByIDForUpdate(ctx context.Context, arg GetSubsc
 		&i.PendingAt,
 		&i.TierChangeReceipt,
 		&i.CalendarAnchorAt,
+		&i.CancelAtPeriodEnd,
 	)
 	return i, err
 }
 
 const getSubscriptionByPSPSubID = `-- name: GetSubscriptionByPSPSubID :one
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.psp_id = $2::uuid
   AND sub.rail = $3::text
   AND sub.rail_subscription_key = billing.rail_subscription_key($3::text, $4::text)
@@ -897,12 +909,13 @@ func (q *Queries) GetSubscriptionByPSPSubID(ctx context.Context, arg GetSubscrip
 		&i.PendingAt,
 		&i.TierChangeReceipt,
 		&i.CalendarAnchorAt,
+		&i.CancelAtPeriodEnd,
 	)
 	return i, err
 }
 
 const getSubscriptionByPSPSubIDForUpdate = `-- name: GetSubscriptionByPSPSubIDForUpdate :one
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.psp_id = $2::uuid
   AND sub.rail = $3::text
   AND sub.rail_subscription_key = billing.rail_subscription_key($3::text, $4::text)
@@ -978,12 +991,13 @@ func (q *Queries) GetSubscriptionByPSPSubIDForUpdate(ctx context.Context, arg Ge
 		&i.PendingAt,
 		&i.TierChangeReceipt,
 		&i.CalendarAnchorAt,
+		&i.CancelAtPeriodEnd,
 	)
 	return i, err
 }
 
 const getSubscriptionByProviderOrderRef = `-- name: GetSubscriptionByProviderOrderRef :one
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.psp_id = $2::uuid
   AND sub.provider_order_ref = $3::text AND sub.deleted_at IS NULL
 LIMIT 1
@@ -1048,6 +1062,7 @@ func (q *Queries) GetSubscriptionByProviderOrderRef(ctx context.Context, arg Get
 		&i.PendingAt,
 		&i.TierChangeReceipt,
 		&i.CalendarAnchorAt,
+		&i.CancelAtPeriodEnd,
 	)
 	return i, err
 }
@@ -1056,7 +1071,7 @@ const linkImportedSubscriptionPaymentMethod = `-- name: LinkImportedSubscription
 UPDATE billing.subscriptions SET payment_method_id = $1::uuid, row_version = row_version + 1
 WHERE id = $2::uuid AND merchant_id = $3::uuid AND payment_method_id IS NULL
   AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type LinkImportedSubscriptionPaymentMethodParams struct {
@@ -1124,6 +1139,7 @@ func (q *Queries) LinkImportedSubscriptionPaymentMethod(ctx context.Context, arg
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -1190,7 +1206,7 @@ FROM (
        AND i.next_collection_attempt_at <= $1::timestamptz
        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
        AND i.period_starts_at = s.current_period_ends_at
-       AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due') AND s.rail = ANY($2::text[])
+       AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status IN ('active', 'past_due') AND s.rail = ANY($2::text[])
        AND (s.collection_policy = 'nmi_schedule' OR $3::boolean)
        AND NOT EXISTS (
              SELECT 1 FROM billing.provider_intents p
@@ -1204,7 +1220,7 @@ FROM (
     SELECT s.merchant_id
       FROM billing.subscriptions s
      WHERE $3::boolean
-       AND s.collection_policy = 'engine' AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
+       AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
        AND s.current_period_ends_at <= $1::timestamptz
        AND s.rail = ANY($2::text[])
        AND NOT EXISTS (
@@ -1226,7 +1242,7 @@ FROM (
      WHERE i.status = 'open' AND i.dunning_ends_at <= $1::timestamptz
        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
        AND i.period_starts_at = s.current_period_ends_at
-       AND s.deleted_at IS NULL AND s.status IN ('past_due', 'awaiting_method') AND s.rail = ANY($2::text[])
+       AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status IN ('past_due', 'awaiting_method') AND s.rail = ANY($2::text[])
        AND (s.collection_policy = 'nmi_schedule' OR $3::boolean)
        -- A held outcome waits for the merchant's destructive arming.
        AND (i.dunning_wait <> 'held' OR EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = s.merchant_id AND c.destructive_armed))
@@ -1290,7 +1306,7 @@ func (q *Queries) ListDueDunningMerchants(ctx context.Context, arg ListDueDunnin
 }
 
 const listDueDunningSubscriptions = `-- name: ListDueDunningSubscriptions :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, due.at::timestamptz AS due_at
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end, due.at::timestamptz AS due_at
 FROM billing.subscriptions sub
 LEFT JOIN LATERAL (
     SELECT i.next_collection_attempt_at, i.dunning_wait, i.dunning_ends_at, i.collection_method
@@ -1304,7 +1320,7 @@ CROSS JOIN LATERAL (
     SELECT CASE WHEN c.dunning_wait IS NOT NULL THEN c.dunning_ends_at
                 WHEN c.next_collection_attempt_at IS NOT NULL THEN c.next_collection_attempt_at
                 ELSE sub.current_period_ends_at END AS at) due
-WHERE sub.merchant_id = $1::uuid AND sub.deleted_at IS NULL
+WHERE sub.merchant_id = $1::uuid AND sub.deleted_at IS NULL AND NOT sub.cancel_at_period_end
   AND sub.rail = ANY($2::text[])
   AND (sub.collection_policy = 'nmi_schedule' OR ($3::boolean AND sub.collection_policy = 'engine'))
   AND due.at <= $4::timestamptz
@@ -1424,8 +1440,63 @@ func (q *Queries) ListDueDunningSubscriptions(ctx context.Context, arg ListDueDu
 			&i.BillingSubscription.PendingAt,
 			&i.BillingSubscription.TierChangeReceipt,
 			&i.BillingSubscription.CalendarAnchorAt,
+			&i.BillingSubscription.CancelAtPeriodEnd,
 			&i.DueAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDuePeriodEndCancels = `-- name: ListDuePeriodEndCancels :many
+SELECT s.merchant_id, s.id, s.current_period_ends_at::timestamptz AS period_ends_at
+FROM billing.subscriptions s
+WHERE s.cancel_at_period_end AND s.status = 'active' AND s.deleted_at IS NULL
+  AND s.current_period_ends_at <= $1::timestamptz
+  AND ($2::timestamptz IS NULL
+       OR (s.current_period_ends_at, s.merchant_id, s.id) > ($2::timestamptz, $3::uuid, $4::uuid))
+ORDER BY s.current_period_ends_at, s.merchant_id, s.id
+LIMIT $5::int
+`
+
+type ListDuePeriodEndCancelsParams struct {
+	Now             time.Time
+	AfterAt         *time.Time
+	AfterMerchantID *uuid.UUID
+	AfterID         *uuid.UUID
+	RowLimit        int32
+}
+
+type ListDuePeriodEndCancelsRow struct {
+	MerchantID   uuid.UUID
+	ID           uuid.UUID
+	PeriodEndsAt time.Time
+}
+
+// CROSS-MERCHANT: subscriptions whose scheduled period-end cancellation has
+// reached its period end, earliest first, after the (period_end, merchant, id)
+// cursor. Served by subscriptions_cancel_at_period_end_due_idx.
+func (q *Queries) ListDuePeriodEndCancels(ctx context.Context, arg ListDuePeriodEndCancelsParams) ([]ListDuePeriodEndCancelsRow, error) {
+	rows, err := q.db.Query(ctx, listDuePeriodEndCancels,
+		arg.Now,
+		arg.AfterAt,
+		arg.AfterMerchantID,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDuePeriodEndCancelsRow
+	for rows.Next() {
+		var i ListDuePeriodEndCancelsRow
+		if err := rows.Scan(&i.MerchantID, &i.ID, &i.PeriodEndsAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1443,6 +1514,7 @@ LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.c
 WHERE pm.merchant_id = $1::uuid AND pm.id = $2::uuid
   AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
   AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND NOT s.cancel_at_period_end
   AND s.deleted_at IS NULL
 ORDER BY s.id
 `
@@ -1543,7 +1615,7 @@ func (q *Queries) ListStripeSubscriptionIDsOnPaymentMethod(ctx context.Context, 
 }
 
 const listSubscriptionsByIDs = `-- name: ListSubscriptionsByIDs :many
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions WHERE subscriptions.merchant_id = $1::uuid AND id = ANY($2::uuid[])
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions WHERE subscriptions.merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC
 `
@@ -1612,6 +1684,7 @@ func (q *Queries) ListSubscriptionsByIDs(ctx context.Context, arg ListSubscripti
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -1624,7 +1697,7 @@ func (q *Queries) ListSubscriptionsByIDs(ctx context.Context, arg ListSubscripti
 }
 
 const listSubscriptionsByPSPSubIDs = `-- name: ListSubscriptionsByPSPSubIDs :many
-SELECT r.psp_id::uuid AS asked_psp_id, r.rail::text AS asked_rail, r.ref::text AS asked_ref, sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at
+SELECT r.psp_id::uuid AS asked_psp_id, r.rail::text AS asked_rail, r.ref::text AS asked_ref, sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end
 FROM ROWS FROM (unnest($1::uuid[]), unnest($2::text[]), unnest($3::text[])) AS r(psp_id, rail, ref)
 JOIN billing.subscriptions sub ON sub.merchant_id = $4::uuid AND sub.psp_id = r.psp_id AND sub.rail = r.rail
     AND sub.rail_subscription_key = billing.rail_subscription_key(r.rail, r.ref) AND sub.deleted_at IS NULL
@@ -1713,6 +1786,7 @@ func (q *Queries) ListSubscriptionsByPSPSubIDs(ctx context.Context, arg ListSubs
 			&i.BillingSubscription.PendingAt,
 			&i.BillingSubscription.TierChangeReceipt,
 			&i.BillingSubscription.CalendarAnchorAt,
+			&i.BillingSubscription.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -1725,7 +1799,7 @@ func (q *Queries) ListSubscriptionsByPSPSubIDs(ctx context.Context, arg ListSubs
 }
 
 const listSubscriptionsFollowingDefault = `-- name: ListSubscriptionsFollowingDefault :many
-SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at FROM billing.subscriptions s
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid
   AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
   AND s.deleted_at IS NULL
@@ -1804,6 +1878,7 @@ func (q *Queries) ListSubscriptionsFollowingDefault(ctx context.Context, arg Lis
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -1816,7 +1891,7 @@ func (q *Queries) ListSubscriptionsFollowingDefault(ctx context.Context, arg Lis
 }
 
 const listSubscriptionsPage = `-- name: ListSubscriptionsPage :many
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::uuid)
   AND ($3::text IS NULL OR sub.status::text = $3::text)
   AND ($4::uuid IS NULL OR sub.price_id = $4::uuid)
@@ -1830,36 +1905,34 @@ WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::
   AND ($12::uuid IS NULL OR sub.product_id = $12::uuid)
   AND ($13::timestamptz IS NULL OR sub.started_at >= $13::timestamptz)
   AND ($14::timestamptz IS NULL OR sub.started_at <= $14::timestamptz)
-  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at > $15::timestamptz)
-  AND ($16::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $16::timestamptz)
-  AND ($17::timestamptz IS NULL OR (sub.created_at, sub.id) < ($17::timestamptz, $18::uuid))
-  AND ($19::uuid[] IS NULL OR sub.id = ANY($19::uuid[]))
+  AND ($15::boolean IS NULL OR sub.cancel_at_period_end = $15::boolean)
+  AND ($16::timestamptz IS NULL OR (sub.created_at, sub.id) < ($16::timestamptz, $17::uuid))
+  AND ($18::uuid[] IS NULL OR sub.id = ANY($18::uuid[]))
   AND sub.deleted_at IS NULL
 ORDER BY sub.created_at DESC, sub.id DESC
-LIMIT $20::int
+LIMIT $19::int
 `
 
 type ListSubscriptionsPageParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     *uuid.UUID
-	Status         *string
-	PriceID        *uuid.UUID
-	Rail           *string
-	CreatedAfter   *time.Time
-	CreatedBefore  *time.Time
-	CanceledAfter  *time.Time
-	CanceledBefore *time.Time
-	ExpiresBefore  *time.Time
-	Dunning        bool
-	ProductID      *uuid.UUID
-	StartedAfter   *time.Time
-	StartedBefore  *time.Time
-	EndsAfter      *time.Time
-	EndedBy        *time.Time
-	AfterAt        *time.Time
-	AfterID        *uuid.UUID
-	Ids            []uuid.UUID
-	RowLimit       int32
+	MerchantID        uuid.UUID
+	CustomerID        *uuid.UUID
+	Status            *string
+	PriceID           *uuid.UUID
+	Rail              *string
+	CreatedAfter      *time.Time
+	CreatedBefore     *time.Time
+	CanceledAfter     *time.Time
+	CanceledBefore    *time.Time
+	ExpiresBefore     *time.Time
+	Dunning           bool
+	ProductID         *uuid.UUID
+	StartedAfter      *time.Time
+	StartedBefore     *time.Time
+	CancelAtPeriodEnd *bool
+	AfterAt           *time.Time
+	AfterID           *uuid.UUID
+	Ids               []uuid.UUID
+	RowLimit          int32
 }
 
 // One page of a subscription list, newest first; after_at/after_id is the
@@ -1880,8 +1953,7 @@ func (q *Queries) ListSubscriptionsPage(ctx context.Context, arg ListSubscriptio
 		arg.ProductID,
 		arg.StartedAfter,
 		arg.StartedBefore,
-		arg.EndsAfter,
-		arg.EndedBy,
+		arg.CancelAtPeriodEnd,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.Ids,
@@ -1944,6 +2016,7 @@ func (q *Queries) ListSubscriptionsPage(ctx context.Context, arg ListSubscriptio
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -1956,7 +2029,7 @@ func (q *Queries) ListSubscriptionsPage(ctx context.Context, arg ListSubscriptio
 }
 
 const listSubscriptionsPageByCanceledAt = `-- name: ListSubscriptionsPageByCanceledAt :many
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::uuid)
   AND ($3::text IS NULL OR sub.status::text = $3::text)
   AND ($4::uuid IS NULL OR sub.price_id = $4::uuid)
@@ -1970,37 +2043,35 @@ WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::
   AND ($12::uuid IS NULL OR sub.product_id = $12::uuid)
   AND ($13::timestamptz IS NULL OR sub.started_at >= $13::timestamptz)
   AND ($14::timestamptz IS NULL OR sub.started_at <= $14::timestamptz)
-  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at > $15::timestamptz)
-  AND ($16::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $16::timestamptz)
+  AND ($15::boolean IS NULL OR sub.cancel_at_period_end = $15::boolean)
   AND sub.canceled_at IS NOT NULL
-  AND ($17::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($17::timestamptz, $18::uuid))
-  AND ($19::uuid[] IS NULL OR sub.id = ANY($19::uuid[]))
+  AND ($16::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($16::timestamptz, $17::uuid))
+  AND ($18::uuid[] IS NULL OR sub.id = ANY($18::uuid[]))
   AND sub.deleted_at IS NULL
 ORDER BY sub.canceled_at DESC, sub.id DESC
-LIMIT $20::int
+LIMIT $19::int
 `
 
 type ListSubscriptionsPageByCanceledAtParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     *uuid.UUID
-	Status         *string
-	PriceID        *uuid.UUID
-	Rail           *string
-	CreatedAfter   *time.Time
-	CreatedBefore  *time.Time
-	CanceledAfter  *time.Time
-	CanceledBefore *time.Time
-	ExpiresBefore  *time.Time
-	Dunning        bool
-	ProductID      *uuid.UUID
-	StartedAfter   *time.Time
-	StartedBefore  *time.Time
-	EndsAfter      *time.Time
-	EndedBy        *time.Time
-	AfterAt        *time.Time
-	AfterID        *uuid.UUID
-	Ids            []uuid.UUID
-	RowLimit       int32
+	MerchantID        uuid.UUID
+	CustomerID        *uuid.UUID
+	Status            *string
+	PriceID           *uuid.UUID
+	Rail              *string
+	CreatedAfter      *time.Time
+	CreatedBefore     *time.Time
+	CanceledAfter     *time.Time
+	CanceledBefore    *time.Time
+	ExpiresBefore     *time.Time
+	Dunning           bool
+	ProductID         *uuid.UUID
+	StartedAfter      *time.Time
+	StartedBefore     *time.Time
+	CancelAtPeriodEnd *bool
+	AfterAt           *time.Time
+	AfterID           *uuid.UUID
+	Ids               []uuid.UUID
+	RowLimit          int32
 }
 
 // The canceled subscriptions, the latest cancellation first.
@@ -2020,8 +2091,7 @@ func (q *Queries) ListSubscriptionsPageByCanceledAt(ctx context.Context, arg Lis
 		arg.ProductID,
 		arg.StartedAfter,
 		arg.StartedBefore,
-		arg.EndsAfter,
-		arg.EndedBy,
+		arg.CancelAtPeriodEnd,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.Ids,
@@ -2084,6 +2154,7 @@ func (q *Queries) ListSubscriptionsPageByCanceledAt(ctx context.Context, arg Lis
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -2096,7 +2167,7 @@ func (q *Queries) ListSubscriptionsPageByCanceledAt(ctx context.Context, arg Lis
 }
 
 const listSubscriptionsPageByPeriodEnd = `-- name: ListSubscriptionsPageByPeriodEnd :many
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::uuid)
   AND ($3::text IS NULL OR sub.status::text = $3::text)
   AND ($4::uuid IS NULL OR sub.price_id = $4::uuid)
@@ -2110,37 +2181,35 @@ WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::
   AND ($12::uuid IS NULL OR sub.product_id = $12::uuid)
   AND ($13::timestamptz IS NULL OR sub.started_at >= $13::timestamptz)
   AND ($14::timestamptz IS NULL OR sub.started_at <= $14::timestamptz)
-  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at > $15::timestamptz)
-  AND ($16::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $16::timestamptz)
+  AND ($15::boolean IS NULL OR sub.cancel_at_period_end = $15::boolean)
   AND sub.current_period_ends_at IS NOT NULL
-  AND ($17::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($17::timestamptz, $18::uuid))
-  AND ($19::uuid[] IS NULL OR sub.id = ANY($19::uuid[]))
+  AND ($16::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($16::timestamptz, $17::uuid))
+  AND ($18::uuid[] IS NULL OR sub.id = ANY($18::uuid[]))
   AND sub.deleted_at IS NULL
 ORDER BY sub.current_period_ends_at, sub.id
-LIMIT $20::int
+LIMIT $19::int
 `
 
 type ListSubscriptionsPageByPeriodEndParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     *uuid.UUID
-	Status         *string
-	PriceID        *uuid.UUID
-	Rail           *string
-	CreatedAfter   *time.Time
-	CreatedBefore  *time.Time
-	CanceledAfter  *time.Time
-	CanceledBefore *time.Time
-	ExpiresBefore  *time.Time
-	Dunning        bool
-	ProductID      *uuid.UUID
-	StartedAfter   *time.Time
-	StartedBefore  *time.Time
-	EndsAfter      *time.Time
-	EndedBy        *time.Time
-	AfterAt        *time.Time
-	AfterID        *uuid.UUID
-	Ids            []uuid.UUID
-	RowLimit       int32
+	MerchantID        uuid.UUID
+	CustomerID        *uuid.UUID
+	Status            *string
+	PriceID           *uuid.UUID
+	Rail              *string
+	CreatedAfter      *time.Time
+	CreatedBefore     *time.Time
+	CanceledAfter     *time.Time
+	CanceledBefore    *time.Time
+	ExpiresBefore     *time.Time
+	Dunning           bool
+	ProductID         *uuid.UUID
+	StartedAfter      *time.Time
+	StartedBefore     *time.Time
+	CancelAtPeriodEnd *bool
+	AfterAt           *time.Time
+	AfterID           *uuid.UUID
+	Ids               []uuid.UUID
+	RowLimit          int32
 }
 
 // The subscriptions with a current period, the soonest end first.
@@ -2160,8 +2229,7 @@ func (q *Queries) ListSubscriptionsPageByPeriodEnd(ctx context.Context, arg List
 		arg.ProductID,
 		arg.StartedAfter,
 		arg.StartedBefore,
-		arg.EndsAfter,
-		arg.EndedBy,
+		arg.CancelAtPeriodEnd,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.Ids,
@@ -2224,6 +2292,7 @@ func (q *Queries) ListSubscriptionsPageByPeriodEnd(ctx context.Context, arg List
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -2236,7 +2305,7 @@ func (q *Queries) ListSubscriptionsPageByPeriodEnd(ctx context.Context, arg List
 }
 
 const listSubscriptionsPageByStart = `-- name: ListSubscriptionsPageByStart :many
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::uuid)
   AND ($3::text IS NULL OR sub.status::text = $3::text)
   AND ($4::uuid IS NULL OR sub.price_id = $4::uuid)
@@ -2250,36 +2319,34 @@ WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::
   AND ($12::uuid IS NULL OR sub.product_id = $12::uuid)
   AND ($13::timestamptz IS NULL OR sub.started_at >= $13::timestamptz)
   AND ($14::timestamptz IS NULL OR sub.started_at <= $14::timestamptz)
-  AND ($15::timestamptz IS NULL OR sub.current_period_ends_at > $15::timestamptz)
-  AND ($16::timestamptz IS NULL OR sub.current_period_ends_at IS NULL OR sub.current_period_ends_at <= $16::timestamptz)
-  AND ($17::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.created_at), sub.id) < ($17::timestamptz, $18::uuid))
-  AND ($19::uuid[] IS NULL OR sub.id = ANY($19::uuid[]))
+  AND ($15::boolean IS NULL OR sub.cancel_at_period_end = $15::boolean)
+  AND ($16::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.created_at), sub.id) < ($16::timestamptz, $17::uuid))
+  AND ($18::uuid[] IS NULL OR sub.id = ANY($18::uuid[]))
   AND sub.deleted_at IS NULL
 ORDER BY COALESCE(sub.started_at, sub.created_at) DESC, sub.id DESC
-LIMIT $20::int
+LIMIT $19::int
 `
 
 type ListSubscriptionsPageByStartParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     *uuid.UUID
-	Status         *string
-	PriceID        *uuid.UUID
-	Rail           *string
-	CreatedAfter   *time.Time
-	CreatedBefore  *time.Time
-	CanceledAfter  *time.Time
-	CanceledBefore *time.Time
-	ExpiresBefore  *time.Time
-	Dunning        bool
-	ProductID      *uuid.UUID
-	StartedAfter   *time.Time
-	StartedBefore  *time.Time
-	EndsAfter      *time.Time
-	EndedBy        *time.Time
-	AfterAt        *time.Time
-	AfterID        *uuid.UUID
-	Ids            []uuid.UUID
-	RowLimit       int32
+	MerchantID        uuid.UUID
+	CustomerID        *uuid.UUID
+	Status            *string
+	PriceID           *uuid.UUID
+	Rail              *string
+	CreatedAfter      *time.Time
+	CreatedBefore     *time.Time
+	CanceledAfter     *time.Time
+	CanceledBefore    *time.Time
+	ExpiresBefore     *time.Time
+	Dunning           bool
+	ProductID         *uuid.UUID
+	StartedAfter      *time.Time
+	StartedBefore     *time.Time
+	CancelAtPeriodEnd *bool
+	AfterAt           *time.Time
+	AfterID           *uuid.UUID
+	Ids               []uuid.UUID
+	RowLimit          int32
 }
 
 // The latest start first: one no read has dated sorts at when OpenRails
@@ -2300,8 +2367,7 @@ func (q *Queries) ListSubscriptionsPageByStart(ctx context.Context, arg ListSubs
 		arg.ProductID,
 		arg.StartedAfter,
 		arg.StartedBefore,
-		arg.EndsAfter,
-		arg.EndedBy,
+		arg.CancelAtPeriodEnd,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.Ids,
@@ -2364,6 +2430,7 @@ func (q *Queries) ListSubscriptionsPageByStart(ctx context.Context, arg ListSubs
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -2376,7 +2443,7 @@ func (q *Queries) ListSubscriptionsPageByStart(ctx context.Context, arg ListSubs
 }
 
 const listSubscriptionsPaidByMethods = `-- name: ListSubscriptionsPaidByMethods :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, pm.id AS paid_by
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.provider_order_ref, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.unverified_reason, sub.provider_ended_at, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end, pm.id AS paid_by
 FROM billing.payment_methods pm
 JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id
 LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
@@ -2456,6 +2523,7 @@ func (q *Queries) ListSubscriptionsPaidByMethods(ctx context.Context, arg ListSu
 			&i.BillingSubscription.PendingAt,
 			&i.BillingSubscription.TierChangeReceipt,
 			&i.BillingSubscription.CalendarAnchorAt,
+			&i.BillingSubscription.CancelAtPeriodEnd,
 			&i.PaidBy,
 		); err != nil {
 			return nil, err
@@ -2485,7 +2553,7 @@ WHERE pm.merchant_id = $1::uuid AND pm.id = $2::uuid
   AND s.collection_policy IN ('engine', 'nmi_schedule')
   AND (s.status = 'awaiting_method' OR (s.status = 'past_due'
        AND (c.next_collection_attempt_at IS NULL OR c.next_collection_attempt_at > $3::timestamptz OR c.dunning_advised_at IS NOT NULL)))
-  AND s.deleted_at IS NULL
+  AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
 ORDER BY s.id
 `
 
@@ -2523,8 +2591,8 @@ const markProviderStopPending = `-- name: MarkProviderStopPending :many
 UPDATE billing.subscriptions
 SET deletion_scheduled_at = $1::timestamptz, row_version = row_version + 1, updated_at = $1::timestamptz
 WHERE id = $2::uuid AND merchant_id = $3::uuid AND deletion_scheduled_at IS NULL
-  AND status = 'canceled' AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at
+  AND (status = 'canceled' OR cancel_at_period_end) AND deleted_at IS NULL
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type MarkProviderStopPendingParams struct {
@@ -2594,6 +2662,7 @@ func (q *Queries) MarkProviderStopPending(ctx context.Context, arg MarkProviderS
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -2607,10 +2676,15 @@ func (q *Queries) MarkProviderStopPending(ctx context.Context, arg MarkProviderS
 
 const markSubscriptionProviderEnded = `-- name: MarkSubscriptionProviderEnded :many
 UPDATE billing.subscriptions
-SET provider_ended_at = COALESCE(provider_ended_at, $1::timestamptz), row_version = row_version + 1, updated_at = $1::timestamptz
+SET status = 'canceled',
+    cancel_at_period_end = false,
+    ended_at = COALESCE(ended_at, current_period_ends_at, $1::timestamptz),
+    provider_ended_at = COALESCE(provider_ended_at, $1::timestamptz),
+    row_version = row_version + 1,
+    updated_at = $1::timestamptz
 WHERE id = $2::uuid AND merchant_id = $3::uuid
-  AND status = 'canceled' AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at
+  AND (status = 'canceled' OR cancel_at_period_end) AND deleted_at IS NULL
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type MarkSubscriptionProviderEndedParams struct {
@@ -2681,6 +2755,7 @@ func (q *Queries) MarkSubscriptionProviderEnded(ctx context.Context, arg MarkSub
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -2690,6 +2765,22 @@ func (q *Queries) MarkSubscriptionProviderEnded(ctx context.Context, arg MarkSub
 		return nil, err
 	}
 	return items, nil
+}
+
+const periodEndCancelDueBy = `-- name: PeriodEndCancelDueBy :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions s
+    WHERE s.cancel_at_period_end AND s.status = 'active' AND s.deleted_at IS NULL
+      AND s.current_period_ends_at <= $1::timestamptz
+)::boolean AS due
+`
+
+// CROSS-MERCHANT: whether any scheduled period-end cancellation is due by at.
+func (q *Queries) PeriodEndCancelDueBy(ctx context.Context, now time.Time) (bool, error) {
+	row := q.db.QueryRow(ctx, periodEndCancelDueBy, now)
+	var due bool
+	err := row.Scan(&due)
+	return due, err
 }
 
 const resolveSubscriptionPaymentMethodID = `-- name: ResolveSubscriptionPaymentMethodID :one
@@ -2728,7 +2819,7 @@ UPDATE billing.subscriptions SET rail_subscription_id = $1::text
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND deleted_at IS NULL
   AND rail_subscription_key = billing.rail_subscription_key(rail, $1::text)
   AND rail_subscription_id <> $1::text
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type RespellSubscriptionParams struct {
@@ -2798,6 +2889,7 @@ func (q *Queries) RespellSubscription(ctx context.Context, arg RespellSubscripti
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -2875,7 +2967,7 @@ WHERE subscriptions.merchant_id = $3::uuid AND id = ANY($4::uuid[]) AND rail = '
   AND rail_subscription_key = billing.rail_subscription_key('stripe', $6::text)
   AND deleted_at IS NULL
   AND payment_method_id IS DISTINCT FROM $1::uuid
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type SetStripeSubscriptionPaymentMethodParams struct {
@@ -2956,6 +3048,7 @@ func (q *Queries) SetStripeSubscriptionPaymentMethod(ctx context.Context, arg Se
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -2970,7 +3063,7 @@ func (q *Queries) SetStripeSubscriptionPaymentMethod(ctx context.Context, arg Se
 const setSubscriptionTierChangeReceipt = `-- name: SetSubscriptionTierChangeReceipt :many
 UPDATE billing.subscriptions SET tier_change_receipt = $1::jsonb, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type SetSubscriptionTierChangeReceiptParams struct {
@@ -3046,6 +3139,7 @@ func (q *Queries) SetSubscriptionTierChangeReceipt(ctx context.Context, arg SetS
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}
@@ -3064,33 +3158,34 @@ UPDATE billing.subscriptions SET
     access_duration_hours_snapshot = $3::int,
     provider_access_default_snapshot = $4::boolean,
     status = $5,
-    started_at = $6::timestamptz,
-    ended_at = $7,
-    current_period_starts_at = $8,
-    current_period_ends_at = $9,
-    rail = $10,
-    psp_id = $11::uuid,
+    cancel_at_period_end = $6::boolean,
+    started_at = $7::timestamptz,
+    ended_at = $8,
+    current_period_starts_at = $9,
+    current_period_ends_at = $10,
+    rail = $11,
+    psp_id = $12::uuid,
     -- An image keeps the stored spelling of the same provider id: only a
     -- provider contact respells it (RespellSubscription).
-    rail_subscription_id = CASE WHEN billing.rail_subscription_key($10::text, NULLIF($12::text, '')) = subscriptions.rail_subscription_key
-        THEN subscriptions.rail_subscription_id ELSE NULLIF($12::text, '') END,
-    payment_method_id = $13,
-    cancel_type = $14,
-    canceled_at = $15,
-    deletion_scheduled_at = $16,
-    -- Set only by MarkSubscriptionProviderEnded; a row leaving canceled drops it.
-    provider_ended_at = CASE WHEN $5::text = 'canceled' THEN subscriptions.provider_ended_at END,
-    quantity = $17::int,
-    calendar_anchor_at = $18::timestamptz,
+    rail_subscription_id = CASE WHEN billing.rail_subscription_key($11::text, NULLIF($13::text, '')) = subscriptions.rail_subscription_key
+        THEN subscriptions.rail_subscription_id ELSE NULLIF($13::text, '') END,
+    payment_method_id = $14,
+    cancel_type = $15,
+    canceled_at = $16,
+    deletion_scheduled_at = $17,
+    -- Set only by MarkSubscriptionProviderEnded; a row leaving cancel drops it.
+    provider_ended_at = CASE WHEN $5::text = 'canceled' OR $6::boolean THEN subscriptions.provider_ended_at END,
+    quantity = $18::int,
+    calendar_anchor_at = $19::timestamptz,
     unverified_reason = CASE WHEN $5::text = 'unverified'
         THEN COALESCE(CASE WHEN subscriptions.status = 'unverified' THEN subscriptions.unverified_reason END, 'awaiting_provider') END,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = $2::uuid FOR SHARE),
     row_version = row_version + 1,
-    updated_at = $19
-WHERE subscriptions.merchant_id = $20::uuid AND id = $21::uuid
-  AND row_version = $22
+    updated_at = $20
+WHERE subscriptions.merchant_id = $21::uuid AND id = $22::uuid
+  AND row_version = $23
   AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
 `
 
 type UpdateSubscriptionAtParams struct {
@@ -3099,6 +3194,7 @@ type UpdateSubscriptionAtParams struct {
 	AccessDurationHoursSnapshot   *int32
 	ProviderAccessDefaultSnapshot bool
 	Status                        string
+	CancelAtPeriodEnd             bool
 	StartedAt                     *time.Time
 	EndedAt                       *time.Time
 	CurrentPeriodStartsAt         *time.Time
@@ -3129,6 +3225,7 @@ func (q *Queries) UpdateSubscriptionAt(ctx context.Context, arg UpdateSubscripti
 		arg.AccessDurationHoursSnapshot,
 		arg.ProviderAccessDefaultSnapshot,
 		arg.Status,
+		arg.CancelAtPeriodEnd,
 		arg.StartedAt,
 		arg.EndedAt,
 		arg.CurrentPeriodStartsAt,
@@ -3204,6 +3301,7 @@ func (q *Queries) UpdateSubscriptionAt(ctx context.Context, arg UpdateSubscripti
 			&i.PendingAt,
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
 		); err != nil {
 			return nil, err
 		}

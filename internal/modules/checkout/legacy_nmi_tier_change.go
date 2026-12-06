@@ -44,7 +44,7 @@ var errTierChangeCadence = &TierChangeError{Code: billing.CodeSubscriptionChange
 
 // providerNMITierAdmissible refuses what an in-place change cannot honour.
 func providerNMITierAdmissible(sub *models.Subscription, current, target *models.Price, now time.Time) error {
-	if sub.Status != models.StatusActive || sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodStartsAt == nil || sub.RailSubscriptionID == "" || !sub.CurrentPeriodEndsAt.After(now) {
+	if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd || sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodStartsAt == nil || sub.RailSubscriptionID == "" || !sub.CurrentPeriodEndsAt.After(now) {
 		return errTierChangeRenewalDue
 	}
 	oldHours, oldMonths := current.RecurringCycleHours(), current.BillingIntervalMonths

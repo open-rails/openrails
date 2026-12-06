@@ -58,7 +58,7 @@ var (
 // now and freezes the in-place upgrade terms. The preview and the charge share it.
 func engineUpgradeQuote(sub *models.Subscription, charged *uuid.UUID, current, target *models.Price, product *models.Product, quantity *int, paid PeriodPaid, now time.Time) (subscriptions.InitialMembershipTerms, error) {
 	var terms subscriptions.InitialMembershipTerms
-	if sub.Status != models.StatusActive || (sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(now)) {
+	if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd || (sub.CurrentPeriodEndsAt != nil && !sub.CurrentPeriodEndsAt.After(now)) {
 		return terms, errTierChangeRenewalDue
 	}
 	if charged == nil {
@@ -107,7 +107,7 @@ func seatIncreaseQuote(sub *models.Subscription, charged *uuid.UUID, current *mo
 	if current.BillingIntervalMonths != nil {
 		return terms, &TierChangeError{Code: billing.CodeSubscriptionChangeRefused, Message: "calendar subscription seat changes are not supported"}
 	}
-	if sub.Status != models.StatusActive || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.After(now) {
+	if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.After(now) {
 		return terms, errTierChangeRenewalDue
 	}
 	if sub.CurrentPeriodStartsAt == nil || !sub.CurrentPeriodEndsAt.After(*sub.CurrentPeriodStartsAt) {

@@ -84,7 +84,7 @@ func closeLeftCase(ctx context.Context, d *db.DB, sub *models.Subscription) erro
 	inDunning := func(s models.SubscriptionStatus) bool {
 		return s == models.StatusPastDue || s == models.StatusAwaitingMethod
 	}
-	left := sub.Status == models.StatusCanceled || sub.Status == models.StatusUnverified ||
+	left := sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd || sub.Status == models.StatusUnverified ||
 		inDunning(sub.LoadedStatus()) && !inDunning(sub.Status)
 	if !moved && !left {
 		return nil

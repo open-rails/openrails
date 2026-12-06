@@ -1005,7 +1005,7 @@ func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType stri
 	cause := fmt.Sprintf("STRIPE DISPUTE %s: %s status=%s", disputeID, strings.TrimSpace(dispute.Reason), strings.TrimSpace(dispute.Status))
 	if err := s.endDisputedCharge(ctx, original, func(sub *models.Subscription) string {
 		// A membership already canceled is not this dispute's cancellation to undo.
-		if sub.Status == models.StatusCanceled {
+		if sub.Status == models.StatusCanceled || sub.CancelAtPeriodEnd {
 			return fmt.Sprintf("STRIPE DISPUTE %s after cancellation: %s status=%s", disputeID, strings.TrimSpace(dispute.Reason), strings.TrimSpace(dispute.Status))
 		}
 		return cause

@@ -11,6 +11,7 @@ migration 0007_usage_period_anchor_contract.up.sql sha256:eae682a5e2eb9400a34e3b
 migration 0008_subscription_calendar_anchor.up.sql sha256:7e733098eaa2cdca8f49ed78262698ee6322939272faa2d3959c7bc625c26c6f
 migration 0009_recurring_credit_grants_contract.up.sql sha256:37afb49b6ce3f16ac66a7be9c7ccc77bef2082f2a9f76059fcc3549e124356cb
 migration 0010_invoice_number_on_open_contract.up.sql sha256:fecb84cd7178d141a4ec223bd5cff077066a0a354dce28c068befbe36980b5f0
+migration 0011_subscription_cancel_at_period_end.up.sql sha256:67489109d39aa5fd7715e7969ef1369f19bf2bc5d3828ca8317f25f062d4b989
 
 table billing.allowance_balances
   column merchant_id uuid NOT NULL
@@ -2040,7 +2041,7 @@ table billing.subscription_changes
   constraint subscription_changes_price_check CHECK (((((kind = 'price'::text) OR ((kind = 'pending_change'::text) AND (to_due_at IS NOT NULL))) = (to_price_id IS NOT NULL)) AND ((price_migration_id IS NULL) OR (kind = ANY (ARRAY['price'::text, 'price_migration_blocked'::text])))))
   constraint subscription_changes_price_migration_blocked_check CHECK (((kind <> 'price_migration_blocked'::text) OR ((price_migration_id IS NOT NULL) AND (from_price_id IS NOT NULL) AND (decision = ANY (ARRAY['rail_requires_user_action'::text, 'target_price_missing_rail_config'::text, 'rail_push_failed'::text, 'price_change_currency_mismatch'::text, 'price_change_target_archived'::text, 'calendar_change_unsupported'::text, 'nmi_interval_mismatch'::text, 'nmi_amount_not_cent_representable'::text, 'nmi_named_plan'::text, 'nmi_plan_payments_unknown'::text, 'nmi_schedule_missing'::text])))))
   constraint subscription_changes_price_migration_id_fkey FOREIGN KEY (merchant_id, price_migration_id) REFERENCES billing.price_migrations(merchant_id, id) ON DELETE RESTRICT
-  constraint subscription_changes_real_transition_check CHECK (((kind <> 'status'::text) OR (from_status IS DISTINCT FROM to_status) OR (from_current_period_ends_at IS DISTINCT FROM to_current_period_ends_at)))
+  constraint subscription_changes_real_transition_check CHECK (((kind <> 'status'::text) OR (from_status IS DISTINCT FROM to_status) OR (from_current_period_ends_at IS DISTINCT FROM to_current_period_ends_at) OR (decision = ANY (ARRAY['cancel'::text, 'resume'::text, 'reinstate'::text])) OR (cancel_type IS NOT NULL)))
   constraint subscription_changes_reason_check CHECK ((reason <> ''::text))
   constraint subscription_changes_renewal_missed_check CHECK (((kind <> 'renewal_missed'::text) OR ((from_current_period_ends_at IS NOT NULL) AND (decision = ANY (ARRAY['provider_skipped'::text, 'provider_stalled'::text, 'provider_reversed'::text, 'provider_unrecorded'::text, 'schedule_gone'::text])))))
   constraint subscription_changes_status_check CHECK (((kind = 'status'::text) = (to_status IS NOT NULL)))
@@ -2113,10 +2114,13 @@ table billing.subscriptions
   column pending_at timestamp with time zone
   column tier_change_receipt jsonb
   column calendar_anchor_at timestamp with time zone
+  column cancel_at_period_end boolean NOT NULL DEFAULT false
   constraint subscriptions_access_duration_hours_snapshot_check CHECK (((access_duration_hours_snapshot IS NULL) OR (access_duration_hours_snapshot > 0)))
   constraint subscriptions_calendar_anchor_check CHECK (((calendar_anchor_at IS NULL) OR (collection_policy = 'engine'::text)))
+  constraint subscriptions_cancel_at_period_end_check CHECK (((NOT cancel_at_period_end) OR ((status = 'active'::text) AND (canceled_at IS NOT NULL) AND (cancel_type IS NOT NULL) AND (ended_at IS NULL) AND (current_period_ends_at IS NOT NULL))))
   constraint subscriptions_cancel_type_check CHECK ((cancel_type = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'provider'::text, 'abandoned'::text, 'unknown'::text])))
-  constraint subscriptions_canceled_has_type_check CHECK (((status <> 'canceled'::text) OR (cancel_type IS NOT NULL)))
+  constraint subscriptions_canceled_ended_check CHECK (((status <> 'canceled'::text) OR (ended_at IS NOT NULL) OR (provider_read_at IS NULL)))
+  constraint subscriptions_canceled_has_type_check CHECK ((((status <> 'canceled'::text) AND (NOT cancel_at_period_end)) OR (cancel_type IS NOT NULL)))
   constraint subscriptions_checkout_session_id_fkey FOREIGN KEY (merchant_id, customer_id, checkout_session_id) REFERENCES billing.checkout_sessions(merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED
   constraint subscriptions_collection_policy_check CHECK ((collection_policy = ANY (ARRAY['provider'::text, 'nmi_schedule'::text, 'engine'::text])))
   constraint subscriptions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
@@ -2136,7 +2140,7 @@ table billing.subscriptions
   constraint subscriptions_price_id_product_id_fkey FOREIGN KEY (merchant_id, price_id, product_id) REFERENCES billing.prices(merchant_id, id, product_id)
   constraint subscriptions_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products(merchant_id, id)
   constraint subscriptions_provider_access_choice_check CHECK (((NOT provider_access_default_snapshot) OR (access_duration_hours_snapshot IS NULL)))
-  constraint subscriptions_provider_ended_canceled_check CHECK (((status = 'canceled'::text) OR (provider_ended_at IS NULL)))
+  constraint subscriptions_provider_ended_canceled_check CHECK (((status = 'canceled'::text) OR cancel_at_period_end OR (provider_ended_at IS NULL)))
   constraint subscriptions_provider_order_ref_check CHECK ((provider_order_ref <> ''::text))
   constraint subscriptions_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
   constraint subscriptions_quantity_check CHECK (((quantity IS NULL) OR ((quantity >= 1) AND (collection_policy = 'engine'::text) AND (rail = ANY (ARRAY['nmi'::text, 'stripe'::text])))))
@@ -2145,7 +2149,7 @@ table billing.subscriptions
   constraint subscriptions_rail_subscription_id_check CHECK ((rail_subscription_id <> ''::text))
   constraint subscriptions_started_check CHECK (((started_at IS NOT NULL) OR (provider_read_at IS NULL)))
   constraint subscriptions_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'active'::text, 'past_due'::text, 'awaiting_method'::text, 'canceled'::text, 'unverified'::text])))
-  constraint subscriptions_stop_pending_canceled_check CHECK (((status = 'canceled'::text) OR (deletion_scheduled_at IS NULL)))
+  constraint subscriptions_stop_pending_canceled_check CHECK (((status = 'canceled'::text) OR cancel_at_period_end OR (deletion_scheduled_at IS NULL)))
   constraint subscriptions_terms_amount_check CHECK ((terms_amount > 0))
   constraint subscriptions_terms_cadence_hours_check CHECK (((terms_cadence_hours >= 0) AND ((terms_cadence_hours % 24) = 0)))
   constraint subscriptions_terms_cadence_months_check CHECK (((terms_cadence_months >= 0) AND (terms_cadence_months <= 1200)))
@@ -2156,6 +2160,7 @@ table billing.subscriptions
   constraint subscriptions_tier_change_receipt_check CHECK ((jsonb_typeof(tier_change_receipt) = 'object'::text))
   constraint subscriptions_unverified_reason_check CHECK ((((status = 'unverified'::text) = (unverified_reason IS NOT NULL)) AND ((unverified_reason IS NULL) OR (unverified_reason = ANY (ARRAY['awaiting_provider'::text, 'unconfirmed'::text])))))
   constraint subscriptions_valid_period_check CHECK (((current_period_starts_at IS NULL) OR (current_period_ends_at IS NULL) OR (current_period_starts_at < current_period_ends_at)))
+  index CREATE INDEX subscriptions_cancel_at_period_end_due_idx ON billing.subscriptions USING btree (current_period_ends_at, merchant_id, id) WHERE (cancel_at_period_end AND (status = 'active'::text) AND (deleted_at IS NULL))
   index CREATE INDEX subscriptions_canceled_at_id_idx ON billing.subscriptions USING btree (merchant_id, canceled_at DESC, id DESC) WHERE ((deleted_at IS NULL) AND (canceled_at IS NOT NULL))
   index CREATE INDEX subscriptions_canceled_at_idx ON billing.subscriptions USING btree (merchant_id, canceled_at) WHERE (canceled_at IS NOT NULL)
   index CREATE INDEX subscriptions_checkout_session_id_idx ON billing.subscriptions USING btree (merchant_id, checkout_session_id) WHERE (checkout_session_id IS NOT NULL)

@@ -1606,7 +1606,7 @@ func ccbillRenewalTerms(data *CCBillRenewalSuccessEvent, transactionID, currency
 // reactivation incident): CCBill's next rebill restores it, as the member
 // asked. The incident resolves with that rebill.
 func memberReactivated(ctx context.Context, d *db.DB, sub *models.Subscription) (bool, error) {
-	if sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.ProviderEndedAt != nil {
+	if (sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd) || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.ProviderEndedAt != nil {
 		return false, nil
 	}
 	// An open item of it is the open incident; clearing it resolves that.
@@ -1756,7 +1756,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 		notice.ended = subscriptions.SubscriptionEndReasonExpired
 	}
 	return s.ccbillMirrorEvent(ctx, data.SubscriptionID, func(sub *models.Subscription) lifecycle.Event {
-		if sub.Status != models.StatusCanceled {
+		if sub.Status != models.StatusCanceled && !sub.CancelAtPeriodEnd {
 			sub.SetCancelReason(data.Reason)
 		}
 		switch {

@@ -45,6 +45,7 @@ func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
 		CycleMonths:        months,
 		CollectionPolicy:   sub.CollectionPolicy,
 		Status:             string(sub.Status),
+		CancelAtPeriodEnd:  sub.CancelAtPeriodEnd,
 		Rail:               string(sub.Rail),
 		RailSubscriptionID: sub.RailSubscriptionID,
 		PeriodStart:        sub.CurrentPeriodStartsAt,
@@ -339,7 +340,7 @@ func refundChargesAfterCancel(ctx context.Context, database *db.DB, sub *models.
 	}
 	charged := false
 	for _, t := range txns {
-		if !t.Success || !chargeAttempt(t.Type) || t.TransactionID == "" || !chargedAfterCancel(string(sub.Status), cancelType, sub.CanceledAt, t.OccurredAt) {
+		if !t.Success || !chargeAttempt(t.Type) || t.TransactionID == "" || !chargedAfterCancel(string(sub.Status), sub.CancelAtPeriodEnd, cancelType, sub.CanceledAt, t.OccurredAt) {
 			continue
 		}
 		if err := RaiseRefundAfterCancel(ctx, database, sub, t.TransactionID); err != nil {

@@ -243,7 +243,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 	if customer, _ := billing.ParseCustomerID(userID); customer.IsZero() || subscription.CustomerID != customer.UUID() {
 		return ErrSubscriptionNotFound
 	}
-	if !providerCancellable(subscription.Status) {
+	if !providerCancellable(subscription.Status) || subscription.CancelAtPeriodEnd {
 		return ErrSubscriptionNotActive
 	}
 
@@ -339,7 +339,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if err != nil {
 			return fmt.Errorf("lock subscription: %w", err)
 		}
-		if !providerCancellable(locked.Status) {
+		if !providerCancellable(locked.Status) || locked.CancelAtPeriodEnd {
 			return ErrSubscriptionNotActive
 		}
 		endsNow := stripeStop && CancelModeFor(locked, now) == CancelModeDestructive
@@ -364,9 +364,19 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if err := txEntSvc.RevokeSourcesForSubscription(ctx, subscription.CustomerID.String(), subscription.ID, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
 			return fmt.Errorf("failed to bound subscription access windows: %w", err)
 		}
+		noticeType := models.NotificationSubscriptionEnded
+		noticeData := models.NotificationData{Reason: string(SubscriptionEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)}
+		if subscription.CancelAtPeriodEnd {
+			noticeType = models.NotificationSubscriptionCanceled
+			noticeData.AccessEnded = false
+			if subscription.CurrentPeriodEndsAt != nil {
+				at := subscription.CurrentPeriodEndsAt.UTC()
+				noticeData.EndedAt = &at
+			}
+		}
 		if err := CreateNotificationIfAbsent(ctx, txdb, &models.NotificationEvent{
-			ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:user:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: models.NotificationSubscriptionEnded, CreatedAt: now,
-			Data: models.NotificationData{Reason: string(SubscriptionEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
+			ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:user:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: noticeType, CreatedAt: now,
+			Data: noticeData,
 		}); err != nil {
 			return fmt.Errorf("record cancellation notification: %w", err)
 		}
