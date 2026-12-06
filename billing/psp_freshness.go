@@ -11,9 +11,8 @@ import (
 // known-through is not overdue, and nothing is inferred from its silence.
 type PSPFreshness struct {
 	// KnownThrough is the instant through which the record is complete: now
-	// while the PSP is current, else its latest evidence (a read, a webhook,
-	// a pull, or a landed book import with dated subscriptions); null when
-	// there is none, even for a PSP holding data.
+	// while the PSP is current, else its latest evidence (a read, a webhook
+	// or a pull); null when there is none, even for a PSP holding data.
 	KnownThrough *time.Time `json:"known_through"`
 	// Source is the evidence KnownThrough comes from.
 	Source PSPKnownThroughSource `json:"source"`
@@ -67,8 +66,6 @@ const (
 	KnownThroughRead PSPKnownThroughSource = "read"
 	// KnownThroughWebhook: its last verified webhook.
 	KnownThroughWebhook PSPKnownThroughSource = "webhook"
-	// KnownThroughBook: its landed book import's as_of, before any provider read.
-	KnownThroughBook PSPKnownThroughSource = "book"
 	// KnownThroughNone: nothing was ever read of it.
 	KnownThroughNone PSPKnownThroughSource = "none"
 )

@@ -795,11 +795,6 @@ export type DashboardWidget = {
   fixed_range: boolean
 }
 
-export type DeclaredAccessWindow = {
-  starts_at?: string
-  ends_at?: string
-}
-
 export type DeclaredAdminGrant = {
   customer?: string
   product?: string
@@ -878,8 +873,6 @@ export type DeclaredSubscription = {
   rail_subscription_id?: string
   rail_transaction_id?: string
   psp?: PSPRef
-  started_at?: string
-  history?: DeclaredAccessWindow[]
   end?: DeclaredEnd
 }
 
@@ -1683,7 +1676,7 @@ export type PSPCredential = {
 
 export type PSPFreshness = {
   known_through: string | null
-  source: "book" | "none" | "now" | "read" | "webhook"
+  source: "none" | "now" | "read" | "webhook"
   current: boolean
   stale_since: string | null
   cause: "catching_up" | "credentials_refused" | "not_configured" | "unreachable" | "webhooks_silent"
@@ -1769,7 +1762,7 @@ export type PSPKnownThrough = {
   key: string
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   known_through: string | null
-  source: "book" | "none" | "now" | "read" | "webhook"
+  source: "none" | "now" | "read" | "webhook"
   current: boolean
   stale_since: string | null
   cause: "catching_up" | "credentials_refused" | "not_configured" | "unreachable" | "webhooks_silent"

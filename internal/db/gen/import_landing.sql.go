@@ -310,92 +310,6 @@ func (q *Queries) FillImportedCancels(ctx context.Context, arg FillImportedCance
 	return items, nil
 }
 
-const fillImportedStarts = `-- name: FillImportedStarts :many
-UPDATE billing.subscriptions s
-SET started_at = r.started_at, row_version = s.row_version + 1, updated_at = now()
-FROM jsonb_to_recordset($2::jsonb) AS r(id uuid, started_at timestamptz)
-WHERE s.merchant_id = $1::uuid AND s.id = r.id
-  AND s.provider_read_at IS NULL AND s.started_at IS NULL AND s.deleted_at IS NULL
-  AND (s.ended_at IS NULL OR r.started_at <= s.ended_at)
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.provider_order_ref, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.unverified_reason, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at
-`
-
-type FillImportedStartsParams struct {
-	MerchantID uuid.UUID
-	Rows       []byte
-}
-
-// A book's start date for unread subscriptions whose start was not yet recorded.
-func (q *Queries) FillImportedStarts(ctx context.Context, arg FillImportedStartsParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, fillImportedStarts, arg.MerchantID, arg.Rows)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingSubscription
-	for rows.Next() {
-		var i BillingSubscription
-		if err := rows.Scan(
-			&i.ID,
-			&i.PriceID,
-			&i.ProductID,
-			&i.Status,
-			&i.Rail,
-			&i.CollectionPolicy,
-			&i.CardSubscription,
-			&i.RailSubscriptionID,
-			&i.PaymentMethodID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.CanceledAt,
-			&i.CancelType,
-			&i.ProviderOrderRef,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TierGroup,
-			&i.DeletionScheduledAt,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.PspID,
-			&i.DeletedAt,
-			&i.RowVersion,
-			&i.AccessDurationHoursSnapshot,
-			&i.Quantity,
-			&i.ProviderAccessDefaultSnapshot,
-			&i.RailSubscriptionKey,
-			&i.CheckoutSessionID,
-			&i.UnverifiedReason,
-			&i.ProviderEndedAt,
-			&i.ProviderReadAt,
-			&i.TermsSource,
-			&i.TermsPriceID,
-			&i.TermsAmount,
-			&i.TermsCurrency,
-			&i.TermsCadenceHours,
-			&i.TermsCadenceMonths,
-			&i.TermsAnchorAt,
-			&i.TermsDueAt,
-			&i.RailState,
-			&i.PendingFromPriceID,
-			&i.PendingPriceID,
-			&i.PendingQuantity,
-			&i.PendingEffectiveAt,
-			&i.PendingAt,
-			&i.TierChangeReceipt,
-			&i.CalendarAnchorAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getImportRecordOf = `-- name: GetImportRecordOf :one
 SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at FROM billing.import_records
 WHERE merchant_id = $1::uuid AND object_id = $2::uuid AND kind = 'subscription'
@@ -497,65 +411,21 @@ func (q *Queries) LandBookContacts(ctx context.Context, arg LandBookContactsPara
 	return items, nil
 }
 
-const landImportedAccessHistory = `-- name: LandImportedAccessHistory :many
-INSERT INTO billing.product_access (
-    merchant_id, customer_id, product_id, source_type, source_id, payment_id,
-    starts_at, ends_at, granted_ends_at, provisional, created_at, updated_at
-) SELECT
-    $1::uuid, r.customer_id, r.product_id, 'subscription', r.subscription_id::text, NULL,
-    r.starts_at, r.ends_at, r.ends_at, false,
-    GREATEST($2::timestamptz, r.ends_at), GREATEST($2::timestamptz, r.ends_at)
-FROM jsonb_to_recordset($3::jsonb) AS r(
-    subscription_id uuid, customer_id uuid, product_id uuid, starts_at timestamptz, ends_at timestamptz
-)
-ON CONFLICT DO NOTHING
-RETURNING source_id::uuid AS subscription_id
-`
-
-type LandImportedAccessHistoryParams struct {
-	MerchantID uuid.UUID
-	Now        time.Time
-	Rows       []byte
-}
-
-// Closed historical access windows declared by a book for its subscriptions.
-// Idempotent via product_access_once_key; never reinstates a revoked or removed
-// window and never grants future access.
-func (q *Queries) LandImportedAccessHistory(ctx context.Context, arg LandImportedAccessHistoryParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, landImportedAccessHistory, arg.MerchantID, arg.Now, arg.Rows)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var subscription_id uuid.UUID
-		if err := rows.Scan(&subscription_id); err != nil {
-			return nil, err
-		}
-		items = append(items, subscription_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const landImportedSubscriptions = `-- name: LandImportedSubscriptions :many
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
     access_duration_hours_snapshot, provider_access_default_snapshot, status,
-    started_at, ended_at, rail, rail_subscription_id, cancel_type, canceled_at,
+    ended_at, rail, rail_subscription_id, cancel_type, canceled_at,
     psp_id, collection_policy, card_subscription, unverified_reason, tier_group, created_at, updated_at
 ) SELECT
     r.id, $1::uuid, r.customer_id, r.product_id, r.price_id,
     r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status,
-    r.started_at, r.ended_at, r.rail, r.rail_subscription_id, r.cancel_type, r.canceled_at,
+    r.ended_at, r.rail, r.rail_subscription_id, r.cancel_type, r.canceled_at,
     r.psp_id, r.collection_policy, r.card_subscription, CASE WHEN r.status = 'unverified' THEN 'awaiting_provider' END,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = $1::uuid AND p.id = r.product_id FOR SHARE),
     $2::timestamptz, $2::timestamptz
 FROM jsonb_to_recordset($3::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
-    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, started_at timestamptz, ended_at timestamptz,
+    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, ended_at timestamptz,
     rail text, rail_subscription_id text, cancel_type text, canceled_at timestamptz,
     psp_id uuid, collection_policy text, card_subscription boolean)
 ORDER BY r.ord
@@ -570,9 +440,9 @@ type LandImportedSubscriptionsParams struct {
 }
 
 // A book's new subscriptions, in its order, recorded at now: unverified
-// awaiting their provider's read (optionally dated by started_at for pre-read
-// history reconstruction), or canceled as their source ended them. One a unique
-// key refuses is left out, its id not returned.
+// awaiting their provider's read with no start or period, or canceled as
+// their source ended them. One a unique key refuses is left out, its id not
+// returned.
 func (q *Queries) LandImportedSubscriptions(ctx context.Context, arg LandImportedSubscriptionsParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, landImportedSubscriptions, arg.MerchantID, arg.Now, arg.Rows)
 	if err != nil {
@@ -675,7 +545,7 @@ func (q *Queries) ListImportsOfSubscriptions(ctx context.Context, arg ListImport
 }
 
 const lockImportSubscriptions = `-- name: LockImportSubscriptions :many
-SELECT id, status, provider_read_at, started_at, ended_at FROM billing.subscriptions
+SELECT id, status, provider_read_at, ended_at FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY id
 FOR NO KEY UPDATE
@@ -690,7 +560,6 @@ type LockImportSubscriptionsRow struct {
 	ID             uuid.UUID
 	Status         string
 	ProviderReadAt *time.Time
-	StartedAt      *time.Time
 	EndedAt        *time.Time
 }
 
@@ -709,7 +578,6 @@ func (q *Queries) LockImportSubscriptions(ctx context.Context, arg LockImportSub
 			&i.ID,
 			&i.Status,
 			&i.ProviderReadAt,
-			&i.StartedAt,
 			&i.EndedAt,
 		); err != nil {
 			return nil, err

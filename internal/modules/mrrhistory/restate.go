@@ -172,12 +172,9 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 				sp.ends = &end
 			}
 		}
-		// One that ended with no bill paid added nothing once its provider's
-		// read has settled it: its customer's next subscription is new, not a
-		// reactivation. Before a read (ProviderReadAt == nil), a book-imported
-		// canceled subscription with a recorded start still reconstructs its
-		// imported MRR history through its end.
-		if s.StartedAt != nil && !(sp.ends != nil && len(bills[s.ID]) == 0 && s.ProviderReadAt != nil) {
+		// One that ended with no bill paid added nothing: its customer's
+		// next subscription is new, not a reactivation.
+		if s.StartedAt != nil && !(sp.ends != nil && len(bills[s.ID]) == 0) {
 			for _, h := range spanLines(sp, bills[s.ID], versions[s.ID], prices) {
 				// History precedes the first live change: its step there is
 				// dated a microsecond before it.

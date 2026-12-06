@@ -12,19 +12,9 @@ SELECT p.id AS psp_id, p.key, p.rail, p.superseded_at,
                 WHERE r.merchant_id = p.merchant_id AND r.type = 'psp.webhooks' AND r.psp_id = p.id
                   AND left(r.subject, 7) = 'silent:' AND r.state = 'open')::boolean AS webhooks_silent,
        (EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL)
-        OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL))::boolean AS has_data,
-       bk.as_of AS book_as_of
+        OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL))::boolean AS has_data
 FROM billing.psps p
 LEFT JOIN billing.psp_sync_state f ON f.merchant_id = p.merchant_id AND f.psp_id = p.id
-LEFT JOIN LATERAL (
-    SELECT i.as_of FROM billing.imports i
-    WHERE i.merchant_id = p.merchant_id AND i.kind = 'book' AND i.status = 'landed'
-      AND EXISTS (SELECT 1 FROM billing.subscriptions s
-                  WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id
-                    AND s.deleted_at IS NULL AND s.started_at IS NOT NULL)
-    ORDER BY i.as_of DESC
-    LIMIT 1
-) bk ON true
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(psp_id)::uuid IS NULL OR p.id = sqlc.narg(psp_id)::uuid)
 ORDER BY p.created_at, p.id;

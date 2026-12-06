@@ -314,11 +314,7 @@ func decision(s *gen.BillingSubscription, action string, base time.Time, who Who
 		at = *s.EndedAt
 	}
 	at = truncate(at)
-	occurredAt := s.UpdatedAt
-	if action == "decided" && at.Before(occurredAt) {
-		occurredAt = at
-	}
-	r := newRow(s, "cancel", occurredAt)
+	r := newRow(s, "cancel", s.UpdatedAt)
 	r.Action, r.CancelType, r.DecidedAt, r.EndsAt = &action, &cancelType, &at, truncatePtr(s.EndedAt)
 	r.Reason, r.Actor, r.Origin = text(who.Reason), text(who.Actor), text(who.Origin)
 	if r.Reason == nil {
