@@ -14,6 +14,7 @@ sql:
       - "internal/migrate/postgres/0009_recurring_credit_grants_contract.up.sql"
       - "internal/migrate/postgres/0010_invoice_number_on_open_contract.up.sql"
       - "internal/migrate/postgres/0011_subscription_cancel_at_period_end.up.sql"
+      - "internal/migrate/postgres/0012_webhook_endpoints.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

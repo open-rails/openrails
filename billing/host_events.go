@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -114,6 +115,58 @@ const (
 	// customer; its billing stays.
 	HostEventCustomerErased HostEventType = "customer.erased"
 )
+
+var hostEventTypes = []HostEventType{
+	HostEventBalanceDepleted,
+	HostEventBalanceLow,
+	HostEventCheckoutSessionCompleted,
+	HostEventCheckoutSessionExpired,
+	HostEventCreditGrantCreated,
+	HostEventCreditGrantExpired,
+	HostEventCreditGrantRevoked,
+	HostEventCustomerCreated,
+	HostEventCustomerErased,
+	HostEventCustomerUpdated,
+	HostEventDelinquencyCleared,
+	HostEventDelinquencyEntered,
+	HostEventDelinquencyGrace,
+	HostEventDisputeClosed,
+	HostEventDisputeCreated,
+	HostEventDisputeUpdated,
+	HostEventIncidentOpened,
+	HostEventIncidentResolved,
+	HostEventIncidentUpdated,
+	HostEventInvoiceCreated,
+	HostEventInvoiceFinalized,
+	HostEventInvoiceMarkedUncollectible,
+	HostEventInvoicePaid,
+	HostEventInvoicePaymentFailed,
+	HostEventInvoiceRequiresAction,
+	HostEventInvoiceVoided,
+	HostEventMandateRevoked,
+	HostEventPaymentFailed,
+	HostEventPaymentRefunded,
+	HostEventPaymentSettled,
+	HostEventPaymentMethodAttached,
+	HostEventPaymentMethodDetached,
+	HostEventPaymentMethodUpdated,
+	HostEventProductEntitlementsChanged,
+	HostEventPSPRecovered,
+	HostEventPSPStale,
+	HostEventReceivableHigh,
+	HostEventSubscriptionCanceled,
+	HostEventSubscriptionCreated,
+	HostEventSubscriptionEnded,
+	HostEventSubscriptionPastDue,
+	HostEventSubscriptionRenewed,
+	HostEventSubscriptionResumed,
+	HostEventSubscriptionUpdated,
+}
+
+// HostEventTypes returns every durable host event type in sorted order.
+func HostEventTypes() []HostEventType {
+	return slices.Clone(hostEventTypes)
+}
 
 // CustomerErasedHostEvent is customer.erased: the customer erased, as the
 // account of its issuer ("" for the host's own users). It carries nothing of

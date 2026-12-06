@@ -63,6 +63,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
+	"github.com/open-rails/openrails/internal/modules/webhookendpoints"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -189,6 +190,9 @@ type Runtime struct {
 	// WebhookLiveness records what verifying each webhook found about its
 	// source. Nil-safe: recording never fails a webhook.
 	WebhookLiveness *webhooks.Liveness
+	// WebhookEndpoints manages typed outbound webhook endpoints and their
+	// Vault-backed signing secrets.
+	WebhookEndpoints *webhookendpoints.Service
 	// CustodianTransports holds optional test HTTP transports for custodian
 	// adapters wired by the composition root.
 	CustodianTransports custodians.Transports

@@ -43,11 +43,11 @@ var rules = map[string]string{
 // verbs is the closed list a *Client or group method name starts with.
 var verbs = []string{
 	"Get", "List", "Create", "Update", "Delete", "Ensure",
-	"Apply", "Cancel", "Check", "Credit", "Expire", "Grant", "Import", "Migrate", "Preview", "Query", "Refund", "Revoke", "Start", "Stop", "Void",
+	"Apply", "Cancel", "Check", "Credit", "Expire", "Grant", "Import", "Migrate", "Preview", "Query", "Refund", "Revoke", "Rotate", "Start", "Stop", "Void",
 }
 
 // groups are the *Client's operation groups, each a type of its own.
-var groups = []string{"Client", "Catalog", "Access", "Customers", "Subscriptions", "Checkouts", "Invoices", "Payments", "Charges", "Usage", "Merchant"}
+var groups = []string{"Client", "Catalog", "Access", "Customers", "Subscriptions", "Checkouts", "Invoices", "Payments", "Charges", "Usage", "Merchant", "WebhookEndpoints"}
 
 // stringParams are the names a *Client or group method's positional string may have.
 var stringParams = []string{"key", "reference", "requestID", "requestIDs", "idempotencyKey"}

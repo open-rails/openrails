@@ -84,6 +84,9 @@ const (
 	// LogObjectCustomer is a customer's own terms, limits and usage
 	// suspension: its object id is the customer's id.
 	LogObjectCustomer LogObjectType = "customer"
+	// LogObjectWebhookEndpoint is one outbound webhook endpoint: its object id
+	// is the endpoint's id (we_<uuid>).
+	LogObjectWebhookEndpoint LogObjectType = "webhook_endpoint"
 )
 
 // LogAction is what happened to the object.

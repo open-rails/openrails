@@ -12,6 +12,7 @@ migration 0008_subscription_calendar_anchor.up.sql sha256:7e733098eaa2cdca8f49ed
 migration 0009_recurring_credit_grants_contract.up.sql sha256:37afb49b6ce3f16ac66a7be9c7ccc77bef2082f2a9f76059fcc3549e124356cb
 migration 0010_invoice_number_on_open_contract.up.sql sha256:fecb84cd7178d141a4ec223bd5cff077066a0a354dce28c068befbe36980b5f0
 migration 0011_subscription_cancel_at_period_end.up.sql sha256:67489109d39aa5fd7715e7969ef1369f19bf2bc5d3828ca8317f25f062d4b989
+migration 0012_webhook_endpoints.up.sql sha256:328494668807179a99fc560e42777abc532f0ee99c794a6b36817144b87fcc5b
 
 table billing.allowance_balances
   column merchant_id uuid NOT NULL
@@ -1077,7 +1078,7 @@ table billing.merchant_config_changes
   constraint merchant_config_changes_changes_check CHECK (((jsonb_typeof(changes) = 'object'::text) AND (jsonb_typeof((changes -> 'version'::text)) = 'number'::text) AND (octet_length((changes)::text) <= 262144)))
   constraint merchant_config_changes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint merchant_config_changes_object_id_check CHECK (((octet_length(object_id) >= 1) AND (octet_length(object_id) <= 512)))
-  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text])))
+  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'webhook_endpoint'::text])))
   constraint merchant_config_changes_pkey PRIMARY KEY (merchant_id, id)
   constraint merchant_config_changes_reason_check CHECK (((octet_length(reason) >= 1) AND (octet_length(reason) <= 1024)))
   constraint merchant_config_changes_request_id_check CHECK (((octet_length(request_id) >= 1) AND (octet_length(request_id) <= 128)))
@@ -2389,6 +2390,68 @@ table billing.wallets
   index CREATE UNIQUE INDEX wallets_pkey ON billing.wallets USING btree (merchant_id, customer_id, currency)
   trigger CREATE TRIGGER guard_wallet BEFORE DELETE OR UPDATE ON billing.wallets FOR EACH ROW EXECUTE FUNCTION billing.guard_wallet()
   trigger CREATE TRIGGER immutable_wallets_truncate BEFORE TRUNCATE ON billing.wallets FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
+table billing.webhook_deliveries
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column endpoint_id uuid NOT NULL
+  column event_id text NOT NULL
+  column event_type text NOT NULL
+  column is_test boolean NOT NULL DEFAULT false
+  column status text NOT NULL DEFAULT 'pending'::text
+  column attempts integer NOT NULL DEFAULT 0
+  column last_status_code integer
+  column last_error_detail text
+  column last_response_excerpt text
+  column last_attempt_at timestamp with time zone
+  column next_retry_at timestamp with time zone
+  column delivered_at timestamp with time zone
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint webhook_deliveries_attempts_check CHECK ((attempts >= 0))
+  constraint webhook_deliveries_endpoint_fkey FOREIGN KEY (merchant_id, endpoint_id) REFERENCES billing.webhook_endpoints(merchant_id, id) ON DELETE CASCADE
+  constraint webhook_deliveries_event_id_check CHECK (((btrim(event_id) <> ''::text) AND (char_length(event_id) <= 128)))
+  constraint webhook_deliveries_event_type_check CHECK (((btrim(event_type) <> ''::text) AND (char_length(event_type) <= 128)))
+  constraint webhook_deliveries_last_error_detail_check CHECK (((last_error_detail IS NULL) OR (char_length(last_error_detail) <= 500)))
+  constraint webhook_deliveries_last_response_excerpt_check CHECK (((last_response_excerpt IS NULL) OR (char_length(last_response_excerpt) <= 1024)))
+  constraint webhook_deliveries_last_status_code_check CHECK (((last_status_code IS NULL) OR ((last_status_code >= 100) AND (last_status_code <= 599))))
+  constraint webhook_deliveries_pkey PRIMARY KEY (merchant_id, id)
+  constraint webhook_deliveries_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'succeeded'::text, 'failed'::text])))
+  index CREATE INDEX webhook_deliveries_endpoint_created_idx ON billing.webhook_deliveries USING btree (merchant_id, endpoint_id, created_at DESC, id DESC)
+  index CREATE UNIQUE INDEX webhook_deliveries_pkey ON billing.webhook_deliveries USING btree (merchant_id, id)
+  index CREATE INDEX webhook_deliveries_retention_idx ON billing.webhook_deliveries USING btree (created_at, merchant_id, id)
+
+table billing.webhook_endpoints
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column url text NOT NULL
+  column description text
+  column status text NOT NULL DEFAULT 'enabled'::text
+  column event_types text[] COLLATE "C" NOT NULL
+  column secret_hint text NOT NULL
+  column secret_version integer NOT NULL DEFAULT 1
+  column secret_rotated_at timestamp with time zone
+  column previous_secret_expires_at timestamp with time zone
+  column cursor_position bigint NOT NULL DEFAULT 0
+  column consecutive_failures integer NOT NULL DEFAULT 0
+  column last_delivery_at timestamp with time zone
+  column last_failure_at timestamp with time zone
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  column deleted_at timestamp with time zone
+  constraint webhook_endpoints_consecutive_failures_check CHECK ((consecutive_failures >= 0))
+  constraint webhook_endpoints_cursor_position_check CHECK ((cursor_position >= 0))
+  constraint webhook_endpoints_description_check CHECK (((description IS NULL) OR ((btrim(description) <> ''::text) AND (char_length(description) <= 500))))
+  constraint webhook_endpoints_event_types_check CHECK (((COALESCE(array_ndims(event_types), 1) = 1) AND ((cardinality(event_types) >= 1) AND (cardinality(event_types) <= 64)) AND (array_position(event_types, NULL::text) IS NULL) AND (NOT (('*'::text = ANY (event_types)) AND (cardinality(event_types) > 1)))))
+  constraint webhook_endpoints_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint webhook_endpoints_pkey PRIMARY KEY (merchant_id, id)
+  constraint webhook_endpoints_rotation_check CHECK (((previous_secret_expires_at IS NULL) OR (secret_rotated_at IS NOT NULL)))
+  constraint webhook_endpoints_secret_hint_check CHECK (((char_length(secret_hint) >= 4) AND (char_length(secret_hint) <= 16)))
+  constraint webhook_endpoints_secret_version_check CHECK ((secret_version >= 1))
+  constraint webhook_endpoints_status_check CHECK ((status = ANY (ARRAY['enabled'::text, 'disabled'::text])))
+  constraint webhook_endpoints_url_check CHECK ((((char_length(url) >= 8) AND (char_length(url) <= 2048)) AND (url ~ '^https?://'::text)))
+  index CREATE INDEX webhook_endpoints_active_idx ON billing.webhook_endpoints USING btree (merchant_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL)
+  index CREATE INDEX webhook_endpoints_enabled_idx ON billing.webhook_endpoints USING btree (merchant_id, id) WHERE ((deleted_at IS NULL) AND (status = 'enabled'::text))
+  index CREATE UNIQUE INDEX webhook_endpoints_pkey ON billing.webhook_endpoints USING btree (merchant_id, id)
 
 table billing.webhook_events
   column merchant_id uuid NOT NULL

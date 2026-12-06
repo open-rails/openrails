@@ -1692,6 +1692,48 @@ type BillingWalletTransaction struct {
 	CreatedAt time.Time
 }
 
+// Outbound webhook delivery attempts for a merchant's webhook endpoints. Retention: rows are deleted 90 days after created_at.
+type BillingWebhookDelivery struct {
+	MerchantID          uuid.UUID
+	ID                  uuid.UUID
+	EndpointID          uuid.UUID
+	EventID             string
+	EventType           string
+	IsTest              bool
+	Status              string
+	Attempts            int32
+	LastStatusCode      *int32
+	LastErrorDetail     *string
+	LastResponseExcerpt *string
+	LastAttemptAt       *time.Time
+	NextRetryAt         *time.Time
+	DeliveredAt         *time.Time
+	CreatedAt           time.Time
+}
+
+// A merchant's typed outbound webhook endpoints: destination URL, subscribed host event types, delivery cursor position and secret rotation metadata. Signing secrets live in Vault KV, never in PostgreSQL.
+type BillingWebhookEndpoint struct {
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+	Url         string
+	Description *string
+	Status      string
+	EventTypes  []string
+	// Last 4 characters of the active signing secret body for operator display; never carries secret material or the whsec_ prefix.
+	SecretHint              string
+	SecretVersion           int32
+	SecretRotatedAt         *time.Time
+	PreviousSecretExpiresAt *time.Time
+	// Event log stream position through which this endpoint has dispatched; initialized to eventlog_streams.position on creation so new endpoints never backfill historical events.
+	CursorPosition      int64
+	ConsecutiveFailures int32
+	LastDeliveryAt      *time.Time
+	LastFailureAt       *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	DeletedAt           *time.Time
+}
+
 // Webhooks applied from PSPs and card vaults, one row per event, so a redelivered event is recognised and not applied twice. Retention: completed events are deleted 90 days after completed_at.
 type BillingWebhookEvent struct {
 	MerchantID  uuid.UUID
