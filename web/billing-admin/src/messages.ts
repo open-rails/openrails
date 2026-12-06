@@ -1778,11 +1778,43 @@ export const billingAdminMessages = {
     ": its work did not complete. Dismiss it once you have handled it.",
   "Payment health alert:": "Payment health alert:",
   "Review payment health": "Review payment health",
+  "processing error rate in the last 24 hours":
+    "processing error rate in the last 24 hours",
   "suspected card tester in the last 7 days":
     "suspected card tester in the last 7 days",
   "suspected card testers in the last 7 days":
     "suspected card testers in the last 7 days",
+  "Last 24 hours": "Last 24 hours",
+  "Last 24 hours, hourly": "Last 24 hours, hourly",
+  "Last 12 weeks, weekly": "Last 12 weeks, weekly",
   "Authorization rate": "Authorization rate",
+  "Processing error rate": "Processing error rate",
+  "Merchant refusal rate": "Merchant refusal rate",
+  "Excluded from authorization rate": "Excluded from authorization rate",
+  "Share of payment attempts that failed from PSP, network, or processing errors.":
+    "Share of payment attempts that failed from PSP, network, or processing errors.",
+  "Share of payment attempts refused by merchant or gateway rules before reaching the issuer.":
+    "Share of payment attempts refused by merchant or gateway rules before reaching the issuer.",
+  "New-card authorization rate by hour": "New-card authorization rate by hour",
+  "First-try rebill approval by hour": "First-try rebill approval by hour",
+  "Checkout friction (first purchases, excluding card testers)":
+    "Checkout friction (first purchases, excluding card testers)",
+  "Real buyer checkout outcomes and first-purchase failures, excluding renewals and suspected card testing.":
+    "Real buyer checkout outcomes and first-purchase failures, excluding renewals and suspected card testing.",
+  "Buyer outcomes": "Buyer outcomes",
+  buyers: "buyers",
+  "Paid first try": "Paid first try",
+  "Paid after retry": "Paid after retry",
+  "No first-purchase attempts in this range.":
+    "No first-purchase attempts in this range.",
+  "Failed first payments by cause": "Failed first payments by cause",
+  "No failed first payments in this range.":
+    "No failed first payments in this range.",
+  Cause: "Cause",
+  Failures: "Failures",
+  Fraud: "Fraud",
+  "Merchant / gateway": "Merchant / gateway",
+  "Processing error": "Processing error",
   "First-try rebill approval": "First-try rebill approval",
   "Visa chargeback ratio (VAMP)": "Visa chargeback ratio (VAMP)",
   "Refund rate": "Refund rate",

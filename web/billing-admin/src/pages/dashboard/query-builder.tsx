@@ -31,7 +31,7 @@ import { measureLabel, type Registry } from "./registry"
 import { usePSPKeys } from "./widget-viz"
 
 const NONE = "none"
-const GRAINS = ["auto", "day", "week", "month", "quarter", "year"]
+const GRAINS = ["auto", "hour", "day", "week", "month", "quarter", "year"]
 
 // Curated merchant business measures shown in the picker, grouped by topic.
 // Operator telemetry (group === "ops") and open_incidents are never offered
@@ -85,6 +85,8 @@ const MEASURE_GROUPS: readonly {
     label: "Payments & usage",
     measures: [
       "authorization_rate",
+      "processing_error_rate",
+      "merchant_refusal_rate",
       "rebill_rate",
       "dunning_recovery_rate",
       "refund_rate",

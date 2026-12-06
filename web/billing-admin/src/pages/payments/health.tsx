@@ -1,5 +1,5 @@
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
-import { STAT_TILES_6 } from "#orba/lib/tile-grids"
+import { STAT_TILES_4 } from "#orba/lib/tile-grids"
 import { useAdminServices } from "#orba/context"
 // Payments → Health: decline and rebill-failure health from the metrics API.
 // Every tile and cell opens the matching attempt or cycle list.
@@ -45,11 +45,15 @@ import {
   acquirerQueries,
   checkQueries,
   checkRows,
+  checkoutFrictionQueries,
+  checkoutOutcomeSummary,
   coverageQuery,
   coverageRows,
   FAILED_OUTCOMES,
   FIRST_FAILED,
+  firstPaymentFailureRows,
   formatChange,
+  isHourlyScope,
   listURL,
   missedQuery,
   missedRows,
@@ -66,6 +70,7 @@ import {
   TILES,
   tileValue,
   trendQueries,
+  type CheckoutOutcomeTone,
   type RecoveryCurve,
   type Scope,
   type Tile,
@@ -97,6 +102,11 @@ export function PaymentHealthPage() {
     setParams(p)
   }
   const pspKey = (id: string) => psps?.find((p) => p.id === id)?.key ?? id
+  const hourly = isHourlyScope(scope)
+  const trends = trendQueries(scope)
+  const trendSubtitle = adminText(
+    hourly ? "Last 24 hours, hourly" : "Last 12 weeks, weekly"
+  )
 
   return (
     <div className="flex flex-col gap-4">
@@ -108,14 +118,14 @@ export function PaymentHealthPage() {
           <Picker
             label={adminText("Owner")}
             value={scope.owner}
-            options={OWNERS.map((o) => ({ value: o.value, label: o.label }))}
+            options={OWNERS.map((o) => ({ value: o.value, label: adminText(o.label) }))}
             onChange={(v) => set("owner", v)}
           />
           <Picker
             label={adminText("PSP")}
             value={pspId}
             options={[
-              { value: "", label: "All PSPs" },
+              { value: "", label: adminText("All PSPs") },
               ...(psps ?? []).map((p) => ({
                 value: p.id,
                 label: `${p.key} · ${p.rail}`,
@@ -126,7 +136,10 @@ export function PaymentHealthPage() {
           <Picker
             label={adminText("Range")}
             value={scope.last}
-            options={RANGES.map((r) => ({ value: r.value, label: r.label }))}
+            options={RANGES.map((r) => ({
+              value: r.value,
+              label: adminText(r.label),
+            }))}
             onChange={(v) => set("last", v === "30d" ? "" : v)}
           />
         </div>
@@ -135,14 +148,25 @@ export function PaymentHealthPage() {
       <Tiles scope={scope} />
       <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
         <Trend
-          title={adminText("New-card authorization rate by week")}
-          query={trendQueries(scope).newCard}
+          title={adminText(
+            hourly
+              ? "New-card authorization rate by hour"
+              : "New-card authorization rate by week"
+          )}
+          subtitle={trendSubtitle}
+          query={trends.newCard}
         />
         <Trend
-          title={adminText("First-try rebill approval by week")}
-          query={trendQueries(scope).rebill}
+          title={adminText(
+            hourly
+              ? "First-try rebill approval by hour"
+              : "First-try rebill approval by week"
+          )}
+          subtitle={trendSubtitle}
+          query={trends.rebill}
         />
       </div>
+      <CheckoutFriction scope={scope} />
       <DisputeProgramsAndRisk scope={scope} />
       <AcquirerBreakdowns scope={scope} />
       <Reasons scope={scope} />
@@ -191,17 +215,24 @@ function Picker({
 
 function Panel({
   title,
+  subtitle,
+  dataPanel,
   children,
   className,
 }: {
   title: string
+  subtitle?: string
+  dataPanel?: string
   children: React.ReactNode
   className?: string
 }) {
   return (
-    <Card className={className}>
-      <CardHeader>
+    <Card className={className} data-panel={dataPanel}>
+      <CardHeader className="gap-1">
         <CardTitle className="text-sm">{title}</CardTitle>
+        {subtitle && (
+          <p className="text-xs text-muted-foreground">{subtitle}</p>
+        )}
       </CardHeader>
       <CardContent>{children}</CardContent>
     </Card>
@@ -218,7 +249,7 @@ function Empty({ label = "Nothing in this range." }: { label?: string }) {
 
 function Tiles({ scope }: { scope: Scope }) {
   return (
-    <div className={STAT_TILES_6}>
+    <div className={STAT_TILES_4}>
       {TILES.map((tile) => (
         <TileCard key={tile.id} tile={tile} scope={scope} />
       ))}
@@ -232,11 +263,20 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
 
   const { data, isPending } = useQuery(metrics(tile.query(scope)))
   const value = tileValue(data, tile)
+  const numeric =
+    value && value.value !== null ? Number(value.value) : Number.NaN
+  const nonZeroAlert =
+    tile.highlightNonZero && Number.isFinite(numeric) && numeric > 0
+      ? tile.highlightNonZero
+      : null
   const card = (
     <Card
+      data-tile={tile.id}
       className={cn(
         "h-full gap-2",
-        tile.list && "transition-colors hover:bg-muted/40"
+        tile.list && "transition-colors hover:bg-muted/40",
+        nonZeroAlert === "error" && "border-failed/40 bg-failed-surface/30",
+        nonZeroAlert === "warn" && "border-held/40 bg-held-surface/20"
       )}
     >
       <CardHeader>
@@ -249,7 +289,13 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
           <Skeleton className="h-8 w-20" />
         ) : (
           <>
-            <span className="text-2xl font-semibold tabular-nums">
+            <span
+              className={cn(
+                "text-2xl font-semibold tabular-nums",
+                nonZeroAlert === "error" && "text-failed",
+                nonZeroAlert === "warn" && "text-held"
+              )}
+            >
               {formatMeasure(value.value, value.unit)}
             </span>
             <span
@@ -264,6 +310,11 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
             >
               {formatChange(value)}
             </span>
+            {tile.note && (
+              <span className="text-[11px] text-muted-foreground">
+                {adminText(tile.note)}
+              </span>
+            )}
           </>
         )}
       </CardContent>
@@ -379,22 +430,164 @@ function AcquirerBreakdowns({ scope }: { scope: Scope }) {
 
 function Trend({
   title,
+  subtitle,
   query,
 }: {
   title: string
+  subtitle?: string
   query: ReturnType<typeof trendQueries>["newCard"]
 }) {
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const { data, isPending } = useQuery(metrics(query))
   return (
-    <Panel title={title}>
+    <Panel title={title} subtitle={subtitle}>
       <div className="h-56">
         {isPending || !data ? (
           <Loading />
         ) : (
           <WidgetVizView viz="line" result={data} query={query} />
         )}
+      </div>
+    </Panel>
+  )
+}
+
+const OUTCOME_TONE_CLASS: Record<CheckoutOutcomeTone, string> = {
+  settled: "text-settled",
+  held: "text-held",
+  failed: "text-failed",
+  muted: "text-muted-foreground",
+}
+
+function CheckoutFriction({ scope }: { scope: Scope }) {
+  const { text: adminText } = useAdminUI()
+  const metrics = useAdminServices().adminQueries.widgetMetrics
+
+  const queries = checkoutFrictionQueries(scope)
+  const outcomes = useQuery(metrics(queries.outcomes))
+  const failures = useQuery(metrics(queries.failuresByCause))
+
+  const summary = checkoutOutcomeSummary(outcomes.data)
+  const failureRows = firstPaymentFailureRows(failures.data)
+  const failureScope: Scope = { ...scope, owner: "" }
+
+  return (
+    <Panel
+      title={adminText("Checkout friction (first purchases, excluding card testers)")}
+      subtitle={adminText(
+        "Real buyer checkout outcomes and first-purchase failures, excluding renewals and suspected card testing."
+      )}
+      dataPanel="checkout-friction"
+    >
+      <div className="grid gap-6 @min-[48rem]/page:grid-cols-2">
+        <div className="flex flex-col gap-3">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+              <AdminMessage id={"Buyer outcomes"} />
+            </h3>
+            {!outcomes.isPending && summary.total > 0 && (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {summary.total.toLocaleString()} {adminText("buyers")}
+              </span>
+            )}
+          </div>
+          {outcomes.isPending ? (
+            <Loading />
+          ) : summary.total === 0 ? (
+            <Empty label={adminText("No first-purchase attempts in this range.")} />
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              {summary.rows.map((row) => (
+                <div
+                  key={row.key}
+                  className="flex flex-col gap-0.5 rounded-lg border bg-muted/20 px-3 py-2.5"
+                >
+                  <span className="text-xs text-muted-foreground">
+                    {adminText(row.label)}
+                  </span>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span
+                      className={cn(
+                        "text-xl font-semibold tabular-nums",
+                        row.count > 0
+                          ? OUTCOME_TONE_CLASS[row.tone]
+                          : "text-muted-foreground"
+                      )}
+                    >
+                      {row.count.toLocaleString()}
+                    </span>
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {pct(row.share)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-3">
+          <h3 className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+            <AdminMessage id={"Failed first payments by cause"} />
+          </h3>
+          {failures.isPending ? (
+            <Loading />
+          ) : failureRows.length === 0 ? (
+            <Empty label={adminText("No failed first payments in this range.")} />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>
+                    <AdminMessage id={"Cause"} />
+                  </TableHead>
+                  <TableHead className="text-right">
+                    <AdminMessage id={"Failures"} />
+                  </TableHead>
+                  <TableHead className="text-right">
+                    <AdminMessage id={"Share"} />
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {failureRows.map((row) => (
+                  <TableRow key={row.cause}>
+                    <TableCell
+                      className={cn(
+                        "font-medium",
+                        row.cause === "processing" && "text-failed",
+                        row.cause === "merchant" && "text-held"
+                      )}
+                    >
+                      <Link
+                        className="hover:underline"
+                        to={listURL(
+                          "attempts",
+                          {
+                            kind: ["initial"],
+                            outcome: FAILED_OUTCOMES,
+                            decline_cause: [row.cause],
+                          },
+                          failureScope,
+                          failures.data?.range
+                        )}
+                      >
+                        {adminText(row.label)}
+                      </Link>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.count.toLocaleString()}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {pct(row.share)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </div>
       </div>
     </Panel>
   )

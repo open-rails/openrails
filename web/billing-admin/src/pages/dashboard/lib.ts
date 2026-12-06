@@ -62,6 +62,13 @@ export function formatBucket(
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   switch (grain) {
+    case "hour":
+      return d.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        timeZone,
+      })
     case "month":
     case "quarter":
       return d.toLocaleDateString(undefined, {
@@ -628,6 +635,8 @@ const HEALTH_MEASURES = new Set([
   "attempts",
   "authorization_rate",
   "issuer_discretion_decline_rate",
+  "processing_error_rate",
+  "merchant_refusal_rate",
   "rebills",
   "rebill_rate",
   "first_try_rebill_approval_rate",

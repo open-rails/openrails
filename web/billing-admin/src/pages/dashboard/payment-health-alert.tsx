@@ -19,6 +19,13 @@ const CARD_TESTERS_QUERY: QueryMetricsParams = {
   range: { last: "7d" },
 }
 
+const PROCESSING_ERRORS_24H_QUERY: QueryMetricsParams = {
+  measures: ["processing_error_rate", "attempts"],
+  range: { last: "24h" },
+}
+
+const PROCESSING_ERROR_ALERT_THRESHOLD = 0.02
+
 const percent = (ratio: number) => `${(ratio * 100).toFixed(2)}%`
 
 function cardTesterCount(result: MetricsResult | undefined): number {
@@ -31,13 +38,39 @@ function cardTesterCount(result: MetricsResult | undefined): number {
   return Number.isFinite(n) && n > 0 ? n : 0
 }
 
+function processingErrorSignal(
+  result: MetricsResult | undefined
+): { rate: number; attempts: number } | null {
+  if (!result) return null
+  const idx = indexColumns(result.columns)
+  const rateCol = idx.measures.find((c) => c.name === "processing_error_rate")
+  const volCol = idx.measures.find((c) => c.name === "attempts")
+  if (!rateCol || !volCol) return null
+  const row = result.rows[0]
+  if (!row) return null
+  const rawRate = row[rateCol.index]
+  const rawAttempts = row[volCol.index]
+  if (rawRate === null || rawAttempts === null) return null
+  const rate = Number(rawRate)
+  const attempts = Number(rawAttempts)
+  if (
+    !Number.isFinite(rate) ||
+    !Number.isFinite(attempts) ||
+    attempts <= 0 ||
+    rate <= PROCESSING_ERROR_ALERT_THRESHOLD
+  )
+    return null
+  return { rate, attempts }
+}
+
 function isSevere(standing: DisputeStanding): boolean {
   return standing.level === "excessive" || standing.level === "high_excessive"
 }
 
 // PaymentHealthAlert surfaces a compact banner on the Dashboard Overview only
-// when a dispute program threshold trips (warning/excessive/high_excessive) or
-// suspected card testing occurred in the trailing 7 days. Renders null when
+// when a dispute program threshold trips (warning/excessive/high_excessive),
+// suspected card testing occurred in the trailing 7 days, or the trailing 24h
+// processing error rate exceeds 2% with non-zero volume. Renders null when
 // healthy, loading, or empty.
 export function PaymentHealthAlert() {
   const { adminQueries } = useAdminServices()
@@ -50,17 +83,28 @@ export function PaymentHealthAlert() {
     ...adminQueries.widgetMetrics(CARD_TESTERS_QUERY),
     meta: undefined,
   })
+  const processingErrorsQuery = useQuery({
+    ...adminQueries.widgetMetrics(PROCESSING_ERRORS_24H_QUERY),
+    meta: undefined,
+  })
   const tripped = (programs.data?.data ?? []).filter((s) => s.level !== "none")
   const pspKey = usePSPKeys(tripped.length > 0)
   const cardTesters = cardTesterCount(testers.data)
+  const processingErrors = processingErrorSignal(processingErrorsQuery.data)
 
-  if (tripped.length === 0 && cardTesters === 0) return null
+  if (tripped.length === 0 && cardTesters === 0 && !processingErrors)
+    return null
 
-  const severe = tripped.some(isSevere)
+  const severe = tripped.some(isSevere) || processingErrors !== null
   const signals: string[] = tripped.map(
     (s) =>
       `${pspKey(s.psp_id)} · ${PROGRAMS[s.program]} (${adminText(LEVELS[s.level])} · ${percent(s.ratio)})`
   )
+  if (processingErrors) {
+    signals.push(
+      `${percent(processingErrors.rate)} ${adminText("processing error rate in the last 24 hours")}`
+    )
+  }
   if (cardTesters > 0) {
     signals.push(
       `${cardTesters.toLocaleString()} ${adminText(
@@ -90,7 +134,7 @@ export function PaymentHealthAlert() {
         <span className="tabular-nums">{signals.join(" · ")}</span>
       </div>
       <Link
-        to="/payments/health"
+        to={processingErrors ? "/payments/health?last=24h" : "/payments/health"}
         className="shrink-0 font-medium underline underline-offset-4 hover:opacity-80"
       >
         <AdminMessage id={"Review payment health"} />

@@ -144,8 +144,9 @@ export function rangeLabel(
 
 // MAX_BUCKETS is the metrics API's limit on a time series.
 const MAX_BUCKETS = 400
-const GRAINS = ["day", "week", "month", "quarter", "year"]
+const GRAINS = ["hour", "day", "week", "month", "quarter", "year"]
 const GRAIN_DAYS: Record<string, number> = {
+  hour: 1 / 24,
   day: 1,
   week: 7,
   month: 28,
