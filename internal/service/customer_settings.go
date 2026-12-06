@@ -29,6 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -154,6 +155,9 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 		}
 		row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: change.customer})
 		out.Key = row.Key
+		out.TaxAddress = tax.ParseStoredAddress(row.TaxAddress)
+		out.TaxID = tax.TaxIDFromCustomer(row.TaxIDType, row.TaxIDValue)
+		out.TaxExempt = billing.TaxExempt(row.TaxExempt)
 		return err
 	})
 	if err != nil {
@@ -246,6 +250,12 @@ type customerSettingsChange struct {
 	limits        []customerLimitChange
 	// delinquencyTerms: the change sets a delinquency grace or floor.
 	delinquencyTerms bool
+	setTaxAddress    bool
+	taxAddress       *billing.TaxAddress
+	setTaxID         bool
+	taxID            *billing.TaxID
+	setTaxExempt     bool
+	taxExempt        billing.TaxExempt
 	reason           string
 }
 
@@ -274,6 +284,15 @@ func (c customerSettingsChange) updatedFields() []string {
 	}
 	if len(c.limits) > 0 {
 		out = append(out, "limits")
+	}
+	if c.setTaxAddress {
+		out = append(out, "tax_address")
+	}
+	if c.setTaxID {
+		out = append(out, "tax_id")
+	}
+	if c.setTaxExempt {
+		out = append(out, "tax_exempt")
 	}
 	return out
 }
@@ -465,6 +484,34 @@ func validateCustomerSettings(reg currency.Registry, customer uuid.UUID, params 
 			c.invoiceProfile = profile
 		}
 	}
+	if params.TaxAddress.Set {
+		c.setTaxAddress = true
+		if !params.TaxAddress.Null {
+			addr, err := tax.NormalizeAddress(&params.TaxAddress.Value, "tax_address")
+			if err != nil {
+				return c, err
+			}
+			c.taxAddress = addr
+		}
+	}
+	if params.TaxID.Set {
+		c.setTaxID = true
+		if !params.TaxID.Null {
+			id, err := tax.NormalizeTaxID(&params.TaxID.Value, "tax_id")
+			if err != nil {
+				return c, err
+			}
+			c.taxID = id
+		}
+	}
+	if params.TaxExempt != nil {
+		exempt, err := tax.NormalizeTaxExempt(*params.TaxExempt)
+		if err != nil {
+			return c, err
+		}
+		c.setTaxExempt = true
+		c.taxExempt = exempt
+	}
 	c.reason = strings.TrimSpace(params.Reason)
 	switch {
 	case len(c.reason) > maxReasonBytes:
@@ -650,6 +697,33 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		}
 		if _, err := q.FollowUsageCollectionMethod(ctx, gen.FollowUsageCollectionMethodParams{MerchantID: mid, CustomerID: c.customer, CollectionMethod: method,
 			Currencies: c.termed, Now: now}); err != nil {
+			return err
+		}
+	}
+	if c.setTaxAddress || c.setTaxID || c.setTaxExempt {
+		addrRaw, err := tax.MarshalOptionalJSON(c.taxAddress)
+		if err != nil {
+			return err
+		}
+		var idType, idVal *string
+		if c.taxID != nil {
+			idType, idVal = &c.taxID.Type, &c.taxID.Value
+		}
+		exempt := string(c.taxExempt)
+		if exempt == "" {
+			exempt = string(billing.TaxExemptNone)
+		}
+		if err := q.UpdateCustomerTaxDetails(ctx, gen.UpdateCustomerTaxDetailsParams{
+			MerchantID:    mid,
+			CustomerID:    c.customer,
+			SetTaxAddress: c.setTaxAddress,
+			TaxAddress:    addrRaw,
+			SetTaxID:      c.setTaxID,
+			TaxIDType:     idType,
+			TaxIDValue:    idVal,
+			SetTaxExempt:  c.setTaxExempt,
+			TaxExempt:     exempt,
+		}); err != nil {
 			return err
 		}
 	}

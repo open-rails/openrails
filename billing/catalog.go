@@ -35,7 +35,10 @@ type Product struct {
 	// credit product, unique for recurring credit, extend when every live price
 	// is one-time with an access duration, unique otherwise.
 	Ownership *catalog.Ownership `json:"ownership"`
-	Archived  bool               `json:"archived"`
+	// TaxCode is an optional vendor-neutral tax category code passed to external
+	// tax calculators.
+	TaxCode  *string `json:"tax_code"`
+	Archived bool    `json:"archived"`
 	// Prices are the product's current prices; archived ones are listed with
 	// ListPrices.
 	Prices    []Price   `json:"prices"`
@@ -58,7 +61,9 @@ type CreateProductParams struct {
 	TierRank             int                      `json:"tier_rank,omitempty"`
 	// Ownership declares the rule; empty derives it.
 	Ownership catalog.Ownership `json:"ownership,omitempty"`
-	Archived  bool              `json:"archived,omitempty"`
+	// TaxCode sets an optional vendor-neutral tax category code on the product.
+	TaxCode  *string `json:"tax_code,omitempty"`
+	Archived bool    `json:"archived,omitempty"`
 }
 
 // UpdateProductParams changes a product's fields: an omitted field is left
@@ -78,7 +83,9 @@ type UpdateProductParams struct {
 	TierRank             catalog.Field[int]                     `json:"tier_rank,omitzero"`
 	// Ownership declares the rule; null derives it again.
 	Ownership catalog.Field[catalog.Ownership] `json:"ownership,omitzero"`
-	Archived  catalog.Field[bool]              `json:"archived,omitzero"`
+	// TaxCode sets or clears (null) the product's tax category code.
+	TaxCode  catalog.Field[string] `json:"tax_code,omitzero"`
+	Archived catalog.Field[bool]   `json:"archived,omitzero"`
 	// ExpectedRevision refuses the edit with revision_mismatch unless the
 	// product is still at this revision.
 	ExpectedRevision *int64 `json:"expected_revision,omitempty"`

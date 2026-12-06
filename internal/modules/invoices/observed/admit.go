@@ -144,7 +144,7 @@ func sameLines(lines []gen.BillingInvoiceLine, bill []Line) error {
 	}
 	for i, l := range lines {
 		x := bill[i]
-		if !sameID(l.PriceID, x.PriceID) || !sameID(l.ProductID, x.ProductID) || l.Amount != x.Amount || l.DiscountAmount != x.DiscountAmount || l.UnitAmount != x.UnitAmount || !sameQuantity(l.Quantity, x.Quantity) || models.DerefStr(l.Source) != x.Source {
+		if !sameID(l.PriceID, x.PriceID) || !sameID(l.ProductID, x.ProductID) || l.Amount != x.Amount || l.DiscountAmount != x.DiscountAmount || l.TaxAmount != x.TaxAmount || l.UnitAmount != x.UnitAmount || !sameQuantity(l.Quantity, x.Quantity) || models.DerefStr(l.Source) != x.Source {
 			return ErrConflict
 		}
 	}

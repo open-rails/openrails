@@ -60,6 +60,8 @@ type BootstrapOptions struct {
 	Clock             clockwork.Clock
 	// Email sends OpenRails' messages (Deps.Email); nil sends none.
 	Email message.Sender
+	// TaxCalculator is the host's external tax engine (Deps.TaxCalculator).
+	TaxCalculator billing.TaxCalculator
 	// UserInfo is the host's directory (Deps.UserInfo); nil keeps a copy.
 	UserInfo userinfo.Lookup
 	// Contacts is where the built-in notifier reaches customers

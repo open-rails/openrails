@@ -15,10 +15,15 @@ var (
 		billing.CodeDiscountExhausted,
 		billing.CodeDiscountNotApplicable,
 	}
-	checkoutPreviewErrors        = codes(append(append([]billing.ErrorCode{}, invoiceLineErrors...), append(checkoutDiscountErrors, billing.CodeResourceNotFound)...)...)
-	checkoutCreateErrors         = codes(append(append([]billing.ErrorCode{}, invoiceCreateErrors...), append(checkoutDiscountErrors, "checkout_session_not_draft", "revision_mismatch", billing.CodeResourceNotFound)...)...)
-	merchantCheckoutCreateErrors = codes(append(append([]billing.ErrorCode{}, invoiceCreateErrors...), append(checkoutDiscountErrors, billing.CodeResourceNotFound)...)...)
+	checkoutTaxErrors = []billing.ErrorCode{
+		billing.CodeTaxAddressRequired,
+		billing.CodeTaxCalculationFailed,
+	}
+	checkoutPreviewErrors        = codes(append(append(append([]billing.ErrorCode{}, invoiceLineErrors...), checkoutDiscountErrors...), append(checkoutTaxErrors, billing.CodeResourceNotFound)...)...)
+	checkoutCreateErrors         = codes(append(append(append([]billing.ErrorCode{}, invoiceCreateErrors...), checkoutDiscountErrors...), append(checkoutTaxErrors, "checkout_session_not_draft", "revision_mismatch", billing.CodeResourceNotFound)...)...)
+	merchantCheckoutCreateErrors = codes(append(append(append([]billing.ErrorCode{}, invoiceCreateErrors...), checkoutDiscountErrors...), append(checkoutTaxErrors, billing.CodeResourceNotFound)...)...)
 	draftDiscountErrors          = codes(append([]billing.ErrorCode{billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable}, checkoutDiscountErrors...)...)
+	draftTaxAddressErrors        = codes(append([]billing.ErrorCode{billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable}, checkoutTaxErrors...)...)
 )
 
 // checkoutSessionRoutes include the customer's draft: their cart, kept across
@@ -38,6 +43,10 @@ var checkoutSessionRoutes = []Route{
 		Request: billing.SetDraftDiscountParams{}, Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: draftDiscountErrors, Handler: h(handlers.SetMyDraftDiscount)},
 	{Method: DELETE, Path: "/v1/me/checkout-sessions/draft/discount", Group: Customer, Auth: AuthCustomer,
 		Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: codes("resource_not_found", "service_unavailable"), Handler: h(handlers.DeleteMyDraftDiscount)},
+	{Method: PUT, Path: "/v1/me/checkout-sessions/draft/tax-address", Group: Customer, Auth: AuthCustomer,
+		Request: billing.TaxAddress{}, Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: draftTaxAddressErrors, Handler: h(handlers.SetMyDraftTaxAddress)},
+	{Method: DELETE, Path: "/v1/me/checkout-sessions/draft/tax-address", Group: Customer, Auth: AuthCustomer,
+		Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: draftTaxAddressErrors, Handler: h(handlers.DeleteMyDraftTaxAddress)},
 	{Method: POST, Path: "/v1/me/checkout-sessions/preview", Group: Customer, Auth: AuthCustomer,
 		Request: billing.PreviewMyCheckoutSessionParams{}, Responses: []Reply{{200, billing.Preview{}}}, Errors: checkoutPreviewErrors, Handler: h(handlers.PreviewMyCheckoutSession)},
 	{Method: GET, Path: "/v1/me/checkout-sessions", Group: Customer, Auth: AuthCustomer,

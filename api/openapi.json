@@ -723,7 +723,9 @@
           "line_unavailable",
           "quantity_not_allowed",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -883,7 +885,9 @@
           "line_unavailable",
           "quantity_not_allowed",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -1116,7 +1120,9 @@
           "line_unavailable",
           "quantity_not_allowed",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -1302,7 +1308,9 @@
           "invoice_action_not_allowed",
           "pay_url_unavailable",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -1906,6 +1914,8 @@
           "resource_not_found",
           "revision_mismatch",
           "service_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed",
           "total_changed"
         ],
         "x-openrails-error-sets": [
@@ -2225,6 +2235,90 @@
         ]
       }
     },
+    "/v1/me/checkout-sessions/draft/tax-address": {
+      "put": {
+        "tags": [
+          "customer"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaxAddress"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer",
+          "request"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "customer"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
     "/v1/me/checkout-sessions/preview": {
       "post": {
         "tags": [
@@ -2270,7 +2364,9 @@
           "line_unavailable",
           "quantity_not_allowed",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
         ],
         "x-openrails-error-sets": [
           "tier:customer",
@@ -2820,6 +2916,8 @@
           "resource_conflict",
           "resource_not_found",
           "service_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed",
           "total_changed"
         ],
         "x-openrails-error-sets": [
@@ -3010,7 +3108,9 @@
           "line_unavailable",
           "quantity_not_allowed",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "tax_address_required",
+          "tax_calculation_failed"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -5295,6 +5395,307 @@
           "invalid_param",
           "resource_not_found",
           "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/tax-rates": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "CreateTaxRate",
+        "description": "CreateTaxRate creates a manual tax rate for a jurisdiction scope; rate_ppm and jurisdiction fields are immutable after creation.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTaxRateParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaxRate"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable",
+          "tax_rate_conflict"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListTaxRates",
+        "description": "ListTaxRates lists the merchant's manual tax rates, newest first.",
+        "parameters": [
+          {
+            "name": "active",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "country",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaxRate"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/tax-rates/{id}": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GetTaxRate",
+        "description": "GetTaxRate reads one manual tax rate.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaxRate"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "UpdateTaxRate",
+        "description": "UpdateTaxRate updates mutable display_name or active status on a manual tax rate.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTaxRateParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaxRate"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable",
+          "tax_rate_conflict"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -15178,6 +15579,7 @@
                 "price",
                 "product",
                 "psp",
+                "tax_rate",
                 "webhook_endpoint"
               ]
             }
@@ -20032,6 +20434,14 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_inclusive_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "total": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -20045,6 +20455,22 @@
                 "type": "null"
               }
             ]
+          },
+          "tax_address": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaxAddress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaxLine"
+            }
           },
           "lines": {
             "type": "array",
@@ -20157,8 +20583,12 @@
           "currency",
           "subtotal",
           "discount_amount",
+          "tax_amount",
+          "tax_inclusive_amount",
           "total",
           "discount",
+          "tax_address",
+          "tax_lines",
           "lines",
           "payment",
           "payment_options",
@@ -20206,6 +20636,14 @@
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "discount_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_inclusive_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
@@ -20258,6 +20696,8 @@
           "unit_amount",
           "amount",
           "discount_amount",
+          "tax_amount",
+          "tax_inclusive_amount",
           "billing_interval_hours",
           "billing_interval_months",
           "access_duration_hours",
@@ -20352,6 +20792,9 @@
           },
           "discount_code": {
             "type": "string"
+          },
+          "tax_address": {
+            "$ref": "#/components/schemas/TaxAddress"
           },
           "expected_total": {
             "type": "string",
@@ -20716,6 +21159,9 @@
             "additionalProperties": {
               "type": "string"
             }
+          },
+          "tax_address": {
+            "$ref": "#/components/schemas/TaxAddress"
           }
         }
       },
@@ -20736,6 +21182,9 @@
           },
           "discount_code": {
             "type": "string"
+          },
+          "tax_address": {
+            "$ref": "#/components/schemas/TaxAddress"
           },
           "expected_total": {
             "type": "string",
@@ -20979,6 +21428,9 @@
               "unique"
             ]
           },
+          "tax_code": {
+            "type": "string"
+          },
           "archived": {
             "type": "boolean"
           }
@@ -21064,6 +21516,47 @@
           "to": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "CreateTaxRateParams": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "jurisdiction": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "postal_code_prefix": {
+            "type": "string"
+          },
+          "tax_type": {
+            "type": "string",
+            "enum": [
+              "gst",
+              "hst",
+              "other",
+              "pst",
+              "qst",
+              "sales_tax",
+              "vat"
+            ]
+          },
+          "rate_ppm": {
+            "type": "integer"
+          },
+          "inclusive": {
+            "type": "boolean"
+          },
+          "active": {
+            "type": "boolean"
           }
         }
       },
@@ -21447,6 +21940,10 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "tax_inclusive_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "total": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -21561,6 +22058,7 @@
           "currency",
           "subtotal",
           "tax_amount",
+          "tax_inclusive_amount",
           "total",
           "refund_amount",
           "credit_amount",
@@ -21627,6 +22125,10 @@
           "tax_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_inclusive_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           }
         },
         "required": [
@@ -21638,7 +22140,8 @@
           "quantity",
           "unit_amount",
           "amount",
-          "tax_amount"
+          "tax_amount",
+          "tax_inclusive_amount"
         ]
       },
       "CreditNoteLineParams": {
@@ -21697,6 +22200,10 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "tax_inclusive_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "total": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -21743,6 +22250,7 @@
           "currency",
           "subtotal",
           "tax_amount",
+          "tax_inclusive_amount",
           "total",
           "refund_amount",
           "credit_amount",
@@ -21916,6 +22424,34 @@
             "items": {
               "$ref": "#/components/schemas/CustomerPaymentSummary"
             }
+          },
+          "tax_address": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaxAddress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaxID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_exempt": {
+            "type": "string",
+            "enum": [
+              "exempt",
+              "none",
+              "reverse"
+            ]
           }
         },
         "required": [
@@ -21926,7 +22462,10 @@
           "settings",
           "credit_balances",
           "default_payment_method_id",
-          "payment_summaries"
+          "payment_summaries",
+          "tax_address",
+          "tax_id",
+          "tax_exempt"
         ]
       },
       "CustomerAccount": {
@@ -22401,12 +22940,43 @@
           },
           "settings": {
             "$ref": "#/components/schemas/CustomerSettings"
+          },
+          "tax_address": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaxAddress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaxID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_exempt": {
+            "type": "string",
+            "enum": [
+              "exempt",
+              "none",
+              "reverse"
+            ]
           }
         },
         "required": [
           "id",
           "key",
-          "settings"
+          "settings",
+          "tax_address",
+          "tax_id",
+          "tax_exempt"
         ]
       },
       "Dashboard": {
@@ -24375,6 +24945,9 @@
               "subscription_not_active",
               "subscription_paid_through",
               "subscription_resumable",
+              "tax_address_required",
+              "tax_calculation_failed",
+              "tax_rate_conflict",
               "too_many_buckets",
               "total_changed",
               "unknown_field",
@@ -25190,6 +25763,14 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_inclusive_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "total": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -25211,6 +25792,40 @@
                 "type": "null"
               }
             ]
+          },
+          "tax_address": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaxAddress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_exempt": {
+            "type": "string",
+            "enum": [
+              "exempt",
+              "none",
+              "reverse"
+            ]
+          },
+          "customer_tax_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaxID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaxLine"
+            }
           },
           "due_at": {
             "oneOf": [
@@ -25384,10 +25999,16 @@
           "currency",
           "subtotal",
           "discount_amount",
+          "tax_amount",
+          "tax_inclusive_amount",
           "total",
           "credited_amount",
           "amount_due",
           "discount",
+          "tax_address",
+          "tax_exempt",
+          "customer_tax_id",
+          "tax_lines",
           "due_at",
           "memo",
           "lines",
@@ -25484,6 +26105,14 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_inclusive_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "ownership": {
             "oneOf": [
               {
@@ -25570,6 +26199,8 @@
           "unit_amount",
           "amount",
           "discount_amount",
+          "tax_amount",
+          "tax_inclusive_amount",
           "ownership",
           "billing_interval_hours",
           "billing_interval_months",
@@ -26005,6 +26636,7 @@
               "price",
               "product",
               "psp",
+              "tax_rate",
               "webhook_endpoint"
             ]
           },
@@ -26596,6 +27228,9 @@
           },
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
+          },
+          "tax": {
+            "$ref": "#/components/schemas/TaxSettings"
           },
           "pricing_units": {
             "type": "array",
@@ -28895,6 +29530,17 @@
               }
             ]
           },
+          "tax_reversed_amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "refunds": {
             "type": "array",
             "items": {
@@ -28925,6 +29571,7 @@
           "refunded_payment_id",
           "reason",
           "refund_reason",
+          "tax_reversed_amount",
           "refunds",
           "created_at"
         ]
@@ -30310,6 +30957,14 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_inclusive_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "total": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -30323,6 +30978,12 @@
                 "type": "null"
               }
             ]
+          },
+          "tax_lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaxLine"
+            }
           },
           "lines": {
             "type": "array",
@@ -30341,8 +31002,11 @@
           "currency",
           "subtotal",
           "discount_amount",
+          "tax_amount",
+          "tax_inclusive_amount",
           "total",
           "discount",
+          "tax_lines",
           "lines",
           "payment_options"
         ]
@@ -30378,6 +31042,14 @@
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
           "discount_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_inclusive_amount": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
@@ -30438,6 +31110,8 @@
           "unit_amount",
           "amount",
           "discount_amount",
+          "tax_amount",
+          "tax_inclusive_amount",
           "ownership",
           "billing_interval_hours",
           "billing_interval_months",
@@ -30456,6 +31130,9 @@
           },
           "discount_code": {
             "type": "string"
+          },
+          "tax_address": {
+            "$ref": "#/components/schemas/TaxAddress"
           }
         }
       },
@@ -30484,6 +31161,9 @@
           },
           "discount_code": {
             "type": "string"
+          },
+          "tax_address": {
+            "$ref": "#/components/schemas/TaxAddress"
           }
         }
       },
@@ -31019,6 +31699,16 @@
               }
             ]
           },
+          "tax_code": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "archived": {
             "type": "boolean"
           },
@@ -31048,6 +31738,7 @@
           "tier_group",
           "tier_rank",
           "ownership",
+          "tax_code",
           "archived",
           "prices",
           "created_at",
@@ -34332,6 +35023,263 @@
           "gates"
         ]
       },
+      "TaxAddress": {
+        "type": "object",
+        "properties": {
+          "country": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "postal_code": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "line1": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "country"
+        ]
+      },
+      "TaxID": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ]
+      },
+      "TaxLine": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer"
+          },
+          "line_position": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "invoice_line_id": {
+            "type": "string"
+          },
+          "tax_rate_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "jurisdiction": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_type": {
+            "type": "string",
+            "enum": [
+              "gst",
+              "hst",
+              "other",
+              "pst",
+              "qst",
+              "sales_tax",
+              "vat"
+            ]
+          },
+          "rate_ppm": {
+            "type": "integer"
+          },
+          "inclusive": {
+            "type": "boolean"
+          },
+          "taxable_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "tax_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "taxability_reason": {
+            "type": "string",
+            "enum": [
+              "exempt",
+              "not_subject_to_tax",
+              "reverse_charge",
+              "standard",
+              "zero_rated"
+            ]
+          },
+          "provider_ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "position",
+          "line_position",
+          "tax_rate_id",
+          "display_name",
+          "jurisdiction",
+          "tax_type",
+          "rate_ppm",
+          "inclusive",
+          "taxable_amount",
+          "tax_amount",
+          "taxability_reason"
+        ]
+      },
+      "TaxRate": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "jurisdiction": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "country": {
+            "type": "string"
+          },
+          "state": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "postal_code_prefix": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_type": {
+            "type": "string",
+            "enum": [
+              "gst",
+              "hst",
+              "other",
+              "pst",
+              "qst",
+              "sales_tax",
+              "vat"
+            ]
+          },
+          "rate_ppm": {
+            "type": "integer"
+          },
+          "inclusive": {
+            "type": "boolean"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "jurisdiction",
+          "country",
+          "state",
+          "postal_code_prefix",
+          "tax_type",
+          "rate_ppm",
+          "inclusive",
+          "active",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "TaxSettings": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "external",
+              "manual",
+              "none"
+            ]
+          },
+          "default_behavior": {
+            "type": "string",
+            "enum": [
+              "exclusive",
+              "inclusive"
+            ]
+          },
+          "require_address": {
+            "type": "boolean"
+          },
+          "fallback_on_error": {
+            "type": "string",
+            "enum": [
+              "fail_closed",
+              "zero"
+            ]
+          },
+          "default_tax_code": {
+            "type": "string"
+          }
+        }
+      },
       "TieredPrice": {
         "type": "object",
         "properties": {
@@ -34441,6 +35389,34 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "tax_address": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaxAddress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaxID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tax_exempt": {
+            "type": "string",
+            "enum": [
+              "exempt",
+              "none",
+              "reverse"
             ]
           }
         }
@@ -34579,6 +35555,9 @@
           },
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
+          },
+          "tax": {
+            "$ref": "#/components/schemas/TaxSettings"
           },
           "pricing_units": {
             "type": "array",
@@ -34843,6 +35822,16 @@
               }
             ]
           },
+          "tax_code": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "archived": {
             "oneOf": [
               {
@@ -34855,6 +35844,17 @@
           },
           "expected_revision": {
             "type": "integer"
+          }
+        }
+      },
+      "UpdateTaxRateParams": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
           }
         }
       },
@@ -36358,6 +37358,9 @@
               "subscription_not_active",
               "subscription_paid_through",
               "subscription_resumable",
+              "tax_address_required",
+              "tax_calculation_failed",
+              "tax_rate_conflict",
               "too_many_buckets",
               "total_changed",
               "unknown_field",
@@ -37405,6 +38408,21 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again."
+    },
+    "tax_address_required": {
+      "status": 400,
+      "type": "invalid_request_error",
+      "meaning": "A tax address is required by the merchant's tax settings before pricing or freezing this checkout."
+    },
+    "tax_calculation_failed": {
+      "status": 503,
+      "type": "api_error",
+      "meaning": "External tax calculation failed and the merchant's tax fallback policy is fail_closed."
+    },
+    "tax_rate_conflict": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "An active manual tax rate already exists for this country, state, postal code prefix, and tax type."
     },
     "too_many_buckets": {
       "status": 400,

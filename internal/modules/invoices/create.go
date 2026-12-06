@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,16 +16,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -57,6 +61,9 @@ type CreateInput struct {
 	DueAt *time.Time
 	// Metadata holds optional merchant key-value pairs on the invoice.
 	Metadata map[string]string
+	// TaxAddress optionally overrides the customer's stored tax address when
+	// calculating tax for this invoice.
+	TaxAddress *billing.TaxAddress
 	// CollectionMethod is a merchant invoice's: send_invoice (the default)
 	// or charge_automatically, its customer's default card charged at once
 	// and its declines retried on the dunning policy.
@@ -136,123 +143,198 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 		dueAt = &t
 	}
 	id := uuidutil.NewV7()
-	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.DB.NewWithPgxTx(tx)
-		q := d.Gen(ctx)
-		if err := db.EnsureCustomerRowQ(ctx, q, mid.UUID(), in.CustomerID); err != nil {
-			return err
+	for attempt := range 2 {
+		attemptCtx := ctx
+		pre, perr := s.precomputeCreateExternalTax(ctx, mid.UUID(), in)
+		if perr != nil {
+			return nil, perr
 		}
-		// One customer's purchases settle one at a time.
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: in.CustomerID}); err != nil {
-			return err
+		if pre != nil {
+			attemptCtx = tax.WithPrecomputed(ctx, pre)
 		}
-		now := s.now()
-		quote, err := s.Quote(ctx, q, mid.UUID(), in.CustomerID, in.Lines, now)
-		if err != nil {
-			return err
-		}
-		if i := quote.Refused(); i >= 0 {
-			return &LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
-		}
-		if in.ExpectedTotal != nil && *in.ExpectedTotal != quote.Total {
-			return ErrTotalChanged
-		}
-		unit := InMerchantUnit(quote.Currency)
-		var key *string
-		if in.IdempotencyKey != "" {
-			key = &in.IdempotencyKey
-		}
-		// A merchant's bill waits for the customer to pay it unless the
-		// merchant has it charged; a checkout's is paid in session.
-		method, err := collectionMethod(in, quote)
-		if err != nil {
-			return err
-		}
-		if in.Draft {
-			if err := q.CreateDraftInvoice(ctx, gen.CreateDraftInvoiceParams{
-				MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID,
-				Currency: quote.Currency, Subtotal: quote.Subtotal, DiscountAmount: quote.DiscountAmount, Total: quote.Total,
-				Memo: memo, DueAt: dueAt, Metadata: metaJSON,
-				IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method),
-			}); err != nil {
+		err = s.DB.MerchantTx(attemptCtx, func(ctx context.Context, tx pgx.Tx) error {
+			d := s.DB.NewWithPgxTx(tx)
+			q := d.Gen(ctx)
+			if err := db.EnsureCustomerRowQ(ctx, q, mid.UUID(), in.CustomerID); err != nil {
 				return err
 			}
-			if err := insertQuotedLines(ctx, q, mid.UUID(), id, in.CustomerID, quote.Lines, now); err != nil {
+			// One customer's purchases settle one at a time.
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: in.CustomerID}); err != nil {
 				return err
+			}
+			now := s.now()
+			quote, err := s.Quote(ctx, q, mid.UUID(), in.CustomerID, in.Lines, now)
+			if err != nil {
+				return err
+			}
+			if i := quote.Refused(); i >= 0 {
+				return &LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
+			}
+			if err := CalculateQuoteTax(ctx, d, q, mid.UUID(), in.CustomerID, quote, in.TaxAddress); err != nil {
+				return err
+			}
+			if in.ExpectedTotal != nil && *in.ExpectedTotal != quote.Total {
+				return ErrTotalChanged
+			}
+			unit := InMerchantUnit(quote.Currency)
+			var key *string
+			if in.IdempotencyKey != "" {
+				key = &in.IdempotencyKey
+			}
+			// A merchant's bill waits for the customer to pay it unless the
+			// merchant has it charged; a checkout's is paid in session.
+			method, err := collectionMethod(in, quote)
+			if err != nil {
+				return err
+			}
+			taxProvider := string(quote.TaxProvider)
+			if taxProvider == "" {
+				taxProvider = string(billing.TaxProviderNone)
+			}
+			taxExempt := string(quote.TaxExempt)
+			if taxExempt == "" {
+				taxExempt = string(billing.TaxExemptNone)
+			}
+			taxAddrRaw, err := tax.MarshalOptionalJSON(quote.TaxAddress)
+			if err != nil {
+				return err
+			}
+			custTaxIDRaw, err := tax.MarshalOptionalJSON(quote.CustomerTaxID)
+			if err != nil {
+				return err
+			}
+			if in.Draft {
+				if err := q.CreateDraftInvoice(ctx, gen.CreateDraftInvoiceParams{
+					MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID,
+					Currency: quote.Currency, Subtotal: quote.Subtotal, DiscountAmount: quote.DiscountAmount,
+					TaxAmount: quote.TaxAmount, TaxInclusiveAmount: quote.TaxInclusiveAmount,
+					TaxProvider: taxProvider, TaxCalculationID: quote.TaxCalculationID,
+					TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+					Total: quote.Total,
+					Memo:  memo, DueAt: dueAt, Metadata: metaJSON,
+					IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method),
+				}); err != nil {
+					return err
+				}
+				if _, err := insertQuotedLines(ctx, q, mid.UUID(), id, in.CustomerID, quote.Lines, now); err != nil {
+					return err
+				}
+				created := gen.BillingInvoice{
+					MerchantID:    mid.UUID(),
+					ID:            id,
+					CustomerID:    in.CustomerID,
+					Status:        string(billing.InvoiceDraft),
+					PaymentStatus: string(billing.PaymentIntentRequiresPaymentMethod),
+					Total:         quote.Total,
+					Currency:      quote.Currency,
+				}
+				return s.event(ctx, q, &created, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{})
+			}
+			number, err := q.NextInvoiceNumber(ctx, mid.UUID())
+			if err != nil {
+				return err
+			}
+			params := gen.CreateInvoiceParams{
+				MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID, Origin: string(in.Origin),
+				Currency: quote.Currency, Subtotal: quote.Subtotal,
+				TaxAmount: quote.TaxAmount, TaxInclusiveAmount: quote.TaxInclusiveAmount,
+				TaxProvider: taxProvider, TaxCalculationID: quote.TaxCalculationID,
+				TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+				Total: quote.Total, Number: number, Memo: memo, DueAt: dueAt, Metadata: metaJSON,
+				IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method),
+			}
+			if err := q.CreateInvoice(ctx, params); err != nil {
+				return err
+			}
+			lineIDs, err := insertQuotedLines(ctx, q, mid.UUID(), id, in.CustomerID, quote.Lines, now)
+			if err != nil {
+				return err
+			}
+			if err := insertInvoiceTaxLines(ctx, q, mid.UUID(), id, lineIDs, quote.TaxLines, now); err != nil {
+				return err
+			}
+			if taxProvider == string(billing.TaxProviderExternal) {
+				if err := jobargs.QueueTaxCommit(ctx, q, mid.UUID(), id); err != nil {
+					return err
+				}
+			}
+			if in.Attach != nil {
+				if unit {
+					return apperr.Invalidf("an invoice in a merchant's unit is paid from the customer's balance as it is created: it has no pay URL").WithParam("pay_url")
+				}
+				if err := in.Attach(ctx, q, id); err != nil {
+					return err
+				}
 			}
 			created := gen.BillingInvoice{
 				MerchantID:    mid.UUID(),
 				ID:            id,
 				CustomerID:    in.CustomerID,
-				Status:        string(billing.InvoiceDraft),
+				Status:        string(billing.InvoiceOpen),
 				PaymentStatus: string(billing.PaymentIntentRequiresPaymentMethod),
 				Total:         quote.Total,
 				Currency:      quote.Currency,
+				Number:        &number,
 			}
-			return s.event(ctx, q, &created, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{})
-		}
-		number, err := q.NextInvoiceNumber(ctx, mid.UUID())
-		if err != nil {
-			return err
-		}
-		params := gen.CreateInvoiceParams{MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID, Origin: string(in.Origin),
-			Currency: quote.Currency, Total: quote.Total, Number: number, Memo: memo, DueAt: dueAt, Metadata: metaJSON,
-			IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method)}
-		if err := q.CreateInvoice(ctx, params); err != nil {
-			return err
-		}
-		if err := insertQuotedLines(ctx, q, mid.UUID(), id, in.CustomerID, quote.Lines, now); err != nil {
-			return err
-		}
-		if in.Attach != nil {
-			if unit {
-				return apperr.Invalidf("an invoice in a merchant's unit is paid from the customer's balance as it is created: it has no pay URL").WithParam("pay_url")
-			}
-			if err := in.Attach(ctx, q, id); err != nil {
+			if err := s.event(ctx, q, &created, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
 				return err
 			}
-		}
-		created := gen.BillingInvoice{
-			MerchantID:    mid.UUID(),
-			ID:            id,
-			CustomerID:    in.CustomerID,
-			Status:        string(billing.InvoiceOpen),
-			PaymentStatus: string(billing.PaymentIntentRequiresPaymentMethod),
-			Total:         quote.Total,
-			Currency:      quote.Currency,
-			Number:        &number,
-		}
-		if err := s.event(ctx, q, &created, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
+			if err := s.event(ctx, q, &created, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{}); err != nil {
+				return err
+			}
+			if quote.Total > 0 && !unit {
+				return nil
+			}
+			invoice, err := s.load(ctx, q, mid.UUID(), id, true)
+			if err != nil {
+				return err
+			}
+			if quote.Total > 0 {
+				_, err = s.payFromBalance(ctx, d, invoice)
+				return err
+			}
+			_, err = s.settle(ctx, d, invoice, nil)
 			return err
+		})
+		if errors.Is(err, tax.ErrExternalRecalcNeeded) {
+			if attempt == 1 {
+				return nil, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Invoice tax inputs changed concurrently; retry the request.")
+			}
+			continue
 		}
-		if err := s.event(ctx, q, &created, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{}); err != nil {
-			return err
-		}
-		if quote.Total > 0 && !unit {
-			return nil
-		}
-		invoice, err := s.load(ctx, q, mid.UUID(), id, true)
-		if err != nil {
-			return err
-		}
-		if quote.Total > 0 {
-			_, err = s.payFromBalance(ctx, d, invoice)
-			return err
-		}
-		_, err = s.settle(ctx, d, invoice, nil)
-		return err
-	})
+		break
+	}
 	if err != nil {
 		return nil, err
 	}
 	return s.Get(ctx, id)
 }
 
-func insertQuotedLines(ctx context.Context, q *gen.Queries, merchantID, invoiceID, customerID uuid.UUID, lines []QuotedLine, now time.Time) error {
+func (s *Service) precomputeCreateExternalTax(ctx context.Context, merchantID uuid.UUID, in CreateInput) (*tax.Precomputed, error) {
+	q := s.DB.Gen(ctx)
+	if in.IdempotencyKey != "" {
+		if _, err := q.GetInvoiceByIdempotencyKey(ctx, gen.GetInvoiceByIdempotencyKeyParams{
+			MerchantID:     merchantID,
+			IdempotencyKey: in.IdempotencyKey,
+		}); err == nil {
+			return nil, nil
+		} else if !db.IsNotFound(err) {
+			return nil, err
+		}
+	}
+	quote, err := s.Quote(ctx, q, merchantID, in.CustomerID, in.Lines, s.now())
+	if err != nil || quote.Refused() >= 0 || quote.Currency == "" {
+		return nil, nil
+	}
+	return PrecomputeQuoteExternalTax(ctx, s.DB, merchantID, in.CustomerID, quote, in.TaxAddress)
+}
+
+func insertQuotedLines(ctx context.Context, q *gen.Queries, merchantID, invoiceID, customerID uuid.UUID, lines []QuotedLine, now time.Time) ([]uuid.UUID, error) {
+	lineIDs := make([]uuid.UUID, len(lines))
 	for i, l := range lines {
 		credit, err := json.Marshal(l.Credit)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if l.Credit == nil {
 			credit = nil
@@ -263,25 +345,60 @@ func insertQuotedLines(ctx context.Context, q *gen.Queries, merchantID, invoiceI
 		}
 		quantity, err := LineInt32(l.Quantity)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		interval, err := LineInt32(l.Price.RecurringCycleHours())
 		if err != nil {
-			return err
+			return nil, err
 		}
 		months, err := LineInt32(l.Price.BillingIntervalMonths)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		access, err := LineInt32(l.Price.AccessDurationHours)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{MerchantID: merchantID, ID: uuidutil.NewV7(), InvoiceID: invoiceID, CustomerID: customerID,
+		lineID := uuidutil.NewV7()
+		lineIDs[i] = lineID
+		if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{MerchantID: merchantID, ID: lineID, InvoiceID: invoiceID, CustomerID: customerID,
 			Position: int32(i), PriceID: l.Price.ID, ProductID: l.Product.ID, Description: l.Product.DisplayName, Quantity: quantity,
-			UnitAmount: l.UnitAmount, Amount: l.Amount, DiscountAmount: l.DiscountAmount, Ownership: string(l.Ownership), ClaimKey: claim,
+			UnitAmount: l.UnitAmount, Amount: l.Amount, DiscountAmount: l.DiscountAmount,
+			TaxAmount: l.TaxAmount, TaxInclusiveAmount: l.TaxInclusiveAmount,
+			Ownership: string(l.Ownership), ClaimKey: claim,
 			BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, ProviderAccessDefault: l.Price.ProviderAccessDefault,
 			CreditGrant: credit, Now: now}); err != nil {
+			return nil, err
+		}
+	}
+	return lineIDs, nil
+}
+
+func insertInvoiceTaxLines(ctx context.Context, q *gen.Queries, merchantID, invoiceID uuid.UUID, lineIDs []uuid.UUID, lines []tax.CalculatedTaxLine, now time.Time) error {
+	for _, tl := range lines {
+		var invLineID *uuid.UUID
+		if tl.LinePosition != nil && *tl.LinePosition >= 0 && *tl.LinePosition < len(lineIDs) {
+			id := lineIDs[*tl.LinePosition]
+			invLineID = &id
+		}
+		if err := q.CreateInvoiceTaxLine(ctx, gen.CreateInvoiceTaxLineParams{
+			MerchantID:       merchantID,
+			ID:               uuidutil.NewV7(),
+			InvoiceID:        invoiceID,
+			Position:         int32(tl.Position),
+			InvoiceLineID:    invLineID,
+			TaxRateID:        tl.TaxRateID,
+			DisplayName:      tl.DisplayName,
+			Jurisdiction:     tl.Jurisdiction,
+			TaxType:          string(tl.TaxType),
+			RatePpm:          int32(tl.RatePPM),
+			Inclusive:        tl.Inclusive,
+			TaxableAmount:    tl.TaxableAmount,
+			TaxAmount:        tl.TaxAmount,
+			TaxabilityReason: string(tl.TaxabilityReason),
+			ProviderRef:      tl.ProviderRef,
+			Now:              now,
+		}); err != nil {
 			return err
 		}
 	}
@@ -314,89 +431,157 @@ func (s *Service) UpdateDraft(ctx context.Context, id uuid.UUID, in UpdateDraftI
 			return nil, err
 		}
 	}
-	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.DB.NewWithPgxTx(tx)
-		q := d.Gen(ctx)
-		head, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: id})
-		if db.IsNotFound(err) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: head.CustomerID}); err != nil {
-			return err
-		}
-		invoice, err := s.load(ctx, q, mid.UUID(), id, true)
-		if err != nil {
-			return err
-		}
-		if invoice.Origin != string(billing.InvoiceOriginMerchant) || invoice.Status != string(billing.InvoiceDraft) {
-			return ErrActionNotAllowed
-		}
-		now := s.now()
-		currencyCode := invoice.Currency
-		subtotal := invoice.Subtotal
-		discountAmount := invoice.DiscountAmount
-		total := invoice.Total
+	for attempt := range 2 {
+		attemptCtx := ctx
 		if in.Lines != nil {
-			quote, err := s.Quote(ctx, q, mid.UUID(), invoice.CustomerID, in.Lines, now)
+			pre, perr := s.precomputeUpdateDraftExternalTax(ctx, mid.UUID(), id, in.Lines)
+			if perr != nil {
+				return nil, perr
+			}
+			if pre != nil {
+				attemptCtx = tax.WithPrecomputed(ctx, pre)
+			}
+		}
+		err = s.DB.MerchantTx(attemptCtx, func(ctx context.Context, tx pgx.Tx) error {
+			d := s.DB.NewWithPgxTx(tx)
+			q := d.Gen(ctx)
+			head, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: id})
+			if db.IsNotFound(err) {
+				return ErrNotFound
+			}
 			if err != nil {
 				return err
 			}
-			if !strings.EqualFold(quote.Currency, invoice.Currency) {
-				return apperr.Invalidf("draft invoice currency cannot change from %s to %s", invoice.Currency, quote.Currency).WithParam("lines")
-			}
-			if i := quote.Refused(); i >= 0 {
-				return &LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
-			}
-			if _, err := collectionMethod(CreateInput{
-				Origin:           billing.InvoiceOriginMerchant,
-				CollectionMethod: billing.InvoiceCollectionMethod(invoice.CollectionMethod),
-			}, quote); err != nil {
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: head.CustomerID}); err != nil {
 				return err
 			}
-			if err := q.DeleteDraftInvoiceLines(ctx, gen.DeleteDraftInvoiceLinesParams{MerchantID: mid.UUID(), InvoiceID: id}); err != nil {
+			invoice, err := s.load(ctx, q, mid.UUID(), id, true)
+			if err != nil {
 				return err
 			}
-			if err := insertQuotedLines(ctx, q, mid.UUID(), id, invoice.CustomerID, quote.Lines, now); err != nil {
+			if invoice.Origin != string(billing.InvoiceOriginMerchant) || invoice.Status != string(billing.InvoiceDraft) {
+				return ErrActionNotAllowed
+			}
+			now := s.now()
+			currencyCode := invoice.Currency
+			subtotal := invoice.Subtotal
+			discountAmount := invoice.DiscountAmount
+			taxAmount := invoice.TaxAmount
+			taxInclusiveAmount := invoice.TaxInclusiveAmount
+			taxProvider := invoice.TaxProvider
+			taxCalculationID := invoice.TaxCalculationID
+			taxAddress := invoice.TaxAddress
+			taxExempt := invoice.TaxExempt
+			customerTaxID := invoice.CustomerTaxID
+			total := invoice.Total
+			if in.Lines != nil {
+				quote, err := s.Quote(ctx, q, mid.UUID(), invoice.CustomerID, in.Lines, now)
+				if err != nil {
+					return err
+				}
+				if !strings.EqualFold(quote.Currency, invoice.Currency) {
+					return apperr.Invalidf("draft invoice currency cannot change from %s to %s", invoice.Currency, quote.Currency).WithParam("lines")
+				}
+				if i := quote.Refused(); i >= 0 {
+					return &LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
+				}
+				if err := CalculateQuoteTax(ctx, d, q, mid.UUID(), invoice.CustomerID, quote, tax.ParseStoredAddress(invoice.TaxAddress)); err != nil {
+					return err
+				}
+				if _, err := collectionMethod(CreateInput{
+					Origin:           billing.InvoiceOriginMerchant,
+					CollectionMethod: billing.InvoiceCollectionMethod(invoice.CollectionMethod),
+				}, quote); err != nil {
+					return err
+				}
+				if err := q.DeleteDraftInvoiceLines(ctx, gen.DeleteDraftInvoiceLinesParams{MerchantID: mid.UUID(), InvoiceID: id}); err != nil {
+					return err
+				}
+				if _, err := insertQuotedLines(ctx, q, mid.UUID(), id, invoice.CustomerID, quote.Lines, now); err != nil {
+					return err
+				}
+				currencyCode = quote.Currency
+				subtotal = quote.Subtotal
+				discountAmount = quote.DiscountAmount
+				taxAmount = quote.TaxAmount
+				taxInclusiveAmount = quote.TaxInclusiveAmount
+				taxProvider = string(quote.TaxProvider)
+				if taxProvider == "" {
+					taxProvider = string(billing.TaxProviderNone)
+				}
+				taxCalculationID = quote.TaxCalculationID
+				taxAddress, err = tax.MarshalOptionalJSON(quote.TaxAddress)
+				if err != nil {
+					return err
+				}
+				taxExempt = string(quote.TaxExempt)
+				if taxExempt == "" {
+					taxExempt = string(billing.TaxExemptNone)
+				}
+				customerTaxID, err = tax.MarshalOptionalJSON(quote.CustomerTaxID)
+				if err != nil {
+					return err
+				}
+				total = quote.Total
+			}
+			memo := invoice.Memo
+			if in.Memo != nil {
+				memo = nextMemo
+			}
+			dueAt := invoice.DueAt
+			if in.DueAt != nil {
+				t := in.DueAt.UTC()
+				dueAt = &t
+			}
+			meta := invoice.Metadata
+			if in.Metadata != nil {
+				meta = nextMeta
+			}
+			n, err := q.UpdateDraftInvoice(ctx, gen.UpdateDraftInvoiceParams{
+				MerchantID: mid.UUID(), ID: id,
+				Currency: currencyCode, Subtotal: subtotal, DiscountAmount: discountAmount,
+				TaxAmount: taxAmount, TaxInclusiveAmount: taxInclusiveAmount,
+				TaxProvider: taxProvider, TaxCalculationID: taxCalculationID,
+				TaxAddress: taxAddress, TaxExempt: taxExempt, CustomerTaxID: customerTaxID,
+				Total: total,
+				Memo:  memo, DueAt: dueAt, Metadata: meta, Now: now,
+			})
+			if err != nil {
 				return err
 			}
-			currencyCode = quote.Currency
-			subtotal = quote.Subtotal
-			discountAmount = quote.DiscountAmount
-			total = quote.Total
-		}
-		memo := invoice.Memo
-		if in.Memo != nil {
-			memo = nextMemo
-		}
-		dueAt := invoice.DueAt
-		if in.DueAt != nil {
-			t := in.DueAt.UTC()
-			dueAt = &t
-		}
-		meta := invoice.Metadata
-		if in.Metadata != nil {
-			meta = nextMeta
-		}
-		n, err := q.UpdateDraftInvoice(ctx, gen.UpdateDraftInvoiceParams{
-			MerchantID: mid.UUID(), ID: id,
-			Currency: currencyCode, Subtotal: subtotal, DiscountAmount: discountAmount, Total: total,
-			Memo: memo, DueAt: dueAt, Metadata: meta, Now: now,
+			if n != 1 {
+				return ErrActionNotAllowed
+			}
+			return nil
 		})
-		if err != nil {
-			return err
+		if errors.Is(err, tax.ErrExternalRecalcNeeded) {
+			if attempt == 1 {
+				return nil, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Draft invoice tax inputs changed concurrently; retry the request.")
+			}
+			continue
 		}
-		if n != 1 {
-			return ErrActionNotAllowed
-		}
-		return nil
-	})
+		break
+	}
 	if err != nil {
 		return nil, err
 	}
 	return s.Get(ctx, id)
+}
+
+func (s *Service) precomputeUpdateDraftExternalTax(ctx context.Context, merchantID, id uuid.UUID, lines []billing.LineParams) (*tax.Precomputed, error) {
+	q := s.DB.Gen(ctx)
+	invoice, err := s.load(ctx, q, merchantID, id, false)
+	if err != nil {
+		return nil, nil
+	}
+	if invoice.Origin != string(billing.InvoiceOriginMerchant) || invoice.Status != string(billing.InvoiceDraft) {
+		return nil, nil
+	}
+	quote, err := s.Quote(ctx, q, merchantID, invoice.CustomerID, lines, s.now())
+	if err != nil || quote.Refused() >= 0 || quote.Currency == "" || !strings.EqualFold(quote.Currency, invoice.Currency) {
+		return nil, nil
+	}
+	return PrecomputeQuoteExternalTax(ctx, s.DB, merchantID, invoice.CustomerID, quote, tax.ParseStoredAddress(invoice.TaxAddress))
 }
 
 // DeleteDraft deletes a pre-finalization draft merchant invoice and its lines,
@@ -452,83 +637,307 @@ func (s *Service) FinalizeDraft(ctx context.Context, id uuid.UUID, in FinalizeIn
 	if err != nil {
 		return nil, err
 	}
-	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := s.DB.NewWithPgxTx(tx)
-		q := d.Gen(ctx)
-		head, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: id})
-		if db.IsNotFound(err) {
-			return ErrNotFound
+	for attempt := range 2 {
+		attemptCtx := ctx
+		pre, perr := s.precomputeDraftFinalizeExternalTax(ctx, mid.UUID(), id)
+		if perr != nil {
+			return nil, perr
 		}
-		if err != nil {
-			return err
+		if pre != nil {
+			attemptCtx = tax.WithPrecomputed(ctx, pre)
 		}
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: head.CustomerID}); err != nil {
-			return err
-		}
-		invoice, err := s.load(ctx, q, mid.UUID(), id, true)
-		if err != nil {
-			return err
-		}
-		if invoice.Origin != string(billing.InvoiceOriginMerchant) {
-			return ErrActionNotAllowed
-		}
-		if invoice.Status == string(billing.InvoiceOpen) ||
-			(invoice.Status == string(billing.InvoicePaid) && (invoice.Total == 0 || InMerchantUnit(invoice.Currency))) {
-			if in.Attach != nil {
-				return ErrActionNotAllowed
+		err = s.DB.MerchantTx(attemptCtx, func(ctx context.Context, tx pgx.Tx) error {
+			d := s.DB.NewWithPgxTx(tx)
+			q := d.Gen(ctx)
+			head, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: mid.UUID(), ID: id})
+			if db.IsNotFound(err) {
+				return ErrNotFound
 			}
-			return nil
-		}
-		if invoice.Status != string(billing.InvoiceDraft) {
-			return ErrActionNotAllowed
-		}
-		if len(invoice.Lines) == 0 {
-			return apperr.Invalidf("draft invoice must have at least one line to finalize").WithParam("lines")
-		}
-		unit := InMerchantUnit(invoice.Currency)
-		if in.Attach != nil && unit {
-			return apperr.Invalidf("an invoice in a merchant's unit is paid from the customer's balance as it is finalized: it has no pay URL").WithParam("pay_url")
-		}
-		now := s.now()
-		if err := s.StillBuyable(ctx, q, invoice, now); err != nil {
-			return err
-		}
-		number, err := q.NextInvoiceNumber(ctx, mid.UUID())
-		if err != nil {
-			return err
-		}
-		finalized, err := q.FinalizeDraftInvoice(ctx, gen.FinalizeDraftInvoiceParams{
-			MerchantID: mid.UUID(), ID: id, Number: number, IsUnit: unit, Now: now,
-		})
-		if err != nil {
-			return err
-		}
-		if in.Attach != nil {
-			if err := in.Attach(ctx, q, id); err != nil {
+			if err != nil {
 				return err
 			}
-		}
-		if err := s.event(ctx, q, &finalized, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{}); err != nil {
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: head.CustomerID}); err != nil {
+				return err
+			}
+			invoice, err := s.load(ctx, q, mid.UUID(), id, true)
+			if err != nil {
+				return err
+			}
+			if invoice.Origin != string(billing.InvoiceOriginMerchant) {
+				return ErrActionNotAllowed
+			}
+			if invoice.Status == string(billing.InvoiceOpen) ||
+				(invoice.Status == string(billing.InvoicePaid) && (invoice.Total == 0 || InMerchantUnit(invoice.Currency))) {
+				if in.Attach != nil {
+					return ErrActionNotAllowed
+				}
+				return nil
+			}
+			if invoice.Status != string(billing.InvoiceDraft) {
+				return ErrActionNotAllowed
+			}
+			if len(invoice.Lines) == 0 {
+				return apperr.Invalidf("draft invoice must have at least one line to finalize").WithParam("lines")
+			}
+			unit := InMerchantUnit(invoice.Currency)
+			if in.Attach != nil && unit {
+				return apperr.Invalidf("an invoice in a merchant's unit is paid from the customer's balance as it is finalized: it has no pay URL").WithParam("pay_url")
+			}
+			now := s.now()
+			if err := s.StillBuyable(ctx, q, invoice, now); err != nil {
+				return err
+			}
+			taxCalc, err := s.finalizeDraftTax(ctx, d, q, mid.UUID(), invoice, now)
+			if err != nil {
+				return err
+			}
+			number, err := q.NextInvoiceNumber(ctx, mid.UUID())
+			if err != nil {
+				return err
+			}
+			finalized, err := q.FinalizeDraftInvoice(ctx, gen.FinalizeDraftInvoiceParams{
+				MerchantID: mid.UUID(), ID: id, Number: number, IsUnit: unit, Now: now,
+			})
+			if err != nil {
+				return err
+			}
+			if taxCalc != nil && len(taxCalc.Lines) > 0 {
+				lineIDs := make([]uuid.UUID, len(invoice.Lines))
+				for i, l := range invoice.Lines {
+					lineIDs[i] = l.ID
+				}
+				if err := insertInvoiceTaxLines(ctx, q, mid.UUID(), id, lineIDs, taxCalc.Lines, now); err != nil {
+					return err
+				}
+			}
+			if finalized.TaxProvider == string(billing.TaxProviderExternal) {
+				if err := jobargs.QueueTaxCommit(ctx, q, mid.UUID(), id); err != nil {
+					return err
+				}
+			}
+			if in.Attach != nil {
+				if err := in.Attach(ctx, q, id); err != nil {
+					return err
+				}
+			}
+			if err := s.event(ctx, q, &finalized, string(billing.HostEventInvoiceFinalized), now, hostevents.Invoice{}); err != nil {
+				return err
+			}
+			if finalized.Total > 0 && !unit {
+				return nil
+			}
+			loaded, err := s.load(ctx, q, mid.UUID(), id, true)
+			if err != nil {
+				return err
+			}
+			if finalized.Total > 0 {
+				_, err = s.payFromBalance(ctx, d, loaded)
+				return err
+			}
+			_, err = s.settle(ctx, d, loaded, nil)
 			return err
+		})
+		if errors.Is(err, tax.ErrExternalRecalcNeeded) {
+			if attempt == 1 {
+				return nil, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "Draft invoice tax inputs changed concurrently; retry the request.")
+			}
+			continue
 		}
-		if finalized.Total > 0 && !unit {
-			return nil
-		}
-		loaded, err := s.load(ctx, q, mid.UUID(), id, true)
-		if err != nil {
-			return err
-		}
-		if finalized.Total > 0 {
-			_, err = s.payFromBalance(ctx, d, loaded)
-			return err
-		}
-		_, err = s.settle(ctx, d, loaded, nil)
-		return err
-	})
+		break
+	}
 	if err != nil {
 		return nil, err
 	}
 	return s.Get(ctx, id)
+}
+
+func (s *Service) precomputeDraftFinalizeExternalTax(ctx context.Context, merchantID, id uuid.UUID) (*tax.Precomputed, error) {
+	taxSettings, err := loadMerchantTaxSettings(ctx, s.DB)
+	if err != nil {
+		return nil, err
+	}
+	if taxSettings.Mode != billing.TaxModeExternal {
+		return nil, nil
+	}
+	q := s.DB.Gen(ctx)
+	invoice, err := s.load(ctx, q, merchantID, id, false)
+	if err != nil {
+		return nil, nil
+	}
+	if invoice.Origin != string(billing.InvoiceOriginMerchant) || invoice.Status != string(billing.InvoiceDraft) || len(invoice.Lines) == 0 || InMerchantUnit(invoice.Currency) {
+		return nil, nil
+	}
+	taxInput, err := buildDraftTaxInput(ctx, q, merchantID, invoice)
+	if err != nil {
+		return nil, err
+	}
+	calc, err := tax.Calculate(ctx, nil, s.DB.Log, taxSettings, s.DB.TaxCalculator(), taxInput)
+	if err != nil {
+		return nil, err
+	}
+	return &tax.Precomputed{
+		Fingerprint: tax.InputFingerprint(taxInput),
+		Calculation: calc,
+	}, nil
+}
+
+func buildDraftTaxInput(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, invoice *Invoice) (tax.Input, error) {
+	var (
+		custAddr  *billing.TaxAddress
+		custTaxID *billing.TaxID
+		exempt    = billing.TaxExemptNone
+	)
+	if cust, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: invoice.CustomerID}); err == nil {
+		custAddr = tax.ParseStoredAddress(cust.TaxAddress)
+		custTaxID = tax.TaxIDFromCustomer(cust.TaxIDType, cust.TaxIDValue)
+		if e := billing.TaxExempt(cust.TaxExempt); e.Valid() {
+			exempt = e
+		}
+	} else if !db.IsNotFound(err) {
+		return tax.Input{}, err
+	}
+	effectiveAddr := tax.ParseStoredAddress(invoice.TaxAddress)
+	if effectiveAddr == nil {
+		effectiveAddr = custAddr
+	}
+	lineInputs := make([]tax.LineInput, 0, len(invoice.Lines))
+	for i, l := range invoice.Lines {
+		var taxCode string
+		if l.ProductID != nil {
+			if prod, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: *l.ProductID}); err == nil && prod.TaxCode != nil {
+				taxCode = *prod.TaxCode
+			} else if err != nil && !db.IsNotFound(err) {
+				return tax.Input{}, err
+			}
+		}
+		taxable := l.Amount - l.DiscountAmount
+		if taxable < 0 {
+			taxable = 0
+		}
+		qty := 1
+		if l.Quantity != nil && *l.Quantity > 0 {
+			qty = int(*l.Quantity)
+		}
+		var priceRef billing.PriceID
+		if l.PriceID != nil {
+			priceRef = invoice.PriceReferences[*l.PriceID]
+		}
+		var prodID uuid.UUID
+		if l.ProductID != nil {
+			prodID = *l.ProductID
+		}
+		lineInputs = append(lineInputs, tax.LineInput{
+			Position:      i,
+			ProductID:     prodID,
+			PriceID:       priceRef,
+			TaxCode:       taxCode,
+			Description:   l.Description,
+			Quantity:      qty,
+			TaxableAmount: taxable,
+		})
+	}
+	return tax.Input{
+		MerchantID:    merchantID,
+		CustomerID:    invoice.CustomerID,
+		Currency:      invoice.Currency,
+		Address:       effectiveAddr,
+		CustomerTaxID: custTaxID,
+		TaxExempt:     exempt,
+		Lines:         lineInputs,
+	}, nil
+}
+
+// finalizeDraftTax recalculates tax for a draft merchant invoice right before
+// finalization so immutable invoice_tax_lines are written with exact figures.
+// When tax mode is "none" and the draft has no prior tax, this is a no-op.
+func (s *Service) finalizeDraftTax(ctx context.Context, d *db.DB, q *gen.Queries, merchantID uuid.UUID, invoice *Invoice, now time.Time) (*tax.Calculation, error) {
+	taxSettings, err := loadMerchantTaxSettings(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	mode := taxSettings.Mode
+	if mode == "" {
+		mode = billing.TaxModeNone
+	}
+	if mode == billing.TaxModeNone && invoice.TaxAmount == 0 && invoice.TaxInclusiveAmount == 0 && invoice.TaxProvider == string(billing.TaxProviderNone) {
+		return nil, nil
+	}
+	taxInput, err := buildDraftTaxInput(ctx, q, merchantID, invoice)
+	if err != nil {
+		return nil, err
+	}
+	calc, err := tax.CalculateInTx(ctx, q, d.Log, taxSettings, taxInput)
+	if err != nil {
+		return nil, err
+	}
+	taxProvider := string(calc.Provider)
+	if taxProvider == "" {
+		taxProvider = string(billing.TaxProviderNone)
+	}
+	taxExempt := string(calc.TaxExempt)
+	if taxExempt == "" {
+		taxExempt = string(billing.TaxExemptNone)
+	}
+	taxAddrRaw, err := tax.MarshalOptionalJSON(calc.Address)
+	if err != nil {
+		return nil, err
+	}
+	custTaxIDRaw, err := tax.MarshalOptionalJSON(calc.CustomerTaxID)
+	if err != nil {
+		return nil, err
+	}
+	newTotal := invoice.Subtotal - invoice.DiscountAmount + calc.TaxAmount
+	lineChanged := false
+	for i, l := range invoice.Lines {
+		if l.TaxAmount != calc.LineTaxAmounts[i] || l.TaxInclusiveAmount != calc.LineInclusiveTax[i] {
+			lineChanged = true
+			break
+		}
+	}
+	// Always sync all tax columns on the draft row before finalization so
+	// changes to tax_address, tax_exempt, customer_tax_id, or calculation_id
+	// are persisted even when numeric totals happen to match.
+	if _, err := q.UpdateDraftInvoice(ctx, gen.UpdateDraftInvoiceParams{
+		MerchantID: merchantID, ID: invoice.ID,
+		Currency: invoice.Currency, Subtotal: invoice.Subtotal, DiscountAmount: invoice.DiscountAmount,
+		TaxAmount: calc.TaxAmount, TaxInclusiveAmount: calc.TaxInclusiveAmount,
+		TaxProvider: taxProvider, TaxCalculationID: calc.CalculationID,
+		TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+		Total: newTotal, Memo: invoice.Memo, DueAt: invoice.DueAt, Metadata: invoice.Metadata, Now: now,
+	}); err != nil {
+		return nil, err
+	}
+	if lineChanged {
+		if err := q.DeleteDraftInvoiceLines(ctx, gen.DeleteDraftInvoiceLinesParams{MerchantID: merchantID, InvoiceID: invoice.ID}); err != nil {
+			return nil, err
+		}
+		for i, l := range invoice.Lines {
+			var priceID, prodID uuid.UUID
+			if l.PriceID != nil {
+				priceID = *l.PriceID
+			}
+			if l.ProductID != nil {
+				prodID = *l.ProductID
+			}
+			ownershipStr := string(catalog.OwnershipConsumable)
+			if l.Ownership != nil {
+				ownershipStr = *l.Ownership
+			}
+			if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{
+				MerchantID: merchantID, ID: l.ID, InvoiceID: invoice.ID, CustomerID: invoice.CustomerID,
+				Position: l.Position, PriceID: priceID, ProductID: prodID, Description: l.Description,
+				Quantity: l.Quantity, UnitAmount: l.UnitAmount, Amount: l.Amount, DiscountAmount: l.DiscountAmount,
+				TaxAmount: calc.LineTaxAmounts[i], TaxInclusiveAmount: calc.LineInclusiveTax[i],
+				Ownership: ownershipStr, ClaimKey: l.ClaimKey,
+				BillingIntervalHours: l.BillingIntervalHours, BillingIntervalMonths: l.BillingIntervalMonths,
+				AccessDurationHours: l.AccessDurationHours, ProviderAccessDefault: l.ProviderAccessDefault,
+				CreditGrant: l.CreditGrant, Now: l.CreatedAt,
+			}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return calc, nil
 }
 
 func sanitizeInvoiceMemo(in *string) (*string, error) {
@@ -717,6 +1126,16 @@ func (s *Service) attachLines(ctx context.Context, q *gen.Queries, merchantID uu
 	if err != nil {
 		return nil, err
 	}
+	taxByInvoice := map[uuid.UUID][]gen.BillingInvoiceTaxLine{}
+	if slices.ContainsFunc(rows, func(r gen.BillingInvoice) bool { return r.TaxProvider != string(billing.TaxProviderNone) }) {
+		taxLines, err := q.ListInvoiceTaxLines(ctx, gen.ListInvoiceTaxLinesParams{MerchantID: merchantID, InvoiceIds: ids})
+		if err != nil {
+			return nil, err
+		}
+		for _, tl := range taxLines {
+			taxByInvoice[tl.InvoiceID] = append(taxByInvoice[tl.InvoiceID], tl)
+		}
+	}
 	refs, err := invoicePriceReferences(ctx, q, lines)
 	if err != nil {
 		return nil, err
@@ -733,7 +1152,7 @@ func (s *Service) attachLines(ctx context.Context, q *gen.Queries, merchantID uu
 	}
 	out := make([]*Invoice, len(rows))
 	for i, r := range rows {
-		out[i] = &Invoice{BillingInvoice: r, Lines: byInvoice[r.ID], PriceReferences: refs, Reg: reg}
+		out[i] = &Invoice{BillingInvoice: r, Lines: byInvoice[r.ID], TaxLines: taxByInvoice[r.ID], PriceReferences: refs, Reg: reg}
 	}
 	return out, nil
 }
@@ -785,6 +1204,15 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 		now := s.now()
 		if n, err := q.VoidInvoice(ctx, gen.VoidInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Now: now}); err != nil || n != 1 {
 			return errors.Join(err, ErrNotVoidable)
+		}
+		if invoice.TaxProvider == string(billing.TaxProviderExternal) && invoice.ExternalTaxTransactionID != nil {
+			if err := jobargs.QueueTaxReverse(ctx, q, jobargs.TaxReverseArgs{
+				MerchantID:  invoice.MerchantID,
+				InvoiceID:   invoice.ID,
+				InvoiceVoid: true,
+			}); err != nil {
+				return err
+			}
 		}
 		if err := discounts.ReleaseForInvoice(ctx, q, invoice.MerchantID, invoice.ID, discounts.ReleaseInvoiceVoided, now); err != nil {
 			return err

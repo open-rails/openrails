@@ -43,7 +43,7 @@ var merchantOwnedTables = []string{
 	"payment_attempts", "mandates",
 	"payment_collections", "actions",
 	"product_access", "allowance_log", "allowance_balances", "customer_limits", "charge_checkpoints", "disputes", "payments", "subscription_discounts", "subscriptions",
-	"checkout_session_lines", "checkout_sessions",
+	"checkout_session_tax_lines", "checkout_session_lines", "checkout_sessions",
 	// receivables: their settings; what is owed stays.
 	"receivables", "payment_methods", "psp_customers",
 	// The notifier's contacts of the merchant's customers and its notice
@@ -56,6 +56,7 @@ var merchantOwnedTables = []string{
 	"customer_sessions",
 	"customer_billing_contacts",
 	"customer_keys",
+	"customer_tax_details",
 	"invoice_billing_contacts",
 	"import_record_contacts",
 	// The provider events and charges orphan records keep (their bodies;
@@ -84,6 +85,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsSubscriptionDiscounts(ctx, id)
 	case "subscriptions":
 		return q.CountMerchantRowsSubscriptions(ctx, id)
+	case "checkout_session_tax_lines":
+		return q.CountMerchantRowsCheckoutSessionTaxLines(ctx, id)
 	case "checkout_session_lines":
 		return q.CountMerchantRowsCheckoutSessionLines(ctx, id)
 	case "checkout_sessions":
@@ -128,6 +131,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsCustomerBillingContacts(ctx, id)
 	case "customer_keys":
 		return q.CountMerchantRowsCustomerKeys(ctx, id)
+	case "customer_tax_details":
+		return q.CountMerchantRowsCustomerTaxDetails(ctx, id)
 	case "invoice_billing_contacts":
 		return q.CountMerchantRowsInvoiceBillingContacts(ctx, id)
 	case "import_record_contacts":
@@ -153,6 +158,15 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsSubscriptionDiscounts(ctx, id)
 	case "subscriptions":
 		return q.PurgeMerchantRowsSubscriptions(ctx, id)
+	case "checkout_session_tax_lines":
+		if err := q.LockMerchantCheckoutSessionsForPurge(ctx, id); err != nil {
+			return err
+		}
+		deleted, err := q.PurgeMerchantRowsCheckoutSessionTaxLines(ctx, id)
+		if err != nil {
+			return err
+		}
+		return checkCheckoutPurgeCount(deleted, expected)
 	case "checkout_session_lines":
 		if err := q.LockMerchantCheckoutSessionsForPurge(ctx, id); err != nil {
 			return err
@@ -212,6 +226,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsCustomerBillingContacts(ctx, id)
 	case "customer_keys":
 		return q.PurgeMerchantRowsCustomerKeys(ctx, id)
+	case "customer_tax_details":
+		return q.PurgeMerchantRowsCustomerTaxDetails(ctx, id)
 	case "invoice_billing_contacts":
 		return q.PurgeMerchantRowsInvoiceBillingContacts(ctx, id)
 	case "import_record_contacts":
@@ -239,7 +255,7 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. wallet_transactions, wallets, wallet_grants, credit_notes, credit_note_lines, receivables' amounts due, " +
+		"THE APPEND-ONLY SPINE. wallet_transactions, wallets, wallet_grants, credit_notes, credit_note_lines, tax_rates, invoice_tax_lines, receivables' amounts due, " +
 			"subscription_changes, the MRR log (mrr_log) and the configuration history (merchant_config_changes) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",
@@ -656,6 +672,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	}
 	present["customer_billing_contacts"] = present["customers"]
 	present["customer_keys"] = present["customers"]
+	present["customer_tax_details"] = present["customers"]
 	present["invoice_billing_contacts"] = present["invoices"]
 	present["import_record_contacts"] = present["import_records"]
 	present["kept_provider_facts"] = present["incident_items"]

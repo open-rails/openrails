@@ -48,6 +48,8 @@ type Payment struct {
 	ReversalKind *string `json:"reversal_kind,omitempty"`
 	// RefundReason is why a refund row was made; set exactly on refunds.
 	RefundReason *string `json:"refund_reason,omitempty"`
+	// TaxReversedAmount is the pro-rata tax reversed by a refund row (native units).
+	TaxReversedAmount *int64 `json:"tax_reversed_amount,omitempty"`
 	// PaymentMethodID is the saved card the charge was taken from, when known.
 	PaymentMethodID *uuid.UUID `json:"payment_method_id,omitempty"`
 	// TokenType is the credential form presented at charge time:

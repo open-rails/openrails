@@ -182,6 +182,9 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `subscription_not_active` | 409 | `invalid_request_error` | The subscription is not active. |
 | `subscription_paid_through` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid; buy again once its paid period ends. |
 | `subscription_resumable` | 409 | `invalid_request_error` | A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again. |
+| `tax_address_required` | 400 | `invalid_request_error` | A tax address is required by the merchant's tax settings before pricing or freezing this checkout. |
+| `tax_calculation_failed` | 503 | `api_error` | External tax calculation failed and the merchant's tax fallback policy is fail_closed. |
+| `tax_rate_conflict` | 409 | `invalid_request_error` | An active manual tax rate already exists for this country, state, postal code prefix, and tax type. |
 | `too_many_buckets` | 400 | `invalid_request_error` | The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval. |
 | `total_changed` | 409 | `invalid_request_error` | The total changed. Preview it again. |
 | `unknown_field` | 400 | `invalid_request_error` | The JSON body names a field the route does not accept; param is the field. |

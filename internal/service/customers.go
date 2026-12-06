@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -76,6 +77,9 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 			ID: billing.CustomerID(row.ID), Key: row.Key, CreatedAt: row.CreatedAt,
 			Settings: settings[row.ID], CreditBalances: m.Wallets, DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID),
 			PaymentSummaries: summaries[row.ID],
+			TaxAddress:       tax.ParseStoredAddress(row.TaxAddress),
+			TaxID:            tax.TaxIDFromCustomer(row.TaxIDType, row.TaxIDValue),
+			TaxExempt:        billing.TaxExempt(row.TaxExempt),
 		}
 		if contact, ok := found[row.ID]; ok {
 			out[i].Contact = contact.Customer()

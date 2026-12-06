@@ -15,9 +15,9 @@ import (
 // uncollectible. Staff never initiate saved-card collection.
 var (
 	invoiceReadErrors   = codes("resource_not_found", "service_unavailable")
-	invoiceLineErrors   = codes("already_owned", "invalid_param", "line_unavailable", "quantity_not_allowed", "resource_not_found", "service_unavailable")
+	invoiceLineErrors   = codes("already_owned", "invalid_param", "line_unavailable", "quantity_not_allowed", "resource_not_found", "service_unavailable", "tax_address_required", "tax_calculation_failed")
 	invoicePayErrors    = codes("already_owned", "billing_details_required", "card_attempts_blocked", "card_declined", "customer_action_required", "customer_email_required", "entitlement_required", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "invoice_not_payable", "payment_in_progress", "total_changed", "payment_failed", "payment_method_psp_mismatch", "payment_method_stale", "payment_option_unavailable", "payment_provider_rejected", "resource_conflict", "resource_not_found", "service_unavailable")
-	invoiceCreateErrors = codes(append(append([]billing.ErrorCode{}, invoicePayErrors...), "embed_origins_required", "customer_session_required", "insufficient_credits", "pay_url_unavailable", "line_unavailable", "quantity_not_allowed")...)
+	invoiceCreateErrors = codes(append(append([]billing.ErrorCode{}, invoicePayErrors...), "embed_origins_required", "customer_session_required", "insufficient_credits", "pay_url_unavailable", "line_unavailable", "quantity_not_allowed", "tax_address_required", "tax_calculation_failed")...)
 	usageActionErrors   = codes("invoice_action_not_allowed", "resource_not_found", "service_unavailable")
 )
 
@@ -62,11 +62,11 @@ var invoicesRoutes = []Route{
 			"the merchant's own units is paid from the customer's balance in it as it is created (insufficient_credits " +
 			"when the balance does not cover it). idempotencyKey is required: a retry with it answers the same invoice.",
 		Request: billing.CreateInvoiceParams{}, Responses: []Reply{{200, billing.Invoice{}}, {201, billing.Invoice{}}},
-		Errors: codes("already_owned", "embed_origins_required", "entitlement_required", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "insufficient_credits", "invalid_param", "line_unavailable", "quantity_not_allowed", "resource_not_found", "service_unavailable"), Handler: h(handlers.CreateMerchantInvoice)},
+		Errors: codes("already_owned", "embed_origins_required", "entitlement_required", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "insufficient_credits", "invalid_param", "line_unavailable", "quantity_not_allowed", "resource_not_found", "service_unavailable", "tax_address_required", "tax_calculation_failed"), Handler: h(handlers.CreateMerchantInvoice)},
 	{Method: PATCH, Path: "/v1/invoices/{id}", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "UpdateInvoice",
 		Doc:     "UpdateInvoice updates lines, memo, due_at, or metadata on an editable draft merchant invoice; returns 409 once finalized.",
 		Request: billing.UpdateInvoiceParams{}, Responses: []Reply{{200, billing.Invoice{}}},
-		Errors: codes("already_owned", "entitlement_required", "invalid_param", "invoice_action_not_allowed", "line_unavailable", "quantity_not_allowed", "resource_not_found", "service_unavailable"), Handler: h(handlers.UpdateDraftInvoice)},
+		Errors: codes("already_owned", "entitlement_required", "invalid_param", "invoice_action_not_allowed", "line_unavailable", "quantity_not_allowed", "resource_not_found", "service_unavailable", "tax_address_required", "tax_calculation_failed"), Handler: h(handlers.UpdateDraftInvoice)},
 	{Method: DELETE, Path: "/v1/invoices/{id}", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "DeleteInvoice",
 		Doc:       "DeleteInvoice deletes an editable draft merchant invoice and its lines; returns 409 once finalized.",
 		Responses: []Reply{{204, nil}},
@@ -74,7 +74,7 @@ var invoicesRoutes = []Route{
 	{Method: POST, Path: "/v1/invoices/{id}/finalize", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "FinalizeInvoice",
 		Doc:     "FinalizeInvoice atomically assigns a sequential invoice number, sets finalized_at, transitions a draft merchant invoice to open (or paid if zero-total or unit-funded), optionally attaches a pay URL, and emits invoice.finalized.",
 		Request: billing.FinalizeInvoiceParams{}, Responses: []Reply{{200, billing.Invoice{}}},
-		Errors: codes("embed_origins_required", "insufficient_credits", "invalid_param", "invoice_action_not_allowed", "pay_url_unavailable", "resource_not_found", "service_unavailable"), Handler: h(handlers.FinalizeDraftInvoice)},
+		Errors: codes("embed_origins_required", "insufficient_credits", "invalid_param", "invoice_action_not_allowed", "pay_url_unavailable", "resource_not_found", "service_unavailable", "tax_address_required", "tax_calculation_failed"), Handler: h(handlers.FinalizeDraftInvoice)},
 	{Method: POST, Path: "/v1/invoices/{id}/void", Group: App, Auth: AuthApplication, Permission: needInvoices, Name: "VoidInvoice",
 		Doc:       "VoidInvoice voids an open invoice you issued.",
 		Responses: []Reply{{200, billing.Invoice{}}}, Errors: codes("invoice_not_voidable", "resource_not_found", "service_unavailable"), Handler: h(handlers.VoidMerchantInvoice)},

@@ -113,6 +113,7 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product) er
 		TierGroup:            product.TierGroup,
 		TierRank:             tierRank32,
 		Ownership:            ownershipColumn(product.Ownership),
+		TaxCode:              product.TaxCode,
 		Archived:             product.Archived,
 		RequiredEntitlements: required,
 		Entitlements:         entitlements,
@@ -131,6 +132,7 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product) er
 			TierGroup:            product.TierGroup,
 			TierRank:             tierRank32,
 			Ownership:            ownershipColumn(product.Ownership),
+			TaxCode:              product.TaxCode,
 			Archived:             product.Archived,
 			RequiredEntitlements: required,
 			Entitlements:         entitlements,
@@ -252,6 +254,8 @@ type ProductDefinitionUpdateParams struct {
 	TierRank        *int
 	Ownership       catalogwire.Ownership
 	SetOwnership    bool
+	TaxCode         *string
+	SetTaxCode      bool
 	// RequiredEntitlements replaces the keys a buyer must hold when set.
 	RequiredEntitlements    []string
 	SetRequiredEntitlements bool
@@ -322,6 +326,7 @@ func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, par
 			CreditGrant: credit, SetCreditGrant: params.SetCreditGrant,
 			TierGroup: params.TierGroup, SetTierGroup: params.SetTierGroup,
 			TierRank: rank, Ownership: ownershipColumn(params.Ownership), SetOwnership: params.SetOwnership,
+			TaxCode: params.TaxCode, SetTaxCode: params.SetTaxCode,
 			RequiredEntitlements: required, SetRequiredEntitlements: params.SetRequiredEntitlements,
 			Entitlements: keys, SetEntitlements: params.SetEntitlements,
 			Archived: params.Archived,

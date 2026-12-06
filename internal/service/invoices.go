@@ -540,7 +540,7 @@ func (s *Service) openInvoiceOptions(ctx context.Context, invoice *invoices.Invo
 		if ferr != nil {
 			return nil, ferr
 		}
-		return s.invoiceOptions(ctx, invoice.CustomerID, actor, quote.prices, quote.products, failed, invoice.DiscountAmount > 0 || invoice.CreditedAmount > 0)
+		return s.invoiceOptions(ctx, invoice.CustomerID, actor, quote.prices, quote.products, failed, invoice.DiscountAmount > 0 || invoice.TaxAmount > 0 || invoice.CreditedAmount > 0)
 	}
 	if err != nil || len(options) == 0 {
 		return options, err
@@ -725,7 +725,7 @@ func (s *Service) PreviewMerchantInvoice(ctx context.Context, params billing.Pre
 	if params.CustomerID.IsZero() {
 		return nil, apperr.Invalidf("customer_id required").WithParam("customer_id")
 	}
-	return s.previewCheckout(ctx, params.CustomerID, nil, billing.PreviewMyCheckoutSessionParams{Lines: params.Lines})
+	return s.previewCheckout(ctx, params.CustomerID, nil, billing.PreviewMyCheckoutSessionParams{Lines: params.Lines, DiscountCode: params.DiscountCode, TaxAddress: params.TaxAddress})
 }
 
 // CreateMerchantInvoice creates an unpaid invoice for a customer, sent for
@@ -804,7 +804,7 @@ func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.Crea
 	}
 	invoice, err := rt.Invoices.Create(ctx, invoices.CreateInput{
 		CustomerID: params.CustomerID.UUID(), Origin: billing.InvoiceOriginMerchant, Lines: params.Lines,
-		Draft: draft, Memo: params.Memo, DueAt: params.DueAt, Metadata: params.Metadata,
+		Draft: draft, Memo: params.Memo, DueAt: params.DueAt, Metadata: params.Metadata, TaxAddress: params.TaxAddress,
 		IdempotencyKey: scoped, RequestDigest: digest, CollectionMethod: params.CollectionMethod, Attach: attach,
 	})
 	if err != nil {

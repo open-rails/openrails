@@ -874,6 +874,40 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		return s.UpdateDiscountCode(ctx, id, p)
 	},
 
+	// Tax rates
+	"POST /v1/tax-rates": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CreateTaxRateParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.CreateTaxRate(ctx, p)
+	},
+	"GET /v1/tax-rates/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseTaxRateID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.GetTaxRate(ctx, id)
+	},
+	"GET /v1/tax-rates": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.TaxRateListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ListTaxRates(ctx, p)
+	},
+	"PATCH /v1/tax-rates/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseTaxRateID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateTaxRateParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateTaxRate(ctx, id, p)
+	},
+
 	// Events
 	"GET /v1/events": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.EventListParams](req.In)

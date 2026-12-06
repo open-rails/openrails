@@ -93,15 +93,16 @@ type CreateCreditNoteParams struct {
 
 // CreditNoteLine is one immutable line item of a credit note.
 type CreditNoteLine struct {
-	ID            CreditNoteLineID   `json:"id"`
-	Position      int                `json:"position"`
-	Type          CreditNoteLineType `json:"type"`
-	InvoiceLineID *InvoiceLineID     `json:"invoice_line_id"`
-	Description   string             `json:"description"`
-	Quantity      *int               `json:"quantity"`
-	UnitAmount    catalog.Decimal    `json:"unit_amount"`
-	Amount        catalog.Decimal    `json:"amount"`
-	TaxAmount     catalog.Decimal    `json:"tax_amount"`
+	ID                 CreditNoteLineID   `json:"id"`
+	Position           int                `json:"position"`
+	Type               CreditNoteLineType `json:"type"`
+	InvoiceLineID      *InvoiceLineID     `json:"invoice_line_id"`
+	Description        string             `json:"description"`
+	Quantity           *int               `json:"quantity"`
+	UnitAmount         catalog.Decimal    `json:"unit_amount"`
+	Amount             catalog.Decimal    `json:"amount"`
+	TaxAmount          catalog.Decimal    `json:"tax_amount"`
+	TaxInclusiveAmount catalog.Decimal    `json:"tax_inclusive_amount"`
 }
 
 // CreditNote is an immutable GAAP / EU-VAT credit note adjusting a finalized invoice.
@@ -115,6 +116,7 @@ type CreditNote struct {
 	Currency               catalog.Currency     `json:"currency"`
 	Subtotal               catalog.Decimal      `json:"subtotal"`
 	TaxAmount              catalog.Decimal      `json:"tax_amount"`
+	TaxInclusiveAmount     catalog.Decimal      `json:"tax_inclusive_amount"`
 	Total                  catalog.Decimal      `json:"total"`
 	RefundAmount           catalog.Decimal      `json:"refund_amount"`
 	CreditAmount           catalog.Decimal      `json:"credit_amount"`
@@ -143,6 +145,7 @@ type CreditNotePreview struct {
 	Currency               catalog.Currency `json:"currency"`
 	Subtotal               catalog.Decimal  `json:"subtotal"`
 	TaxAmount              catalog.Decimal  `json:"tax_amount"`
+	TaxInclusiveAmount     catalog.Decimal  `json:"tax_inclusive_amount"`
 	Total                  catalog.Decimal  `json:"total"`
 	RefundAmount           catalog.Decimal  `json:"refund_amount"`
 	CreditAmount           catalog.Decimal  `json:"credit_amount"`

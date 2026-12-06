@@ -56,6 +56,18 @@ type emailCapture struct{}
 func (emailCapture) Send(context.Context, message.Message) error { return nil }
 func (emailCapture) CheckHealth(context.Context) error           { return nil }
 
+type taxCalculatorStub struct{}
+
+func (taxCalculatorStub) Calculate(context.Context, billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
+	return billing.TaxCalculationResult{}, nil
+}
+func (taxCalculatorStub) Commit(context.Context, billing.TaxCommitRequest) (billing.TaxCommitResult, error) {
+	return billing.TaxCommitResult{}, nil
+}
+func (taxCalculatorStub) Reverse(context.Context, billing.TaxReversalRequest) (billing.TaxReversalResult, error) {
+	return billing.TaxReversalResult{}, nil
+}
+
 // Every Deps field reaches the engine, and the host's hooks see every field
 // the engine hands them.
 func TestEngineDepsCopiesEveryField(t *testing.T) {
@@ -69,6 +81,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 		Notifications:           Notifications(stub{}, merchant, "https://accounts.example"),
 		DeploymentNotifications: &DeploymentNotifications{Publisher: stub{}, Operators: []string{"operator-1"}},
 		CheckoutAssets:          fstest.MapFS{"index.html": {}},
+		TaxCalculator:           taxCalculatorStub{},
 		StripeTransport:         http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
 		Clock: clockwork.NewFakeClock(), Meter: noop.NewMeterProvider(),
 		ProviderEndpoints: ProviderEndpoints{NMIGatewayURL: "http://127.0.0.1:1", StripeAPIURL: "http://127.0.0.1:2", SolanaRPCURL: "http://127.0.0.1:3",

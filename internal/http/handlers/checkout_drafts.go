@@ -74,6 +74,30 @@ func DeleteMyDraftDiscount(r *httprequest.Request) {
 	writeDraft(r, draft, err)
 }
 
+// SetMyDraftTaxAddress handles PUT /v1/me/checkout-sessions/draft/tax-address.
+func SetMyDraftTaxAddress(r *httprequest.Request) {
+	var body billing.TaxAddress
+	if !r.BindJSON(&body) {
+		return
+	}
+	actor, svc := invoiceActor(r, false), invoiceService(r)
+	if actor == nil || svc == nil {
+		return
+	}
+	draft, err := svc.SetDraftTaxAddress(r.Request.Context(), *actor, &body)
+	writeDraft(r, draft, err)
+}
+
+// DeleteMyDraftTaxAddress handles DELETE /v1/me/checkout-sessions/draft/tax-address.
+func DeleteMyDraftTaxAddress(r *httprequest.Request) {
+	actor, svc := invoiceActor(r, false), invoiceService(r)
+	if actor == nil || svc == nil {
+		return
+	}
+	draft, err := svc.SetDraftTaxAddress(r.Request.Context(), *actor, nil)
+	writeDraft(r, draft, err)
+}
+
 func writeDraft(r *httprequest.Request, draft *billing.CheckoutSession, err error) {
 	if err != nil {
 		writeRefusal(r, err, "invoice request failed")

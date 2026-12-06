@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/discounts"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -240,6 +241,47 @@ func (s *Service) SetDraftDiscount(ctx context.Context, customer uuid.UUID, rawC
 	return id, err
 }
 
+// SetDraftTaxAddress sets or clears (when addr == nil) the tax address on the
+// customer's checkout draft.
+func (s *Service) SetDraftTaxAddress(ctx context.Context, customer uuid.UUID, addr *billing.TaxAddress) (uuid.UUID, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var raw []byte
+	if addr != nil {
+		norm, err := tax.NormalizeAddress(addr, "tax_address")
+		if err != nil {
+			return uuid.Nil, err
+		}
+		raw, err = tax.MarshalOptionalJSON(norm)
+		if err != nil {
+			return uuid.Nil, err
+		}
+	}
+	var id uuid.UUID
+	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := s.deps.db.NewWithPgxTx(tx).Gen(ctx)
+		now := s.now()
+		row, err := q.LockCheckoutDraft(ctx, gen.LockCheckoutDraftParams{MerchantID: mid.UUID(), CustomerID: customer})
+		if db.IsNotFound(err) || err == nil && draftLapsed(row, now) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		id = row.ID
+		return q.SetCheckoutDraftTaxAddress(ctx, gen.SetCheckoutDraftTaxAddressParams{
+			MerchantID: mid.UUID(),
+			ID:         row.ID,
+			TaxAddress: raw,
+			ExpiresAt:  now.Add(retention.CheckoutDrafts),
+			Now:        now,
+		})
+	})
+	return id, err
+}
+
 // changeDraft is the one way a draft changes: under its row lock, in q's
 // transaction, edit turns its lines into the new ones, and the draft keeps
 // retention.CheckoutDrafts from now. start makes a draft when the customer
@@ -329,22 +371,22 @@ func (s *Service) changeDraft(ctx context.Context, q *gen.Queries, merchantID, c
 }
 
 // lockDraft takes the row lock of the draft in names, to freeze it at the
-// revision its customer saw, and reads its lines and optional draft discount
-// code. A draft frozen meanwhile by this request's key is a retry racing it:
-// errRaced reads it by the key.
-func lockDraft(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, in CreateInput, now time.Time) ([]billing.LineParams, string, error) {
+// revision its customer saw, and reads its lines, optional draft discount
+// code, and optional draft tax address. A draft frozen meanwhile by this
+// request's key is a retry racing it: errRaced reads it by the key.
+func lockDraft(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, in CreateInput, now time.Time) ([]billing.LineParams, string, *billing.TaxAddress, error) {
 	row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: in.Draft})
 	switch {
 	case db.IsNotFound(err) || err == nil && (row.CustomerID != in.CustomerID || draftLapsed(row, now)):
-		return nil, "", ErrNotFound
+		return nil, "", nil, ErrNotFound
 	case err != nil:
-		return nil, "", err
+		return nil, "", nil, err
 	case row.Status != string(billing.CheckoutSessionDraft) && in.Key != "" && row.IdempotencyKey != nil && *row.IdempotencyKey == in.Key:
-		return nil, "", errRaced
+		return nil, "", nil, errRaced
 	case row.Status != string(billing.CheckoutSessionDraft):
-		return nil, "", ErrNotDraft
+		return nil, "", nil, ErrNotDraft
 	case row.Revision != in.DraftRevision:
-		return nil, "", apperr.New(http.StatusConflict, billing.CodeRevisionMismatch,
+		return nil, "", nil, apperr.New(http.StatusConflict, billing.CodeRevisionMismatch,
 			fmt.Sprintf("the draft is at revision %d, not %d: it changed since it was read", row.Revision, in.DraftRevision)).
 			WithMetadata(map[string]any{"revision": row.Revision})
 	}
@@ -352,7 +394,7 @@ func lockDraft(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, in Cre
 	if err == nil && len(lines) == 0 {
 		err = apperr.Invalidf("the draft has no lines").WithParam("draft_id")
 	}
-	return lines, models.DerefStr(row.DraftDiscountCode), err
+	return lines, models.DerefStr(row.DraftDiscountCode), tax.ParseStoredAddress(row.TaxAddress), err
 }
 
 // keyTaken is a unique violation of the session's idempotency key.
@@ -365,7 +407,11 @@ func keyTaken(err error) bool {
 func freezeParams(id uuid.UUID, p gen.CreateCheckoutSessionParams) gen.FreezeCheckoutDraftParams {
 	return gen.FreezeCheckoutDraftParams{
 		MerchantID: p.MerchantID, ID: id, Currency: p.Currency,
-		Subtotal: p.Subtotal, DiscountAmount: p.DiscountAmount, Total: p.Total,
+		Subtotal: p.Subtotal, DiscountAmount: p.DiscountAmount,
+		TaxAmount: p.TaxAmount, TaxInclusiveAmount: p.TaxInclusiveAmount,
+		TaxProvider: p.TaxProvider, TaxCalculationID: p.TaxCalculationID,
+		TaxAddress: p.TaxAddress, TaxExempt: p.TaxExempt, CustomerTaxID: p.CustomerTaxID,
+		Total:      p.Total,
 		DiscountID: p.DiscountID, DiscountCodeID: p.DiscountCodeID,
 		IdempotencyKey: p.IdempotencyKey, RequestDigest: p.RequestDigest, ExpiresAt: p.ExpiresAt, Now: p.Now,
 		CustomerType: p.CustomerType, PurchaseNumber: p.PurchaseNumber, IpCountry: p.IpCountry, Language: p.Language,

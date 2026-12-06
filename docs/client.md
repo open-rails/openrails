@@ -721,6 +721,17 @@ Manage reusable percentage or fixed-amount discounts and customer-facing promo c
 | `GetCode` | read one promo code (`GET /v1/discount-codes/{id}`) |
 | `UpdateCode` | update a promo code's status, caps or expiration (`PATCH /v1/discount-codes/{id}`) |
 
+### TaxRates
+
+Manage built-in manual tax rates for merchants configured with `tax.mode: "manual"` (`Client.TaxRates()`, `/v1/tax-rates`). Jurisdiction scope (`Country`, `State`, `PostalCodePrefix`), `TaxType`, `RatePPM` (parts per million, e.g. `88750` for 8.875%), and `Inclusive` are immutable once created; `DisplayName` and `Active` may be updated. At checkout and invoice finalization, OpenRails resolves the most specific active matching rate (longest `PostalCodePrefix`, then `State`, then country-wide), composes discounts before tax (`total = subtotal - discount_amount + tax_amount`), freezes immutable tax lines on invoices, and computes pro-rata tax reversals on credit notes and refunds. Merchants using `tax.mode: "none"` (the default) incur zero tax queries or overhead, while merchants using `tax.mode: "external"` delegate calculation, durable commit, and durable reversal to the host's `embedded.Deps.TaxCalculator` implementation (such as Stripe Tax, Avalara, or Anrok).
+
+| Method | Use it to |
+|---|---|
+| `Create` | create a manual tax rate for a jurisdiction scope (`POST /v1/tax-rates`) |
+| `List` | list manual tax rates, newest first, with optional `Country` and `Active` filters (`GET /v1/tax-rates`) |
+| `Get` | read one manual tax rate (`GET /v1/tax-rates/{id}`) |
+| `Update` | update a tax rate's mutable `DisplayName` or `Active` status (`PATCH /v1/tax-rates/{id}`) |
+
 ### WebhookEndpoints
 
 Manage typed outbound webhook destinations and their Vault-backed Standard Webhooks signing secrets (`Client.WebhookEndpoints()`, `/v1/webhook-endpoints`). Signing secrets (`whsec_…`) are stored exclusively in Vault KV and returned only on `Create` and `RotateSecret`; subsequent reads carry only `SecretHint` (last 4 characters) and rotation metadata. Each merchant may hold up to 16 active endpoints (`billing.MaxWebhookEndpoints`), subscribing to `["*"]` or specific `billing.HostEventTypes()` entries.

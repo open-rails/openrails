@@ -1,6 +1,7 @@
 -- name: CreateCheckoutSession :one
 INSERT INTO billing.checkout_sessions (
-    merchant_id, customer_id, origin, status, currency, subtotal, discount_amount, total,
+    merchant_id, customer_id, origin, status, currency, subtotal, discount_amount,
+    tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, tax_address, tax_exempt, customer_tax_id, total,
     discount_id, discount_code_id, idempotency_key,
     request_digest, lines_digest, expires_at, created_at, updated_at, payment_status,
     customer_type, purchase_number, ip_country, language,
@@ -9,7 +10,9 @@ INSERT INTO billing.checkout_sessions (
 )
 VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(origin)::text,
-    'open', sqlc.arg(currency)::text, sqlc.arg(subtotal)::bigint, sqlc.arg(discount_amount)::bigint, sqlc.arg(total)::bigint,
+    'open', sqlc.arg(currency)::text, sqlc.arg(subtotal)::bigint, sqlc.arg(discount_amount)::bigint,
+    sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint, sqlc.arg(tax_provider)::text,
+    sqlc.narg(tax_calculation_id)::text, sqlc.narg(tax_address)::jsonb, sqlc.arg(tax_exempt)::text, sqlc.narg(customer_tax_id)::jsonb, sqlc.arg(total)::bigint,
     sqlc.narg(discount_id)::uuid, sqlc.narg(discount_code_id)::uuid,
     sqlc.narg(idempotency_key)::text, sqlc.narg(request_digest)::bytea,
     sqlc.narg(lines_digest)::bytea, sqlc.arg(expires_at)::timestamptz, sqlc.arg(now)::timestamptz,
@@ -45,13 +48,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- name: CreateCheckoutSessionLine :exec
 INSERT INTO billing.checkout_session_lines (
     merchant_id, checkout_session_id, "position", price_id, product_id, description,
-    quantity, unit_amount, amount, discount_amount, ownership, claim_key, billing_interval_hours,
+    quantity, unit_amount, amount, discount_amount, tax_amount, tax_inclusive_amount, ownership, claim_key, billing_interval_hours,
     billing_interval_months, access_duration_hours, credit_grant, provider_access_default
 )
 VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(checkout_session_id)::uuid, sqlc.arg(position)::integer,
     sqlc.arg(price_id)::uuid, sqlc.arg(product_id)::uuid, sqlc.arg(description)::text,
     sqlc.narg(quantity)::integer, sqlc.arg(unit_amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(discount_amount)::bigint,
+    sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint,
     sqlc.arg(ownership)::text, sqlc.narg(claim_key)::text, sqlc.narg(billing_interval_hours)::integer,
     sqlc.narg(billing_interval_months)::integer, sqlc.narg(access_duration_hours)::integer, sqlc.narg(credit_grant)::jsonb,
     sqlc.arg(provider_access_default)::boolean
@@ -118,27 +122,30 @@ LIMIT sqlc.arg(row_limit)::integer;
 -- An invoice is issued only in the checkout's settlement transaction.
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency,
-    subtotal, discount_amount, total, discount_id, discount_code_id, discount_snapshot,
+    subtotal, discount_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id,
+    tax_address, tax_exempt, customer_tax_id, total, discount_id, discount_code_id, discount_snapshot,
     number, finalized_at, checkout_session_id, created_at, updated_at, collection_method
 )
-SELECT merchant_id, sqlc.arg(invoice_id)::uuid, customer_id, 'checkout',
-    'open', 'requires_payment_method', currency,
-    subtotal, discount_amount, total, discount_id, discount_code_id, sqlc.narg(discount_snapshot)::jsonb,
-    sqlc.arg(number)::bigint, sqlc.arg(now)::timestamptz, id,
+SELECT cs.merchant_id, sqlc.arg(invoice_id)::uuid, cs.customer_id, 'checkout',
+    'open', 'requires_payment_method', cs.currency,
+    cs.subtotal, cs.discount_amount, cs.tax_amount, cs.tax_inclusive_amount, cs.tax_provider, cs.tax_calculation_id,
+    cs.tax_address, cs.tax_exempt, cs.customer_tax_id,
+    cs.total, cs.discount_id, cs.discount_code_id, sqlc.narg(discount_snapshot)::jsonb,
+    sqlc.arg(number)::bigint, sqlc.arg(now)::timestamptz, cs.id,
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, 'charge_automatically'
-FROM billing.checkout_sessions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(checkout_session_id)::uuid
-  AND status IN ('open', 'expired') AND invoice_id IS NULL;
+FROM billing.checkout_sessions cs
+WHERE cs.merchant_id = sqlc.arg(merchant_id)::uuid AND cs.id = sqlc.arg(checkout_session_id)::uuid
+  AND cs.status IN ('open', 'expired') AND cs.invoice_id IS NULL;
 
 -- name: CopyCheckoutInvoiceLines :exec
 INSERT INTO billing.invoice_lines (
     merchant_id, invoice_id, customer_id, "position", price_id, product_id, description,
-    quantity, unit_amount, amount, discount_amount, ownership, claim_key, billing_interval_hours,
+    quantity, unit_amount, amount, discount_amount, tax_amount, tax_inclusive_amount, ownership, claim_key, billing_interval_hours,
     billing_interval_months, access_duration_hours, credit_grant, provider_access_default, created_at
 )
 SELECT line.merchant_id, sqlc.arg(invoice_id)::uuid, checkout.customer_id,
     line."position", line.price_id, line.product_id, line.description, line.quantity,
-    line.unit_amount, line.amount, line.discount_amount, line.ownership, line.claim_key, line.billing_interval_hours,
+    line.unit_amount, line.amount, line.discount_amount, line.tax_amount, line.tax_inclusive_amount, line.ownership, line.claim_key, line.billing_interval_hours,
     line.billing_interval_months, line.access_duration_hours, line.credit_grant, line.provider_access_default,
     sqlc.arg(now)::timestamptz
 FROM billing.checkout_session_lines line
@@ -233,10 +240,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 -- name: EraseCustomerCheckoutAttribution :exec
 UPDATE billing.checkout_sessions
 SET attribution_source = NULL, attribution_medium = NULL, attribution_campaign = NULL,
-    attribution_term = NULL, attribution_content = NULL, attribution_referrer = NULL, attribution_affiliate = NULL
+    attribution_term = NULL, attribution_content = NULL, attribution_referrer = NULL, attribution_affiliate = NULL,
+    tax_address = NULL, customer_tax_id = NULL
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND num_nonnulls(attribution_source, attribution_medium, attribution_campaign, attribution_term,
-      attribution_content, attribution_referrer, attribution_affiliate) > 0;
+      attribution_content, attribution_referrer, attribution_affiliate, tax_address, customer_tax_id) > 0;
 
 
 -- A draft is the customer's cart: one per customer, its lines priced on every
@@ -279,6 +287,12 @@ SET draft_discount_code = sqlc.narg(draft_discount_code)::text, revision = revis
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'draft';
 
+-- name: SetCheckoutDraftTaxAddress :exec
+UPDATE billing.checkout_sessions
+SET tax_address = sqlc.narg(tax_address)::jsonb, revision = revision + 1, expires_at = sqlc.arg(expires_at)::timestamptz,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'draft';
+
 -- name: DeleteCheckoutDraft :exec
 DELETE FROM billing.checkout_sessions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'draft';
@@ -288,7 +302,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- name: FreezeCheckoutDraft :one
 UPDATE billing.checkout_sessions
 SET status = 'open', draft_lines = NULL, draft_discount_code = NULL, currency = sqlc.arg(currency)::text,
-    subtotal = sqlc.arg(subtotal)::bigint, discount_amount = sqlc.arg(discount_amount)::bigint, total = sqlc.arg(total)::bigint,
+    subtotal = sqlc.arg(subtotal)::bigint, discount_amount = sqlc.arg(discount_amount)::bigint,
+    tax_amount = sqlc.arg(tax_amount)::bigint, tax_inclusive_amount = sqlc.arg(tax_inclusive_amount)::bigint,
+    tax_provider = sqlc.arg(tax_provider)::text, tax_calculation_id = sqlc.narg(tax_calculation_id)::text,
+    tax_address = sqlc.narg(tax_address)::jsonb, tax_exempt = sqlc.arg(tax_exempt)::text,
+    customer_tax_id = sqlc.narg(customer_tax_id)::jsonb, total = sqlc.arg(total)::bigint,
     discount_id = sqlc.narg(discount_id)::uuid, discount_code_id = sqlc.narg(discount_code_id)::uuid,
     idempotency_key = sqlc.narg(idempotency_key)::text, request_digest = sqlc.narg(request_digest)::bytea,
     expires_at = sqlc.arg(expires_at)::timestamptz, created_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz,

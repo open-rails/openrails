@@ -81,6 +81,10 @@ const (
 	CodeCreditNoteExceedsInvoice ErrorCode = "credit_note_exceeds_invoice"
 	CodeCreditNoteInvalid        ErrorCode = "credit_note_invalid"
 	CodeInvoiceNotFinalized      ErrorCode = "invoice_not_finalized"
+	// Tax calculation and manual tax rates.
+	CodeTaxAddressRequired   ErrorCode = "tax_address_required"
+	CodeTaxCalculationFailed ErrorCode = "tax_calculation_failed"
+	CodeTaxRateConflict      ErrorCode = "tax_rate_conflict"
 )
 
 // Refusals of buying a product again while a canceled subscription to it is
@@ -533,6 +537,11 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCreditNoteExceedsInvoice, 409, invalid, "The credit note total or line amount exceeds the remaining creditable or refundable balance on the invoice."},
 	{CodeCreditNoteInvalid, 400, invalid, "The credit note request or allocation is invalid; param names the field."},
 	{CodeInvoiceNotFinalized, 409, invalid, "The invoice is not finalized (draft or void) and cannot receive a credit note."},
+
+	// Tax calculation and manual tax rates.
+	{CodeTaxAddressRequired, 400, invalid, "A tax address is required by the merchant's tax settings before pricing or freezing this checkout."},
+	{CodeTaxCalculationFailed, 503, fault, "External tax calculation failed and the merchant's tax fallback policy is fail_closed."},
+	{CodeTaxRateConflict, 409, invalid, "An active manual tax rate already exists for this country, state, postal code prefix, and tax type."},
 
 	// Customer links (openrails.app).
 }

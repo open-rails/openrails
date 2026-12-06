@@ -198,7 +198,7 @@ var referenceChecks = []rowCheck{
     AND EXISTS (SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.invoice_id=p.invoice_id
         AND l.product_id=wallet_grants.product_id AND l.credit_grant IS NOT NULL
         AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=wallet_grants.amount
-        AND (l.amount - l.discount_amount)=wallet_grants.paid_amount))`},
+        AND (l.amount - l.discount_amount - l.tax_inclusive_amount)=wallet_grants.paid_amount))`},
 
 	{"actions", `intent_type='method_delete' AND rail='nmi' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
           (m.id::text=(CASE WHEN actions.intent_type='initial_membership' THEN actions.payload->'terms'->>'payment_method_id' ELSE actions.payload->>'payment_method_id' END) OR
@@ -270,6 +270,10 @@ var referenceChecks = []rowCheck{
   SELECT 1 FROM billing.credit_notes cn
   JOIN billing.invoice_lines il ON il.merchant_id=cn.merchant_id AND il.invoice_id=cn.invoice_id
   WHERE cn.merchant_id=$1 AND cn.id=credit_note_lines.credit_note_id AND il.id=credit_note_lines.invoice_line_id)`},
+	// Invoice tax lines referencing an invoice line must belong to the same invoice.
+	{"invoice_tax_lines", `invoice_line_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.invoice_lines il
+  WHERE il.merchant_id=$1 AND il.id=invoice_tax_lines.invoice_line_id AND il.invoice_id=invoice_tax_lines.invoice_id)`},
 }
 
 func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, now time.Time) error {

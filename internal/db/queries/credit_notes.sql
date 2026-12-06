@@ -13,14 +13,14 @@ RETURNING (s.next_number - 1)::bigint AS sequence_number;
 INSERT INTO billing.credit_notes (
     merchant_id, id, invoice_id, invoice_number, customer_id,
     sequence_number, number, currency,
-    subtotal, tax_amount, total,
+    subtotal, tax_amount, tax_inclusive_amount, total,
     refund_amount, credit_amount, applied_to_invoice_amount, out_of_band_amount,
     refund_payment_id, refund_action_id, wallet_grant_id,
     reason, memo, idempotency_key, request_digest, issued_at, created_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(invoice_number)::bigint, sqlc.arg(customer_id)::uuid,
     sqlc.arg(sequence_number)::bigint, sqlc.arg(number)::text, sqlc.arg(currency)::text,
-    sqlc.arg(subtotal)::bigint, sqlc.arg(tax_amount)::bigint, sqlc.arg(total)::bigint,
+    sqlc.arg(subtotal)::bigint, sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint, sqlc.arg(total)::bigint,
     sqlc.arg(refund_amount)::bigint, sqlc.arg(credit_amount)::bigint, sqlc.arg(applied_to_invoice_amount)::bigint, sqlc.arg(out_of_band_amount)::bigint,
     sqlc.narg(refund_payment_id)::uuid, sqlc.narg(refund_action_id)::uuid, sqlc.narg(wallet_grant_id)::uuid,
     sqlc.arg(reason)::text, sqlc.narg(memo)::text, sqlc.arg(idempotency_key)::text, sqlc.arg(request_digest)::bytea,
@@ -31,10 +31,10 @@ RETURNING *;
 -- name: CreateCreditNoteLine :one
 INSERT INTO billing.credit_note_lines (
     merchant_id, id, credit_note_id, "position", type, invoice_line_id,
-    description, quantity, unit_amount, amount, tax_amount, created_at
+    description, quantity, unit_amount, amount, tax_amount, tax_inclusive_amount, created_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(credit_note_id)::uuid, sqlc.arg(position)::int, sqlc.arg(type)::text, sqlc.narg(invoice_line_id)::uuid,
-    sqlc.arg(description)::text, sqlc.narg(quantity)::int, sqlc.arg(unit_amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(tax_amount)::bigint, sqlc.arg(now)::timestamptz
+    sqlc.arg(description)::text, sqlc.narg(quantity)::int, sqlc.arg(unit_amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(tax_amount)::bigint, sqlc.arg(tax_inclusive_amount)::bigint, sqlc.arg(now)::timestamptz
 )
 RETURNING *;
 
@@ -82,7 +82,10 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   );
 
 -- name: SumCreditNoteLinesByInvoice :many
-SELECT l.invoice_line_id::uuid AS invoice_line_id, COALESCE(SUM(l.amount), 0)::bigint AS credited_amount
+SELECT l.invoice_line_id::uuid AS invoice_line_id,
+       COALESCE(SUM(l.amount), 0)::bigint AS credited_amount,
+       COALESCE(SUM(l.tax_amount), 0)::bigint AS credited_tax_amount,
+       COALESCE(SUM(l.tax_inclusive_amount), 0)::bigint AS credited_tax_inclusive_amount
 FROM billing.credit_note_lines l
 JOIN billing.credit_notes cn ON cn.merchant_id = l.merchant_id AND cn.id = l.credit_note_id
 WHERE cn.merchant_id = sqlc.arg(merchant_id)::uuid

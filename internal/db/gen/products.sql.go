@@ -16,7 +16,7 @@ const createProduct = `-- name: CreateProduct :execrows
 
 INSERT INTO billing.products (
     id, merchant_id, key, display_name, description, credit_grant,
-    tier_group, tier_rank, ownership, required_entitlements, entitlements, archived, created_at, updated_at
+    tier_group, tier_rank, ownership, tax_code, required_entitlements, entitlements, archived, created_at, updated_at
 ) VALUES (
     $1,
     $4::uuid,
@@ -24,11 +24,12 @@ INSERT INTO billing.products (
     NULLIF($7::text, ''),
     COALESCE(NULLIF($8::int, 0), 0),
     $9::text,
-    $10::text[],
+    $10::text,
     $11::text[],
-    $12::boolean,
-    COALESCE(NULLIF($13::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    COALESCE(NULLIF($14::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now())
+    $12::text[],
+    $13::boolean,
+    COALESCE(NULLIF($14::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    COALESCE(NULLIF($15::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now())
 )
 `
 
@@ -42,6 +43,7 @@ type CreateProductParams struct {
 	TierGroup            *string
 	TierRank             int32
 	Ownership            *string
+	TaxCode              *string
 	RequiredEntitlements []string
 	Entitlements         []string
 	Archived             bool
@@ -61,6 +63,7 @@ func (q *Queries) CreateProduct(ctx context.Context, arg CreateProductParams) (i
 		arg.TierGroup,
 		arg.TierRank,
 		arg.Ownership,
+		arg.TaxCode,
 		arg.RequiredEntitlements,
 		arg.Entitlements,
 		arg.Archived,
@@ -95,7 +98,7 @@ func (q *Queries) DeleteProduct(ctx context.Context, arg DeleteProductParams) (i
 
 const getProductByID = `-- name: GetProductByID :one
 
-SELECT id, key, display_name, description, tier_group, tier_rank, archived, created_at, updated_at, merchant_id, revision, credit_grant, ownership, deleted_at, required_entitlements, entitlements FROM billing.products WHERE products.merchant_id = $2::uuid AND id = $1 AND deleted_at IS NULL
+SELECT id, key, display_name, description, tier_group, tier_rank, archived, created_at, updated_at, merchant_id, revision, credit_grant, ownership, deleted_at, required_entitlements, entitlements, tax_code FROM billing.products WHERE products.merchant_id = $2::uuid AND id = $1 AND deleted_at IS NULL
 `
 
 type GetProductByIDParams struct {
@@ -124,12 +127,13 @@ func (q *Queries) GetProductByID(ctx context.Context, arg GetProductByIDParams) 
 		&i.DeletedAt,
 		&i.RequiredEntitlements,
 		&i.Entitlements,
+		&i.TaxCode,
 	)
 	return i, err
 }
 
 const getProductByKey = `-- name: GetProductByKey :one
-SELECT id, key, display_name, description, tier_group, tier_rank, archived, created_at, updated_at, merchant_id, revision, credit_grant, ownership, deleted_at, required_entitlements, entitlements FROM billing.products WHERE products.merchant_id = $2::uuid AND key = $1 AND deleted_at IS NULL
+SELECT id, key, display_name, description, tier_group, tier_rank, archived, created_at, updated_at, merchant_id, revision, credit_grant, ownership, deleted_at, required_entitlements, entitlements, tax_code FROM billing.products WHERE products.merchant_id = $2::uuid AND key = $1 AND deleted_at IS NULL
 `
 
 type GetProductByKeyParams struct {
@@ -157,6 +161,7 @@ func (q *Queries) GetProductByKey(ctx context.Context, arg GetProductByKeyParams
 		&i.DeletedAt,
 		&i.RequiredEntitlements,
 		&i.Entitlements,
+		&i.TaxCode,
 	)
 	return i, err
 }
@@ -208,7 +213,7 @@ func (q *Queries) ListMeteredPriceOverlaps(ctx context.Context, merchantID uuid.
 }
 
 const listProductsByIDs = `-- name: ListProductsByIDs :many
-SELECT id, key, display_name, description, tier_group, tier_rank, archived, created_at, updated_at, merchant_id, revision, credit_grant, ownership, deleted_at, required_entitlements, entitlements FROM billing.products WHERE products.merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
+SELECT id, key, display_name, description, tier_group, tier_rank, archived, created_at, updated_at, merchant_id, revision, credit_grant, ownership, deleted_at, required_entitlements, entitlements, tax_code FROM billing.products WHERE products.merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC
 `
 
@@ -243,6 +248,7 @@ func (q *Queries) ListProductsByIDs(ctx context.Context, arg ListProductsByIDsPa
 			&i.DeletedAt,
 			&i.RequiredEntitlements,
 			&i.Entitlements,
+			&i.TaxCode,
 		); err != nil {
 			return nil, err
 		}
@@ -255,7 +261,7 @@ func (q *Queries) ListProductsByIDs(ctx context.Context, arg ListProductsByIDsPa
 }
 
 const listProductsFiltered = `-- name: ListProductsFiltered :many
-SELECT id, key, display_name, description, tier_group, tier_rank, archived, created_at, updated_at, merchant_id, revision, credit_grant, ownership, deleted_at, required_entitlements, entitlements FROM billing.products
+SELECT id, key, display_name, description, tier_group, tier_rank, archived, created_at, updated_at, merchant_id, revision, credit_grant, ownership, deleted_at, required_entitlements, entitlements, tax_code FROM billing.products
 WHERE products.merchant_id = $1::uuid AND deleted_at IS NULL
   AND ($2::boolean IS NULL OR archived = $2::boolean)
   AND ($3::text = '' OR lower(btrim(tier_group)) = lower(btrim($3::text)))
@@ -323,6 +329,7 @@ func (q *Queries) ListProductsFiltered(ctx context.Context, arg ListProductsFilt
 			&i.DeletedAt,
 			&i.RequiredEntitlements,
 			&i.Entitlements,
+			&i.TaxCode,
 		); err != nil {
 			return nil, err
 		}
@@ -409,22 +416,24 @@ UPDATE billing.products SET
     tier_group = CASE WHEN $6::boolean THEN NULLIF($7::text, '') ELSE tier_group END,
     tier_rank = COALESCE($8::int, tier_rank),
     ownership = CASE WHEN $9::boolean THEN $10::text ELSE ownership END,
-    required_entitlements = CASE WHEN $11::boolean THEN $12::text[] ELSE required_entitlements END,
-    entitlements = CASE WHEN $13::boolean THEN $14::text[] ELSE entitlements END,
-    archived = COALESCE($15::boolean, archived),
+    tax_code = CASE WHEN $11::boolean THEN NULLIF($12::text, '') ELSE tax_code END,
+    required_entitlements = CASE WHEN $13::boolean THEN $14::text[] ELSE required_entitlements END,
+    entitlements = CASE WHEN $15::boolean THEN $16::text[] ELSE entitlements END,
+    archived = COALESCE($17::boolean, archived),
     revision = revision + 1,
     updated_at = now()
-WHERE products.merchant_id = $16::uuid AND id = $17::uuid AND deleted_at IS NULL
+WHERE products.merchant_id = $18::uuid AND id = $19::uuid AND deleted_at IS NULL
   AND (display_name IS DISTINCT FROM COALESCE($1::text, display_name)
     OR ($2::boolean AND description IS DISTINCT FROM NULLIF($3::text, ''))
     OR ($4::boolean AND credit_grant IS DISTINCT FROM $5::jsonb)
     OR ($6::boolean AND tier_group IS DISTINCT FROM NULLIF($7::text, ''))
     OR tier_rank IS DISTINCT FROM COALESCE($8::int, tier_rank)
     OR ($9::boolean AND ownership IS DISTINCT FROM $10::text)
-    OR ($11::boolean AND required_entitlements IS DISTINCT FROM $12::text[])
-    OR ($13::boolean AND entitlements IS DISTINCT FROM $14::text[])
-    OR archived IS DISTINCT FROM COALESCE($15::boolean, archived))
-RETURNING id, key, display_name, description, tier_group, tier_rank, archived, created_at, updated_at, merchant_id, revision, credit_grant, ownership, deleted_at, required_entitlements, entitlements
+    OR ($11::boolean AND tax_code IS DISTINCT FROM NULLIF($12::text, ''))
+    OR ($13::boolean AND required_entitlements IS DISTINCT FROM $14::text[])
+    OR ($15::boolean AND entitlements IS DISTINCT FROM $16::text[])
+    OR archived IS DISTINCT FROM COALESCE($17::boolean, archived))
+RETURNING id, key, display_name, description, tier_group, tier_rank, archived, created_at, updated_at, merchant_id, revision, credit_grant, ownership, deleted_at, required_entitlements, entitlements, tax_code
 `
 
 type PatchProductParams struct {
@@ -438,6 +447,8 @@ type PatchProductParams struct {
 	TierRank                *int32
 	SetOwnership            bool
 	Ownership               *string
+	SetTaxCode              bool
+	TaxCode                 *string
 	SetRequiredEntitlements bool
 	RequiredEntitlements    []string
 	SetEntitlements         bool
@@ -460,6 +471,8 @@ func (q *Queries) PatchProduct(ctx context.Context, arg PatchProductParams) (Bil
 		arg.TierRank,
 		arg.SetOwnership,
 		arg.Ownership,
+		arg.SetTaxCode,
+		arg.TaxCode,
 		arg.SetRequiredEntitlements,
 		arg.RequiredEntitlements,
 		arg.SetEntitlements,
@@ -486,6 +499,7 @@ func (q *Queries) PatchProduct(ctx context.Context, arg PatchProductParams) (Bil
 		&i.DeletedAt,
 		&i.RequiredEntitlements,
 		&i.Entitlements,
+		&i.TaxCode,
 	)
 	return i, err
 }
@@ -577,14 +591,15 @@ UPDATE billing.products SET
     tier_group = NULLIF($4::text, ''),
     tier_rank = $5::int,
     ownership = $6::text,
-    required_entitlements = $7::text[],
-    entitlements = $8::text[],
-    archived = $9::boolean,
+    tax_code = $7::text,
+    required_entitlements = $8::text[],
+    entitlements = $9::text[],
+    archived = $10::boolean,
     deleted_at = NULL,
     revision = revision + 1,
     created_at = now(),
     updated_at = now()
-WHERE products.merchant_id = $10::uuid AND id = $11::uuid AND deleted_at IS NOT NULL
+WHERE products.merchant_id = $11::uuid AND id = $12::uuid AND deleted_at IS NOT NULL
 `
 
 type ReviveProductParams struct {
@@ -594,6 +609,7 @@ type ReviveProductParams struct {
 	TierGroup            *string
 	TierRank             int32
 	Ownership            *string
+	TaxCode              *string
 	RequiredEntitlements []string
 	Entitlements         []string
 	Archived             bool
@@ -611,6 +627,7 @@ func (q *Queries) ReviveProduct(ctx context.Context, arg ReviveProductParams) (i
 		arg.TierGroup,
 		arg.TierRank,
 		arg.Ownership,
+		arg.TaxCode,
 		arg.RequiredEntitlements,
 		arg.Entitlements,
 		arg.Archived,

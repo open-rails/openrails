@@ -69,6 +69,9 @@ type Payment struct {
 	Reason *string `json:"reason"`
 	// RefundReason is why a refund was made; null on every other payment.
 	RefundReason *RefundReason `json:"refund_reason"`
+	// TaxReversedAmount is the pro-rata tax reversed on a refund payment; null
+	// on non-refund rows or refunds without tax reversal tracking.
+	TaxReversedAmount *catalog.Decimal `json:"tax_reversed_amount"`
 	// Refunds are a charge's reversals, filled when it is read alone; a list
 	// leaves them empty (AmountRefunded totals them), and a reversal has none.
 	Refunds []Payment `json:"refunds"`

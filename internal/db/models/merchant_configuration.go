@@ -61,6 +61,10 @@ type MerchantConfiguration struct {
 	// CheckoutFallbacks keeps backup PSPs out of payment_options until the
 	// primaries they stand in for are absent or hit their failure threshold.
 	CheckoutFallbacks map[string]billing.CheckoutFallback `json:"checkout_fallbacks,omitempty"`
+
+	// Tax configures tax calculation (none, manual tax_rates, or external
+	// TaxCalculator), defaults filled in.
+	Tax billing.TaxSettings `json:"tax"`
 }
 
 // UsageBillingConfiguration is a merchant's validated monthly/threshold usage

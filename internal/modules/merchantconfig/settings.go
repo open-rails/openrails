@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -205,6 +206,44 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 			return Settings{}, err
 		}
 		cfg.PSPRouting = routing
+	}
+	cfg.Tax = billing.TaxSettings{
+		Mode:            billing.TaxModeNone,
+		DefaultBehavior: billing.TaxBehaviorExclusive,
+		FallbackOnError: billing.TaxFallbackFailClosed,
+	}
+	if in.Tax != nil {
+		mode := billing.TaxMode(strings.ToLower(strings.TrimSpace(string(in.Tax.Mode))))
+		if mode != "" {
+			if !mode.Valid() {
+				return Settings{}, fmt.Errorf("tax.mode must be %q, %q, or %q", billing.TaxModeNone, billing.TaxModeManual, billing.TaxModeExternal)
+			}
+			cfg.Tax.Mode = mode
+		}
+		behavior := billing.TaxBehavior(strings.ToLower(strings.TrimSpace(string(in.Tax.DefaultBehavior))))
+		if behavior != "" {
+			if !behavior.Valid() {
+				return Settings{}, fmt.Errorf("tax.default_behavior must be %q or %q", billing.TaxBehaviorExclusive, billing.TaxBehaviorInclusive)
+			}
+			cfg.Tax.DefaultBehavior = behavior
+		}
+		fallback := billing.TaxFallback(strings.ToLower(strings.TrimSpace(string(in.Tax.FallbackOnError))))
+		if fallback != "" {
+			if !fallback.Valid() {
+				return Settings{}, fmt.Errorf("tax.fallback_on_error must be %q or %q", billing.TaxFallbackFailClosed, billing.TaxFallbackZero)
+			}
+			cfg.Tax.FallbackOnError = fallback
+		}
+		cfg.Tax.RequireAddress = in.Tax.RequireAddress
+		if in.Tax.DefaultTaxCode != "" {
+			code, err := tax.NormalizeTaxCode(&in.Tax.DefaultTaxCode, "tax.default_tax_code")
+			if err != nil {
+				return Settings{}, err
+			}
+			if code != nil {
+				cfg.Tax.DefaultTaxCode = *code
+			}
+		}
 	}
 	return out, nil
 }

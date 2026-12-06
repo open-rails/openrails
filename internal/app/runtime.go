@@ -200,6 +200,8 @@ type Runtime struct {
 	CustomerSessions *customersessions.Service
 	// Discounts manages reusable discounts and customer-facing promo codes.
 	Discounts *discounts.Service
+	// TaxCalculator is the host-supplied external tax engine (Deps.TaxCalculator).
+	TaxCalculator billing.TaxCalculator
 	// CustodianTransports holds optional test HTTP transports for custodian
 	// adapters wired by the composition root.
 	CustodianTransports custodians.Transports

@@ -331,7 +331,9 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		CaptchaStore:      captchaStore,
 		CardFailureLedger: cardFailureLedger,
 		MoneyCharger:      moneyCharger,
+		TaxCalculator:     opts.TaxCalculator,
 	}
+	database.SetTaxCalculator(opts.TaxCalculator)
 	// Arm the late-bound resolvers built above: they close over
 	// runtimeRef, so every post-boot Merchants bind is visible immediately.
 	runtimeRef = runtime

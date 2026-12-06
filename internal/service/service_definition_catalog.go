@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	railreg "github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -81,6 +82,10 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 	if req.TierGroup != nil && *req.TierGroup == "" {
 		req.TierGroup = nil // The INSERT stores an empty tier group as NULL.
 	}
+	req.TaxCode, err = tax.NormalizeTaxCode(req.TaxCode, "tax_code")
+	if err != nil {
+		return nil, err
+	}
 	// catalogMutation holds the merchant's catalog row lock across this lookup
 	// and the insert, so concurrent creates compare against the committed winner.
 	existing, err := products.GetByKey(ctx, req.Key)
@@ -90,6 +95,7 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 			!slices.Equal(existing.RequiredEntitlements, req.RequiredEntitlements) ||
 			!reflect.DeepEqual(existing.CreditGrant, credit) ||
 			!reflect.DeepEqual(existing.TierGroup, req.TierGroup) ||
+			!reflect.DeepEqual(existing.TaxCode, req.TaxCode) ||
 			existing.TierRank != req.TierRank || existing.Ownership != req.Ownership || existing.Archived != req.Archived {
 			return nil, ErrCatalogConflict
 		}
@@ -116,6 +122,7 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 		TierGroup:            req.TierGroup,
 		TierRank:             req.TierRank,
 		Ownership:            req.Ownership,
+		TaxCode:              req.TaxCode,
 		Archived:             req.Archived,
 		CreatedAt:            now,
 		UpdatedAt:            now,
@@ -155,6 +162,8 @@ type UpdateProductRequest struct {
 	TierRank                   *int
 	Ownership                  catalogwire.Ownership
 	SetOwnership               bool
+	TaxCode                    *string
+	SetTaxCode                 bool
 	Archived                   *bool
 	SkipRailSync               bool
 	// ExpectedRevision refuses the edit unless the product is at it.
@@ -204,6 +213,16 @@ func productPatch(p billing.UpdateProductParams) (UpdateProductRequest, error) {
 	}
 	if p.Ownership.Set {
 		req.SetOwnership, req.Ownership = true, p.Ownership.Value
+	}
+	if p.TaxCode.Set {
+		req.SetTaxCode = true
+		if !p.TaxCode.Null {
+			normalized, err := tax.NormalizeTaxCode(&p.TaxCode.Value, "tax_code")
+			if err != nil {
+				return req, err
+			}
+			req.TaxCode = normalized
+		}
 	}
 	if p.Archived.Set {
 		req.Archived = &p.Archived.Value
@@ -312,6 +331,8 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		TierRank:     req.TierRank,
 		Ownership:    req.Ownership,
 		SetOwnership: req.SetOwnership,
+		TaxCode:      req.TaxCode,
+		SetTaxCode:   req.SetTaxCode,
 		Archived:     req.Archived,
 	})
 	if err != nil {

@@ -43,6 +43,16 @@ UPDATE billing.customers SET key = sqlc.narg(key)::text
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
   AND key IS DISTINCT FROM sqlc.narg(key)::text;
 
+-- name: UpdateCustomerTaxDetails :exec
+-- Updates customer tax jurisdiction, tax ID, and exemption posture; each
+-- field is only changed when its set_* flag is true.
+UPDATE billing.customers
+SET tax_address = CASE WHEN sqlc.arg(set_tax_address)::boolean THEN sqlc.narg(tax_address)::jsonb ELSE tax_address END,
+    tax_id_type = CASE WHEN sqlc.arg(set_tax_id)::boolean THEN sqlc.narg(tax_id_type)::text ELSE tax_id_type END,
+    tax_id_value = CASE WHEN sqlc.arg(set_tax_id)::boolean THEN sqlc.narg(tax_id_value)::text ELSE tax_id_value END,
+    tax_exempt = CASE WHEN sqlc.arg(set_tax_exempt)::boolean THEN sqlc.arg(tax_exempt)::text ELSE tax_exempt END
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
+
 -- name: ListCustomerIDsByKey :many
 -- The customers of the merchant holding keys; a key none holds is absent.
 SELECT c.key::text AS key, c.id FROM billing.customers c

@@ -9,9 +9,12 @@ import (
 // CustomerSettingsResult confirms a customer's saved key and billing
 // settings.
 type CustomerSettingsResult struct {
-	ID       CustomerID       `json:"id"`
-	Key      *string          `json:"key"`
-	Settings CustomerSettings `json:"settings"`
+	ID         CustomerID       `json:"id"`
+	Key        *string          `json:"key"`
+	Settings   CustomerSettings `json:"settings"`
+	TaxAddress *TaxAddress      `json:"tax_address"`
+	TaxID      *TaxID           `json:"tax_id"`
+	TaxExempt  TaxExempt        `json:"tax_exempt"`
 }
 
 // MaxCustomerKeyBytes bounds a customer's key.
@@ -139,6 +142,9 @@ type UpdateCustomerParams struct {
 	LowBalanceLines []LowBalanceLine              `json:"low_balance_lines,omitempty"`
 	AmountDueLines  []AmountDueLine               `json:"amount_due_lines,omitempty"`
 	InvoiceProfile  catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
+	TaxAddress      catalog.Field[TaxAddress]     `json:"tax_address,omitzero"`
+	TaxID           catalog.Field[TaxID]          `json:"tax_id,omitzero"`
+	TaxExempt       *TaxExempt                    `json:"tax_exempt,omitempty"`
 }
 
 // CreateCustomerParams creates one customer OpenRails has not billed yet.

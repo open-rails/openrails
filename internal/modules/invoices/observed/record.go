@@ -251,6 +251,9 @@ func validate(b Bill) error {
 		if l.DiscountAmount < 0 || (l.Amount >= 0 && l.DiscountAmount > l.Amount) || (l.Amount < 0 && l.DiscountAmount != 0) {
 			return errors.New("invalid provider bill line discount")
 		}
+		if l.TaxAmount < 0 {
+			return errors.New("invalid provider bill line tax")
+		}
 		// A catalog line names its product; an imported sale whose price its
 		// source never recorded names no price.
 		if l.Source == "" && l.ProductID == nil {
@@ -259,7 +262,7 @@ func validate(b Bill) error {
 		if l.Source != "" && (l.PriceID != nil || l.ProductID != nil || l.Ownership != "" || l.ClaimKey != "") {
 			return errors.New("provider adjustment must not pretend to be a catalog line")
 		}
-		net := l.Amount - l.DiscountAmount
+		net := l.Amount - l.DiscountAmount + l.TaxAmount
 		if net > 0 && sum > math.MaxInt64-net || net < 0 && sum < math.MinInt64-net {
 			return errors.New("provider bill total overflow")
 		}

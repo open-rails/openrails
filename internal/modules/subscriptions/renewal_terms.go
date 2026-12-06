@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
@@ -19,6 +20,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -42,15 +45,23 @@ type RenewalTerms struct {
 	ProductID             uuid.UUID                   `json:"product_id"`
 	ProductName           string                      `json:"product_name"`
 	// Quantity is the seats of a per-seat price, nil otherwise; Amount is the
-	// net total to bill (Subtotal - DiscountAmount).
+	// total to bill (Subtotal - DiscountAmount + TaxAmount).
 	Quantity                *int                     `json:"quantity,omitempty"`
 	Subtotal                int64                    `json:"subtotal,omitempty,string"`
 	DiscountAmount          int64                    `json:"discount_amount,omitempty,string"`
+	TaxAmount               int64                    `json:"tax_amount,omitempty,string"`
+	TaxInclusiveAmount      int64                    `json:"tax_inclusive_amount,omitempty,string"`
 	Amount                  int64                    `json:"amount,string"`
 	SubscriptionDiscountID  *uuid.UUID               `json:"subscription_discount_id,omitempty"`
 	DiscountID              *uuid.UUID               `json:"discount_id,omitempty"`
 	DiscountCodeID          *uuid.UUID               `json:"discount_code_id,omitempty"`
 	DiscountSnapshot        *models.DiscountSnapshot `json:"discount_snapshot,omitempty"`
+	TaxProvider             billing.TaxProvider      `json:"tax_provider,omitempty"`
+	TaxCalculationID        *string                  `json:"tax_calculation_id,omitempty"`
+	TaxAddress              *billing.TaxAddress      `json:"tax_address,omitempty"`
+	TaxExempt               billing.TaxExempt        `json:"tax_exempt,omitempty"`
+	CustomerTaxID           *billing.TaxID           `json:"customer_tax_id,omitempty"`
+	TaxLines                []tax.CalculatedTaxLine  `json:"tax_lines,omitempty"`
 	Currency                string                   `json:"currency"`
 	PeriodStart             time.Time                `json:"period_start"`
 	PeriodEnd               time.Time                `json:"period_end"`
@@ -69,7 +80,7 @@ func (t RenewalTerms) GrossAmount() int64 {
 	if t.Subtotal > 0 {
 		return t.Subtotal
 	}
-	return t.Amount + t.DiscountAmount
+	return t.Amount + t.DiscountAmount - t.TaxAmount
 }
 
 // UnitAmount is the pre-discount price of one seat.
@@ -100,7 +111,7 @@ func (t RenewalTerms) Validate() error {
 		return err
 	}
 	gross := t.GrossAmount()
-	if t.PSPID == uuid.Nil || t.SubscriptionID == uuid.Nil || t.CustomerID == uuid.Nil || t.FromPriceID == uuid.Nil || t.FromProductID == uuid.Nil || t.PriceID == uuid.Nil || t.ProductID == uuid.Nil || gross <= 0 || t.DiscountAmount < 0 || t.DiscountAmount > gross || t.Amount != gross-t.DiscountAmount || t.PeriodStart.IsZero() || !t.PeriodEnd.After(t.PeriodStart) {
+	if t.PSPID == uuid.Nil || t.SubscriptionID == uuid.Nil || t.CustomerID == uuid.Nil || t.FromPriceID == uuid.Nil || t.FromProductID == uuid.Nil || t.PriceID == uuid.Nil || t.ProductID == uuid.Nil || gross <= 0 || t.DiscountAmount < 0 || t.DiscountAmount > gross || t.TaxAmount < 0 || t.TaxInclusiveAmount < 0 || t.Amount != gross-t.DiscountAmount+t.TaxAmount || t.PeriodStart.IsZero() || !t.PeriodEnd.After(t.PeriodStart) {
 		return errors.New("renewal terms are incomplete")
 	}
 	if t.Currency != strings.ToUpper(strings.TrimSpace(t.Currency)) {
@@ -140,6 +151,53 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 	if d == nil || d.Pool() != nil || sub == nil || sub.CurrentPeriodEndsAt == nil {
 		return terms, errors.New("renewal preparation requires a locked subscription and transaction")
 	}
+	terms, price, product, err := preparePreTaxRenewalTerms(ctx, d, sub, now)
+	if err != nil {
+		return terms, err
+	}
+	if sub.CollectionPolicy == models.CollectionPolicyEngine && sub.Rail != models.RailSolana {
+		if err := applySubscriptionRenewalTax(ctx, d, sub, price, product, &terms); err != nil {
+			return terms, fmt.Errorf("prepare renewal tax: %w", err)
+		}
+	}
+	return terms, terms.Validate()
+}
+
+// PrecomputeRenewalExternalTax evaluates external TaxCalculator.Calculate
+// outside any Postgres transaction for an engine subscription renewal so write
+// transactions never hold row locks or DB connections across network I/O.
+// Returns (nil, nil) when the merchant's tax mode is not external.
+func PrecomputeRenewalExternalTax(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (*tax.Precomputed, error) {
+	if d == nil || sub == nil || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.Rail == models.RailSolana || sub.CurrentPeriodEndsAt == nil {
+		return nil, nil
+	}
+	cfg, ok, err := merchantconfig.NewStore(d).Get(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load merchant tax settings: %w", err)
+	}
+	if !ok || cfg.Tax.Mode != billing.TaxModeExternal {
+		return nil, nil
+	}
+	terms, price, product, err := preparePreTaxRenewalTerms(ctx, d, sub, now)
+	if err != nil {
+		return nil, nil
+	}
+	taxInput, err := buildRenewalTaxInput(ctx, d.Gen(ctx), sub, price, product, &terms)
+	if err != nil {
+		return nil, err
+	}
+	calc, err := tax.Calculate(ctx, nil, d.Log, cfg.Tax, d.TaxCalculator(), taxInput)
+	if err != nil {
+		return nil, err
+	}
+	return &tax.Precomputed{
+		Fingerprint: tax.InputFingerprint(taxInput),
+		Calculation: calc,
+	}, nil
+}
+
+func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (RenewalTerms, *models.Price, *models.Product, error) {
+	var terms RenewalTerms
 	engine := sub.CollectionPolicy == models.CollectionPolicyEngine
 	terms = RenewalTerms{
 		PSPID: sub.PspID, SubscriptionID: sub.ID, CustomerID: sub.CustomerID, FromPriceID: sub.PriceID, FromProductID: sub.ProductID,
@@ -147,7 +205,7 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 	}
 	if change := sub.Pending; change.IsDue(now) {
 		if change.FromPriceID != sub.PriceID {
-			return terms, errors.New("renewal scheduled change contradicts the current subscription")
+			return terms, nil, nil, errors.New("renewal scheduled change contradicts the current subscription")
 		}
 		terms.ScheduledChangeAt = new(change.CreatedAt)
 		terms.PriceID = change.PriceID
@@ -159,7 +217,7 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 		// first renewal from the move's instant.
 		move, err := migrationMove(ctx, d, sub)
 		if err != nil {
-			return terms, fmt.Errorf("prepare renewal price migration: %w", err)
+			return terms, nil, nil, fmt.Errorf("prepare renewal price migration: %w", err)
 		}
 		if move != nil && move.Blocked == "" && !move.EffectiveAt.After(terms.PeriodStart) {
 			terms.PriceMigrationID = &move.Migration.ID
@@ -169,25 +227,25 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 	prices := catalog.NewPriceService(d)
 	price, err := prices.GetByID(ctx, terms.PriceID)
 	if err != nil {
-		return terms, fmt.Errorf("prepare renewal price: %w", err)
+		return terms, nil, nil, fmt.Errorf("prepare renewal price: %w", err)
 	}
 	moved := terms.PriceID != sub.PriceID
 	var current *models.Price
 	if moved && engine && price.BillingIntervalMonths != nil {
 		current, err = prices.GetByID(ctx, sub.PriceID)
 		if err != nil {
-			return terms, fmt.Errorf("prepare renewal current price: %w", err)
+			return terms, nil, nil, fmt.Errorf("prepare renewal current price: %w", err)
 		}
 	}
 	terms.Quantity = renewalQuantity(sub, price, terms.Quantity)
 	if terms.Amount, err = SeatAmount(price.Amount, terms.Quantity); err != nil {
-		return terms, err
+		return terms, nil, nil, err
 	}
 	terms.Subtotal = terms.Amount
 	terms.ProductID, terms.Currency = price.ProductID, price.Currency
 	if engine && sub.Rail != models.RailSolana {
 		if err := applySubscriptionRenewalDiscount(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, &terms); err != nil {
-			return terms, fmt.Errorf("prepare renewal discount: %w", err)
+			return terms, nil, nil, fmt.Errorf("prepare renewal discount: %w", err)
 		}
 	}
 	terms.AccessDurationHours, terms.ProviderAccessDefault = price.AccessDurationHours, price.ProviderAccessDefault
@@ -196,37 +254,131 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 		anchor := terms.PeriodStart
 		if !moved || current.BillingIntervalMonths != nil && *current.BillingIntervalMonths == *months {
 			if anchor, err = calendarAnchor(sub, *months); err != nil {
-				return terms, err
+				return terms, nil, nil, err
 			}
 		}
 		if err := calendarRenewal(&terms, anchor, *months, price.AccessDurationHours == nil); err != nil {
-			return terms, err
+			return terms, nil, nil, err
 		}
 	} else {
 		cycle := price.RecurringCycleHours()
 		if cycle == nil || *cycle <= 0 || int64(*cycle) > math.MaxInt64/int64(time.Hour) {
-			return terms, errors.New("renewal price has no valid recurring cadence")
+			return terms, nil, nil, errors.New("renewal price has no valid recurring cadence")
 		}
 		terms.PeriodEnd = terms.PeriodStart.Add(time.Duration(*cycle) * time.Hour)
 	}
 	if engine && !moved {
 		if found, err := acceptedRenewalLine(ctx, d, sub, &terms); err != nil {
-			return terms, err
+			return terms, nil, nil, err
 		} else if found {
-			return terms, terms.Validate()
+			return terms, price, nil, nil
 		} else if sub.Rail != models.RailSolana {
-			return terms, errors.New("engine renewal has no accepted invoice line")
+			return terms, nil, nil, errors.New("engine renewal has no accepted invoice line")
 		}
 	}
 	product, err := catalog.NewProductService(d).GetByID(ctx, terms.ProductID)
 	if err != nil {
-		return terms, fmt.Errorf("prepare renewal product: %w", err)
+		return terms, nil, nil, fmt.Errorf("prepare renewal product: %w", err)
 	}
 	terms.ProductName = product.DisplayName
 	if terms.CreditGrant, err = priceCredit(ctx, d, sub.MerchantID, product.CreditGrant, price); err != nil {
-		return terms, fmt.Errorf("prepare renewal credit: %w", err)
+		return terms, nil, nil, fmt.Errorf("prepare renewal credit: %w", err)
 	}
-	return terms, terms.Validate()
+	return terms, price, product, nil
+}
+
+func buildRenewalTaxInput(ctx context.Context, q *gen.Queries, sub *models.Subscription, price *models.Price, product *models.Product, terms *RenewalTerms) (tax.Input, error) {
+	var (
+		custAddr  *billing.TaxAddress
+		custTaxID *billing.TaxID
+		exempt    = billing.TaxExemptNone
+	)
+	if cust, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err == nil {
+		custAddr = tax.ParseStoredAddress(cust.TaxAddress)
+		custTaxID = tax.TaxIDFromCustomer(cust.TaxIDType, cust.TaxIDValue)
+		if e := billing.TaxExempt(cust.TaxExempt); e.Valid() {
+			exempt = e
+		}
+	} else if !db.IsNotFound(err) {
+		return tax.Input{}, err
+	}
+	// If the customer record has no stored tax_address, fall back to the tax
+	// address captured on this subscription's most recent non-draft invoice so
+	// checkout-supplied addresses carry onto Cycle 2+ renewals.
+	if custAddr == nil {
+		if raw, err := q.GetSubscriptionLastInvoiceTaxAddress(ctx, gen.GetSubscriptionLastInvoiceTaxAddressParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+		}); err == nil && len(raw) > 0 {
+			custAddr = tax.ParseStoredAddress(raw)
+		} else if err != nil && !db.IsNotFound(err) {
+			return tax.Input{}, err
+		}
+	}
+	var taxCode string
+	if product != nil {
+		taxCode = models.DerefStr(product.TaxCode)
+	} else if prod, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: sub.MerchantID, ID: terms.ProductID}); err == nil && prod.TaxCode != nil {
+		taxCode = *prod.TaxCode
+	} else if err != nil && !db.IsNotFound(err) {
+		return tax.Input{}, err
+	}
+	taxable := terms.GrossAmount() - terms.DiscountAmount
+	if taxable < 0 {
+		taxable = 0
+	}
+	return tax.Input{
+		MerchantID:    sub.MerchantID,
+		CustomerID:    sub.CustomerID,
+		Currency:      terms.Currency,
+		Address:       custAddr,
+		CustomerTaxID: custTaxID,
+		TaxExempt:     exempt,
+		Lines: []tax.LineInput{
+			{
+				Position:      0,
+				ProductID:     terms.ProductID,
+				PriceID:       price.PublicID,
+				TaxCode:       taxCode,
+				Description:   terms.ProductName,
+				Quantity:      SeatCount(terms.Quantity),
+				TaxableAmount: taxable,
+			},
+		},
+	}, nil
+}
+
+func applySubscriptionRenewalTax(ctx context.Context, d *db.DB, sub *models.Subscription, price *models.Price, product *models.Product, terms *RenewalTerms) error {
+	cfg, ok, err := merchantconfig.NewStore(d).Get(ctx)
+	if err != nil {
+		return fmt.Errorf("load merchant tax settings: %w", err)
+	}
+	var taxSettings billing.TaxSettings
+	if ok {
+		taxSettings = cfg.Tax
+	}
+	if taxSettings.Mode == "" || taxSettings.Mode == billing.TaxModeNone {
+		return nil
+	}
+	q := d.Gen(ctx)
+	taxInput, err := buildRenewalTaxInput(ctx, q, sub, price, product, terms)
+	if err != nil {
+		return err
+	}
+	calc, err := tax.CalculateInTx(ctx, q, d.Log, taxSettings, taxInput)
+	if err != nil {
+		return err
+	}
+	terms.TaxAmount = calc.TaxAmount
+	terms.TaxInclusiveAmount = calc.TaxInclusiveAmount
+	terms.TaxProvider = calc.Provider
+	terms.TaxCalculationID = calc.CalculationID
+	terms.TaxAddress = calc.Address
+	terms.TaxExempt = calc.TaxExempt
+	terms.CustomerTaxID = calc.CustomerTaxID
+	terms.TaxLines = calc.Lines
+	terms.Amount = terms.GrossAmount() - terms.DiscountAmount + calc.TaxAmount
+	return nil
 }
 
 // priceCredit is what a renewal at price promises under a product's credit

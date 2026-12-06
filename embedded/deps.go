@@ -123,6 +123,11 @@ type Deps struct {
 	// invoices still get pay URLs, for another process serving that origin.
 	CheckoutAssets fs.FS
 
+	// TaxCalculator is the host-supplied external tax engine invoked when a
+	// merchant configures tax.mode = "external". Nil disables external tax
+	// calculation (fail_closed merchants return tax_calculation_failed).
+	TaxCalculator billing.TaxCalculator
+
 	// Test seams, refused beside a live PSP. StripeTransport and
 	// NMITransport replace the provider wires; FXTransport replaces the FX
 	// source's, which each process reads its rates from into memory; Clock
@@ -262,6 +267,7 @@ func engineDeps(deps Deps) engine.Deps {
 			ProviderEndpoints:    config.ProviderEndpoints(deps.ProviderEndpoints),
 			Email:                deps.Email,
 			Meter:                deps.Meter,
+			TaxCalculator:        deps.TaxCalculator,
 		},
 		CheckoutAssets: deps.CheckoutAssets,
 	}

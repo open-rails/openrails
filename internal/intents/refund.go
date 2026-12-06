@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -201,6 +202,30 @@ func (r RefundReservations) Finalize(ctx context.Context, intent gen.BillingActi
 		metadata["provider_refund_id"] = providerRefundID
 		if _, err := svc.CompleteRefundReservation(ctx, p.ReservationID, providerRefundID, metadata); err != nil {
 			return err
+		}
+		if reservation.InvoiceID != nil {
+			q := txDB.Gen(ctx)
+			if inv, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: intent.MerchantID, ID: *reservation.InvoiceID}); err == nil && inv.TaxProvider == string(billing.TaxProviderExternal) {
+				linked, lerr := q.IsRefundLinkedToCreditNote(ctx, gen.IsRefundLinkedToCreditNoteParams{
+					MerchantID: intent.MerchantID,
+					PaymentID:  p.ReservationID,
+				})
+				if lerr != nil {
+					return lerr
+				}
+				if !linked {
+					pmtID := p.ReservationID
+					if err := jobargs.QueueTaxReverse(ctx, q, jobargs.TaxReverseArgs{
+						MerchantID: intent.MerchantID,
+						InvoiceID:  inv.ID,
+						PaymentID:  &pmtID,
+					}); err != nil {
+						return err
+					}
+				}
+			} else if err != nil && !db.IsNotFound(err) {
+				return err
+			}
 		}
 		// The engine's charge after a cancel is settled by its refund.
 		if p.RefundReason == billing.RefundChargedAfterCancel {
