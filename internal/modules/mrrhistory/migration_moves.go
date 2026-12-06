@@ -13,8 +13,8 @@ const migrationMovePending = `g.canceled_at IS NULL AND g.created_at >= s.create
     AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail NOT IN ('ccbill', 'solana')
     AND tp.currency = sp.currency AND NOT tp.archived
     AND s.pending_price_id IS NULL
-    AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = s.merchant_id
-      AND i.idempotency_key = 'price_migration_push:' || g.id::text || ':' || s.id::text AND i.status IN ('failed_terminal', 'superseded', 'expired'))`
+    AND NOT EXISTS (SELECT 1 FROM billing.actions i WHERE i.merchant_id = s.merchant_id
+      AND i.idempotency_key = 'price_migration_push:' || g.id::text || ':' || s.id::text AND i.status IN ('failed_terminal', 'superseded', 'discarded', 'expired'))`
 
 // migrationMoveColumns are a move's price_id, quantity (the seats its
 // renewal bills), unit_mrr, effective_at (its instant) and created_at.

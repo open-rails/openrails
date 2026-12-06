@@ -253,7 +253,7 @@ func (q *Queries) SetSolanaSubscriptionState(ctx context.Context, arg SetSolanaS
 
 const solanaPullLive = `-- name: SolanaPullLive :one
 SELECT EXISTS (
-    SELECT 1 FROM billing.provider_intents p
+    SELECT 1 FROM billing.actions p
     WHERE p.merchant_id = $1::uuid AND p.subscription_id = $2::uuid AND p.intent_type = 'solana_pull'
       AND (p.status IN ('in_flight', 'unknown_needs_verify')
            OR (p.status IN ('pending', 'failed_retryable') AND (p.next_attempt_at <= $3::timestamptz OR p.result_evidence ? 'transaction_id')))

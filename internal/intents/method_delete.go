@@ -25,14 +25,14 @@ const TypeMethodDelete = custodians.DeleteMethod
 type MethodDeleteAdapter interface {
 	Rails() []string
 	Refuse(ctx context.Context, pm *models.PaymentMethod) error
-	Admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingProviderIntent, error)
-	CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error)
-	Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome
-	Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome
-	ValidateRequest(in gen.BillingProviderIntent) error
-	MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool
-	TargetCard(in gen.BillingProviderIntent) (paymentMethodID, customerID uuid.UUID, ok bool)
-	ValidateArchived(in gen.BillingProviderIntent) (paymentMethodID, customerID uuid.UUID, err error)
+	Admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingAction, error)
+	CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error)
+	Execute(ctx context.Context, intent gen.BillingAction) Outcome
+	Verify(ctx context.Context, intent gen.BillingAction) Outcome
+	ValidateRequest(in gen.BillingAction) error
+	MatchesCard(in gen.BillingAction, pm *models.PaymentMethod) bool
+	TargetCard(in gen.BillingAction) (paymentMethodID, customerID uuid.UUID, ok bool)
+	ValidateArchived(in gen.BillingAction) (paymentMethodID, customerID uuid.UUID, err error)
 }
 
 var (
@@ -112,7 +112,7 @@ func (h *MethodDeleteHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
-func (h *MethodDeleteHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (h *MethodDeleteHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error) {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return StillRelevant(), nil
@@ -120,7 +120,7 @@ func (h *MethodDeleteHandler) CheckRelevance(ctx context.Context, intent gen.Bil
 	return adapter.CheckRelevance(ctx, intent)
 }
 
-func (h *MethodDeleteHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *MethodDeleteHandler) Execute(ctx context.Context, intent gen.BillingAction) Outcome {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return parkedBeforeEffect(fmt.Sprintf("unsupported payment-method delete rail %q", intent.Rail))
@@ -128,7 +128,7 @@ func (h *MethodDeleteHandler) Execute(ctx context.Context, intent gen.BillingPro
 	return adapter.Execute(ctx, intent)
 }
 
-func (h *MethodDeleteHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *MethodDeleteHandler) Verify(ctx context.Context, intent gen.BillingAction) Outcome {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return Ambiguous(fmt.Sprintf("unsupported payment-method delete rail %q", intent.Rail))
@@ -136,7 +136,7 @@ func (h *MethodDeleteHandler) Verify(ctx context.Context, intent gen.BillingProv
 	return adapter.Verify(ctx, intent)
 }
 
-func (h *MethodDeleteHandler) SupportsResolve(in gen.BillingProviderIntent) bool {
+func (h *MethodDeleteHandler) SupportsResolve(in gen.BillingAction) bool {
 	adapter, ok := h.adapter(in.Rail)
 	if !ok {
 		return false
@@ -145,7 +145,7 @@ func (h *MethodDeleteHandler) SupportsResolve(in gen.BillingProviderIntent) bool
 	return ok
 }
 
-func (h *MethodDeleteHandler) Resolve(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+func (h *MethodDeleteHandler) Resolve(ctx context.Context, intent gen.BillingAction, resolution Resolution) (Outcome, error) {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return Outcome{}, fmt.Errorf("%w: %s", ErrResolutionUnsupported, intent.IntentType)
@@ -157,7 +157,7 @@ func (h *MethodDeleteHandler) Resolve(ctx context.Context, intent gen.BillingPro
 	return resolver.Resolve(ctx, intent, resolution)
 }
 
-func (h *MethodDeleteHandler) SupportsUnsentResolve(in gen.BillingProviderIntent) bool {
+func (h *MethodDeleteHandler) SupportsUnsentResolve(in gen.BillingAction) bool {
 	adapter, ok := h.adapter(in.Rail)
 	if !ok {
 		return false
@@ -166,7 +166,7 @@ func (h *MethodDeleteHandler) SupportsUnsentResolve(in gen.BillingProviderIntent
 	return ok
 }
 
-func (h *MethodDeleteHandler) ResolveUnsent(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+func (h *MethodDeleteHandler) ResolveUnsent(ctx context.Context, intent gen.BillingAction, resolution Resolution) (Outcome, error) {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return Outcome{}, fmt.Errorf("%w (status=%s)", ErrResolutionNotUnknown, intent.Status)
@@ -186,10 +186,10 @@ func (h *MethodDeleteHandler) refuse(ctx context.Context, pm *models.PaymentMeth
 	return adapter.Refuse(ctx, pm)
 }
 
-func (h *MethodDeleteHandler) admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingProviderIntent, error) {
+func (h *MethodDeleteHandler) admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingAction, error) {
 	adapter, ok := h.adapter(custodians.Normalize(pm.Custodian))
 	if !ok {
-		return gen.BillingProviderIntent{}, fmt.Errorf("card removal from a %s vault is not wired", pm.Custodian)
+		return gen.BillingAction{}, fmt.Errorf("card removal from a %s vault is not wired", pm.Custodian)
 	}
 	return adapter.Admit(ctx, store, pm)
 }
@@ -212,9 +212,9 @@ func methodDeleteCodec(rail string) (MethodDeleteCodec, bool) {
 
 // EnqueueCustodianMethodDelete records an already-admitted custodian
 // payment-method removal inside the caller's admission transaction.
-func (s *Store) EnqueueCustodianMethodDelete(ctx context.Context, txdb *db.DB, p EnqueueParams) (gen.BillingProviderIntent, error) {
+func (s *Store) EnqueueCustodianMethodDelete(ctx context.Context, txdb *db.DB, p EnqueueParams) (gen.BillingAction, error) {
 	if p.IntentType != TypeMethodDelete || p.CustodianID == uuid.Nil {
-		return gen.BillingProviderIntent{}, errors.New("custodian method delete enqueue requires custodian scope")
+		return gen.BillingAction{}, errors.New("custodian method delete enqueue requires custodian scope")
 	}
 	return s.withTxDB(txdb).enqueue(ctx, p)
 }

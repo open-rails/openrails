@@ -179,7 +179,7 @@ func disputeOtherScheduleFinal(t *testing.T) {
 	got := finalityOf(t, a, other.ID)
 	access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:other"}})
 	require.NoError(t, err)
-	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel' ORDER BY created_at", a.alpha.MerchantID().UUID(), other.ID.UUID())
 	require.NoError(t, err)
 	deletes, err := pgx.CollectRows(rows, pgx.RowTo[string])
@@ -261,7 +261,7 @@ func disputeOtherKeepsPaidPeriod(t *testing.T) {
 	// and sent_attempt that the destructive-action breaker counted it.
 	eventually(t, func() bool {
 		wakeJobs(t, fleet, "openrails.provider_operation")
-		return !c.p.core.ScheduleLive(ann.schedule) && c.count(t, "provider_intents", "subscription_id = $2 AND intent_type = 'provider_cancel' AND status = 'succeeded' AND origin = 'provider' AND strpos(origin_reason, $3) > 0 AND sent_attempt IS NOT NULL",
+		return !c.p.core.ScheduleLive(ann.schedule) && c.count(t, "actions", "subscription_id = $2 AND intent_type = 'provider_cancel' AND status = 'succeeded' AND origin = 'provider' AND strpos(origin_reason, $3) > 0 AND sent_attempt IS NOT NULL",
 			charged.ID.UUID(), cases.Items[0].ID.String()) == 1
 	}, time.Minute, 200*time.Millisecond, "the notice deletes the charged schedule at NMI, disarmed and through the breaker, and the stop names the case")
 	require.False(t, destructiveArmed(t, c.a.world, c.a.alpha.MerchantID()), "nothing armed destructive actions")

@@ -12,7 +12,7 @@
 //
 // Row periods: subscription_changes (but terms and pending changes) and payment_attempts 25 months;
 // instruction-only
-// provider_intents 25 months after they last changed, and Stripe page or
+// actions 25 months after they last changed, and Stripe page or
 // Solana wallet collections that expired with nothing paid 90 days past
 // expiry (the rest are permanent); resolved incidents 12 months, a kept provider
 // fact's body in an orphan item 540 days past its last sighting; expired

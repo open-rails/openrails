@@ -370,7 +370,7 @@ func TestInvoiceDunning(t *testing.T) {
 
 		// The next pull is that retry.
 		var nextPull time.Time
-		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT next_attempt_at FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT next_attempt_at FROM "+pgx.Identifier{s.schema, "actions"}.Sanitize()+
 			" WHERE subscription_id = $1 AND intent_type = 'solana_pull' AND status = 'pending'", sub.ID.UUID()).Scan(&nextPull))
 		require.True(t, nextPull.Equal(c.next.Add(pullMargin)), "the pull is due at the case's retry: %s, %s", nextPull, c.next)
 

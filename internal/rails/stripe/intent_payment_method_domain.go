@@ -42,7 +42,7 @@ func (h *StripePaymentMethodDomainHandler) Backoff(attempts int32) time.Duration
 	return h.Policy.Delay(attempts)
 }
 
-func (h *StripePaymentMethodDomainHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *StripePaymentMethodDomainHandler) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
 
@@ -71,7 +71,7 @@ func (d stripeDomain) evidence() map[string]any {
 	return ev
 }
 
-func (h *StripePaymentMethodDomainHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *StripePaymentMethodDomainHandler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	domain, key, err := h.target(ctx, intent)
 	if err != nil {
 		return intents.Parked("stripe not configured: " + err.Error())
@@ -104,7 +104,7 @@ func (h *StripePaymentMethodDomainHandler) Execute(ctx context.Context, intent g
 
 // Verify reads: a registered domain is success; none means the create did
 // not apply and may be sent again.
-func (h *StripePaymentMethodDomainHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *StripePaymentMethodDomainHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	domain, key, err := h.target(ctx, intent)
 	if err != nil {
 		return intents.Ambiguous("stripe not configured; cannot verify: " + err.Error())
@@ -123,7 +123,7 @@ func (h *StripePaymentMethodDomainHandler) Verify(ctx context.Context, intent ge
 
 // held settles a domain Stripe already holds, validating an enabled one whose
 // Apple Pay is not active.
-func (h *StripePaymentMethodDomainHandler) held(ctx context.Context, intent gen.BillingProviderIntent, key string, d stripeDomain) intents.Outcome {
+func (h *StripePaymentMethodDomainHandler) held(ctx context.Context, intent gen.BillingAction, key string, d stripeDomain) intents.Outcome {
 	if !d.Enabled || d.ApplePay.Status == "active" || d.ID == "" {
 		return intents.Succeeded(d.evidence())
 	}
@@ -145,7 +145,7 @@ func (h *StripePaymentMethodDomainHandler) held(ctx context.Context, intent gen.
 
 // classify answers the outcomes every write shares; done=false leaves a
 // 2xx or another 4xx to the caller.
-func (h *StripePaymentMethodDomainHandler) classify(intent gen.BillingProviderIntent, status int, raw []byte, err error) (intents.Outcome, bool) {
+func (h *StripePaymentMethodDomainHandler) classify(intent gen.BillingAction, status int, raw []byte, err error) (intents.Outcome, bool) {
 	msg := ParseStripeAPIError(raw)
 	switch {
 	case errors.Is(err, stripeapi.ErrProviderReadOnly):
@@ -171,7 +171,7 @@ func (h *StripePaymentMethodDomainHandler) classify(intent gen.BillingProviderIn
 }
 
 // target is the intent's domain and the secret key of the PSP it names.
-func (h *StripePaymentMethodDomainHandler) target(ctx context.Context, intent gen.BillingProviderIntent) (string, string, error) {
+func (h *StripePaymentMethodDomainHandler) target(ctx context.Context, intent gen.BillingAction) (string, string, error) {
 	var p intents.StripePaymentMethodDomainPayload
 	if err := json.Unmarshal(intent.Payload, &p); err != nil || strings.TrimSpace(p.DomainName) == "" {
 		return "", "", fmt.Errorf("payload names no domain")

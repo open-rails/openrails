@@ -22,6 +22,17 @@ func (q *Queries) CountMerchantKeptProviderFacts(ctx context.Context, merchantID
 	return count, err
 }
 
+const countMerchantRowsActions = `-- name: CountMerchantRowsActions :one
+SELECT count(*) FROM billing.actions WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsActions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsActions, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsAllowanceBalances = `-- name: CountMerchantRowsAllowanceBalances :one
 SELECT count(*) FROM billing.allowance_balances WHERE merchant_id = $1
 `
@@ -221,6 +232,17 @@ func (q *Queries) CountMerchantRowsPaymentAttempts(ctx context.Context, merchant
 	return count, err
 }
 
+const countMerchantRowsPaymentCollections = `-- name: CountMerchantRowsPaymentCollections :one
+SELECT count(*) FROM billing.payment_collections WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsPaymentCollections(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsPaymentCollections, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsPaymentMethods = `-- name: CountMerchantRowsPaymentMethods :one
 SELECT count(*) FROM billing.payment_methods WHERE merchant_id = $1
 `
@@ -249,17 +271,6 @@ SELECT count(*) FROM billing.product_access WHERE merchant_id = $1
 
 func (q *Queries) CountMerchantRowsProductAccess(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsProductAccess, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countMerchantRowsProviderIntents = `-- name: CountMerchantRowsProviderIntents :one
-SELECT count(*) FROM billing.provider_intents WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsProviderIntents(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsProviderIntents, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -354,6 +365,15 @@ WHERE merchant_id = $1::uuid AND (body ? 'event' OR body ? 'transaction')
 // with the tombstoned merchant.
 func (q *Queries) PurgeMerchantKeptProviderFacts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantKeptProviderFacts, merchantID)
+	return err
+}
+
+const purgeMerchantRowsActions = `-- name: PurgeMerchantRowsActions :exec
+DELETE FROM billing.actions WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsActions(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsActions, merchantID)
 	return err
 }
 
@@ -543,6 +563,15 @@ func (q *Queries) PurgeMerchantRowsPaymentAttempts(ctx context.Context, merchant
 	return err
 }
 
+const purgeMerchantRowsPaymentCollections = `-- name: PurgeMerchantRowsPaymentCollections :exec
+DELETE FROM billing.payment_collections WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsPaymentCollections(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsPaymentCollections, merchantID)
+	return err
+}
+
 const purgeMerchantRowsPaymentMethods = `-- name: PurgeMerchantRowsPaymentMethods :exec
 DELETE FROM billing.payment_methods WHERE merchant_id = $1
 `
@@ -567,15 +596,6 @@ DELETE FROM billing.product_access WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsProductAccess(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsProductAccess, merchantID)
-	return err
-}
-
-const purgeMerchantRowsProviderIntents = `-- name: PurgeMerchantRowsProviderIntents :exec
-DELETE FROM billing.provider_intents WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsProviderIntents(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsProviderIntents, merchantID)
 	return err
 }
 

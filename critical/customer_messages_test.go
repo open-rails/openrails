@@ -557,7 +557,7 @@ func TestCustomerMessages(t *testing.T) {
 			// The collection attempt names its outcome's fact, so a replayed
 			// outcome records the same one.
 			stopped := uuid.MustParse(strings.TrimPrefix(confirmation.ID, "ntf_"))
-			rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
+			rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
 			require.NoError(t, err)
 			intents, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 			require.NoError(t, err)

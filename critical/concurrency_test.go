@@ -44,7 +44,7 @@ import (
 func operationOf(t *testing.T, w *world, kind string, payment billing.PaymentID) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = $2 AND payment_id = $3", w.alpha.MerchantID().UUID(), kind, payment.UUID()).Scan(&id))
 	return id
 }
@@ -53,13 +53,13 @@ func operationOf(t *testing.T, w *world, kind string, payment billing.PaymentID)
 // executor that stopped renewing its claim leaves it.
 func lapseLease(t *testing.T, w *world, id uuid.UUID) {
 	t.Helper()
-	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" SET lease_expires_at = now() - interval '1 second' WHERE id = $1 AND lease_expires_at IS NOT NULL", id)
 	require.NoError(t, err)
 }
 
 // fencedOutcomes are the answers of lapsed claims kept on operation id.
-func fencedOutcomes(t *testing.T, row gen.BillingProviderIntent) []map[string]any {
+func fencedOutcomes(t *testing.T, row gen.BillingAction) []map[string]any {
 	t.Helper()
 	var evidence struct {
 		Fenced []map[string]any `json:"fenced_outcomes"`
@@ -131,7 +131,7 @@ func staleClaimFenced(t *testing.T) {
 	require.Equal(t, intents.StatusFailedRetryable, verified.Status, "Stripe holds no refund under the key: it may be sent")
 
 	held := s.p.core.Hold(stripeRefundPosts, stripemock.HoldRequest)
-	done := make(chan gen.BillingProviderIntent, 1)
+	done := make(chan gen.BillingAction, 1)
 	go func() {
 		row, _ := runner.ExecuteNowByID(context.WithoutCancel(ctx), id)
 		done <- row
@@ -172,7 +172,7 @@ func staleClaimFenced(t *testing.T) {
 	require.Equal(t, "re_stale_answer", kept[6]["evidence"].(map[string]any)["provider_refund_id"], "the late provider answer is not dropped")
 
 	held.Release()
-	var final gen.BillingProviderIntent
+	var final gen.BillingAction
 	select {
 	case final = <-done:
 	case <-time.After(15 * time.Second):
@@ -231,7 +231,7 @@ func lapsedClaimReadBack(t *testing.T) {
 
 	lapseLease(t, w, id)
 	now = w.clock.Now()
-	for name, claim := range map[string]func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingProviderIntent, bool, error){
+	for name, claim := range map[string]func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingAction, bool, error){
 		"due": store.ClaimDueByID, "now": store.ClaimNowByID, "first": store.ClaimFirstByID,
 	} {
 		_, ok, err := claim(ctx, id, now, intents.DefaultLease)
@@ -418,7 +418,7 @@ func nmiReadDefersInFlightSale(t *testing.T) {
 	require.NotNil(t, booked[0].InvoiceID)
 	require.Equal(t, *done.InvoiceID, *booked[0].InvoiceID, "on the checkout's own invoice")
 	var state string
-	require.NoError(t, nmi.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{nmi.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, nmi.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{nmi.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND checkout_session_id = $2 AND intent_type = 'nmi_sale'", nmi.alpha.MerchantID().UUID(), second.ID.UUID()).Scan(&state))
 	require.Equal(t, intents.StatusSucceeded, state)
 	runRegistered(t, fleet, "openrails.psp_transactions", 1)
@@ -429,7 +429,7 @@ func nmiReadDefersInFlightSale(t *testing.T) {
 func subscriptionOperation(t *testing.T, w *world, kind string, subscription billing.SubscriptionID) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = $2 AND subscription_id = $3 ORDER BY created_at DESC LIMIT 1", w.alpha.MerchantID().UUID(), kind, subscription.UUID()).Scan(&id))
 	return id
 }
@@ -520,7 +520,7 @@ func resumeWaitsOutDelete(t *testing.T) {
 	held := p.core.Hold(func(r *http.Request) bool {
 		return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/subscriptions/")
 	}, nmimock.HoldRequest)
-	done := make(chan gen.BillingProviderIntent, 1)
+	done := make(chan gen.BillingAction, 1)
 	go func() {
 		row, _ := runner.ExecuteNowByID(context.WithoutCancel(ctx), deletion)
 		done <- row
@@ -563,7 +563,7 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 	refreshesDue(t, v, fleet)
 	eventually(t, func() bool { return v.vendor.throttledCalls() == 1 && operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
 	var request uuid.UUID
-	require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{v.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = 'account_updater' ORDER BY created_at LIMIT 1", v.alpha.MerchantID().UUID()).Scan(&request))
 	require.Equal(t, 1, v.vendor.throttledAt(request.String()))
 
@@ -578,7 +578,7 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 	var state string
 	eventually(t, func() bool {
 		driveOperations(t, fleet)
-		require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{v.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND id = $2", v.alpha.MerchantID().UUID(), request).Scan(&state))
 		return state == intents.StatusExpired
 	}, 20*time.Second, 50*time.Millisecond, "the request expires past its window")
@@ -697,10 +697,10 @@ func lapsedProofNeverCloses(t *testing.T) {
 	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	var collection uuid.UUID
-	var stale gen.BillingProviderIntent
+	var stale gen.BillingAction
 	eventually(t, func() bool {
 		var status string
-		if a.pool.QueryRow(t.Context(), "SELECT id, status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		if a.pool.QueryRow(t.Context(), "SELECT id, status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'subscription_collection' AND lease_expires_at IS NULL",
 			a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&collection, &status) != nil {
 			return false

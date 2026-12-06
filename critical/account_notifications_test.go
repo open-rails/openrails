@@ -1226,7 +1226,7 @@ func authenticationNoticeClosed(t *testing.T, lost bool) {
 	// cancels the challenged payment at Stripe and the renewal's collection
 	// ends unpaid, which returns the invoice to the customer.
 	var awaited uuid.UUID
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT operation_id FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" WHERE id = $1", invoiceID).Scan(&awaited))
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT collection_id FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+" WHERE id = $1", invoiceID).Scan(&awaited))
 	p.core.SetDecline("4242", "")
 	grace, err := subscriptions.EngineRenewalGrace(sub.CurrentPeriodEndsAt.Sub(*sub.CurrentPeriodStartsAt))
 	require.NoError(t, err)
@@ -1246,7 +1246,7 @@ func authenticationNoticeClosed(t *testing.T, lost bool) {
 		p.restorePaymentResponses()
 		require.Contains(t, []int{http.StatusOK, http.StatusAccepted}, status, string(raw))
 		var retry uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" WHERE invoice_id = $1 AND id <> $2", invoiceID, awaited).Scan(&retry))
 		noticesDelivered(t, a.world)
 		require.Contains(t, noticeIDs(t, inbox, a.alice.ID), key, "a retry in flight resolves nothing")

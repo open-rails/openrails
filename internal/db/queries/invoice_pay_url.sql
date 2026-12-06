@@ -18,7 +18,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND pay_url_secret_hash = sqlc.a
 
 -- name: CountInvoiceDeclines :one
 -- Collections of an invoice that failed.
-SELECT count(*) FROM billing.provider_intents
+SELECT count(*) FROM billing.payment_collections
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoice_id)::uuid AND status = 'failed_terminal';
 
 -- Credential directory: the merchant whose embedded pay URL an invoice
@@ -104,6 +104,6 @@ VALUES (sqlc.arg(merchant_id)::uuid, 'checkout_pay_url_creation', sqlc.arg(check
     sqlc.arg(now)::timestamptz, sqlc.arg(expires_at)::timestamptz);
 
 -- name: CountCheckoutDeclines :one
-SELECT count(*) FROM billing.provider_intents
+SELECT count(*) FROM billing.payment_collections
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
   AND status = 'failed_terminal';

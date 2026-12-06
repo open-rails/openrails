@@ -16,8 +16,8 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-func (s *Store) enqueueInitialMembership(ctx context.Context, p EnqueueParams) (gen.BillingProviderIntent, error) {
-	var row gen.BillingProviderIntent
+func (s *Store) enqueueInitialMembership(ctx context.Context, p EnqueueParams) (gen.BillingAction, error) {
+	var row gen.BillingAction
 	mid, err := merchant.Require(ctx)
 	if err != nil || mid.UUID() != p.MerchantID {
 		return row, errors.New("initial enrollment merchant does not match context")

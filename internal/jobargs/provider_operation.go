@@ -41,7 +41,7 @@ func ProviderOperationOpts(at time.Time) *river.InsertOpts {
 
 // ProviderOperationAt is when a live operation is next due: its next attempt,
 // or a producer's hold on a pending one when later.
-func ProviderOperationAt(row gen.BillingProviderIntent) time.Time {
+func ProviderOperationAt(row gen.BillingAction) time.Time {
 	at := row.NextAttemptAt
 	if row.Status == "pending" && row.LeaseExpiresAt != nil && row.LeaseExpiresAt.After(at) {
 		at = *row.LeaseExpiresAt
@@ -51,7 +51,7 @@ func ProviderOperationAt(row gen.BillingProviderIntent) time.Time {
 
 // QueueProviderOperation inserts row's wake at ProviderOperationAt in tx, the
 // transaction that wrote row.
-func QueueProviderOperation(ctx context.Context, d *db.DB, tx pgx.Tx, row gen.BillingProviderIntent) error {
+func QueueProviderOperation(ctx context.Context, d *db.DB, tx pgx.Tx, row gen.BillingAction) error {
 	_, err := d.InsertRiverJobTx(ctx, tx, ProviderOperationArgs{MerchantID: row.MerchantID, IntentID: row.ID}, ProviderOperationOpts(ProviderOperationAt(row)))
 	return err
 }

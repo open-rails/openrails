@@ -730,7 +730,7 @@ products:
 			FROM `+table("prices")+` WHERE merchant_id = $1 AND public_id = $3`, merchant, checkout, string(price.ID))
 		require.NoError(t, err)
 		require.EqualValues(t, 1, inserted.RowsAffected())
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("provider_intents")+`
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("actions")+`
 			(merchant_id, id, rail, intent_type, payment_id, idempotency_key, status, next_attempt_at, origin, psp_id)
 			VALUES ($1, $2, 'stripe', 'refund', $3, 'late-checkout-purge-refund', 'pending', $4, 'system', $5)`,
 			merchant, refund, payment, occurred.AddDate(1, 0, 0), psp.ID.UUID())
@@ -759,7 +759,7 @@ products:
 			FROM `+table("merchants")+` m
 			JOIN `+table("checkout_sessions")+` s ON s.merchant_id = m.id
 			JOIN `+table("payments")+` p ON p.merchant_id = m.id AND p.checkout_session_id = s.id AND p.id = s.payment_id
-			JOIN `+table("provider_intents")+` r ON r.merchant_id = m.id AND r.payment_id = p.id
+			JOIN `+table("actions")+` r ON r.merchant_id = m.id AND r.payment_id = p.id
 			WHERE m.id = $1 AND s.id = $2 AND p.id = $3 AND r.id = $4`, merchant, checkout, payment, refund).Scan(&merchantLive, &checkoutIntact, &refundPending))
 		require.True(t, merchantLive, "the merchant is not tombstoned")
 		require.True(t, checkoutIntact, "the checkout and captured payment survive the rollback")

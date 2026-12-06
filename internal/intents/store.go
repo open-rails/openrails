@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -53,20 +54,25 @@ type EnqueueParams struct {
 	operationID uuid.UUID
 	// OperationID is a sale's id, derived from its payable and request key so
 	// a replayed key finds its collection. Other types take none.
-	OperationID    uuid.UUID
-	MerchantID     uuid.UUID
-	Provider       string
-	IntentType     string
-	SubscriptionID *uuid.UUID
-	PaymentID      *uuid.UUID
-	PriceID        *uuid.UUID
+	OperationID     uuid.UUID
+	MerchantID      uuid.UUID
+	Provider        string
+	IntentType      string
+	SubscriptionID  *uuid.UUID
+	PaymentID       *uuid.UUID
+	PriceID         *uuid.UUID
+	PaymentMethodID *uuid.UUID
+	CustomerID      *uuid.UUID
+	InvoiceID       *uuid.UUID
+	Amount          *int64
+	Currency        string
 	// PspID is the PSP the outbound write is addressed to. Required unless the
 	// intent is custodian-addressed: an intent nobody can attribute cannot be
 	// executed against the right credentials.
 	PspID uuid.UUID
 	// CustodianID addresses the write to a custodian instead (the batch account
 	// updater uploads to a custodian that backs many PSPs). Per
-	// provider_intents_addressed_check, one of the two must be set.
+	// actions_addressed_check, non-local actions require psp_id or custodian_id.
 	CustodianID    uuid.UUID
 	Payload        any
 	IdempotencyKey string
@@ -88,13 +94,13 @@ type EnqueueParams struct {
 
 // Enqueue records the intent (idempotent) and returns the canonical row for
 // its idempotency key.
-func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProviderIntent, error) {
+func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction, error) {
 	scope, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
 	if scope.UUID() != p.MerchantID {
-		return gen.BillingProviderIntent{}, errors.New("intent merchant does not match context")
+		return gen.BillingAction{}, errors.New("intent merchant does not match context")
 	}
 	if p.IntentType == subscriptions.TypeInitialMembership {
 		return s.enqueueInitialMembership(ctx, p)
@@ -103,30 +109,30 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 		if p.Provider == string(models.RailNMI) && p.CustodianID == uuid.Nil {
 			return s.enqueueNMIMethodDelete(ctx, p)
 		}
-		return gen.BillingProviderIntent{}, errors.New("custodian deletion requires owned method admission")
+		return gen.BillingAction{}, errors.New("custodian deletion requires owned method admission")
 	}
 	if p.IntentType == "nmi_sale" {
 		return s.enqueueSale(ctx, p)
 	}
 	if p.OperationID != uuid.Nil {
-		return gen.BillingProviderIntent{}, errors.New("only a sale names its operation id")
+		return gen.BillingAction{}, errors.New("only a sale names its operation id")
 	}
 	isNMITierChange := p.IntentType == TypeTierChange && p.Provider == string(models.RailNMI)
 	if !isNMITierChange && p.IntentType != subscriptions.TypeManualRebill && p.IntentType != subscriptions.TypeSubscriptionCollection {
 		return s.enqueue(ctx, p)
 	}
 	if p.SubscriptionID == nil {
-		return gen.BillingProviderIntent{}, errors.New("recurring operation requires a subscription")
+		return gen.BillingAction{}, errors.New("recurring operation requires a subscription")
 	}
 	var engineCustomer uuid.UUID
 	if p.IntentType == subscriptions.TypeSubscriptionCollection {
 		observed, err := subscriptions.NewSubscriptionRepo(s.db).GetByID(ctx, *p.SubscriptionID)
 		if err != nil {
-			return gen.BillingProviderIntent{}, err
+			return gen.BillingAction{}, err
 		}
 		engineCustomer = observed.CustomerID
 	}
-	var row gen.BillingProviderIntent
+	var row gen.BillingAction
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
 		if engineCustomer != uuid.Nil {
@@ -308,34 +314,36 @@ func stripeScheduleWrite(intentType, rail string) bool {
 	return (intentType == TypeProviderCancel && rail == string(models.RailStripe)) || intentType == TypeStripeResumeSubscription
 }
 
-func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProviderIntent, error) {
+func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction, error) {
 	if p.IntentType == TypeMethodDelete {
 		if err := validatePaymentMethodDeleteAuthority(ctx, p); err != nil {
-			return gen.BillingProviderIntent{}, err
+			return gen.BillingAction{}, err
 		}
 	}
 	if p.IntentType == "" || p.IdempotencyKey == "" {
-		return gen.BillingProviderIntent{}, fmt.Errorf("intents: enqueue requires intent_type and idempotency_key")
+		return gen.BillingAction{}, fmt.Errorf("intents: enqueue requires intent_type and idempotency_key")
 	}
-	// The intent names the account it will execute against: a PSP, or a
-	// custodian for writes addressed to one. An explicit value wins; otherwise
-	// the PSP the caller already pinned on ctx. An intent nobody can attribute
-	// cannot be executed against the right credentials.
-	if p.CustodianID == uuid.Nil {
-		p.CustodianID = db.CustodianIDFromContext(ctx)
-	}
-	if p.PspID == uuid.Nil && p.CustodianID == uuid.Nil {
-		psp, err := db.RequirePSPID(ctx)
-		if err != nil {
-			return gen.BillingProviderIntent{}, fmt.Errorf("intents: enqueue %s: %w", p.IntentType, err)
+	// The action names the account it will execute against: a PSP, a
+	// custodian for writes addressed to one, or rail='local' for local-only
+	// actions. An explicit value wins; otherwise the PSP the caller already
+	// pinned on ctx.
+	if p.Provider != RailLocal {
+		if p.CustodianID == uuid.Nil {
+			p.CustodianID = db.CustodianIDFromContext(ctx)
 		}
-		p.PspID = psp
+		if p.PspID == uuid.Nil && p.CustodianID == uuid.Nil {
+			psp, err := db.RequirePSPID(ctx)
+			if err != nil {
+				return gen.BillingAction{}, fmt.Errorf("intents: enqueue %s: %w", p.IntentType, err)
+			}
+			p.PspID = psp
+		}
 	}
 	var payload []byte
 	if p.Payload != nil {
 		b, err := json.Marshal(p.Payload)
 		if err != nil {
-			return gen.BillingProviderIntent{}, fmt.Errorf("intents: marshal payload: %w", err)
+			return gen.BillingAction{}, fmt.Errorf("intents: marshal payload: %w", err)
 		}
 		payload = b
 	}
@@ -353,19 +361,19 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 	}
 
 	if _, ok := destructive.ActionFromContext(ctx); p.DestructiveActionID != nil && !ok {
-		return gen.BillingProviderIntent{}, errors.New("destructive action requires its internal admission context")
+		return gen.BillingAction{}, errors.New("destructive action requires its internal admission context")
 	}
 	if action, ok := destructive.ActionFromContext(ctx); ok {
 		if action.MerchantID != p.MerchantID {
-			return gen.BillingProviderIntent{}, errors.New("destructive action merchant mismatch")
+			return gen.BillingAction{}, errors.New("destructive action merchant mismatch")
 		}
 		if p.DestructiveActionID != nil && *p.DestructiveActionID != action.ID {
-			return gen.BillingProviderIntent{}, errors.New("destructive action identity mismatch")
+			return gen.BillingAction{}, errors.New("destructive action identity mismatch")
 		}
 		p.DestructiveActionID = &action.ID
 	}
 	if p.Origin == OriginAdmin && staffDestructiveIntent(p.IntentType) && p.DestructiveActionID == nil {
-		return gen.BillingProviderIntent{}, errors.New("staff destructive intent requires command admission")
+		return gen.BillingAction{}, errors.New("staff destructive intent requires command admission")
 	}
 
 	var actorPtr *string
@@ -379,7 +387,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 	}
 	// psp_id is stamped only when the producer already has observed
 	// provenance (for example an existing subscription pinned to an account).
-	var row gen.BillingProviderIntent
+	var row gen.BillingAction
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// A Stripe cancel or resume is inserted under its subscription's row
 		// lock, so its created_at orders it after every one committed before.
@@ -388,9 +396,51 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 				return fmt.Errorf("intents: lock subscription for %s: %w", p.IntentType, err)
 			}
 		}
+		q := s.db.NewWithPgxTx(tx).Gen(ctx)
+		id := p.operationID
+		if id == uuid.Nil {
+			var idErr error
+			if id, idErr = uuid.NewV7(); idErr != nil {
+				return fmt.Errorf("intents: allocate action id: %w", idErr)
+			}
+		}
+		// Stage-time blocked_by: when a matching open hold.controls incident
+		// already exists for this merchant and work, stamp blocked_by and its
+		// hold reason at insert time (share-locking the hold so a concurrent
+		// release sees this row) and skip enqueuing an immediate River wakeup.
+		var blockedBy *uuid.UUID
+		var blockedReason *string
+		if openHolds, herr := q.ListOpenHolds(ctx, gen.ListOpenHoldsParams{
+			MerchantID:    p.MerchantID,
+			MerchantTypes: []string{incidents.HoldControls},
+		}); herr != nil {
+			return herr
+		} else if len(openHolds) > 0 {
+			candidate := gen.BillingAction{
+				ID:             id,
+				MerchantID:     p.MerchantID,
+				Rail:           p.Provider,
+				IntentType:     p.IntentType,
+				SubscriptionID: p.SubscriptionID,
+				Payload:        payload,
+				Origin:         string(p.Origin),
+				PspID:          uuidPtrOrNil(p.PspID),
+				CustodianID:    uuidPtrOrNil(p.CustodianID),
+				Actor:          actorPtr,
+			}
+			work := Work(ctx, candidate)
+			if matched, ok := matchOpenControlHold(openHolds, work); ok {
+				if lockedID, lerr := q.LockOpenHold(ctx, matched.ID); lerr == nil {
+					blockedBy = &lockedID
+					blockedReason = textOrNil(holds.Of(matched).Reason)
+				} else if !errors.Is(lerr, pgx.ErrNoRows) {
+					return lerr
+				}
+			}
+		}
 		var err error
-		row, err = s.db.NewWithPgxTx(tx).Gen(ctx).EnqueueProviderIntent(ctx, gen.EnqueueProviderIntentParams{
-			ID:                  uuidPtrOrNil(p.operationID),
+		row, err = q.EnqueueAction(ctx, gen.EnqueueActionParams{
+			ID:                  &id,
 			DestructiveActionID: p.DestructiveActionID,
 			MerchantID:          p.MerchantID,
 			Rail:                p.Provider,
@@ -398,17 +448,24 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 			SubscriptionID:      p.SubscriptionID,
 			PaymentID:           p.PaymentID,
 			PriceID:             p.PriceID,
+			PaymentMethodID:     p.PaymentMethodID,
+			CustomerID:          p.CustomerID,
+			InvoiceID:           p.InvoiceID,
+			Amount:              p.Amount,
+			Currency:            textOrNil(p.Currency),
 			Payload:             payload,
 			IdempotencyKey:      p.IdempotencyKey,
 			NextAttemptAt:       p.NextAttemptAt.UTC(),
 			Origin:              string(p.Origin),
 			OriginReason:        originReason,
 			Actor:               actorPtr,
+			LastFailureReason:   blockedReason,
 			Subject:             subject,
 			Credential:          credential,
 			ExpiresAt:           p.ExpiresAt,
 			PspID:               uuidPtrOrNil(p.PspID),
 			CustodianID:         uuidPtrOrNil(p.CustodianID),
+			BlockedBy:           blockedBy,
 			HoldSeconds:         held,
 		})
 		if err != nil {
@@ -417,10 +474,22 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 		if !reflect.DeepEqual(row.DestructiveActionID, p.DestructiveActionID) {
 			return errors.New("provider operation belongs to another destructive command")
 		}
-		if err := incidents.Queued(ctx, s.db.NewWithPgxTx(tx).Gen(ctx), p.MerchantID, row.ID); err != nil {
+		if row.Status == StatusDiscarded {
+			return nil
+		}
+		if err := incidents.Queued(ctx, q, p.MerchantID, row.ID); err != nil {
 			return fmt.Errorf("intents: record the approval that queued %s: %w", p.IntentType, err)
 		}
 		if OperationTerminal(row.Status) || ManualPaymentMethodDelete(row) {
+			return nil
+		}
+		if row.BlockedBy != nil {
+			// Held at stage time: skip immediate River wakeup; hold release
+			// wakes it when controls lift. Keep an expiry wake if bounded.
+			if row.ExpiresAt != nil {
+				_, err = s.db.InsertRiverJobTx(ctx, tx, jobargs.ProviderOperationArgs{MerchantID: row.MerchantID, IntentID: row.ID}, jobargs.ProviderOperationOpts(*row.ExpiresAt))
+				return err
+			}
 			return nil
 		}
 		return jobargs.QueueProviderOperation(ctx, s.db, tx, row)
@@ -451,26 +520,26 @@ func (s *Store) SupersedeBySubject(ctx context.Context, intentType string, subsc
 // wake, and the caller inspects the canonical row instead. now is business
 // time (the next attempt, the relevance window); the lease runs for lease on
 // the database's clock, as every lease does.
-func (s *Store) ClaimFirstByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
+func (s *Store) ClaimFirstByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingAction, bool, error) {
 	return s.claimByID(ctx, id, now, lease, "first")
 }
 
 // ClaimDueByID leases ONE specific intent for its scheduled wake: ok=false also
 // when the next attempt or a producer's hold is not yet due.
-func (s *Store) ClaimDueByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
+func (s *Store) ClaimDueByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingAction, bool, error) {
 	return s.claimByID(ctx, id, now, lease, "due")
 }
 
 // ClaimNowByID leases ONE specific intent whatever its backoff, for an
 // explicit retry by its owner or an operator.
-func (s *Store) ClaimNowByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
+func (s *Store) ClaimNowByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration) (gen.BillingAction, bool, error) {
 	return s.claimByID(ctx, id, now, lease, "now")
 }
 
-func (s *Store) claimByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration, claim string) (gen.BillingProviderIntent, bool, error) {
+func (s *Store) claimByID(ctx context.Context, id uuid.UUID, now time.Time, lease time.Duration, claim string) (gen.BillingAction, bool, error) {
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
-		return gen.BillingProviderIntent{}, false, scopeErr
+		return gen.BillingAction{}, false, scopeErr
 	}
 	row, err := s.db.Gen(ctx).ClaimProviderIntentByID(ctx, gen.ClaimProviderIntentByIDParams{
 		MerchantID:   scopeMerchantID.UUID(),
@@ -481,18 +550,18 @@ func (s *Store) claimByID(ctx context.Context, id uuid.UUID, now time.Time, leas
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return gen.BillingProviderIntent{}, false, nil
+			return gen.BillingAction{}, false, nil
 		}
-		return gen.BillingProviderIntent{}, false, err
+		return gen.BillingAction{}, false, err
 	}
 	return row, true, nil
 }
 
 // Get returns the intent row by id.
-func (s *Store) Get(ctx context.Context, id uuid.UUID) (gen.BillingProviderIntent, error) {
+func (s *Store) Get(ctx context.Context, id uuid.UUID) (gen.BillingAction, error) {
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
-		return gen.BillingProviderIntent{}, scopeErr
+		return gen.BillingAction{}, scopeErr
 	}
 	return s.db.Gen(ctx).GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: scopeMerchantID.UUID(), ID: id})
 }
@@ -524,20 +593,20 @@ func (s *Store) RenewClaim(ctx context.Context, id uuid.UUID, status string, tok
 // ClaimUnknownByID leases one unknown operation for operator resolution, for
 // lease on the database's clock. ok=false means it is not unknown or another
 // worker holds its lease.
-func (s *Store) ClaimUnknownByID(ctx context.Context, id uuid.UUID, lease time.Duration) (gen.BillingProviderIntent, bool, error) {
+func (s *Store) ClaimUnknownByID(ctx context.Context, id uuid.UUID, lease time.Duration) (gen.BillingAction, bool, error) {
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
-		return gen.BillingProviderIntent{}, false, scopeErr
+		return gen.BillingAction{}, false, scopeErr
 	}
 	row, err := s.db.Gen(ctx).ClaimUnknownProviderIntentByID(ctx, gen.ClaimUnknownProviderIntentByIDParams{
 		MerchantID: scopeMerchantID.UUID(),
 		ID:         id, LeaseSeconds: lease.Seconds(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return gen.BillingProviderIntent{}, false, nil
+		return gen.BillingAction{}, false, nil
 	}
 	if err != nil {
-		return gen.BillingProviderIntent{}, false, err
+		return gen.BillingAction{}, false, err
 	}
 	return row, true, nil
 }
@@ -545,7 +614,7 @@ func (s *Store) ClaimUnknownByID(ctx context.Context, id uuid.UUID, lease time.D
 // ReleaseUnknownClaim atomically drops the resolver lease claimed holds and
 // wakes verification at the operation's retained due time, without changing
 // its status or evidence.
-func (s *Store) ReleaseUnknownClaim(ctx context.Context, claimed gen.BillingProviderIntent) (bool, error) {
+func (s *Store) ReleaseUnknownClaim(ctx context.Context, claimed gen.BillingAction) (bool, error) {
 	id := claimed.ID
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
@@ -568,7 +637,7 @@ func (s *Store) ReleaseUnknownClaim(ctx context.Context, claimed gen.BillingProv
 // only the claim whose token the row still carries writes one. A lapsed
 // claim's answer is kept beside the row (fenced) and its transition answers
 // ErrClaimFenced.
-func (s *Store) MarkSucceeded(ctx context.Context, in gen.BillingProviderIntent, now time.Time, evidence map[string]any) error {
+func (s *Store) MarkSucceeded(ctx context.Context, in gen.BillingAction, now time.Time, evidence map[string]any) error {
 	id := in.ID
 	if err := refuseCustodyKeys(evidence); err != nil {
 		return err
@@ -700,7 +769,7 @@ func (s *Store) RecordProgress(ctx context.Context, id uuid.UUID, keys map[strin
 
 // TakeBackProgress removes the progress marker key in's claim wrote, while
 // that claim still holds the operation.
-func (s *Store) TakeBackProgress(ctx context.Context, in gen.BillingProviderIntent, key string) error {
+func (s *Store) TakeBackProgress(ctx context.Context, in gen.BillingAction, key string) error {
 	n, err := s.db.Gen(ctx).TakeBackProviderIntentProgress(ctx, gen.TakeBackProviderIntentProgressParams{Key: key, ID: in.ID, MerchantID: in.MerchantID, ClaimToken: in.ClaimToken})
 	if err != nil {
 		return err
@@ -743,7 +812,7 @@ func (s *Store) RecordProgressIfAbsent(ctx context.Context, id uuid.UUID, key st
 	return n == 1, nil
 }
 
-func (s *Store) MarkFailedRetryable(ctx context.Context, in gen.BillingProviderIntent, nextAttemptAt time.Time, reason string) error {
+func (s *Store) MarkFailedRetryable(ctx context.Context, in gen.BillingAction, nextAttemptAt time.Time, reason string) error {
 	id := in.ID
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
@@ -764,7 +833,7 @@ func (s *Store) MarkFailedRetryable(ctx context.Context, in gen.BillingProviderI
 	return nil
 }
 
-func (s *Store) MarkUnknown(ctx context.Context, in gen.BillingProviderIntent, nextAttemptAt time.Time, reason string, evidence map[string]any) error {
+func (s *Store) MarkUnknown(ctx context.Context, in gen.BillingAction, nextAttemptAt time.Time, reason string, evidence map[string]any) error {
 	id := in.ID
 	if err := refuseCustodyKeys(evidence); err != nil {
 		return err
@@ -797,7 +866,7 @@ func (s *Store) MarkUnknown(ctx context.Context, in gen.BillingProviderIntent, n
 // MarkFailedTerminal records an unretryable failure. evidence (optional)
 // carries structured forensics — e.g. the gateway decline response code that
 // the dunning worker's decline classification reads back off the ledger.
-func (s *Store) MarkFailedTerminal(ctx context.Context, in gen.BillingProviderIntent, reason string, evidence map[string]any) error {
+func (s *Store) MarkFailedTerminal(ctx context.Context, in gen.BillingAction, reason string, evidence map[string]any) error {
 	id := in.ID
 	if err := refuseCustodyKeys(evidence); err != nil {
 		return err
@@ -820,7 +889,13 @@ func (s *Store) MarkFailedTerminal(ctx context.Context, in gen.BillingProviderIn
 		outcome = destructive.OutcomeNoEffect
 	}
 	err := s.finishIntentAction(ctx, id, func(ctx context.Context, local *Store) error {
-		return oneTerminal(local.db.Gen(ctx).MarkProviderIntentFailedTerminal(ctx, gen.MarkProviderIntentFailedTerminalParams{MerchantID: scopeMerchantID.UUID(), ID: id, Reason: &reason, ResultEvidence: ev, ClaimToken: in.ClaimToken}))
+		if err := oneTerminal(local.db.Gen(ctx).MarkProviderIntentFailedTerminal(ctx, gen.MarkProviderIntentFailedTerminalParams{MerchantID: scopeMerchantID.UUID(), ID: id, Reason: &reason, ResultEvidence: ev, ClaimToken: in.ClaimToken})); err != nil {
+			return err
+		}
+		_, err := local.db.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+			MerchantID: scopeMerchantID.UUID(), ActionID: id, Status: StatusFailedTerminal, Reason: textOrNil(reason),
+		})
+		return err
 	}, outcome)
 	if errors.Is(err, errTerminalNotCommitted) {
 		return s.fenced(ctx, in, StatusFailedTerminal, reason, evidence, err)
@@ -830,17 +905,17 @@ func (s *Store) MarkFailedTerminal(ctx context.Context, in gen.BillingProviderIn
 
 // Park returns the intent to pending until nextAttemptAt with the hold's
 // reason; an empty reason records no failure.
-func (s *Store) Park(ctx context.Context, in gen.BillingProviderIntent, nextAttemptAt time.Time, reason string) error {
+func (s *Store) Park(ctx context.Context, in gen.BillingAction, nextAttemptAt time.Time, reason string) error {
 	return s.park(ctx, in, nextAttemptAt, reason, nil)
 }
 
 // Defer returns the intent to pending until it is due. A wait is neither an
 // attempt, a failure nor a hold.
-func (s *Store) Defer(ctx context.Context, in gen.BillingProviderIntent, until time.Time) error {
+func (s *Store) Defer(ctx context.Context, in gen.BillingAction, until time.Time) error {
 	return s.park(ctx, in, until, "", nil)
 }
 
-func (s *Store) park(ctx context.Context, in gen.BillingProviderIntent, nextAttemptAt time.Time, reason string, recovery []byte) error {
+func (s *Store) park(ctx context.Context, in gen.BillingAction, nextAttemptAt time.Time, reason string, recovery []byte) error {
 	id := in.ID
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
@@ -898,7 +973,7 @@ var ErrHoldClosed = errors.New("the holding incident is no longer open")
 // expiry. A submitted payment never blocks: like a park, it is read back
 // instead, from now+ParkRetryInterval. An incident no longer open is
 // ErrHoldClosed, nothing written.
-func (s *Store) Block(ctx context.Context, in gen.BillingProviderIntent, incident uuid.UUID, reason string, recovery []byte, attempted bool, now time.Time) error {
+func (s *Store) Block(ctx context.Context, in gen.BillingAction, incident uuid.UUID, reason string, recovery []byte, attempted bool, now time.Time) error {
 	id := in.ID
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
@@ -948,7 +1023,7 @@ func (s *Store) Block(ctx context.Context, in gen.BillingProviderIntent, inciden
 	return err
 }
 
-func (s *Store) MarkSuperseded(ctx context.Context, in gen.BillingProviderIntent, reason string) error {
+func (s *Store) MarkSuperseded(ctx context.Context, in gen.BillingAction, reason string) error {
 	id := in.ID
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
@@ -962,6 +1037,11 @@ func (s *Store) MarkSuperseded(ctx context.Context, in gen.BillingProviderIntent
 			return err
 		}
 		superseded = true
+		if _, err := local.db.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+			MerchantID: scopeMerchantID.UUID(), ActionID: id, Status: StatusExpired, Reason: textOrNil(reason),
+		}); err != nil {
+			return err
+		}
 		row, err := local.Get(ctx, id)
 		if err != nil {
 			return err
@@ -1012,22 +1092,48 @@ func uuidPtrOrNil(id uuid.UUID) *uuid.UUID {
 }
 
 // GetByIdempotencyKey reads the immutable operation for a request replay.
-func (s *Store) GetByIdempotencyKey(ctx context.Context, key string) (gen.BillingProviderIntent, error) {
+func (s *Store) GetByIdempotencyKey(ctx context.Context, key string) (gen.BillingAction, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
 	return s.db.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: key})
 }
 
 // LiveTierChange returns the unresolved tier change (NMI upgrade, Stripe tier
 // change or engine upgrade) that owns the subscription; db.IsNotFound when none does.
-func (s *Store) LiveTierChange(ctx context.Context, subscriptionID uuid.UUID) (gen.BillingProviderIntent, error) {
+func (s *Store) LiveTierChange(ctx context.Context, subscriptionID uuid.UUID) (gen.BillingAction, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
 	return s.db.Gen(ctx).GetLiveTierChangeProviderIntent(ctx, gen.GetLiveTierChangeProviderIntentParams{MerchantID: mid.UUID(), SubscriptionID: subscriptionID})
+}
+
+// CountInFlightByPSP returns the number of currently leased in_flight actions
+// addressed to pspID for the scoped merchant.
+func (s *Store) CountInFlightByPSP(ctx context.Context, pspID uuid.UUID) (int64, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return s.db.Gen(ctx).CountInFlightActionsByPSP(ctx, gen.CountInFlightActionsByPSPParams{
+		MerchantID: mid.UUID(),
+		PspID:      pspID,
+	})
+}
+
+// matchOpenControlHold returns the highest-priority open hold.controls incident
+// matching work (readonly > limited > rebills > disarmed), or uuid.Nil.
+func matchOpenControlHold(open []gen.BillingIncident, w holds.Work) (gen.BillingIncident, bool) {
+	for _, subject := range []string{incidents.ControlReadonly, incidents.ControlLimited, incidents.ControlRebills, incidents.ControlDisarmed} {
+		for _, inc := range open {
+			if inc.Subject == subject && holds.MatchControlHold(inc, w) {
+				return inc, true
+			}
+		}
+	}
+	return gen.BillingIncident{}, false
 }
 
 // textOrNil is v, or nil when it is blank.

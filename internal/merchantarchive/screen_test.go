@@ -162,7 +162,8 @@ func TestScreenExemptsIdentifiersInTheirShape(t *testing.T) {
 	key = key[:len(key)-64] + testDigest
 	bindings := testPlan("price_psp_bindings", "rail text", "plan_id text")
 	history := testPlan("merchant_config_changes", "changes jsonb")
-	operations := testPlan("provider_intents", "intent_type text", "rail text", "customer_id uuid", "invoice_id uuid", "idempotency_key text", "payload jsonb", "result_evidence jsonb", "rail_state jsonb")
+	operations := testPlan("actions", "intent_type text", "rail text", "customer_id uuid", "invoice_id uuid", "idempotency_key text", "payload jsonb", "result_evidence jsonb")
+	collections := testPlan("payment_collections", "collection_type text", "rail text", "rail_state jsonb")
 	methods := testPlan("payment_methods", "customer_id uuid", "billing_details jsonb", "capture jsonb")
 	accounts := testPlan("customers", "low_balance_amounts jsonb")
 	page := "https://sandbox-api.ccbill.com/wap-frontflex/flexforms/critical-flex?clientAccnum=999999&signature=" + testDigest + "&username=alice"
@@ -176,12 +177,12 @@ func TestScreenExemptsIdentifiersInTheirShape(t *testing.T) {
 		{history, map[string]string{"changes": `{"version": 1, "fields": {"plans": {"after": {"solana": {"rail": "solana", "plan_id": "` + testPlanID + `"}}}}}`}, true},
 		{history, map[string]string{"changes": `{"version": 1, "fields": {"plans": {"after": {"nmi": {"rail": "nmi", "plan_id": "` + testPlanID + `"}}}}}`}, false},
 		{history, map[string]string{"changes": `{"version": 1, "fields": {"display_name": {"after": "` + testPlanID + `"}}}`}, false},
-		{operations, map[string]string{"intent_type": "solana_pay", "rail": "solana", "rail_state": `{"flow": "subscribe", "plan_id": "` + testPlanID + `"}`}, true},
+		{collections, map[string]string{"collection_type": "solana_pay", "rail": "solana", "rail_state": `{"flow": "subscribe", "plan_id": "` + testPlanID + `"}`}, true},
 		{operations, map[string]string{"intent_type": "tier_change", "rail": "solana", "payload": `{"plan_id": ` + testPlanID + `, "amount": ` + testCard + `}`}, true},
-		{operations, map[string]string{"intent_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"checkout_url": "` + page + `"}`}, true},
-		{operations, map[string]string{"intent_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"checkout_url": "` + strings.Replace(page, "alice", testCard, 1) + `"}`}, false},
-		{operations, map[string]string{"intent_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"checkout_url": "https://x.example/?signature=4111111111111111"}`}, false},
-		{operations, map[string]string{"intent_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"username": "` + testDigest + `"}`}, false},
+		{collections, map[string]string{"collection_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"checkout_url": "` + page + `"}`}, true},
+		{collections, map[string]string{"collection_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"checkout_url": "` + strings.Replace(page, "alice", testCard, 1) + `"}`}, false},
+		{collections, map[string]string{"collection_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"checkout_url": "https://x.example/?signature=4111111111111111"}`}, false},
+		{collections, map[string]string{"collection_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"username": "` + testDigest + `"}`}, false},
 		{operations, map[string]string{"intent_type": "invoice_collection", "rail": "nmi", "customer_id": customer, "invoice_id": invoice, "idempotency_key": key}, true},
 		{operations, map[string]string{"intent_type": "invoice_collection", "rail": "nmi", "idempotency_key": "caller:" + testDigest}, false},
 		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"amount": "` + testCard + `", "request_fingerprint": "` + testDigest + `", "billing": {"phone": "+4915112345678"}}`}, true},
@@ -201,7 +202,7 @@ func TestScreenExemptsIdentifiersInTheirShape(t *testing.T) {
 // anywhere else are text, and every JSON number's digits are read.
 func TestScreenExemptsOnlyAtTheirPath(t *testing.T) {
 	customers := testPlan("customers", "invoice_tax jsonb")
-	operations := testPlan("provider_intents", "intent_type text", "rail text", "payload jsonb", "rail_state jsonb")
+	operations := testPlan("actions", "intent_type text", "rail text", "payload jsonb")
 	for _, tax := range []string{
 		`{"amount": "` + testCard + `"}`,
 		`{"n": ` + testCard + `}`,
@@ -228,7 +229,7 @@ func TestScreenExemptsOnlyAtTheirPath(t *testing.T) {
 // The signature is cut out of a link as written; the rest is read raw, so a
 // spaced card number does not become a query's encoded one.
 func TestSignatureIsCutOutOfTheLinkAsWritten(t *testing.T) {
-	operations := testPlan("provider_intents", "intent_type text", "rail text", "rail_state jsonb")
+	collections := testPlan("payment_collections", "collection_type text", "rail text", "rail_state jsonb")
 	base := "https://sandbox-api.ccbill.com/wap-frontflex/flexforms/critical-flex?clientAccnum=999999&signature=" + testDigest
 	for link, ok := range map[string]bool{
 		base:                                     true,
@@ -238,7 +239,7 @@ func TestSignatureIsCutOutOfTheLinkAsWritten(t *testing.T) {
 		base + "1":                               false,
 		base + "&signature=" + testDigest:        false,
 	} {
-		err := inspectRow(operations, map[string]string{"intent_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"checkout_url": "` + link + `"}`})
+		err := inspectRow(collections, map[string]string{"collection_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"checkout_url": "` + link + `"}`})
 		if (err == nil) != ok {
 			t.Errorf("%s: %v", link, err)
 		}
@@ -250,7 +251,7 @@ func TestSignatureIsCutOutOfTheLinkAsWritten(t *testing.T) {
 func TestEngineKeysAreTheRowsOwn(t *testing.T) {
 	customer, other, invoice := uuid.New(), uuid.New(), uuid.New()
 	withDigest := func(key string) string { return key[:len(key)-64] + testDigest }
-	operations := testPlan("provider_intents", "intent_type text", "customer_id uuid", "invoice_id uuid", "idempotency_key text", "payload jsonb")
+	operations := testPlan("actions", "intent_type text", "customer_id uuid", "invoice_id uuid", "idempotency_key text", "payload jsonb")
 	retry := "invoice_collection:" + invoice.String() + ":retry:" + testDigest[:32]
 	for _, c := range []struct {
 		row map[string]string
@@ -340,7 +341,7 @@ func TestRowChecksHoldCustodyToItsWriters(t *testing.T) {
 		}
 	}
 
-	operations := testPlan("provider_intents", "intent_type text", "rail text", "payload jsonb", "result_evidence jsonb")
+	operations := testPlan("actions", "intent_type text", "rail text", "payload jsonb", "result_evidence jsonb")
 	for _, c := range []struct {
 		row map[string]string
 		ok  bool
@@ -471,15 +472,16 @@ func TestJSONNumbersAreAsPostgreSQLWritesThem(t *testing.T) {
 // rail.
 func TestExemptLeavesAreNotWidened(t *testing.T) {
 	customers := testPlan("customers", "low_balance_amounts jsonb")
-	operations := testPlan("provider_intents", "intent_type text", "rail text", "rail_state jsonb", "payload jsonb")
+	operations := testPlan("actions", "intent_type text", "rail text", "payload jsonb")
+	collections := testPlan("payment_collections", "collection_type text", "rail text", "rail_state jsonb")
 	for _, c := range []struct {
 		t   *tablePlan
 		row map[string]string
 	}{
 		{customers, map[string]string{"low_balance_amounts": `{"USD": [` + testCard + `]}`}},
-		{operations, map[string]string{"intent_type": "solana_pay", "rail": "solana", "rail_state": `{"plan_id": ["` + testPlanID + `"]}`}},
+		{collections, map[string]string{"collection_type": "solana_pay", "rail": "solana", "rail_state": `{"plan_id": ["` + testPlanID + `"]}`}},
 		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"request_fingerprint": ["` + testDigest + `"]}`}},
-		{operations, map[string]string{"intent_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"rail": "solana", "plan_id": "` + testPlanID + `"}`}},
+		{collections, map[string]string{"collection_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"rail": "solana", "plan_id": "` + testPlanID + `"}`}},
 	} {
 		if err := inspectRow(c.t, c.row); err == nil {
 			t.Errorf("%s %v accepted", c.t.Name, c.row)
@@ -495,7 +497,7 @@ func TestDerivedVaultIDsAreIdentifiers(t *testing.T) {
 		t.Fatal("the fixture must pass the card scan")
 	}
 	methods := testPlan("payment_methods", "rail text", "rail_customer_ref text", "rail_method_ref text")
-	operations := testPlan("provider_intents", "intent_type text", "rail text", "payload jsonb", "result_evidence jsonb")
+	operations := testPlan("actions", "intent_type text", "rail text", "payload jsonb", "result_evidence jsonb")
 	for _, c := range []struct {
 		t   *tablePlan
 		row map[string]string
@@ -519,7 +521,7 @@ func TestDerivedVaultIDsAreIdentifiers(t *testing.T) {
 // A refund's or an NMI delete's key loses its digest only as its row's own.
 func TestHashTailedKeysAreTheRowsOwn(t *testing.T) {
 	payment, subscription, psp := uuid.New(), uuid.New(), uuid.New()
-	operations := testPlan("provider_intents", "intent_type text", "rail text", "subscription_id uuid", "psp_id uuid", "idempotency_key text", "payload jsonb")
+	operations := testPlan("actions", "intent_type text", "rail text", "subscription_id uuid", "psp_id uuid", "idempotency_key text", "payload jsonb")
 	refund := "refund:" + payment.String() + ":" + testDigest
 	for _, c := range []struct {
 		row map[string]string
@@ -548,8 +550,8 @@ func TestHashTailedKeysAreTheRowsOwn(t *testing.T) {
 // engine reads one; one that did is read whole.
 func TestRetainedOperationsByOutcome(t *testing.T) {
 	payload := []byte(`{"user_id": "01a236c1-2125-7548-9365-6da16ba0a9b9", "payment_method_id": "01a236c1-2125-7548-9365-6da16ba0a9b8"}`)
-	op := func(status string) gen.BillingProviderIntent {
-		return gen.BillingProviderIntent{ID: uuid.New(), MerchantID: uuid.MustParse(testMerchant), IntentType: intents.TypeMethodDelete, Rail: "nmi", Status: status, Payload: payload}
+	op := func(status string) gen.BillingAction {
+		return gen.BillingAction{ID: uuid.New(), MerchantID: uuid.MustParse(testMerchant), IntentType: intents.TypeMethodDelete, Rail: "nmi", Status: status, Payload: payload}
 	}
 	for _, status := range []string{intents.StatusSuperseded, intents.StatusExpired, intents.StatusFailedTerminal} {
 		if err := retainedChecks[intents.TypeMethodDelete](op(status)); err != nil {
@@ -564,7 +566,7 @@ func TestRetainedOperationsByOutcome(t *testing.T) {
 	if err := retainedChecks[intents.TypeMethodDelete](broken); err == nil {
 		t.Error("a set-aside removal with no request passed")
 	}
-	confirmation := gen.BillingProviderIntent{ID: uuid.New(), MerchantID: uuid.MustParse(testMerchant), IntentType: intents.TypeNMIRecurringConfirmation, Status: intents.StatusSuperseded, Payload: []byte(`{}`)}
+	confirmation := gen.BillingAction{ID: uuid.New(), MerchantID: uuid.MustParse(testMerchant), IntentType: intents.TypeNMIRecurringConfirmation, Status: intents.StatusSuperseded, Payload: []byte(`{}`)}
 	if err := retainedChecks[intents.TypeNMIRecurringConfirmation](confirmation); err == nil {
 		t.Error("a set-aside confirmation with no terms passed")
 	}

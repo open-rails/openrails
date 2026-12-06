@@ -1167,7 +1167,7 @@ func lateChallengeBesideSale(t *testing.T, elsewhere bool) {
 	var operation string
 	require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 		var id uuid.UUID
-		if err := a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE payload->>'checkout_session_id'=$1", invoice.ID.UUID().String()).Scan(&id); err != nil {
+		if err := a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE payload->>'checkout_session_id'=$1", invoice.ID.UUID().String()).Scan(&id); err != nil {
 			return err
 		}
 		row, err := rt.IntentRunner().ExecuteNowByID(ctx, id)

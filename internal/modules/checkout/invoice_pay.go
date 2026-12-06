@@ -521,7 +521,7 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		invoiceID = document.id
 	}
 	operationKey := NMISaleIdempotencyKey("order:" + attemptID.String())
-	owns := func(intent gen.BillingProviderIntent) error {
+	owns := func(intent gen.BillingAction) error {
 		p, err := payments.DecodeNMISalePayload(intent)
 		if err != nil {
 			return err
@@ -652,7 +652,7 @@ func (s *Collector) payCard(ctx context.Context, in InvoicePayInput, document pa
 		return InvoiceCharge{}, err
 	}
 	network := s.clientNetwork(ctx, in.User)
-	var intent gen.BillingProviderIntent
+	var intent gen.BillingAction
 	err = s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.deps.db.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
@@ -950,7 +950,7 @@ func newCardBilling(d *billing.BillingDetails, user *CustomerIdentity) *payments
 // payment awaiting authentication requires the customer's action, anything
 // else in flight is processing. A finished charge settled the invoice in its
 // own transaction.
-func (s *Collector) afterCardCharge(ctx context.Context, target payable, attemptID uuid.UUID, intent gen.BillingProviderIntent) (InvoiceCharge, error) {
+func (s *Collector) afterCardCharge(ctx context.Context, target payable, attemptID uuid.UUID, intent gen.BillingAction) (InvoiceCharge, error) {
 	switch intent.Status {
 	case intents.StatusSucceeded:
 		return InvoiceCharge{}, nil
@@ -1004,7 +1004,7 @@ func checkoutCardFingerprint(id uuid.UUID, in InvoicePayInput) (string, error) {
 }
 
 // InvoiceOperation is a payable's card collection, as its runner reads it.
-func (s *Collector) InvoiceOperation(ctx context.Context, operationID uuid.UUID) (gen.BillingProviderIntent, error) {
+func (s *Collector) InvoiceOperation(ctx context.Context, operationID uuid.UUID) (gen.BillingAction, error) {
 	return intents.NewStore(s.deps.db).Get(ctx, operationID)
 }
 
@@ -1012,10 +1012,10 @@ func (s *Collector) InvoiceOperation(ctx context.Context, operationID uuid.UUID)
 // Stripe's in-page authentication of the attempt's payment, or the Solana
 // Pay transaction request their wallet opens.
 func (s *Collector) InvoiceNextAction(ctx context.Context, invoice *invoices.Invoice, principal billingauth.Payer, railReg *rails.Registry) (*billing.NextAction, error) {
-	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || !invoice.AwaitsCustomer() || invoice.OperationID == nil {
+	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || !invoice.AwaitsCustomer() || invoice.CollectionID == nil {
 		return nil, nil
 	}
-	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.OperationID)
+	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.CollectionID)
 	switch {
 	case err != nil:
 		return nil, err
@@ -1030,7 +1030,7 @@ func (s *Collector) InvoiceNextAction(ctx context.Context, invoice *invoices.Inv
 	if railReg == nil {
 		return nil, errors.New("invoice authentication is unavailable")
 	}
-	operation, err := s.InvoiceOperation(ctx, *invoice.OperationID)
+	operation, err := s.InvoiceOperation(ctx, *invoice.CollectionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1061,10 +1061,10 @@ func (s *Collector) ConfirmInvoice(ctx context.Context, invoice *invoices.Invoic
 		}
 		return InvoiceCharge{}, err
 	}
-	if invoice.OperationID == nil || (!invoice.AwaitsCustomer() && invoice.PaymentStatus != string(billing.PaymentIntentProcessing)) {
+	if invoice.CollectionID == nil || (!invoice.AwaitsCustomer() && invoice.PaymentStatus != string(billing.PaymentIntentProcessing)) {
 		return InvoiceCharge{}, nil
 	}
-	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.OperationID)
+	attempt, solana, err := s.invoiceSolanaAttempt(ctx, *invoice.CollectionID)
 	switch {
 	case err != nil:
 		return InvoiceCharge{}, err
@@ -1075,7 +1075,7 @@ func (s *Collector) ConfirmInvoice(ctx context.Context, invoice *invoices.Invoic
 	case ccbillCollection(attempt):
 		return s.confirmInvoiceCCBill(ctx, attempt)
 	}
-	operation, err := s.InvoiceOperation(ctx, *invoice.OperationID)
+	operation, err := s.InvoiceOperation(ctx, *invoice.CollectionID)
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
@@ -1092,7 +1092,7 @@ func (s *Collector) ConfirmInvoice(ctx context.Context, invoice *invoices.Invoic
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
-	return s.afterCardCharge(ctx, invoicePayable(invoice), *invoice.OperationID, current)
+	return s.afterCardCharge(ctx, invoicePayable(invoice), *invoice.CollectionID, current)
 }
 
 // invoiceClosedKey marks the sale of an invoice canceled or expired while its
@@ -1129,14 +1129,14 @@ func (s *Collector) AbandonCollection(ctx context.Context, attemptID uuid.UUID) 
 }
 
 // invoiceSolanaAttempt is the collection, and whether it is on Solana.
-func (s *Collector) invoiceSolanaAttempt(ctx context.Context, attemptID uuid.UUID) (gen.BillingProviderIntent, bool, error) {
+func (s *Collector) invoiceSolanaAttempt(ctx context.Context, attemptID uuid.UUID) (gen.BillingPaymentCollection, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingProviderIntent{}, false, err
+		return gen.BillingPaymentCollection{}, false, err
 	}
 	attempt, err := s.deps.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: attemptID})
 	if err != nil {
-		return gen.BillingProviderIntent{}, false, err
+		return gen.BillingPaymentCollection{}, false, err
 	}
 	return attempt, attempt.Rail == string(models.RailSolana), nil
 }
@@ -1150,7 +1150,7 @@ func uuidOrNil(id *uuid.UUID) uuid.UUID {
 
 // completeCardSale settles the verified card result in the intent's transaction.
 // saved is the payment method created by this charge, when there is one.
-func (h *CardSaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p payments.NMISalePayload, customer uuid.UUID, receipt *intents.CollectedReceipt, success bool, evidence map[string]any, outcome intents.Outcome, now time.Time, saved *models.PaymentMethod) error {
+func (h *CardSaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, in gen.BillingAction, p payments.NMISalePayload, customer uuid.UUID, receipt *intents.CollectedReceipt, success bool, evidence map[string]any, outcome intents.Outcome, now time.Time, saved *models.PaymentMethod) error {
 	if h.Collector.deps.invoices == nil || (p.CheckoutSessionID != uuid.Nil && h.Collector.sessions == nil) {
 		return errors.New("card sale settlement is unavailable")
 	}
@@ -1252,7 +1252,7 @@ func (h *CardSaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, 
 // newCardMethod is the payment method a new card's successful invoice charge
 // saved, read from its holder: the NMI vault the sale created, or the Stripe
 // card the PaymentIntent attached. nil when the charge saved nothing.
-func (h *CardSaleIntentHandler) newCardMethod(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, receipt *intents.CollectedReceipt) (*models.PaymentMethod, error) {
+func (h *CardSaleIntentHandler) newCardMethod(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload, receipt *intents.CollectedReceipt) (*models.PaymentMethod, error) {
 	if !p.SavesCard() || receipt == nil {
 		return nil, nil
 	}
@@ -1296,7 +1296,7 @@ func (h *CardSaleIntentHandler) newCardMethod(ctx context.Context, in gen.Billin
 // tokenVaultMethod is the card a token-vault sale charged, converted to the
 // custodian's durable token. A token intent that expired before its conversion
 // leaves the invoice paid with no card kept.
-func (h *CardSaleIntentHandler) tokenVaultMethod(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, customer uuid.UUID) (*models.PaymentMethod, error) {
+func (h *CardSaleIntentHandler) tokenVaultMethod(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload, customer uuid.UUID) (*models.PaymentMethod, error) {
 	_, creds, capture, err := h.Collector.tokenCapture(ctx, *in.PspID)
 	if err != nil {
 		return nil, err
@@ -1329,7 +1329,7 @@ func (h *CardSaleIntentHandler) tokenVaultMethod(ctx context.Context, in gen.Bil
 
 // provisionNetworkToken gives a new custodian-held card its network token when
 // the custodian provisions them; never load-bearing.
-func (h *CardSaleIntentHandler) provisionNetworkToken(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, saved *models.PaymentMethod) {
+func (h *CardSaleIntentHandler) provisionNetworkToken(ctx context.Context, in gen.BillingAction, p payments.NMISalePayload, saved *models.PaymentMethod) {
 	h.Collector.provisionNetworkToken(ctx, *in.PspID, in.MerchantID, saved.ID, saved.RailMethodRef, payments.NMISaleOrderReference(in.ID, p.E2ERunID))
 }
 

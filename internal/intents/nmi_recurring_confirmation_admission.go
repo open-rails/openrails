@@ -48,7 +48,7 @@ type RecurringConfirmation struct {
 
 // DecodeConfirmation decodes and validates an NMI recurring confirmation
 // operation payload.
-func DecodeConfirmation(in gen.BillingProviderIntent) (RecurringConfirmation, error) {
+func DecodeConfirmation(in gen.BillingAction) (RecurringConfirmation, error) {
 	var p RecurringConfirmation
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return p, err
@@ -62,8 +62,8 @@ func DecodeConfirmation(in gen.BillingProviderIntent) (RecurringConfirmation, er
 // EnqueueNMIRecurringConfirmation admits only an explicit confirmation of the
 // effective current card. A nil result leaves ordinary method selection with
 // its existing owner.
-func EnqueueNMIRecurringConfirmation(ctx context.Context, database *db.DB, clock clockwork.Clock, subID, customer uuid.UUID, requested *uuid.UUID) (*gen.BillingProviderIntent, error) {
-	var accepted *gen.BillingProviderIntent
+func EnqueueNMIRecurringConfirmation(ctx context.Context, database *db.DB, clock clockwork.Clock, subID, customer uuid.UUID, requested *uuid.UUID) (*gen.BillingAction, error) {
+	var accepted *gen.BillingAction
 	now := timeutil.FirstClock(clock).Now()
 	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := database.NewWithPgxTx(tx)

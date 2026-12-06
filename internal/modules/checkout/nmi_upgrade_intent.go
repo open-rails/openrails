@@ -128,17 +128,17 @@ func (*NMITierChangeAdapter) Backoff(attempts int32) time.Duration {
 }
 func (*NMITierChangeAdapter) CommitsTerminalOutcome() bool { return true }
 func (*NMITierChangeAdapter) PrunePolicy() (bool, bool)    { return true, true }
-func (*NMITierChangeAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (*NMITierChangeAdapter) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
-func (h *NMITierChangeAdapter) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *NMITierChangeAdapter) Execute(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	return h.advance(ctx, in, true)
 }
-func (h *NMITierChangeAdapter) Verify(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *NMITierChangeAdapter) Verify(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	return h.advance(ctx, in, false)
 }
 
-func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingProviderIntent, send bool) intents.Outcome {
+func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingAction, send bool) intents.Outcome {
 	if h.Collector == nil || h.Collector.deps.lifecycle == nil {
 		return intents.Parked("tier change lifecycle unavailable")
 	}
@@ -380,7 +380,7 @@ func (h *NMITierChangeAdapter) scheduleMovable(ctx context.Context, changer rail
 // decided from a fresh read of the schedule on every attempt, so an operation
 // admitted before a plan was linked converges once the link exists. A
 // schedule already at the target is left untouched.
-func (h *NMITierChangeAdapter) pushScheduleAmount(ctx context.Context, changer rails.SubscriptionChangeAdapter, target rails.PSPTarget, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, send bool) error {
+func (h *NMITierChangeAdapter) pushScheduleAmount(ctx context.Context, changer rails.SubscriptionChangeAdapter, target rails.PSPTarget, in gen.BillingAction, p subscriptions.NMIUpgradePayload, send bool) error {
 	cents, err := moneyutil.NativeToRailMinorExact(p.Currency, p.RecurringAmount)
 	if err != nil {
 		return err
@@ -491,7 +491,7 @@ func (h *NMITierChangeAdapter) targetPlan(ctx context.Context, changer rails.Sub
 // absentProration keeps a submitted charge unresolved without a definitive
 // provider outcome. Empty Query history cannot establish non-execution, even
 // after the settle delay; a positively observed refused sale can settle it.
-func (h *NMITierChangeAdapter) absentProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, checkoutRail rails.CardCheckoutAdapter, target rails.PSPTarget, step *nmiUpgradeStep, save func(string, any) error, evidence func() map[string]any) intents.Outcome {
+func (h *NMITierChangeAdapter) absentProration(ctx context.Context, in gen.BillingAction, p subscriptions.NMIUpgradePayload, checkoutRail rails.CardCheckoutAdapter, target rails.PSPTarget, step *nmiUpgradeStep, save func(string, any) error, evidence func() map[string]any) intents.Outcome {
 	if h.Collector.now().Before(step.SubmittedAt.Add(intents.LostSubmissionSettle)) {
 		return intents.Ambiguous("tier change proration receipt is not yet visible")
 	}
@@ -536,7 +536,7 @@ func (h *NMITierChangeAdapter) clearItem(ctx context.Context, merchantID uuid.UU
 	return err
 }
 
-func (h *NMITierChangeAdapter) raiseProrationUnresolved(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, reason string) error {
+func (h *NMITierChangeAdapter) raiseProrationUnresolved(ctx context.Context, in gen.BillingAction, p subscriptions.NMIUpgradePayload, reason string) error {
 	raw, _ := json.Marshal(map[string]any{"operation_id": in.ID.String(), "subscription_id": billing.SubscriptionID(p.OldSubscriptionID).String(), "order_id": in.ID.String(), "reason": reason})
 	action := fmt.Sprintf("A tier change charge (order %s) cannot be settled from NMI: %s. Nothing further is charged while this stands. Confirm at NMI, then run `openrails intents resolve --intent %s --step proration --receipt <transaction id>` if it was charged. An empty provider lookup cannot establish non-execution.", in.ID, reason, in.ID)
 	wctx, cancel := intents.LedgerWriteContext(ctx)
@@ -546,7 +546,7 @@ func (h *NMITierChangeAdapter) raiseProrationUnresolved(ctx context.Context, in 
 	return err
 }
 
-func (h *NMITierChangeAdapter) raiseUpdateStuck(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, cause error) error {
+func (h *NMITierChangeAdapter) raiseUpdateStuck(ctx context.Context, in gen.BillingAction, p subscriptions.NMIUpgradePayload, cause error) error {
 	raw, _ := json.Marshal(map[string]any{"operation_id": in.ID.String(), "subscription_id": billing.SubscriptionID(p.OldSubscriptionID).String(),
 		"rail_subscription_id": p.OldProviderSubscriptionID, "action": p.Action, "error": cause.Error()})
 	action := "A tier change could not move the NMI schedule to its new amount; NMI still bills the previous amount. If the schedule is on a named NMI plan, link the target price to an NMI plan of the same amount and cycle; the operation keeps retrying and completes once NMI accepts the change."
@@ -559,7 +559,7 @@ func (h *NMITierChangeAdapter) raiseUpdateStuck(ctx context.Context, in gen.Bill
 
 // Resolve accepts exact provider evidence for a submitted proration that has
 // no receipt; the verifier then converges through the same path.
-func (h *NMITierChangeAdapter) Resolve(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *NMITierChangeAdapter) Resolve(ctx context.Context, in gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	if h.Collector == nil || h.Collector.deps.lifecycle == nil {
 		return intents.Outcome{}, errors.New("tier change lifecycle unavailable")
 	}
@@ -618,7 +618,7 @@ func (h *NMITierChangeAdapter) Resolve(ctx context.Context, in gen.BillingProvid
 // period end: an upgrade switches price, product and access now; its qualified
 // proration is already recorded. A downgrade schedules the price for the renewal NMI
 // already bills at the new amount.
-func (h *NMITierChangeAdapter) finalize(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, outcome intents.Outcome) error {
+func (h *NMITierChangeAdapter) finalize(ctx context.Context, in gen.BillingAction, p subscriptions.NMIUpgradePayload, outcome intents.Outcome) error {
 	database := h.Collector.deps.db
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := database.NewWithPgxTx(tx)
@@ -661,7 +661,7 @@ func (h *NMITierChangeAdapter) finalize(ctx context.Context, in gen.BillingProvi
 
 // recordPaidProration commits only provider-confirmed money. It grants no new
 // tier access and does not depend on the schedule write succeeding first.
-func (h *NMITierChangeAdapter) recordPaidProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, receipt intents.CollectedReceipt) error {
+func (h *NMITierChangeAdapter) recordPaidProration(ctx context.Context, in gen.BillingAction, p subscriptions.NMIUpgradePayload, receipt intents.CollectedReceipt) error {
 	if err := receipt.Validate(in); err != nil {
 		return err
 	}
@@ -706,7 +706,7 @@ func (h *NMITierChangeAdapter) recordPaidProration(ctx context.Context, in gen.B
 
 // The accepted operation is the adjustment bill identity; the provider sale
 // is its payment. A zero-price downgrade records terms without invented money.
-func acceptedNMIChangeBill(in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, customer uuid.UUID, payment *models.Payment) observed.Bill {
+func acceptedNMIChangeBill(in gen.BillingAction, p subscriptions.NMIUpgradePayload, customer uuid.UUID, payment *models.Payment) observed.Bill {
 	var interval *int
 	if p.RecurringIntervalHours > 0 {
 		interval = &p.RecurringIntervalHours
@@ -724,7 +724,7 @@ func acceptedNMIChangeBill(in gen.BillingProviderIntent, p subscriptions.NMIUpgr
 // nmiUpgradeTierChangeResponse renders an NMI upgrade (tierChangeResponse).
 // While unresolved it names the predecessor the operation owns; once
 // committed, the successor.
-func nmiUpgradeTierChangeResponse(in gen.BillingProviderIntent, priceID billing.PriceID) (*TierChangeResponse, error) {
+func nmiUpgradeTierChangeResponse(in gen.BillingAction, priceID billing.PriceID) (*TierChangeResponse, error) {
 	var p subscriptions.NMIUpgradePayload
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return nil, err
@@ -767,13 +767,13 @@ func nmiUpgradeTierChangeResponse(in gen.BillingProviderIntent, priceID billing.
 	}
 }
 
-func (h *NMITierChangeAdapter) terminal(ctx context.Context, in gen.BillingProviderIntent, outcome intents.Outcome) intents.Outcome {
+func (h *NMITierChangeAdapter) terminal(ctx context.Context, in gen.BillingAction, outcome intents.Outcome) intents.Outcome {
 	return commitTierRefusal(ctx, h.Collector.deps.db, in, outcome, h.Collector.now())
 }
 
 // recordProration records a refused proration charge; an approved one is
 // recorded separately from its qualified receipt before the tier changes.
-func (h *NMITierChangeAdapter) recordProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, a payments.Attempt) error {
+func (h *NMITierChangeAdapter) recordProration(ctx context.Context, in gen.BillingAction, p subscriptions.NMIUpgradePayload, a payments.Attempt) error {
 	customer, err := customerIDFromUser(p.UserID)
 	if err != nil {
 		return err
@@ -782,7 +782,7 @@ func (h *NMITierChangeAdapter) recordProration(ctx context.Context, in gen.Billi
 	return recordProrationAttempt(ctx, database, in, p, customer, a, h.Collector.now())
 }
 
-func recordProrationAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, customer uuid.UUID, a payments.Attempt, at time.Time) error {
+func recordProrationAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p subscriptions.NMIUpgradePayload, customer uuid.UUID, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, customer, *in.PspID, in.Rail
 	a.Kind, a.Owner, a.At, a.Target, a.Step = payments.AttemptKindUpgrade, payments.OwnerNMISchedule, at, p.PriceID.String(), "proration"
 	a.Amount, a.Currency, a.TokenType = p.ProrationAmount, p.Currency, charge.TokenTypePSPToken

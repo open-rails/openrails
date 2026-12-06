@@ -13,7 +13,7 @@ import (
 )
 
 const getConflictingInitialEnrollmentOperation = `-- name: GetConflictingInitialEnrollmentOperation :one
-SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.customer_id, i.invoice_id, i.checkout_session_id, i.amount, i.currency, i.reference, i.transaction_id, i.rail_state, i.bound_at, i.claim_token, i.irreversible FROM billing.provider_intents i
+SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payment_method_id, i.customer_id, i.invoice_id, i.amount, i.currency, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.claim_token, i.irreversible, i.category FROM billing.actions i
 JOIN billing.products accepted ON accepted.merchant_id=i.merchant_id AND accepted.id=$1::uuid
 JOIN billing.products existing ON existing.merchant_id=i.merchant_id AND existing.id::text=i.payload->'terms'->>'product_id'
 WHERE i.merchant_id=$2::uuid AND i.intent_type='initial_membership'
@@ -29,9 +29,9 @@ type GetConflictingInitialEnrollmentOperationParams struct {
 	CustomerID uuid.UUID
 }
 
-func (q *Queries) GetConflictingInitialEnrollmentOperation(ctx context.Context, arg GetConflictingInitialEnrollmentOperationParams) (BillingProviderIntent, error) {
+func (q *Queries) GetConflictingInitialEnrollmentOperation(ctx context.Context, arg GetConflictingInitialEnrollmentOperationParams) (BillingAction, error) {
 	row := q.db.QueryRow(ctx, getConflictingInitialEnrollmentOperation, arg.ProductID, arg.MerchantID, arg.CustomerID)
-	var i BillingProviderIntent
+	var i BillingAction
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
@@ -40,6 +40,11 @@ func (q *Queries) GetConflictingInitialEnrollmentOperation(ctx context.Context, 
 		&i.SubscriptionID,
 		&i.PaymentID,
 		&i.PriceID,
+		&i.PaymentMethodID,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.Amount,
+		&i.Currency,
 		&i.Payload,
 		&i.IdempotencyKey,
 		&i.Status,
@@ -69,17 +74,9 @@ func (q *Queries) GetConflictingInitialEnrollmentOperation(ctx context.Context, 
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
-		&i.CustomerID,
-		&i.InvoiceID,
-		&i.CheckoutSessionID,
-		&i.Amount,
-		&i.Currency,
-		&i.Reference,
-		&i.TransactionID,
-		&i.RailState,
-		&i.BoundAt,
 		&i.ClaimToken,
 		&i.Irreversible,
+		&i.Category,
 	)
 	return i, err
 }

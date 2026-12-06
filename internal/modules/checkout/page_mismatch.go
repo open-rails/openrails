@@ -37,7 +37,7 @@ var pageFailure = &billing.PaymentFailure{Reason: billing.DeclineProcessingError
 // than its collection froze, in one transaction: the payment, at what Stripe
 // took, beside its payable, which it does not pay; the payable takes another
 // payment; an incident recommends the refund. A replay records nothing.
-func (s *Collector) holdMismatchedPage(ctx context.Context, attempt gen.BillingProviderIntent, paymentID uuid.UUID, sessionID, paymentIntent, transaction, currency string, amountMinor int64) error {
+func (s *Collector) holdMismatchedPage(ctx context.Context, attempt gen.BillingPaymentCollection, paymentID uuid.UUID, sessionID, paymentIntent, transaction, currency string, amountMinor int64) error {
 	paid := moneyutil.NormalizeCurrency(currency)
 	amount, err := moneyutil.RailMinorToNative(paid, moneyutil.Cents(amountMinor))
 	if moneyutil.RequireFiatCurrency(paid) != nil || err != nil || amountMinor < 0 {
@@ -80,7 +80,7 @@ func (s *Collector) holdMismatchedPage(ctx context.Context, attempt gen.BillingP
 // refuseUnrecordablePage closes a page whose money no payment can hold at
 // its scale: the payable takes another payment, and a repair asks for the
 // refund at Stripe.
-func (s *Collector) refuseUnrecordablePage(ctx context.Context, attempt gen.BillingProviderIntent, sessionID, transaction string, refused error) error {
+func (s *Collector) refuseUnrecordablePage(ctx context.Context, attempt gen.BillingPaymentCollection, sessionID, transaction string, refused error) error {
 	return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.deps.db.NewWithPgxTx(tx)
 		if err := incidents.RecordLedgerRepair(ctx, d, s.now(), incidents.LedgerRepair{
@@ -100,7 +100,7 @@ func (s *Collector) refuseUnrecordablePage(ctx context.Context, attempt gen.Bill
 
 // reopenPayable ends a page collection that paid its payable nothing, in d's
 // transaction: the payable takes another payment.
-func (s *Collector) reopenPayable(ctx context.Context, d *db.DB, attempt gen.BillingProviderIntent, failure *billing.PaymentFailure) error {
+func (s *Collector) reopenPayable(ctx context.Context, d *db.DB, attempt gen.BillingPaymentCollection, failure *billing.PaymentFailure) error {
 	switch {
 	case attempt.CheckoutSessionID != nil && s.sessions != nil:
 		return s.sessions.Declined(ctx, d, *attempt.CheckoutSessionID, attempt.ID, failure)
@@ -112,7 +112,7 @@ func (s *Collector) reopenPayable(ctx context.Context, d *db.DB, attempt gen.Bil
 
 // raisePageMismatch is the payment's item under PageMismatch, whose approval
 // refunds it.
-func raisePageMismatch(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, attempt gen.BillingProviderIntent, payment *models.Payment, sessionID string) error {
+func raisePageMismatch(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, attempt gen.BillingPaymentCollection, payment *models.Payment, sessionID string) error {
 	pay := billing.PaymentID(payment.ID)
 	kind, key, id := "invoice", "invoice_id", ""
 	if attempt.CheckoutSessionID != nil {
@@ -121,19 +121,20 @@ func raisePageMismatch(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 		id = billing.InvoiceID(*attempt.InvoiceID).String()
 	}
 	action := fmt.Sprintf("Stripe Checkout Session %s took %s for %s %s, whose total is %s. Payment %s is recorded and paid nothing; the customer can pay the total again. Refund it (refund_charge), or dismiss it once you have settled it with the customer.",
-		sessionID, moneyutil.FormatAmount(payment.Amount, payment.Currency), kind, id, moneyutil.FormatAmount(*attempt.Amount, *attempt.Currency), pay)
+		sessionID, moneyutil.FormatAmount(payment.Amount, payment.Currency), kind, id, moneyutil.FormatAmount(attempt.Amount, attempt.Currency), pay)
 	evidence := map[string]any{
 		"payment_id": pay.String(), key: id, "customer_id": payment.CustomerID.String(),
 		"stripe_checkout_session_id": sessionID, "transaction_id": payment.TransactionID,
 		"amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
-		"expected_amount": strconv.FormatInt(*attempt.Amount, 10), "expected_currency": *attempt.Currency,
+		"expected_amount": strconv.FormatInt(attempt.Amount, 10), "expected_currency": attempt.Currency,
 		recommend.EvidenceKey: recommend.RefundChargeRec(pay, 0, billing.RefundOther).Map(),
 	}
 	raw, err := json.Marshal(evidence)
 	if err != nil {
 		return err
 	}
-	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, PSP: attempt.PspID, Type: incidents.ChargeUnexpected, Subject: PageMismatch,
+	psp := attempt.PspID
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, PSP: &psp, Type: incidents.ChargeUnexpected, Subject: PageMismatch,
 		Severity: incidents.Critical, Action: action, Evidence: raw}, incidents.Item{Key: payment.ID.String(), Body: raw})
 	return err
 }

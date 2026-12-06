@@ -123,7 +123,7 @@ func (h *Handler) Hint(ctx context.Context, subscriptionID, priceID uuid.UUID, s
 	return nil, refused
 }
 
-func pspOf(row gen.BillingProviderIntent) uuid.UUID {
+func pspOf(row gen.BillingAction) uuid.UUID {
 	if row.PspID == nil {
 		return uuid.Nil
 	}
@@ -150,7 +150,7 @@ func (h *Handler) settle(ctx context.Context, c solanasubs.Change, signature str
 }
 
 // CheckRelevance ends a change whose transaction was proven never to land.
-func (h *Handler) CheckRelevance(_ context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *Handler) CheckRelevance(_ context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	if _, err := solanasubs.DecodeChange(intent); err != nil {
 		return intents.SupersededBy("unusable Solana plan change: " + err.Error()), nil
 	}
@@ -163,7 +163,7 @@ func (h *Handler) CheckRelevance(_ context.Context, intent gen.BillingProviderIn
 // Execute reads the chain for the change's transaction. Found and qualified,
 // the change is settled; proven never to have landed, it is released; anything
 // else waits for the next look.
-func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *Handler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	if h.Chain == nil || h.Lifecycle == nil || h.Store == nil {
 		return intents.Parked("solana plan change not fully wired (no chain reader/lifecycle)")
 	}
@@ -212,7 +212,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 
 // Verify is the same read: a change sends nothing, so there is nothing to
 // resolve before looking again.
-func (h *Handler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *Handler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	outcome := h.Execute(ctx, intent)
 	if outcome.Class == intents.OutcomeParked {
 		return intents.Retryable(outcome.Reason)

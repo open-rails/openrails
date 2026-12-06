@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 )
 
-func (s *Collector) settleCollection(ctx context.Context, d *db.DB, collection gen.BillingProviderIntent, charge invoices.Charge) (invoices.Outcome, error) {
+func (s *Collector) settleCollection(ctx context.Context, d *db.DB, collection gen.BillingPaymentCollection, charge invoices.Charge) (invoices.Outcome, error) {
 	if collection.CheckoutSessionID != nil && s.sessions != nil {
 		return s.sessions.Settle(ctx, d, *collection.CheckoutSessionID, &charge)
 	}
@@ -22,17 +22,16 @@ func (s *Collector) settleCollection(ctx context.Context, d *db.DB, collection g
 	return "", errors.New("collection payable is unavailable")
 }
 
-// pspOf and customerOf are a collection's PSP and customer, which every
-// collection has (provider_intents_collection_check).
-func pspOf(c gen.BillingProviderIntent) uuid.UUID      { return models.DerefUUID(c.PspID) }
-func customerOf(c gen.BillingProviderIntent) uuid.UUID { return models.DerefUUID(c.CustomerID) }
+// pspOf and customerOf are a collection's PSP and customer.
+func pspOf(c gen.BillingPaymentCollection) uuid.UUID      { return c.PspID }
+func customerOf(c gen.BillingPaymentCollection) uuid.UUID { return c.CustomerID }
 
 // stripeCheckoutCollection reports a collection paid on Stripe Checkout.
-func stripeCheckoutCollection(c gen.BillingProviderIntent) bool {
-	return c.IntentType == models.CollectionStripeCheckout
+func stripeCheckoutCollection(c gen.BillingPaymentCollection) bool {
+	return c.CollectionType == models.CollectionStripeCheckout
 }
 
 // ccbillCollection reports a collection paid on a CCBill FlexForm.
-func ccbillCollection(c gen.BillingProviderIntent) bool {
-	return c.IntentType == models.CollectionCCBillFlexForm
+func ccbillCollection(c gen.BillingPaymentCollection) bool {
+	return c.CollectionType == models.CollectionCCBillFlexForm
 }

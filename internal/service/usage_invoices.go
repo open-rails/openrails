@@ -58,7 +58,7 @@ func (s *Service) payUsage(ctx context.Context, actor InvoiceActor, invoice *inv
 
 // collectionCharge is how an invoice collection ended: failed, and whether
 // the card was declined.
-func collectionCharge(op gen.BillingProviderIntent) checkout.InvoiceCharge {
+func collectionCharge(op gen.BillingAction) checkout.InvoiceCharge {
 	if op.Status != intents.StatusFailedTerminal {
 		return checkout.InvoiceCharge{}
 	}

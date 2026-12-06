@@ -204,7 +204,7 @@ func NMIDeleteQueued(ctx context.Context, d *db.DB, sub *models.Subscription) (b
 	if err != nil {
 		return false, fmt.Errorf("read NMI delete of %s: %w", sub.ID, err)
 	}
-	return in.Status != StatusSuperseded && in.Status != StatusExpired, nil
+	return in.Status != StatusSuperseded && in.Status != StatusDiscarded && in.Status != StatusExpired, nil
 }
 
 // CancelNMIDelete supersedes any live deferred-delete intent for the
@@ -230,11 +230,11 @@ func (s *ProviderCancelScheduler) CancelNMIDelete(ctx context.Context, userID st
 // ReleaseProviderStop clears the slot hold once the provider stop of the
 // intent's subscription is verified. It owns only the marker of that exact
 // provider target.
-func ReleaseProviderStop(ctx context.Context, d *db.DB, intent gen.BillingProviderIntent, railSubscriptionID string, now time.Time) error {
+func ReleaseProviderStop(ctx context.Context, d *db.DB, intent gen.BillingAction, railSubscriptionID string, now time.Time) error {
 	return releaseProviderStop(ctx, d, intent, railSubscriptionID, now)
 }
 
-func releaseProviderStop(ctx context.Context, d *db.DB, intent gen.BillingProviderIntent, railSubscriptionID string, now time.Time) error {
+func releaseProviderStop(ctx context.Context, d *db.DB, intent gen.BillingAction, railSubscriptionID string, now time.Time) error {
 	if intent.SubscriptionID == nil || intent.PspID == nil || railSubscriptionID == "" {
 		return nil
 	}

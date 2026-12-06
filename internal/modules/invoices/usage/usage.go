@@ -243,7 +243,7 @@ func StartCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, 
 	}
 	// Collecting an uncollectible invoice reopens it.
 	after := invoice
-	after.Status, after.OperationID = string(billing.InvoiceOpen), &operation
+	after.Status, after.CollectionID = string(billing.InvoiceOpen), &operation
 	return changed(ctx, d, invoice, after, now)
 }
 

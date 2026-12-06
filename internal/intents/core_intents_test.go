@@ -25,17 +25,17 @@ type stubRefundAdapter struct {
 
 func (s *stubRefundAdapter) Rail() string                { return s.rail }
 func (s *stubRefundAdapter) KeepRelevantAfterSend() bool { return s.keepAfter }
-func (s *stubRefundAdapter) BeforeFence(context.Context, gen.BillingProviderIntent, RefundPayload) (any, *Outcome) {
+func (s *stubRefundAdapter) BeforeFence(context.Context, gen.BillingAction, RefundPayload) (any, *Outcome) {
 	return nil, nil
 }
-func (s *stubRefundAdapter) Send(context.Context, gen.BillingProviderIntent, RefundPayload, SendFence, any) Outcome {
+func (s *stubRefundAdapter) Send(context.Context, gen.BillingAction, RefundPayload, SendFence, any) Outcome {
 	return Succeeded(nil)
 }
-func (s *stubRefundAdapter) Verify(context.Context, gen.BillingProviderIntent, RefundPayload) Outcome {
+func (s *stubRefundAdapter) Verify(context.Context, gen.BillingAction, RefundPayload) Outcome {
 	s.verifyCalls++
 	return Succeeded(map[string]any{"rail": s.rail})
 }
-func (s *stubRefundAdapter) Resolve(context.Context, gen.BillingProviderIntent, RefundPayload, Resolution) (Outcome, error) {
+func (s *stubRefundAdapter) Resolve(context.Context, gen.BillingAction, RefundPayload, Resolution) (Outcome, error) {
 	return s.resolveOut, nil
 }
 
@@ -51,16 +51,16 @@ func TestRefundHandlerDispatchAndCapabilities(t *testing.T) {
 	if keepPayload, keepEvidence := h.PrunePolicy(); !keepPayload || keepEvidence {
 		t.Fatalf("PrunePolicy() = (%v, %v), want (true, false)", keepPayload, keepEvidence)
 	}
-	if !h.SupportsResolve(gen.BillingProviderIntent{IntentType: TypeRefund, Rail: "nmi"}) {
+	if !h.SupportsResolve(gen.BillingAction{IntentType: TypeRefund, Rail: "nmi"}) {
 		t.Fatal("expected SupportsResolve true for registered rail")
 	}
-	if h.SupportsResolve(gen.BillingProviderIntent{IntentType: TypeRefund, Rail: "solana"}) {
+	if h.SupportsResolve(gen.BillingAction{IntentType: TypeRefund, Rail: "solana"}) {
 		t.Fatal("expected SupportsResolve false for unregistered rail")
 	}
 
 	sentAt := now.Format(time.RFC3339Nano)
 	ev, _ := json.Marshal(map[string]any{refundSentKey: sentAt})
-	in := gen.BillingProviderIntent{IntentType: TypeRefund, Rail: "ccbill", ResultEvidence: ev}
+	in := gen.BillingAction{IntentType: TypeRefund, Rail: "ccbill", ResultEvidence: ev}
 
 	if got, ok := h.SubmittedAt(in); !ok || !got.Equal(now) {
 		t.Fatalf("SubmittedAt() = (%v, %v), want (%v, true)", got, ok, now)
@@ -80,11 +80,11 @@ func TestRefundHandlerDispatchAndCapabilities(t *testing.T) {
 		Currency:          "USD",
 		ProviderTarget:    "txn_1",
 	})
-	out := h.Verify(t.Context(), gen.BillingProviderIntent{IntentType: TypeRefund, Rail: "nmi", Payload: payload})
+	out := h.Verify(t.Context(), gen.BillingAction{IntentType: TypeRefund, Rail: "nmi", Payload: payload})
 	if out.Class != OutcomeSucceeded || nmiStub.verifyCalls != 1 {
 		t.Fatalf("Verify(nmi) = %+v (calls=%d)", out, nmiStub.verifyCalls)
 	}
-	if out := h.Verify(t.Context(), gen.BillingProviderIntent{IntentType: TypeRefund, Rail: "unknown", Payload: payload}); out.Class != OutcomeTerminal {
+	if out := h.Verify(t.Context(), gen.BillingAction{IntentType: TypeRefund, Rail: "unknown", Payload: payload}); out.Class != OutcomeTerminal {
 		t.Fatalf("Verify(unknown) = %+v, want terminal", out)
 	}
 }
@@ -118,19 +118,19 @@ func (s *stubMethodDeleteAdapter) Rails() []string { return s.rails }
 func (*stubMethodDeleteAdapter) Refuse(context.Context, *models.PaymentMethod) error {
 	return nil
 }
-func (*stubMethodDeleteAdapter) Admit(context.Context, *Store, *models.PaymentMethod) (gen.BillingProviderIntent, error) {
-	return gen.BillingProviderIntent{}, nil
+func (*stubMethodDeleteAdapter) Admit(context.Context, *Store, *models.PaymentMethod) (gen.BillingAction, error) {
+	return gen.BillingAction{}, nil
 }
-func (*stubMethodDeleteAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (Relevance, error) {
+func (*stubMethodDeleteAdapter) CheckRelevance(context.Context, gen.BillingAction) (Relevance, error) {
 	return StillRelevant(), nil
 }
-func (*stubMethodDeleteAdapter) Execute(context.Context, gen.BillingProviderIntent) Outcome {
+func (*stubMethodDeleteAdapter) Execute(context.Context, gen.BillingAction) Outcome {
 	return Succeeded(nil)
 }
-func (*stubMethodDeleteAdapter) Verify(context.Context, gen.BillingProviderIntent) Outcome {
+func (*stubMethodDeleteAdapter) Verify(context.Context, gen.BillingAction) Outcome {
 	return Succeeded(nil)
 }
-func (*stubMethodDeleteAdapter) ValidateRequest(in gen.BillingProviderIntent) error {
+func (*stubMethodDeleteAdapter) ValidateRequest(in gen.BillingAction) error {
 	var p struct {
 		CustomerID      uuid.UUID `json:"customer_id"`
 		PaymentMethodID uuid.UUID `json:"payment_method_id"`
@@ -140,14 +140,14 @@ func (*stubMethodDeleteAdapter) ValidateRequest(in gen.BillingProviderIntent) er
 	}
 	return nil
 }
-func (*stubMethodDeleteAdapter) MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool {
+func (*stubMethodDeleteAdapter) MatchesCard(in gen.BillingAction, pm *models.PaymentMethod) bool {
 	var p struct {
 		CustomerID      uuid.UUID `json:"customer_id"`
 		PaymentMethodID uuid.UUID `json:"payment_method_id"`
 	}
 	return json.Unmarshal(in.Payload, &p) == nil && p.PaymentMethodID == pm.ID && p.CustomerID == pm.CustomerID
 }
-func (*stubMethodDeleteAdapter) TargetCard(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, bool) {
+func (*stubMethodDeleteAdapter) TargetCard(in gen.BillingAction) (uuid.UUID, uuid.UUID, bool) {
 	var p struct {
 		CustomerID      uuid.UUID `json:"customer_id"`
 		PaymentMethodID uuid.UUID `json:"payment_method_id"`
@@ -157,7 +157,7 @@ func (*stubMethodDeleteAdapter) TargetCard(in gen.BillingProviderIntent) (uuid.U
 	}
 	return p.PaymentMethodID, p.CustomerID, true
 }
-func (*stubMethodDeleteAdapter) ValidateArchived(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+func (*stubMethodDeleteAdapter) ValidateArchived(in gen.BillingAction) (uuid.UUID, uuid.UUID, error) {
 	var p struct {
 		CustomerID      uuid.UUID `json:"customer_id"`
 		PaymentMethodID uuid.UUID `json:"payment_method_id"`
@@ -172,10 +172,10 @@ type stubResolvableMethodDeleteAdapter struct {
 	stubMethodDeleteAdapter
 }
 
-func (*stubResolvableMethodDeleteAdapter) Resolve(context.Context, gen.BillingProviderIntent, Resolution) (Outcome, error) {
+func (*stubResolvableMethodDeleteAdapter) Resolve(context.Context, gen.BillingAction, Resolution) (Outcome, error) {
 	return Succeeded(nil), nil
 }
-func (*stubResolvableMethodDeleteAdapter) ResolveUnsent(context.Context, gen.BillingProviderIntent, Resolution) (Outcome, error) {
+func (*stubResolvableMethodDeleteAdapter) ResolveUnsent(context.Context, gen.BillingAction, Resolution) (Outcome, error) {
 	return Succeeded(nil), nil
 }
 
@@ -191,22 +191,22 @@ func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
 		t.Fatalf("ManualPaymentMethodDeleteTypes() = %v, want [%s]", got, TypeMethodDelete)
 	}
 
-	nmiRow := gen.BillingProviderIntent{IntentType: TypeMethodDelete, Rail: string(models.RailNMI)}
+	nmiRow := gen.BillingAction{IntentType: TypeMethodDelete, Rail: string(models.RailNMI)}
 	if !h.SupportsResolve(nmiRow) || !h.SupportsUnsentResolve(nmiRow) {
 		t.Fatal("NMI method_delete must support both unknown and unsent operator resolution")
 	}
 	for _, rail := range []string{models.CustodianHyperSwitch, models.CustodianPlatform, models.CustodianBasisTheory, "unknown"} {
-		row := gen.BillingProviderIntent{IntentType: TypeMethodDelete, Rail: rail}
+		row := gen.BillingAction{IntentType: TypeMethodDelete, Rail: rail}
 		if h.SupportsResolve(row) || h.SupportsUnsentResolve(row) {
 			t.Fatalf("rail %q method_delete must not claim operator resolution support", rail)
 		}
 	}
 
 	reason := NMIDeleteOriginalVaultMissing
-	if !RemovalNeedsSupport(gen.BillingProviderIntent{IntentType: TypeMethodDelete, Rail: string(models.RailNMI), Status: StatusFailedRetryable, LastFailureReason: &reason}) {
+	if !RemovalNeedsSupport(gen.BillingAction{IntentType: TypeMethodDelete, Rail: string(models.RailNMI), Status: StatusFailedRetryable, LastFailureReason: &reason}) {
 		t.Fatal("expected NMI method_delete with missing-vault reason to need support")
 	}
-	if RemovalNeedsSupport(gen.BillingProviderIntent{IntentType: TypeMethodDelete, Rail: models.CustodianHyperSwitch, Status: StatusFailedRetryable, LastFailureReason: &reason}) {
+	if RemovalNeedsSupport(gen.BillingAction{IntentType: TypeMethodDelete, Rail: models.CustodianHyperSwitch, Status: StatusFailedRetryable, LastFailureReason: &reason}) {
 		t.Fatal("non-NMI method_delete must never report RemovalNeedsSupport")
 	}
 
@@ -219,7 +219,7 @@ func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
 		"payment_method_id": pmid,
 	})
 	platEvidence, _ := json.Marshal(map[string]any{"verified_absent": true, "vendor_method_id": "tok_123"})
-	platRow := gen.BillingProviderIntent{
+	platRow := gen.BillingAction{
 		ID:             uuid.New(),
 		MerchantID:     mid,
 		IntentType:     TypeMethodDelete,
@@ -254,14 +254,14 @@ type stubCancelAdapter struct {
 }
 
 func (s *stubCancelAdapter) Rail() string { return s.rail }
-func (s *stubCancelAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (Relevance, error) {
+func (s *stubCancelAdapter) CheckRelevance(context.Context, gen.BillingAction) (Relevance, error) {
 	return StillRelevant(), nil
 }
-func (s *stubCancelAdapter) Execute(context.Context, gen.BillingProviderIntent) Outcome {
+func (s *stubCancelAdapter) Execute(context.Context, gen.BillingAction) Outcome {
 	s.execCalls++
 	return Succeeded(map[string]any{"rail": s.rail})
 }
-func (s *stubCancelAdapter) Verify(context.Context, gen.BillingProviderIntent) Outcome {
+func (s *stubCancelAdapter) Verify(context.Context, gen.BillingAction) Outcome {
 	s.verifyCalls++
 	return Succeeded(map[string]any{"rail": s.rail})
 }
@@ -275,16 +275,16 @@ func TestProviderCancelHandlerArmingAndBreaker(t *testing.T) {
 	if h.Type() != TypeProviderCancel {
 		t.Fatalf("Type() = %q, want %q", h.Type(), TypeProviderCancel)
 	}
-	if out := h.Execute(t.Context(), gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "stripe"}); out.Class != OutcomeSucceeded || stripeStub.execCalls != 1 {
+	if out := h.Execute(t.Context(), gen.BillingAction{IntentType: TypeProviderCancel, Rail: "stripe"}); out.Class != OutcomeSucceeded || stripeStub.execCalls != 1 {
 		t.Fatalf("Execute(stripe) = %+v (calls=%d)", out, stripeStub.execCalls)
 	}
-	if out := h.Execute(t.Context(), gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "unknown"}); out.Class != OutcomeParked {
+	if out := h.Execute(t.Context(), gen.BillingAction{IntentType: TypeProviderCancel, Rail: "unknown"}); out.Class != OutcomeParked {
 		t.Fatalf("Execute(unknown) = %+v, want parked", out)
 	}
-	if out := h.Verify(t.Context(), gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "ccbill"}); out.Class != OutcomeSucceeded || ccbillStub.verifyCalls != 1 {
+	if out := h.Verify(t.Context(), gen.BillingAction{IntentType: TypeProviderCancel, Rail: "ccbill"}); out.Class != OutcomeSucceeded || ccbillStub.verifyCalls != 1 {
 		t.Fatalf("Verify(ccbill) = %+v (calls=%d)", out, ccbillStub.verifyCalls)
 	}
-	if out := h.Verify(t.Context(), gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "unknown"}); out.Class != OutcomeAmbiguous {
+	if out := h.Verify(t.Context(), gen.BillingAction{IntentType: TypeProviderCancel, Rail: "unknown"}); out.Class != OutcomeAmbiguous {
 		t.Fatalf("Verify(unknown) = %+v, want ambiguous", out)
 	}
 
@@ -300,17 +300,17 @@ func TestProviderCancelHandlerArmingAndBreaker(t *testing.T) {
 	// Destructive arming holds NMI and CCBill system cancels, never Stripe cancels.
 	subID, pspID, mid, cid := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	actor := cid.String()
-	if !WaitsOnArming(gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "nmi", Origin: string(OriginSystem)}) {
+	if !WaitsOnArming(gen.BillingAction{IntentType: TypeProviderCancel, Rail: "nmi", Origin: string(OriginSystem)}) {
 		t.Fatal("expected NMI system provider_cancel to wait on destructive arming")
 	}
-	if !WaitsOnArming(gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "ccbill", Origin: string(OriginSystem)}) {
+	if !WaitsOnArming(gen.BillingAction{IntentType: TypeProviderCancel, Rail: "ccbill", Origin: string(OriginSystem)}) {
 		t.Fatal("expected CCBill system provider_cancel to wait on destructive arming")
 	}
-	if WaitsOnArming(gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "stripe", Origin: string(OriginSystem)}) {
+	if WaitsOnArming(gen.BillingAction{IntentType: TypeProviderCancel, Rail: "stripe", Origin: string(OriginSystem)}) {
 		t.Fatal("Stripe provider_cancel must NOT wait on destructive arming")
 	}
 	// Customer's own accepted cancel skips arming.
-	if WaitsOnArming(gen.BillingProviderIntent{
+	if WaitsOnArming(gen.BillingAction{
 		ID: uuid.New(), MerchantID: mid, IntentType: TypeProviderCancel, Rail: "nmi",
 		Origin: string(OriginUser), SubscriptionID: &subID, PspID: &pspID, Actor: &actor,
 	}) {
@@ -318,13 +318,13 @@ func TestProviderCancelHandlerArmingAndBreaker(t *testing.T) {
 	}
 	// Chargeback stop skips arming only for NMI provider-origin cancel with chargeback payload.
 	cbPayload, _ := json.Marshal(NMIDeletePayload{RailSubscriptionID: "sub_1", Chargeback: "dsp_123"})
-	if WaitsOnArming(gen.BillingProviderIntent{
+	if WaitsOnArming(gen.BillingAction{
 		IntentType: TypeProviderCancel, Rail: "nmi", Origin: string(OriginProvider),
 		SubscriptionID: &subID, Payload: cbPayload,
 	}) {
 		t.Fatal("NMI chargeback stop must not wait on arming")
 	}
-	if !WaitsOnArming(gen.BillingProviderIntent{
+	if !WaitsOnArming(gen.BillingAction{
 		IntentType: TypeProviderCancel, Rail: "ccbill", Origin: string(OriginProvider),
 		SubscriptionID: &subID, Payload: cbPayload,
 	}) {
@@ -360,13 +360,13 @@ type stubTierChangeAdapter struct {
 }
 
 func (s *stubTierChangeAdapter) Rail() string { return s.rail }
-func (s *stubTierChangeAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (Relevance, error) {
+func (s *stubTierChangeAdapter) CheckRelevance(context.Context, gen.BillingAction) (Relevance, error) {
 	return StillRelevant(), nil
 }
-func (s *stubTierChangeAdapter) Execute(context.Context, gen.BillingProviderIntent) Outcome {
+func (s *stubTierChangeAdapter) Execute(context.Context, gen.BillingAction) Outcome {
 	return Succeeded(map[string]any{"rail": s.rail})
 }
-func (s *stubTierChangeAdapter) Verify(context.Context, gen.BillingProviderIntent) Outcome {
+func (s *stubTierChangeAdapter) Verify(context.Context, gen.BillingAction) Outcome {
 	return Succeeded(map[string]any{"rail": s.rail})
 }
 func (s *stubTierChangeAdapter) Backoff(int32) time.Duration { return s.backoff }
@@ -381,7 +381,7 @@ type stubResolvableTierAdapter struct {
 	stubTierChangeAdapter
 }
 
-func (*stubResolvableTierAdapter) Resolve(context.Context, gen.BillingProviderIntent, Resolution) (Outcome, error) {
+func (*stubResolvableTierAdapter) Resolve(context.Context, gen.BillingAction, Resolution) (Outcome, error) {
 	return Succeeded(nil), nil
 }
 
@@ -389,7 +389,7 @@ type stubUnsentResolvableTierAdapter struct {
 	stubResolvableTierAdapter
 }
 
-func (*stubUnsentResolvableTierAdapter) ResolveUnsent(context.Context, gen.BillingProviderIntent, Resolution) (Outcome, error) {
+func (*stubUnsentResolvableTierAdapter) ResolveUnsent(context.Context, gen.BillingAction, Resolution) (Outcome, error) {
 	return Succeeded(nil), nil
 }
 
@@ -403,10 +403,10 @@ func TestTierChangeHandlerCapabilitiesAndGuards(t *testing.T) {
 		t.Fatalf("Type() = %q, want %q", h.Type(), TypeTierChange)
 	}
 
-	nmiRow := gen.BillingProviderIntent{IntentType: TypeTierChange, Rail: "nmi", Status: StatusPending}
-	stripeRow := gen.BillingProviderIntent{IntentType: TypeTierChange, Rail: "stripe", Status: StatusPending}
-	solanaRow := gen.BillingProviderIntent{IntentType: TypeTierChange, Rail: "solana", Status: StatusPending}
-	unknownRow := gen.BillingProviderIntent{IntentType: TypeTierChange, Rail: "unknown", Status: StatusPending}
+	nmiRow := gen.BillingAction{IntentType: TypeTierChange, Rail: "nmi", Status: StatusPending}
+	stripeRow := gen.BillingAction{IntentType: TypeTierChange, Rail: "stripe", Status: StatusPending}
+	solanaRow := gen.BillingAction{IntentType: TypeTierChange, Rail: "solana", Status: StatusPending}
+	unknownRow := gen.BillingAction{IntentType: TypeTierChange, Rail: "unknown", Status: StatusPending}
 
 	if keepPayload, keepEvidence := prunePolicyFor(h, nmiRow); !keepPayload || !keepEvidence {
 		t.Fatalf("PrunePolicyFor(nmi) = (%v, %v), want (true, true)", keepPayload, keepEvidence)

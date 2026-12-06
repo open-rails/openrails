@@ -74,7 +74,7 @@ func (s *solanaWorld) confirmChange(t *testing.T, sub *billing.Subscription, pri
 // changeOperations are the statuses of the pending-change operations, oldest first.
 func (s *solanaWorld) changeOperations(t *testing.T) []string {
 	t.Helper()
-	rows, err := s.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'tier_change' ORDER BY created_at, id")
+	rows, err := s.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{s.schema, "actions"}.Sanitize()+" WHERE intent_type = 'tier_change' ORDER BY created_at, id")
 	require.NoError(t, err)
 	statuses, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	require.NoError(t, err)
@@ -172,7 +172,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		require.Equal(t, []string{"succeeded"}, s.changeOperations(t))
 		var payloadPresent bool
 		require.NoError(t, s.pool.QueryRow(t.Context(),
-			"SELECT payload IS NOT NULL FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+			"SELECT payload IS NOT NULL FROM "+pgx.Identifier{s.schema, "actions"}.Sanitize()+
 				" WHERE intent_type = 'tier_change' AND rail = 'solana' AND status = 'succeeded'").Scan(&payloadPresent))
 		require.False(t, payloadPresent, "succeeded Solana tier_change prunes its payload")
 
@@ -329,7 +329,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
-		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+		operations := pgx.Identifier{s.schema, "actions"}.Sanitize()
 
 		// The wallet holds the transaction: no cancel ends the change.
 		change, tx := s.prepareChange(t, sub, gold)
@@ -473,7 +473,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 func (s *solanaWorld) pulls(t *testing.T, status string) int {
 	t.Helper()
 	var n int
-	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "actions"}.Sanitize()+
 		" WHERE intent_type = 'solana_pull' AND status = $1", status).Scan(&n))
 	return n
 }

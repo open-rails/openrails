@@ -669,7 +669,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		// One refund never goes out: a person cancels it while it waits. The
 		// delete and the other refund run.
 		var undone billing.ProviderOperationID
-		require.NoError(t, w.a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, w.a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND id = ANY($2) AND intent_type = 'refund' ORDER BY id LIMIT 1", w.a.alpha.MerchantID().UUID(), ids).Scan(&undone))
 		status, raw := w.a.request(t, http.MethodPost, "/v1/provider-operations/cancel", w.a.aliceToken,
 			billing.CancelProviderOperationsParams{IDs: []billing.ProviderOperationID{undone}, Reason: "refunded by hand"})

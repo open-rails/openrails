@@ -70,7 +70,7 @@ func (h *PriceMigrationPushHandler) Backoff(attempts int32) time.Duration {
 // schedule_tagged.
 func (h *PriceMigrationPushHandler) PrunePolicy() (bool, bool) { return false, true }
 
-func (h *PriceMigrationPushHandler) move(intent gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+func (h *PriceMigrationPushHandler) move(intent gen.BillingAction) (uuid.UUID, uuid.UUID, error) {
 	var p PriceMigrationPushPayload
 	if err := json.Unmarshal(intent.Payload, &p); err != nil || p.PriceMigrationID == uuid.Nil || intent.SubscriptionID == nil {
 		return uuid.Nil, uuid.Nil, errors.New("price migration push names no move")
@@ -80,7 +80,7 @@ func (h *PriceMigrationPushHandler) move(intent gen.BillingProviderIntent) (uuid
 
 // CheckRelevance: a canceled migration, or a subscriber gone from its
 // prices, needs no push.
-func (h *PriceMigrationPushHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (h *PriceMigrationPushHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error) {
 	migration, subscription, err := h.move(intent)
 	if err != nil {
 		return SupersededBy(err.Error()), nil
@@ -98,7 +98,7 @@ func (h *PriceMigrationPushHandler) CheckRelevance(ctx context.Context, intent g
 	return StillRelevant(), nil
 }
 
-func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.BillingAction) Outcome {
 	if h.Migrations == nil {
 		return Parked("price migrations are not wired")
 	}
@@ -177,6 +177,6 @@ func (h *PriceMigrationPushHandler) scheduleOwner(ctx context.Context, push, sub
 }
 
 // Verify: Execute never answers ambiguous; a push is retried.
-func (h *PriceMigrationPushHandler) Verify(context.Context, gen.BillingProviderIntent) Outcome {
+func (h *PriceMigrationPushHandler) Verify(context.Context, gen.BillingAction) Outcome {
 	return Retryable("a price migration push is retried, never verified")
 }

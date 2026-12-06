@@ -28,7 +28,7 @@ type enrollmentReceipt struct {
 	Facts   rails.EnrollmentEvidence `json:"facts"`
 }
 
-func NMIEnrollmentOrder(in gen.BillingProviderIntent) string {
+func NMIEnrollmentOrder(in gen.BillingAction) string {
 	if in.IntentType == subscriptions.TypeInitialMembership {
 		p, err := subscriptions.DecodeInitialMembershipPayload(in)
 		if err != nil {
@@ -47,7 +47,7 @@ type enrollmentTerms struct {
 	PlanPayments                                           *int
 }
 
-func decodeEnrollmentTerms(in gen.BillingProviderIntent) (enrollmentTerms, error) {
+func decodeEnrollmentTerms(in gen.BillingAction) (enrollmentTerms, error) {
 	if in.IntentType == subscriptions.TypeInitialMembership {
 		p, err := subscriptions.DecodeInitialMembershipPayload(in)
 		if err != nil {
@@ -64,7 +64,7 @@ func decodeEnrollmentTerms(in gen.BillingProviderIntent) (enrollmentTerms, error
 
 func (r NMIEnrollmentReceipt) SubscriptionID() string { return r.data.Facts.Subscription.ID }
 
-func (r NMIEnrollmentReceipt) Validate(in gen.BillingProviderIntent) error {
+func (r NMIEnrollmentReceipt) Validate(in gen.BillingAction) error {
 	p, err := decodeEnrollmentTerms(in)
 	if err != nil {
 		return err
@@ -112,7 +112,7 @@ func (r NMIEnrollmentReceipt) Validate(in gen.BillingProviderIntent) error {
 	return nil
 }
 
-func ReadNMIEnrollmentReceipt(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) (NMIEnrollmentReceipt, bool, error) {
+func ReadNMIEnrollmentReceipt(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, reference string) (NMIEnrollmentReceipt, bool, error) {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return NMIEnrollmentReceipt{}, false, err
@@ -149,7 +149,7 @@ func ReadNMIEnrollmentReceipt(ctx context.Context, in gen.BillingProviderIntent,
 	return receipt, true, nil
 }
 
-func LoadNMIEnrollmentReceipt(in gen.BillingProviderIntent) (NMIEnrollmentReceipt, bool, error) {
+func LoadNMIEnrollmentReceipt(in gen.BillingAction) (NMIEnrollmentReceipt, bool, error) {
 	var evidence map[string]json.RawMessage
 	if len(in.ResultEvidence) == 0 {
 		return NMIEnrollmentReceipt{}, false, nil
@@ -173,7 +173,7 @@ func LoadNMIEnrollmentReceipt(in gen.BillingProviderIntent) (NMIEnrollmentReceip
 	return receipt, true, receipt.Validate(in)
 }
 
-func (s *Store) RetainNMIEnrollmentReceipt(ctx context.Context, in gen.BillingProviderIntent, receipt NMIEnrollmentReceipt) (NMIEnrollmentReceipt, error) {
+func (s *Store) RetainNMIEnrollmentReceipt(ctx context.Context, in gen.BillingAction, receipt NMIEnrollmentReceipt) (NMIEnrollmentReceipt, error) {
 	if err := receipt.Validate(in); err != nil {
 		return NMIEnrollmentReceipt{}, err
 	}

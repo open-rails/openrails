@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 )
 
-func snapshotRebillPreparation(in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, remote nmiint.V5Subscription) (intents.RebillPreparation, error) {
+func snapshotRebillPreparation(in gen.BillingAction, p subscriptions.ManualRebillPayload, remote nmiint.V5Subscription) (intents.RebillPreparation, error) {
 	var out intents.RebillPreparation
 	if remote.ID != p.RailSubscriptionID || remote.CustomerVaultID != p.Instrument.RailCustomerRef || remote.Plan == nil || strings.TrimSpace(remote.NextBillingDate) == "" || strings.TrimSpace(remote.Plan.ID) == "" {
 		return out, errors.New("provider subscription does not match the accepted recurring obligation")
@@ -61,7 +61,7 @@ func snapshotRebillPreparation(in gen.BillingProviderIntent, p subscriptions.Man
 	return out, nil
 }
 
-func (h *ManualRebillHandler) prepareProvider(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, client *nmiint.NMIClient) error {
+func (h *ManualRebillHandler) prepareProvider(ctx context.Context, in gen.BillingAction, p subscriptions.ManualRebillPayload, client *nmiint.NMIClient) error {
 	accountMerchant, accountPSP := client.AccountIdentity()
 	if accountMerchant != in.MerchantID || accountPSP != *in.PspID {
 		return errors.New("rebill client is armed for another provider account")

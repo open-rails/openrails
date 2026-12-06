@@ -85,7 +85,7 @@ type fakeMigrationDBState struct {
 	toStripePrice  string
 	migration      gen.BillingPriceMigration
 	sub            gen.BillingSubscription
-	pushIntent     *gen.BillingProviderIntent
+	pushIntent     *gen.BillingAction
 	pushedStripe   []uuid.UUID
 	untagged       bool
 	txDepth        int
@@ -212,6 +212,8 @@ func (tx *fakeMigrationTx) Query(_ context.Context, sql string, args ...any) (pg
 		return &fakeRows{data: rows}, nil
 	case strings.Contains(sql, "ListPriceMigrationSources"):
 		return &fakeRows{data: [][]any{priceScanValues(tx.state.fromPrice)}}, nil
+	case strings.Contains(sql, "ListOpenHolds"):
+		return &fakeRows{}, nil
 	case strings.Contains(sql, "ListPriceKeyRevisions"):
 		return &fakeRows{}, nil
 	case strings.Contains(sql, "ListPricePSPBindings"):
@@ -325,13 +327,13 @@ func (tx *fakeMigrationTx) QueryRow(_ context.Context, sql string, args ...any) 
 			return &fakeRow{err: pgx.ErrNoRows}
 		}
 		return &fakeRow{values: providerIntentScanValues(*tx.state.pushIntent)}
-	case strings.Contains(sql, "EnqueueProviderIntent"):
+	case strings.Contains(sql, "EnqueueAction"):
 		intentType, _ := args[3].(string)
-		payload, _ := args[7].([]byte)
-		key, _ := args[8].(string)
-		origin, _ := args[10].(string)
+		payload, _ := args[12].([]byte)
+		key, _ := args[13].(string)
+		origin, _ := args[15].(string)
 		var originReason string
-		if ptr, ok := args[11].(*string); ok && ptr != nil {
+		if ptr, ok := args[16].(*string); ok && ptr != nil {
 			originReason = *ptr
 		}
 		tx.state.enqueued = append(tx.state.enqueued, enqueuedIntentCall{
@@ -361,16 +363,16 @@ func priceScanValues(p gen.BillingPrice) []any {
 	}
 }
 
-func providerIntentScanValues(i gen.BillingProviderIntent) []any {
+func providerIntentScanValues(i gen.BillingAction) []any {
 	return []any{
 		i.ID, i.MerchantID, i.Rail, i.IntentType, i.SubscriptionID, i.PaymentID, i.PriceID,
+		i.PaymentMethodID, i.CustomerID, i.InvoiceID, i.Amount, i.Currency,
 		i.Payload, i.IdempotencyKey, i.Status, i.Attempts, i.NextAttemptAt, i.LeaseExpiresAt,
 		i.Origin, i.OriginReason, i.Actor, i.LastFailureReason, i.ExpiresAt, i.ResultEvidence,
 		i.CreatedAt, i.ExecutedAt, i.UpdatedAt, i.PspID, i.CustodianID, i.Subject, i.Credential,
 		i.DestructiveActionID, i.SentAttempt, i.ApprovedAt, i.ApprovedBy, i.ApprovalReason,
-		i.CanceledAt, i.CanceledBy, i.CancelReason, i.AdmittedAt, i.BlockedBy, i.CustomerID,
-		i.InvoiceID, i.CheckoutSessionID, i.Amount, i.Currency, i.Reference, i.TransactionID,
-		i.RailState, i.BoundAt, i.ClaimToken, i.Irreversible,
+		i.CanceledAt, i.CanceledBy, i.CancelReason, i.AdmittedAt, i.BlockedBy,
+		i.ClaimToken, i.Irreversible, i.Category,
 	}
 }
 
@@ -602,7 +604,7 @@ func TestPriceMigrationCancelQueuesReleaseAndReleasesStripeSchedule(t *testing.T
 	require.Equal(t, string(intents.OriginAdmin), h.state.enqueued[0].origin)
 
 	// Relevance check passes for the canceled migration.
-	intentRow := gen.BillingProviderIntent{
+	intentRow := gen.BillingAction{
 		ID:             uuid.New(),
 		MerchantID:     h.state.merchantID,
 		Rail:           string(models.RailStripe),
@@ -650,7 +652,7 @@ func TestPriceMigrationReleaseRespectsReadOnlyPostureAndControls(t *testing.T) {
 
 	payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
 	require.NoError(t, err)
-	intentRow := gen.BillingProviderIntent{
+	intentRow := gen.BillingAction{
 		ID:             uuid.New(),
 		MerchantID:     h.state.merchantID,
 		Rail:           string(models.RailStripe),
@@ -685,7 +687,7 @@ func TestPriceMigrationReleaseVerifyAndAmbiguousRecovery(t *testing.T) {
 
 	payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
 	require.NoError(t, err)
-	intentRow := gen.BillingProviderIntent{
+	intentRow := gen.BillingAction{
 		ID:             uuid.New(),
 		MerchantID:     h.state.merchantID,
 		Rail:           string(models.RailStripe),
@@ -782,7 +784,7 @@ func TestPriceMigrationReleaseSkipsOtherOperationsSchedule(t *testing.T) {
 
 	payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
 	require.NoError(t, err)
-	intentRow := gen.BillingProviderIntent{
+	intentRow := gen.BillingAction{
 		ID:             uuid.New(),
 		MerchantID:     h.state.merchantID,
 		Rail:           string(models.RailStripe),
@@ -838,7 +840,7 @@ func TestPriceMigrationReleaseLeavesAnUntaggedSchedule(t *testing.T) {
 
 	payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
 	require.NoError(t, err)
-	intentRow := gen.BillingProviderIntent{
+	intentRow := gen.BillingAction{
 		ID: uuid.New(), MerchantID: h.state.merchantID, Rail: string(models.RailStripe),
 		IntentType: intents.TypePriceMigrationRelease, SubscriptionID: &h.state.sub.ID,
 		PriceID: &h.state.toPrice.ID, PspID: &h.state.pspID, Payload: payload,
@@ -890,7 +892,7 @@ func TestPriceMigrationReleaseSkipsOtherPriceMigrationSchedule(t *testing.T) {
 
 	payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
 	require.NoError(t, err)
-	intentRow := gen.BillingProviderIntent{
+	intentRow := gen.BillingAction{
 		ID: uuid.New(), MerchantID: h.state.merchantID, Rail: string(models.RailStripe),
 		IntentType: intents.TypePriceMigrationRelease, SubscriptionID: &h.state.sub.ID,
 		PriceID: &h.state.toPrice.ID, PspID: &h.state.pspID, Payload: payload,
@@ -909,7 +911,7 @@ func TestPriceMigrationCancelRaceAndCrashedPush(t *testing.T) {
 	t.Run("a sending push queues a release that waits until the push finishes", func(t *testing.T) {
 		h := newMigrationReleaseHarness(t, controls.Full)
 		pushKey := fmt.Sprintf("price_migration_push:%s:%s", h.state.migration.ID, h.state.sub.ID)
-		h.state.pushIntent = &gen.BillingProviderIntent{
+		h.state.pushIntent = &gen.BillingAction{
 			ID:             uuid.New(),
 			MerchantID:     h.state.merchantID,
 			Rail:           string(models.RailStripe),
@@ -930,7 +932,7 @@ func TestPriceMigrationCancelRaceAndCrashedPush(t *testing.T) {
 
 		payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
 		require.NoError(t, err)
-		intentRow := gen.BillingProviderIntent{
+		intentRow := gen.BillingAction{
 			ID: uuid.New(), MerchantID: h.state.merchantID, Rail: string(models.RailStripe),
 			IntentType: intents.TypePriceMigrationRelease, SubscriptionID: &h.state.sub.ID,
 			PriceID: &h.state.toPrice.ID, PspID: &h.state.pspID, Payload: payload,
@@ -954,7 +956,7 @@ func TestPriceMigrationCancelRaceAndCrashedPush(t *testing.T) {
 
 	t.Run("an in_flight push not yet sending queues nothing: it finds the cancel before it sends", func(t *testing.T) {
 		h := newMigrationReleaseHarness(t, controls.Full)
-		h.state.pushIntent = &gen.BillingProviderIntent{
+		h.state.pushIntent = &gen.BillingAction{
 			ID:             uuid.New(),
 			MerchantID:     h.state.merchantID,
 			Rail:           string(models.RailStripe),
@@ -976,7 +978,7 @@ func TestPriceMigrationCancelRaceAndCrashedPush(t *testing.T) {
 	t.Run("failed_retryable push with push_sent_at queues release and runs immediately", func(t *testing.T) {
 		h := newMigrationReleaseHarness(t, controls.Full)
 		pushKey := fmt.Sprintf("price_migration_push:%s:%s", h.state.migration.ID, h.state.sub.ID)
-		h.state.pushIntent = &gen.BillingProviderIntent{
+		h.state.pushIntent = &gen.BillingAction{
 			ID:             uuid.New(),
 			MerchantID:     h.state.merchantID,
 			Rail:           string(models.RailStripe),
@@ -997,7 +999,7 @@ func TestPriceMigrationCancelRaceAndCrashedPush(t *testing.T) {
 
 		payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
 		require.NoError(t, err)
-		intentRow := gen.BillingProviderIntent{
+		intentRow := gen.BillingAction{
 			ID: uuid.New(), MerchantID: h.state.merchantID, Rail: string(models.RailStripe),
 			IntentType: intents.TypePriceMigrationRelease, SubscriptionID: &h.state.sub.ID,
 			PriceID: &h.state.toPrice.ID, PspID: &h.state.pspID, Payload: payload,
@@ -1018,7 +1020,7 @@ func TestPriceMigrationCancelRaceAndCrashedPush(t *testing.T) {
 	t.Run("pending unsent push does not queue release", func(t *testing.T) {
 		h := newMigrationReleaseHarness(t, controls.Full)
 		pushKey := fmt.Sprintf("price_migration_push:%s:%s", h.state.migration.ID, h.state.sub.ID)
-		h.state.pushIntent = &gen.BillingProviderIntent{
+		h.state.pushIntent = &gen.BillingAction{
 			ID:             uuid.New(),
 			MerchantID:     h.state.merchantID,
 			Rail:           string(models.RailStripe),
@@ -1056,7 +1058,7 @@ func TestPriceMigrationReleaseTreats404OnReleaseAsAlreadyReleased(t *testing.T) 
 
 	payload, err := json.Marshal(intents.PriceMigrationReleasePayload{PriceMigrationID: h.state.migration.ID})
 	require.NoError(t, err)
-	intentRow := gen.BillingProviderIntent{
+	intentRow := gen.BillingAction{
 		ID: uuid.New(), MerchantID: h.state.merchantID, Rail: string(models.RailStripe),
 		IntentType: intents.TypePriceMigrationRelease, SubscriptionID: &h.state.sub.ID,
 		PriceID: &h.state.toPrice.ID, PspID: &h.state.pspID, Payload: payload,

@@ -129,9 +129,9 @@ func (w Watch) Paid() bool { return w.Signature != "" }
 func (w Watch) Pending(now time.Time) bool { return !w.Paid() && !now.After(w.ExpiresAt) }
 
 // WatchOf reads a Solana Pay collection's watch.
-func WatchOf(row gen.BillingProviderIntent) (Watch, error) {
+func WatchOf(row gen.BillingPaymentCollection) (Watch, error) {
 	w := Watch{ID: row.ID, MerchantID: row.MerchantID, Kind: ReferencePurchase, CreatedAt: row.CreatedAt}
-	if row.IntentType != models.CollectionSolanaPay || row.Reference == nil || row.ExpiresAt == nil {
+	if row.CollectionType != models.CollectionSolanaPay || row.Reference == nil || row.ExpiresAt == nil {
 		return w, fmt.Errorf("solana: collection %s is not a Solana Pay collection", row.ID)
 	}
 	w.Reference, w.ExpiresAt = *row.Reference, *row.ExpiresAt
@@ -228,10 +228,10 @@ func StartWatch(ctx context.Context, d *db.DB, kind ReferenceKind, collectionID 
 
 // LockWatch takes the collection for the rest of the caller's transaction:
 // every settlement of one reference is serialized behind it.
-func LockWatch(ctx context.Context, d *db.DB, collectionID uuid.UUID) (Watch, gen.BillingProviderIntent, error) {
+func LockWatch(ctx context.Context, d *db.DB, collectionID uuid.UUID) (Watch, gen.BillingPaymentCollection, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return Watch{}, gen.BillingProviderIntent{}, err
+		return Watch{}, gen.BillingPaymentCollection{}, err
 	}
 	row, err := d.Gen(ctx).LockSolanaPayCollection(ctx, gen.LockSolanaPayCollectionParams{MerchantID: mid.UUID(), ID: collectionID})
 	if err != nil {
@@ -293,7 +293,7 @@ func EndWatch(ctx context.Context, q *gen.Queries, merchantID, collectionID uuid
 
 // ClaimDue hands this replica the watches due for a chain read, across
 // merchants, leasing each until leaseUntil.
-func ClaimDue(ctx context.Context, d *db.DB, now, leaseUntil time.Time, batch int32) ([]gen.BillingProviderIntent, error) {
+func ClaimDue(ctx context.Context, d *db.DB, now, leaseUntil time.Time, batch int32) ([]gen.BillingPaymentCollection, error) {
 	return d.GenDirectory().ClaimDueSolanaPayWatches(ctx, gen.ClaimDueSolanaPayWatchesParams{Now: now, LeaseUntil: leaseUntil, Batch: batch})
 }
 

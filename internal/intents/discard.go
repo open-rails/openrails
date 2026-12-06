@@ -1,0 +1,205 @@
+package intents
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/apperr"
+)
+
+// DiscardRequest permanently discards unsubmitted actions named by Filter.
+// Unlike Cancel (which marks rows superseded so a later producer may revive
+// them), Discard marks rows discarded and EnqueueAction never revives them.
+type DiscardRequest struct {
+	Filter CancelFilter
+	By     string
+	Reason string
+	DryRun bool
+}
+
+// DiscardResult reports what a Discard call discarded and what matching live
+// actions it skipped (already submitted, in_flight, unknown, or past a fence).
+type DiscardResult struct {
+	Discarded []DiscardedAction
+	Skipped   []gen.BillingAction
+}
+
+// DiscardedAction is one discarded action with its status before discard.
+type DiscardedAction struct {
+	Action gen.BillingAction
+	Was    string
+}
+
+// Discardable reports whether an action can be permanently discarded: pending
+// or failed_retryable, never admitted/submitted (sent_attempt IS NULL), not
+// past a submission fence, not a commercial-obligation collection bound to a
+// live collection, not a signed Solana pull, and not an in-wallet Solana tier
+// change.
+func Discardable(in gen.BillingAction) bool {
+	if in.SentAttempt != nil {
+		return false
+	}
+	if in.Status != StatusPending && in.Status != StatusFailedRetryable {
+		return false
+	}
+	if in.IntentType == subscriptions.TypeSubscriptionCollection ||
+		in.IntentType == TypeInvoiceCollection ||
+		in.IntentType == "nmi_sale" ||
+		in.IntentType == "initial_membership" ||
+		in.InvoiceID != nil {
+		return false
+	}
+	var evidence map[string]json.RawMessage
+	if len(in.ResultEvidence) > 0 && json.Unmarshal(in.ResultEvidence, &evidence) != nil {
+		return false
+	}
+	for _, fence := range cancelFences {
+		if _, ok := evidence[fence]; ok {
+			return false
+		}
+	}
+	if in.IntentType == "solana_pull" {
+		if _, signed := evidence["transaction_id"]; signed {
+			return false
+		}
+	}
+	if in.IntentType == TypeTierChange && in.Rail == string(models.RailSolana) {
+		_, expired := evidence[solanasubs.ChangeNeverLanded]
+		return expired
+	}
+	return true
+}
+
+// Discard permanently discards matching unsubmitted actions, recording who
+// discarded them and why, clearing blocked_by, releasing any pending refund
+// reservations, closing any bound processing collections, and finishing any
+// admitted destructive commands.
+func (s *Store) Discard(ctx context.Context, req DiscardRequest) (DiscardResult, error) {
+	var out DiscardResult
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return out, err
+	}
+	f := req.Filter
+	f.Type, f.OriginReason, f.Rail = strings.TrimSpace(f.Type), strings.TrimSpace(f.OriginReason), strings.ToLower(strings.TrimSpace(f.Rail))
+	if len(f.IDs) == 0 {
+		f.IDs = nil
+	}
+	if len(f.IDs) == 0 && f.Type == "" && f.OriginReason == "" {
+		return out, apperr.Invalidf("a discard names action ids, a type or an origin reason")
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" || len(reason) > 1024 {
+		return out, apperr.Invalidf("a discard needs its reason (at most 1024 bytes)")
+	}
+	actor := history.ProvenanceAt(ctx, time.Time{}).Actor
+	if by := strings.TrimSpace(req.By); by != "" {
+		actor = history.Staff(by)
+	}
+	if actor == billing.LogActorSystem {
+		return out, apperr.Invalidf("a discard names who discards")
+	}
+	note := "discarded by " + strings.TrimPrefix(string(actor), "staff:") + ": " + reason
+	after := uuid.Nil
+	for {
+		page, err := s.db.Gen(ctx).ListProviderIntentsForCancel(ctx, gen.ListProviderIntentsForCancelParams{
+			MerchantID: mid.UUID(), Ids: f.IDs, IntentType: textOrNil(f.Type), OriginReason: textOrNil(f.OriginReason),
+			Rail: textOrNil(f.Rail), AfterID: after, RowLimit: cancelBatch,
+		})
+		if err != nil {
+			return out, fmt.Errorf("intents: list for discard: %w", err)
+		}
+		if len(page) == 0 {
+			return out, nil
+		}
+		after = page[len(page)-1].ID
+		was := make(map[uuid.UUID]string, len(page))
+		var ids []uuid.UUID
+		for _, row := range page {
+			if Discardable(row) {
+				was[row.ID] = row.Status
+				ids = append(ids, row.ID)
+			} else {
+				out.Skipped = append(out.Skipped, row)
+			}
+		}
+		if req.DryRun {
+			for _, row := range page {
+				if _, ok := was[row.ID]; ok {
+					out.Discarded = append(out.Discarded, DiscardedAction{Action: row, Was: row.Status})
+				}
+			}
+		} else if len(ids) > 0 {
+			discarded, err := s.discardPage(ctx, mid.UUID(), ids, note, actor, reason)
+			if err != nil {
+				return out, err
+			}
+			got := map[uuid.UUID]bool{}
+			for _, row := range discarded {
+				got[row.ID] = true
+				out.Discarded = append(out.Discarded, DiscardedAction{Action: row, Was: was[row.ID]})
+			}
+			for _, row := range page {
+				if _, ok := was[row.ID]; ok && !got[row.ID] {
+					out.Skipped = append(out.Skipped, row)
+				}
+			}
+		}
+		if len(page) < cancelBatch {
+			return out, nil
+		}
+	}
+}
+
+func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, note string, by billing.LogActor, reason string) ([]gen.BillingAction, error) {
+	var discarded []gen.BillingAction
+	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		rows, err := q.DiscardActions(ctx, gen.DiscardActionsParams{
+			Reason: note, CanceledBy: string(by), CancelReason: reason,
+			MerchantID: mid, Ids: ids, Fences: cancelFences,
+		})
+		if err != nil {
+			return fmt.Errorf("intents: discard: %w", err)
+		}
+		actions := map[uuid.UUID]bool{}
+		discardedIDs := make([]uuid.UUID, 0, len(rows))
+		for _, row := range rows {
+			discardedIDs = append(discardedIDs, row.ID)
+			if row.DestructiveActionID != nil {
+				actions[*row.DestructiveActionID] = true
+			}
+			if _, err := q.CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+				MerchantID: mid, ActionID: row.ID, Status: StatusExpired, Reason: &note, Now: &row.UpdatedAt,
+			}); err != nil {
+				return fmt.Errorf("intents: close discarded collection: %w", err)
+			}
+		}
+		if len(discardedIDs) > 0 {
+			if _, err := q.ReleaseCanceledRefundReservations(ctx, gen.ReleaseCanceledRefundReservationsParams{MerchantID: mid, Ids: discardedIDs}); err != nil {
+				return fmt.Errorf("intents: release discarded refunds: %w", err)
+			}
+		}
+		for action := range actions {
+			if err := finishCanceledAction(ctx, tx, mid, action); err != nil {
+				return err
+			}
+		}
+		discarded = rows
+		return nil
+	})
+	return discarded, err
+}

@@ -538,7 +538,7 @@ func TestPublicEntitlements(t *testing.T) {
 				if !keep {
 					var requester *string
 					var revoker, reason string
-					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.subject, d.actor_id, pa.revoke_reason FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" i JOIN "+
+					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.subject, d.actor_id, pa.revoke_reason FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" i JOIN "+
 						pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+" d ON d.merchant_id = i.merchant_id AND d.kind = 'refund' AND d.target = $2 JOIN "+
 						pgx.Identifier{a.schema, "product_access"}.Sanitize()+" pa ON pa.merchant_id = i.merchant_id AND pa.payment_id = $3 WHERE i.merchant_id = $1 AND i.intent_type = 'refund'",
 						a.alpha.MerchantID().UUID(), invoice.Payment.PaymentID.UUID().String(), invoice.Payment.PaymentID.UUID()).Scan(&requester, &revoker, &reason))

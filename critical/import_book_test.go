@@ -161,7 +161,7 @@ func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 // provider write.
 func (c *claimWorld) noMoney(t *testing.T) {
 	t.Helper()
-	for _, table := range []string{"payments", "invoices", "wallet_transactions", "provider_intents"} {
+	for _, table := range []string{"payments", "invoices", "wallet_transactions", "actions"} {
 		require.Zero(t, c.count(t, table, "true"), "an import writes no %s", table)
 	}
 	require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
@@ -187,7 +187,7 @@ func TestImportBook(t *testing.T) {
 			for _, table := range []string{
 				"customers", "subscriptions", "product_access", "imports", "import_records",
 				"psp_reads", "incidents", "incident_items", "eventlog_events",
-				"invoice_lines", "payments", "provider_intents",
+				"invoice_lines", "payments", "actions",
 			} {
 				counts[table] = c.count(t, table, "true")
 			}
@@ -284,7 +284,7 @@ func TestImportBook(t *testing.T) {
 		same(t, read.Read, after.Read)
 		require.Equal(t, "unverified", c.stored(t, later).Status)
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money; the read recorded NMI's")
-		require.Zero(t, c.count(t, "provider_intents", "true"))
+		require.Zero(t, c.count(t, "actions", "true"))
 	})
 
 	t.Run("OR-J61-S03/an-end-keeps-why-the-member-left", func(t *testing.T) {
@@ -340,7 +340,7 @@ func TestImportBook(t *testing.T) {
 		eventually(t, func() bool {
 			return c.p.core.Reads()["v5:subscriptions/{id}"] >= reads+1
 		}, time.Minute, 100*time.Millisecond, "its provider is read again")
-		require.Zero(t, c.count(t, "provider_intents", "true"), "nothing is stopped at NMI")
+		require.Zero(t, c.count(t, "actions", "true"), "nothing is stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
 	})
 
@@ -488,7 +488,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "incidents", "type = 'import.review' AND subject = 'conflict:live_at_provider' AND "+c.openItems()+" = 1"))
 		require.Equal(t, "merchant", c.stored(t, left).CancelType)
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money")
-		require.Zero(t, c.count(t, "provider_intents", "true"))
+		require.Zero(t, c.count(t, "actions", "true"))
 	})
 
 	t.Run("OR-J61-S35/exact-subscription-inputs-replay-in-any-order", func(t *testing.T) {
@@ -1009,7 +1009,7 @@ func TestImportBook(t *testing.T) {
 			require.Equal(t, "unverified", c.stored(t, held).Status, "the book's end cancels nothing")
 			require.True(t, entitled(t, c.a.alpha, held.customer, "nmi:member"), "the paid period a read recorded stands, a chargeback's included")
 		}
-		require.Zero(t, c.count(t, "provider_intents", "true"), "nothing is stopped at NMI")
+		require.Zero(t, c.count(t, "actions", "true"), "nothing is stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
 		require.False(t, destructiveArmed(t, c.a.world, c.a.alpha.MerchantID()), "the book never arms destructive actions")
 
@@ -1060,7 +1060,7 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "Ann's next charge is recorded")
 		require.NotEqual(t, "canceled", c.stored(t, ann).Status, "NMI's charge renews her")
 		require.Zero(t, c.count(t, "incidents", "type = 'pull.charge.after_cancel'"), "a renewal is no charge after a cancel")
-		require.Zero(t, c.count(t, "provider_intents", "true"), "nothing is refunded or stopped at NMI")
+		require.Zero(t, c.count(t, "actions", "true"), "nothing is refunded or stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
 	})
 

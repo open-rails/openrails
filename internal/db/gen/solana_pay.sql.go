@@ -13,17 +13,17 @@ import (
 )
 
 const claimDueSolanaPayWatches = `-- name: ClaimDueSolanaPayWatches :many
-UPDATE billing.provider_intents r
+UPDATE billing.payment_collections r
 SET next_attempt_at = $1::timestamptz
 FROM (
-    SELECT d.merchant_id, d.id FROM billing.provider_intents d
-    WHERE d.intent_type = 'solana_pay' AND d.rail_state ? 'watch_ends_at' AND d.next_attempt_at <= $2::timestamptz
+    SELECT d.merchant_id, d.id FROM billing.payment_collections d
+    WHERE d.collection_type = 'solana_pay' AND d.rail_state ? 'watch_ends_at' AND d.next_attempt_at <= $2::timestamptz
     ORDER BY d.next_attempt_at
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 ) due
 WHERE r.merchant_id = due.merchant_id AND r.id = due.id
-RETURNING r.id, r.merchant_id, r.rail, r.intent_type, r.subscription_id, r.payment_id, r.price_id, r.payload, r.idempotency_key, r.status, r.attempts, r.next_attempt_at, r.lease_expires_at, r.origin, r.origin_reason, r.actor, r.last_failure_reason, r.expires_at, r.result_evidence, r.created_at, r.executed_at, r.updated_at, r.psp_id, r.custodian_id, r.subject, r.credential, r.destructive_action_id, r.sent_attempt, r.approved_at, r.approved_by, r.approval_reason, r.canceled_at, r.canceled_by, r.cancel_reason, r.admitted_at, r.blocked_by, r.customer_id, r.invoice_id, r.checkout_session_id, r.amount, r.currency, r.reference, r.transaction_id, r.rail_state, r.bound_at, r.claim_token, r.irreversible
+RETURNING r.id, r.merchant_id, r.rail, r.collection_type, r.psp_id, r.customer_id, r.invoice_id, r.checkout_session_id, r.action_id, r.payment_id, r.amount, r.currency, r.reference, r.transaction_id, r.status, r.rail_state, r.last_failure_reason, r.next_attempt_at, r.expires_at, r.bound_at, r.executed_at, r.created_at, r.updated_at
 `
 
 type ClaimDueSolanaPayWatchesParams struct {
@@ -34,63 +34,39 @@ type ClaimDueSolanaPayWatchesParams struct {
 
 // Cross-merchant poller claim. SKIP LOCKED plus the lease on next_attempt_at
 // hands each due watch to one replica per pass.
-func (q *Queries) ClaimDueSolanaPayWatches(ctx context.Context, arg ClaimDueSolanaPayWatchesParams) ([]BillingProviderIntent, error) {
+func (q *Queries) ClaimDueSolanaPayWatches(ctx context.Context, arg ClaimDueSolanaPayWatchesParams) ([]BillingPaymentCollection, error) {
 	rows, err := q.db.Query(ctx, claimDueSolanaPayWatches, arg.LeaseUntil, arg.Now, arg.Batch)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingProviderIntent
+	var items []BillingPaymentCollection
 	for rows.Next() {
-		var i BillingProviderIntent
+		var i BillingPaymentCollection
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
 			&i.Rail,
-			&i.IntentType,
-			&i.SubscriptionID,
-			&i.PaymentID,
-			&i.PriceID,
-			&i.Payload,
-			&i.IdempotencyKey,
-			&i.Status,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.LeaseExpiresAt,
-			&i.Origin,
-			&i.OriginReason,
-			&i.Actor,
-			&i.LastFailureReason,
-			&i.ExpiresAt,
-			&i.ResultEvidence,
-			&i.CreatedAt,
-			&i.ExecutedAt,
-			&i.UpdatedAt,
+			&i.CollectionType,
 			&i.PspID,
-			&i.CustodianID,
-			&i.Subject,
-			&i.Credential,
-			&i.DestructiveActionID,
-			&i.SentAttempt,
-			&i.ApprovedAt,
-			&i.ApprovedBy,
-			&i.ApprovalReason,
-			&i.CanceledAt,
-			&i.CanceledBy,
-			&i.CancelReason,
-			&i.AdmittedAt,
-			&i.BlockedBy,
 			&i.CustomerID,
 			&i.InvoiceID,
 			&i.CheckoutSessionID,
+			&i.ActionID,
+			&i.PaymentID,
 			&i.Amount,
 			&i.Currency,
 			&i.Reference,
 			&i.TransactionID,
+			&i.Status,
 			&i.RailState,
+			&i.LastFailureReason,
+			&i.NextAttemptAt,
+			&i.ExpiresAt,
 			&i.BoundAt,
-			&i.ClaimToken,
-			&i.Irreversible,
+			&i.ExecutedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -103,10 +79,10 @@ func (q *Queries) ClaimDueSolanaPayWatches(ctx context.Context, arg ClaimDueSola
 }
 
 const endSolanaPayWatch = `-- name: EndSolanaPayWatch :exec
-UPDATE billing.provider_intents
+UPDATE billing.payment_collections
 SET rail_state = rail_state - ARRAY['watch_ends_at', 'seen_until', 'scan_stack', 'scan_below', 'built_transaction', 'built_valid_height']::text[],
     updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND intent_type = 'solana_pay'
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND collection_type = 'solana_pay'
 `
 
 type EndSolanaPayWatchParams struct {
@@ -122,8 +98,8 @@ func (q *Queries) EndSolanaPayWatch(ctx context.Context, arg EndSolanaPayWatchPa
 }
 
 const lockSolanaPayCollection = `-- name: LockSolanaPayCollection :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token, irreversible FROM billing.provider_intents
-WHERE merchant_id = $1::uuid AND id = $2::uuid AND intent_type = 'solana_pay'
+SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at FROM billing.payment_collections
+WHERE merchant_id = $1::uuid AND id = $2::uuid AND collection_type = 'solana_pay'
 FOR UPDATE
 `
 
@@ -133,64 +109,40 @@ type LockSolanaPayCollectionParams struct {
 }
 
 // Every settlement of one collection's reference is serialized behind it.
-func (q *Queries) LockSolanaPayCollection(ctx context.Context, arg LockSolanaPayCollectionParams) (BillingProviderIntent, error) {
+func (q *Queries) LockSolanaPayCollection(ctx context.Context, arg LockSolanaPayCollectionParams) (BillingPaymentCollection, error) {
 	row := q.db.QueryRow(ctx, lockSolanaPayCollection, arg.MerchantID, arg.ID)
-	var i BillingProviderIntent
+	var i BillingPaymentCollection
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
 		&i.Rail,
-		&i.IntentType,
-		&i.SubscriptionID,
-		&i.PaymentID,
-		&i.PriceID,
-		&i.Payload,
-		&i.IdempotencyKey,
-		&i.Status,
-		&i.Attempts,
-		&i.NextAttemptAt,
-		&i.LeaseExpiresAt,
-		&i.Origin,
-		&i.OriginReason,
-		&i.Actor,
-		&i.LastFailureReason,
-		&i.ExpiresAt,
-		&i.ResultEvidence,
-		&i.CreatedAt,
-		&i.ExecutedAt,
-		&i.UpdatedAt,
+		&i.CollectionType,
 		&i.PspID,
-		&i.CustodianID,
-		&i.Subject,
-		&i.Credential,
-		&i.DestructiveActionID,
-		&i.SentAttempt,
-		&i.ApprovedAt,
-		&i.ApprovedBy,
-		&i.ApprovalReason,
-		&i.CanceledAt,
-		&i.CanceledBy,
-		&i.CancelReason,
-		&i.AdmittedAt,
-		&i.BlockedBy,
 		&i.CustomerID,
 		&i.InvoiceID,
 		&i.CheckoutSessionID,
+		&i.ActionID,
+		&i.PaymentID,
 		&i.Amount,
 		&i.Currency,
 		&i.Reference,
 		&i.TransactionID,
+		&i.Status,
 		&i.RailState,
+		&i.LastFailureReason,
+		&i.NextAttemptAt,
+		&i.ExpiresAt,
 		&i.BoundAt,
-		&i.ClaimToken,
-		&i.Irreversible,
+		&i.ExecutedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const nextSolanaPayWatch = `-- name: NextSolanaPayWatch :one
-SELECT d.next_attempt_at FROM billing.provider_intents d
-WHERE d.intent_type = 'solana_pay' AND d.rail_state ? 'watch_ends_at'
+SELECT d.next_attempt_at FROM billing.payment_collections d
+WHERE d.collection_type = 'solana_pay' AND d.rail_state ? 'watch_ends_at'
 ORDER BY d.next_attempt_at
 LIMIT 1
 `
@@ -204,10 +156,10 @@ func (q *Queries) NextSolanaPayWatch(ctx context.Context) (time.Time, error) {
 }
 
 const saveSolanaPayScan = `-- name: SaveSolanaPayScan :exec
-UPDATE billing.provider_intents
+UPDATE billing.payment_collections
 SET rail_state = (rail_state - ARRAY['seen_until', 'scan_stack', 'scan_below']::text[]) || $1::jsonb
 WHERE merchant_id = $2::uuid AND id = $3::uuid
-  AND intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
+  AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
 `
 
 type SaveSolanaPayScanParams struct {
@@ -224,9 +176,9 @@ func (q *Queries) SaveSolanaPayScan(ctx context.Context, arg SaveSolanaPayScanPa
 }
 
 const scheduleSolanaPayWatch = `-- name: ScheduleSolanaPayWatch :exec
-UPDATE billing.provider_intents SET next_attempt_at = $1::timestamptz
+UPDATE billing.payment_collections SET next_attempt_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid
-  AND intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
+  AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
 `
 
 type ScheduleSolanaPayWatchParams struct {
@@ -242,7 +194,7 @@ func (q *Queries) ScheduleSolanaPayWatch(ctx context.Context, arg ScheduleSolana
 
 const solanaTransferSettledElsewhere = `-- name: SolanaTransferSettledElsewhere :one
 SELECT EXISTS (
-    SELECT 1 FROM billing.provider_intents
+    SELECT 1 FROM billing.payment_collections
     WHERE merchant_id = $1::uuid AND rail = 'solana' AND transaction_id = $2::text AND id <> $3::uuid
 )::boolean AS settled
 `
@@ -262,11 +214,11 @@ func (q *Queries) SolanaTransferSettledElsewhere(ctx context.Context, arg Solana
 }
 
 const storeSolanaPayBuiltTransaction = `-- name: StoreSolanaPayBuiltTransaction :execrows
-UPDATE billing.provider_intents
+UPDATE billing.payment_collections
 SET rail_state = rail_state || jsonb_build_object('built_transaction', $1::text, 'built_valid_height', $2::bigint::text),
     updated_at = $3::timestamptz
 WHERE merchant_id = $4::uuid AND id = $5::uuid
-  AND intent_type = 'solana_pay' AND status = 'requires_action' AND transaction_id IS NULL AND rail_state ? 'watch_ends_at'
+  AND collection_type = 'solana_pay' AND status = 'requires_action' AND transaction_id IS NULL AND rail_state ? 'watch_ends_at'
   AND (rail_state ->> 'built_valid_height')::bigint IS NOT DISTINCT FROM $6::bigint
 `
 
@@ -298,11 +250,11 @@ func (q *Queries) StoreSolanaPayBuiltTransaction(ctx context.Context, arg StoreS
 
 const watchSolanaPayCollection = `-- name: WatchSolanaPayCollection :execrows
 
-UPDATE billing.provider_intents
+UPDATE billing.payment_collections
 SET rail_state = COALESCE(rail_state, '{}'::jsonb) || jsonb_build_object('watch_ends_at', $1::text),
     next_attempt_at = $2::timestamptz, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
-  AND intent_type = 'solana_pay' AND reference = $5::text
+  AND collection_type = 'solana_pay' AND reference = $5::text
   AND NOT COALESCE(rail_state ? 'watch_ends_at', false)
 `
 
@@ -315,7 +267,7 @@ type WatchSolanaPayCollectionParams struct {
 }
 
 // A Solana Pay collection's chain watch lives on its collection
-// (provider_intents): its reference, its credit deadline (expires_at), its
+// (payment_collections): its reference, its credit deadline (expires_at), its
 // next read (next_attempt_at) and the signature that settled it
 // (transaction_id); rail_state holds the watch's end and scan position.
 // Puts the collection's reference under the poller's watch until

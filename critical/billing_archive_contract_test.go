@@ -343,7 +343,7 @@ func TestBillingArchive(t *testing.T) {
 		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		var evidence []byte
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT result_evidence FROM "+pgx.Identifier{target.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), row.ID).Scan(&evidence))
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT result_evidence FROM "+pgx.Identifier{target.schema, "actions"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), row.ID).Scan(&evidence))
 		require.JSONEq(t, string(row.ResultEvidence), string(evidence))
 		row.ResultEvidence = evidence
 		require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
@@ -802,7 +802,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 			t.Helper()
 			var out approved
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT o.id::text, coalesce(o.actor, ''), r.metadata->>'admin_refund_idempotency_key', r.metadata->>'admin_refund_reason' FROM "+
-				pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" o JOIN "+pgx.Identifier{w.schema, "payments"}.Sanitize()+
+				pgx.Identifier{w.schema, "actions"}.Sanitize()+" o JOIN "+pgx.Identifier{w.schema, "payments"}.Sanitize()+
 				" r ON r.merchant_id = o.merchant_id AND r.refunded_payment_id = o.payment_id WHERE o.merchant_id = $1 AND o.intent_type = 'refund' AND o.payment_id = $2",
 				mid.UUID(), payment.ID.UUID()).Scan(&out.intent, &out.actor, &out.key, &out.reason))
 			return out
@@ -846,7 +846,8 @@ func TestBillingArchiveMoves(t *testing.T) {
 		require.NotNil(t, held.Payment.PaymentID)
 		awaitStripeRefunds(t, p, 500)
 		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
-		inFlight := "SELECT (SELECT count(*) FROM " + table("provider_intents") + " WHERE status NOT IN ('succeeded','failed_terminal','expired','superseded'))" +
+		inFlight := "SELECT (SELECT count(*) FROM " + table("actions") + " WHERE status NOT IN ('succeeded','failed_terminal','expired','superseded','discarded'))" +
+			" + (SELECT count(*) FROM " + table("payment_collections") + " WHERE status IN ('requires_action','processing'))" +
 			" + (SELECT count(*) FROM " + table("payments") + " WHERE status = 'pending')" +
 			" + (SELECT count(*) FROM " + table("webhook_events") + " WHERE completed_at IS NULL)" +
 			" + (SELECT count(*) FROM " + table("destructive_actions") + " WHERE state IN ('reserved','started','uncertain'))"
@@ -915,11 +916,11 @@ func TestBillingArchiveMoves(t *testing.T) {
 		// The collection holds the FlexForm it opened and what it sold.
 		attempt := func(w *world) map[string]any {
 			t.Helper()
-			return archivedRow(t, w, a.alpha.MerchantID(), "provider_intents", "checkout_session_id = $2", session.ID.UUID())
+			return archivedRow(t, w, a.alpha.MerchantID(), "payment_collections", "checkout_session_id = $2", session.ID.UUID())
 		}
 		paid := attempt(a.world)
 		require.Equal(t, "succeeded", paid["status"])
-		require.Equal(t, "ccbill_flexform", paid["intent_type"])
+		require.Equal(t, "ccbill_flexform", paid["collection_type"])
 		state, ok := paid["rail_state"].(map[string]any)
 		require.True(t, ok, "%v", paid)
 		require.Equal(t, "critical-flex", state["flex_id"])
@@ -941,7 +942,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 			// The rest of the signed link is read as written.
 			"link": func(v string) string { return checkoutURL.ReplaceAllString(v, `${1}&note=4111 1111 1111 1111"`) },
 		} {
-			forged := forgedArchive(t, archive, "provider_intents", func(row map[string]*string) {
+			forged := forgedArchive(t, archive, "payment_collections", func(row map[string]*string) {
 				if v := row["rail_state"]; v != nil {
 					row["rail_state"] = new(edit(*v))
 				}
@@ -951,7 +952,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 			var refused *billing.StatusError
 			require.ErrorAs(t, err, &refused, name)
 			require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code, name)
-			require.Equal(t, "provider_intents", refused.Metadata["table"], name)
+			require.Equal(t, "payment_collections", refused.Metadata["table"], name)
 		}
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
@@ -986,7 +987,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 			return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[1].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		cards := func(w *world) map[string]string {
-			rows, err := w.pool.Query(t.Context(), "SELECT intent_type, result_evidence#>>'{qualified_receipt,nmi,card_brand}', result_evidence#>>'{qualified_receipt,nmi,card_last4}' FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE status = 'succeeded' AND result_evidence ? 'qualified_receipt'")
+			rows, err := w.pool.Query(t.Context(), "SELECT intent_type, result_evidence#>>'{qualified_receipt,nmi,card_brand}', result_evidence#>>'{qualified_receipt,nmi,card_last4}' FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+" WHERE status = 'succeeded' AND result_evidence ? 'qualified_receipt'")
 			require.NoError(t, err)
 			defer rows.Close()
 			out := map[string]string{}
@@ -1064,7 +1065,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			var pending int
-			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
+			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "payment_collections"}.Sanitize()+" WHERE collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
 			return err == nil && pending == 0
 		}, 20*time.Second, 100*time.Millisecond, "the poller confirms the landed subscribe")
 		archive := archiveBytes(t, s.alpha)
@@ -1073,7 +1074,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
 			w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
 		})
-		forged := forgedArchive(t, archive, "provider_intents", func(row map[string]*string) {
+		forged := forgedArchive(t, archive, "actions", func(row map[string]*string) {
 			if v := row["intent_type"]; v != nil && *v == "solana_pull" {
 				row["idempotency_key"] = new(*row["idempotency_key"] + "0")
 			}
@@ -1084,7 +1085,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 		require.ErrorAs(t, err, &refused)
 		require.Equal(t, http.StatusBadRequest, refused.Status)
 		require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code)
-		require.Equal(t, "provider_intents", refused.Metadata["table"])
+		require.Equal(t, "actions", refused.Metadata["table"])
 		target, client := restoreSolanaBook(t, s, archive)
 		fleet := quietFleet(t, target)
 		require.NotEmpty(t, operationJobs(t, fleet), "the restore queues the pull's wake")
@@ -1096,7 +1097,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 		target.clock.advanceTo(pullAt)
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
-		operations := pgx.Identifier{target.schema, "provider_intents"}.Sanitize()
+		operations := pgx.Identifier{target.schema, "actions"}.Sanitize()
 		eventually(t, func() bool {
 			var reason string
 			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND blocked_by IN (SELECT id FROM "+
@@ -1132,7 +1133,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			var pending int
-			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
+			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "payment_collections"}.Sanitize()+" WHERE collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
 			return err == nil && pending == 0
 		}, 20*time.Second, 100*time.Millisecond, "the poller confirms the landed subscribe")
 
@@ -1151,12 +1152,12 @@ func TestBillingArchiveMoves(t *testing.T) {
 		// The pull froze its agreement, fenced its signed execution and
 		// settled its receipt; it is the collection of its bill.
 		var pull string
-		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id::text FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id::text FROM "+pgx.Identifier{s.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND intent_type = 'solana_pull' AND status = 'succeeded'", merchant.UUID()).Scan(&pull))
 		book := func(w *world) map[string]map[string]any {
 			return map[string]map[string]any{
-				"pull":         archivedRow(t, w, merchant, "provider_intents", "id = $2", pull),
-				"next pull":    archivedRow(t, w, merchant, "provider_intents", "intent_type = 'solana_pull' AND status = 'pending'"),
+				"pull":         archivedRow(t, w, merchant, "actions", "id = $2", pull),
+				"next pull":    archivedRow(t, w, merchant, "actions", "intent_type = 'solana_pull' AND status = 'pending'"),
 				"bill":         archivedRow(t, w, merchant, "invoices", "source_kind = 'solana_pull' AND source_key = $2", pull),
 				"subscription": archivedRow(t, w, merchant, "subscriptions", "id = $2", sub.ID.UUID()),
 			}
@@ -1265,7 +1266,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		var kept string
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{target.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2",
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{target.schema, "actions"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2",
 			client.MerchantID().UUID(), uuid.UUID(removal.Reference)).Scan(&kept))
 		require.Equal(t, "superseded", kept)
 	})

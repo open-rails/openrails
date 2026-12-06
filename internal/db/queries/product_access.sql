@@ -473,11 +473,11 @@ ORDER BY id LIMIT sqlc.arg(row_limit)::int;
 -- or a paid accepted_upgrade adjustment invoice (paid or exact-price $0).
 SELECT count(*) FROM billing.product_access g
 WHERE g.merchant_id=sqlc.arg(merchant_id)::uuid AND g.source_type='subscription'
-  AND EXISTS (SELECT 1 FROM billing.provider_intents i
+  AND EXISTS (SELECT 1 FROM billing.actions i
     WHERE i.merchant_id=g.merchant_id AND i.intent_type='subscription_collection'
       AND i.subscription_id::text=g.source_id
       AND g.starts_at >= (i.payload->'renewal'->>'period_start')::timestamptz)
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
+  AND NOT EXISTS (SELECT 1 FROM billing.actions i
     WHERE i.merchant_id=g.merchant_id AND i.intent_type='subscription_collection'
       AND i.subscription_id::text=g.source_id AND i.status='succeeded'
       AND g.starts_at=(i.payload->'renewal'->>'period_start')::timestamptz

@@ -36,7 +36,7 @@ func TestIntentsCancel(t *testing.T) {
 			return page.Items[0].ID.UUID()
 		}
 		alphaPSP, betaPSP := psp(a.alpha), psp(a.beta)
-		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		seed := func(merchant billing.MerchantID, pspID uuid.UUID, status, reason string) uuid.UUID {
 			t.Helper()
 			var lease *time.Time
@@ -197,15 +197,15 @@ func TestIntentsCancel(t *testing.T) {
 			t.Helper()
 			raw, err := json.Marshal(evidence)
 			require.NoError(t, err)
-			var customer, invoice, amount, currency, bound any
+			var customer, invoice, amount, currency any
 			if collects {
-				customer, invoice, amount, currency, bound = paid.CustomerID.UUID(), paid.InvoiceID.UUID(), int64(10_000_000), "USD", time.Now()
+				customer, invoice, amount, currency = paid.CustomerID.UUID(), paid.InvoiceID.UUID(), int64(10_000_000), "USD"
 			}
 			var id uuid.UUID
-			require.NoError(t, w.pool.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
-				" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, result_evidence, customer_id, invoice_id, amount, currency, bound_at)"+
-				" VALUES ($1, 'stripe', $2, $3, 'pending', now() + interval '1 day', 'admin', $4, $5, $6, $7, $8, $9, $10) RETURNING id",
-				s.a.alpha.MerchantID().UUID(), kind, "critical-"+uuid.NewString(), psps.Items[0].ID.UUID(), raw, customer, invoice, amount, currency, bound).Scan(&id))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
+				" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, result_evidence, customer_id, invoice_id, amount, currency)"+
+				" VALUES ($1, 'stripe', $2, $3, 'pending', now() + interval '1 day', 'admin', $4, $5, $6, $7, $8, $9) RETURNING id",
+				s.a.alpha.MerchantID().UUID(), kind, "critical-"+uuid.NewString(), psps.Items[0].ID.UUID(), raw, customer, invoice, amount, currency).Scan(&id))
 			return billing.ProviderOperationID(id)
 		}
 		left := []billing.ProviderOperationID{
@@ -219,7 +219,7 @@ func TestIntentsCancel(t *testing.T) {
 		require.Len(t, canceled.Skipped, len(left))
 		for _, id := range left {
 			var status string
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{w.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 				s.a.alpha.MerchantID().UUID(), id.UUID()).Scan(&status))
 			require.Equal(t, "pending", status, id)
 		}
@@ -296,7 +296,7 @@ func TestIntentsCancel(t *testing.T) {
 			t.Helper()
 			var r record
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status, payload::text, attempts, last_failure_reason, approved_by, approval_reason, canceled_by, cancel_reason, approved_at, canceled_at FROM "+
-				pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), id.UUID()).
+				pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), id.UUID()).
 				Scan(&r.Status, &r.Payload, &r.Attempts, &r.Reason, &r.ApprovedBy, &r.ApprovalReason, &r.CanceledBy, &r.CancelReason, &r.ApprovedAt, &r.CanceledAt))
 			return r
 		}

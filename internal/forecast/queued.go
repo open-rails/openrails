@@ -25,14 +25,14 @@ import (
 // chargeTypes are the rail-independent operations that take a customer's money.
 var chargeTypes = append([]string{payments.TypeCardSale, subscriptions.TypeInitialMembership}, intents.RebillTypes()...)
 
-func isChargeIntent(in gen.BillingProviderIntent) bool {
+func isChargeIntent(in gen.BillingAction) bool {
 	return slices.Contains(chargeTypes, in.IntentType) ||
 		(in.IntentType == intents.TypeTierChange && in.Rail == string(models.RailNMI))
 }
 
 // Blockers are the merchant's controls c that hold in (intents.MerchantHolds),
 // each its blocker; disagreeing replicas hold it as readonly writes do.
-func Blockers(ctx context.Context, in gen.BillingProviderIntent, c controls.Controls) []billing.PendingActionBlocker {
+func Blockers(ctx context.Context, in gen.BillingAction, c controls.Controls) []billing.PendingActionBlocker {
 	var held []string
 	for _, h := range intents.MerchantHolds(ctx, in, c) {
 		if h.Type == incidents.ReplicasDisagree {
@@ -66,7 +66,7 @@ func blockersOf(held []string) []billing.PendingActionBlocker {
 // queuedItem is the forecast item of the queued operation in under the
 // merchant's controls c, read through d: what it moves, whose, and the
 // controls that hold it.
-func queuedItem(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, c controls.Controls) (billing.ForecastItem, error) {
+func queuedItem(ctx context.Context, d *db.DB, in gen.BillingAction, c controls.Controls) (billing.ForecastItem, error) {
 	view := intents.View(in)
 	item := billing.ForecastItem{Category: billing.ForecastProviderWrite, SubscriptionID: view.SubscriptionID, PSPID: view.PSPID, Intent: &view.ID,
 		Blockers: Blockers(ctx, in, c)}
@@ -115,7 +115,7 @@ type frozenTerms struct {
 
 // termsOf is what in's frozen payload says it moves; nothing for an
 // operation that moves no money.
-func termsOf(ctx context.Context, d *db.DB, in gen.BillingProviderIntent) (frozenTerms, error) {
+func termsOf(ctx context.Context, d *db.DB, in gen.BillingAction) (frozenTerms, error) {
 	switch in.IntentType {
 	case subscriptions.TypeManualRebill:
 		p, err := subscriptions.DecodeManualRebillPayload(in)

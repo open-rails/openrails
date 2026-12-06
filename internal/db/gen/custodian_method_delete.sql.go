@@ -13,7 +13,7 @@ import (
 )
 
 const completeCustodianMethodDelete = `-- name: CompleteCustodianMethodDelete :execrows
-UPDATE billing.provider_intents
+UPDATE billing.actions
 SET status = 'succeeded', result_evidence = $1::jsonb,
     lease_expires_at = NULL, executed_at = $2::timestamptz,
     updated_at = $2::timestamptz, last_failure_reason = NULL
@@ -50,7 +50,7 @@ WHERE pm.merchant_id = $2::uuid
   AND pm.custodian_id = $3::uuid
   AND pm.rail_method_ref = $4::text
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )
@@ -86,7 +86,7 @@ SELECT count(*) FROM billing.payment_methods pm
 WHERE pm.merchant_id=$1::uuid AND pm.psp_id=$2::uuid
   AND pm.rail_customer_ref=$3::text
   AND NOT EXISTS (
-    SELECT 1 FROM billing.provider_intents d
+    SELECT 1 FROM billing.actions d
     WHERE d.merchant_id = pm.merchant_id
       AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
   )
@@ -115,9 +115,9 @@ func (q *Queries) CountNativeVaultAliases(ctx context.Context, arg CountNativeVa
 }
 
 const custodianMethodDeletionState = `-- name: CustodianMethodDeletionState :one
-SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded','expired')),false)::boolean AS pending,
+SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded','discarded','expired')),false)::boolean AS pending,
        COALESCE(bool_or(status='succeeded' AND payload->>'detach_only' IS DISTINCT FROM 'true'),false)::boolean AS erased
-FROM billing.provider_intents
+FROM billing.actions
 WHERE merchant_id=$1::uuid
   AND custodian_id=$2::uuid AND custodian_id IS NOT NULL
   AND intent_type = 'method_delete'
@@ -172,7 +172,7 @@ func (q *Queries) LockCustodianDeletionAccount(ctx context.Context, arg LockCust
 }
 
 const lockCustodianMethodDelete = `-- name: LockCustodianMethodDelete :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token, irreversible FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
   AND intent_type = 'method_delete' AND custodian_id IS NOT NULL
 FOR UPDATE
@@ -183,9 +183,9 @@ type LockCustodianMethodDeleteParams struct {
 	ID         uuid.UUID
 }
 
-func (q *Queries) LockCustodianMethodDelete(ctx context.Context, arg LockCustodianMethodDeleteParams) (BillingProviderIntent, error) {
+func (q *Queries) LockCustodianMethodDelete(ctx context.Context, arg LockCustodianMethodDeleteParams) (BillingAction, error) {
 	row := q.db.QueryRow(ctx, lockCustodianMethodDelete, arg.MerchantID, arg.ID)
-	var i BillingProviderIntent
+	var i BillingAction
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
@@ -194,6 +194,11 @@ func (q *Queries) LockCustodianMethodDelete(ctx context.Context, arg LockCustodi
 		&i.SubscriptionID,
 		&i.PaymentID,
 		&i.PriceID,
+		&i.PaymentMethodID,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.Amount,
+		&i.Currency,
 		&i.Payload,
 		&i.IdempotencyKey,
 		&i.Status,
@@ -223,17 +228,9 @@ func (q *Queries) LockCustodianMethodDelete(ctx context.Context, arg LockCustodi
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
-		&i.CustomerID,
-		&i.InvoiceID,
-		&i.CheckoutSessionID,
-		&i.Amount,
-		&i.Currency,
-		&i.Reference,
-		&i.TransactionID,
-		&i.RailState,
-		&i.BoundAt,
 		&i.ClaimToken,
 		&i.Irreversible,
+		&i.Category,
 	)
 	return i, err
 }
@@ -249,7 +246,7 @@ func (q *Queries) LockCustodianMethodHandle(ctx context.Context, lockKey string)
 }
 
 const lockNativeMethodDelete = `-- name: LockNativeMethodDelete :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token, irreversible FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category FROM billing.actions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
   AND intent_type = 'method_delete' AND psp_id IS NOT NULL
 FOR UPDATE
@@ -260,9 +257,9 @@ type LockNativeMethodDeleteParams struct {
 	ID         uuid.UUID
 }
 
-func (q *Queries) LockNativeMethodDelete(ctx context.Context, arg LockNativeMethodDeleteParams) (BillingProviderIntent, error) {
+func (q *Queries) LockNativeMethodDelete(ctx context.Context, arg LockNativeMethodDeleteParams) (BillingAction, error) {
 	row := q.db.QueryRow(ctx, lockNativeMethodDelete, arg.MerchantID, arg.ID)
-	var i BillingProviderIntent
+	var i BillingAction
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
@@ -271,6 +268,11 @@ func (q *Queries) LockNativeMethodDelete(ctx context.Context, arg LockNativeMeth
 		&i.SubscriptionID,
 		&i.PaymentID,
 		&i.PriceID,
+		&i.PaymentMethodID,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.Amount,
+		&i.Currency,
 		&i.Payload,
 		&i.IdempotencyKey,
 		&i.Status,
@@ -300,26 +302,18 @@ func (q *Queries) LockNativeMethodDelete(ctx context.Context, arg LockNativeMeth
 		&i.CancelReason,
 		&i.AdmittedAt,
 		&i.BlockedBy,
-		&i.CustomerID,
-		&i.InvoiceID,
-		&i.CheckoutSessionID,
-		&i.Amount,
-		&i.Currency,
-		&i.Reference,
-		&i.TransactionID,
-		&i.RailState,
-		&i.BoundAt,
 		&i.ClaimToken,
 		&i.Irreversible,
+		&i.Category,
 	)
 	return i, err
 }
 
 const nativeVaultDeletionState = `-- name: NativeVaultDeletionState :one
-SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded','expired')),false)::boolean AS pending,
+SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded','discarded','expired')),false)::boolean AS pending,
        COALESCE(bool_or(status='succeeded' AND
          (payload->>'billing_entry_only' IS DISTINCT FROM 'true' OR payload->>'rail_method_ref'=$1::text)),false)::boolean AS erased
-FROM billing.provider_intents
+FROM billing.actions
 WHERE merchant_id=$2::uuid AND psp_id=$3::uuid AND psp_id IS NOT NULL
   AND intent_type='method_delete' AND payload->>'rail_customer_ref'=$4::text
 `

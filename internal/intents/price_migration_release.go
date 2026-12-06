@@ -67,7 +67,7 @@ func (h *PriceMigrationReleaseHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
-func (h *PriceMigrationReleaseHandler) move(intent gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+func (h *PriceMigrationReleaseHandler) move(intent gen.BillingAction) (uuid.UUID, uuid.UUID, error) {
 	var p PriceMigrationReleasePayload
 	if err := json.Unmarshal(intent.Payload, &p); err != nil || p.PriceMigrationID == uuid.Nil || intent.SubscriptionID == nil {
 		return uuid.Nil, uuid.Nil, errors.New("price migration release names no move")
@@ -78,7 +78,7 @@ func (h *PriceMigrationReleaseHandler) move(intent gen.BillingProviderIntent) (u
 // CheckRelevance: a missing or uncanceled migration, or a subscription without
 // a Stripe schedule, needs no release. If the paired price_migration_push is
 // still in flight, the release waits so it never races ahead of it.
-func (h *PriceMigrationReleaseHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (h *PriceMigrationReleaseHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error) {
 	migration, subscription, err := h.move(intent)
 	if err != nil {
 		return SupersededBy(err.Error()), nil
@@ -105,7 +105,7 @@ func (h *PriceMigrationReleaseHandler) CheckRelevance(ctx context.Context, inten
 	return StillRelevant(), nil
 }
 
-func (h *PriceMigrationReleaseHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *PriceMigrationReleaseHandler) Execute(ctx context.Context, intent gen.BillingAction) Outcome {
 	if h.Migrations == nil {
 		return Parked("price migrations are not wired")
 	}
@@ -150,7 +150,7 @@ func (h *PriceMigrationReleaseHandler) Execute(ctx context.Context, intent gen.B
 // Verify resolves an ambiguous release using provider reads only: released,
 // canceled, completed, or detached from the subscription counts as succeeded;
 // still active and attached means the release did not apply and may be retried.
-func (h *PriceMigrationReleaseHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *PriceMigrationReleaseHandler) Verify(ctx context.Context, intent gen.BillingAction) Outcome {
 	if h.Migrations == nil {
 		return Ambiguous("price migrations are not wired; cannot verify")
 	}

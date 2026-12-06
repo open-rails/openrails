@@ -21,7 +21,7 @@ import (
 
 // renewalInvoicePaid settles the collection's renewal invoice with the payment
 // the renewal recorded.
-func (h *SubscriptionCollectionHandler) renewalInvoicePaid(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, transactionID string, keepCanceled bool) error {
+func (h *SubscriptionCollectionHandler) renewalInvoicePaid(ctx context.Context, d *db.DB, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, transactionID string, keepCanceled bool) error {
 	if p.InvoiceID == uuid.Nil {
 		return nil
 	}
@@ -39,7 +39,7 @@ func (h *SubscriptionCollectionHandler) renewalInvoicePaid(ctx context.Context, 
 
 // renewalInvoiceUnpaid returns the collection's renewal invoice to the customer
 // with why no money moved.
-func (h *SubscriptionCollectionHandler) renewalInvoiceUnpaid(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, failure billing.PaymentFailure) error {
+func (h *SubscriptionCollectionHandler) renewalInvoiceUnpaid(ctx context.Context, d *db.DB, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, failure billing.PaymentFailure) error {
 	if p.InvoiceID == uuid.Nil {
 		return nil
 	}
@@ -50,7 +50,7 @@ func (h *SubscriptionCollectionHandler) renewalInvoiceUnpaid(ctx context.Context
 // renewal's payment. Its invoice awaits them (next_action authenticate, then
 // confirm). A renewal the merchant charged tells them, once per attempt; one
 // they are paying is in front of them.
-func (h *SubscriptionCollectionHandler) renewalAwaitsCustomer(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload) error {
+func (h *SubscriptionCollectionHandler) renewalAwaitsCustomer(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload) error {
 	if p.InvoiceID == uuid.Nil {
 		return nil
 	}

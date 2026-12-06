@@ -17,6 +17,7 @@ sql:
       - "internal/migrate/postgres/0012_webhook_endpoints.up.sql"
       - "internal/migrate/postgres/0013_customer_sessions.up.sql"
       - "internal/migrate/postgres/0014_discounts_and_promo_codes.up.sql"
+      - "internal/migrate/postgres/0015_split_collections_and_actions.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

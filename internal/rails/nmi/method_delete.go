@@ -49,7 +49,7 @@ func NewMethodDeleteAdapter(d *db.DB, resolver NMIClientResolver, clock clockwor
 
 func (*MethodDeleteAdapter) Rails() []string { return []string{string(models.RailNMI)} }
 
-func decodeNMIVaultDeletePayload(intent gen.BillingProviderIntent) (intents.NMIPaymentMethodDeletePayload, error) {
+func decodeNMIVaultDeletePayload(intent gen.BillingAction) (intents.NMIPaymentMethodDeletePayload, error) {
 	var p intents.NMIPaymentMethodDeletePayload
 	if len(intent.Payload) == 0 {
 		return p, errors.New("nmi vault delete intent has no payload")
@@ -84,7 +84,7 @@ func (h *MethodDeleteAdapter) resolveClientForPaymentMethod(ctx context.Context,
 	return client, nil
 }
 
-func (h *MethodDeleteAdapter) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *MethodDeleteAdapter) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	p, err := decodeNMIVaultDeletePayload(intent)
 	if err != nil {
 		return intents.StillRelevant(), nil
@@ -93,7 +93,7 @@ func (h *MethodDeleteAdapter) CheckRelevance(ctx context.Context, intent gen.Bil
 	return intents.StillRelevant(), err
 }
 
-func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	p, err := decodeNMIVaultDeletePayload(intent)
 	if err != nil {
 		return intents.ParkedBeforeEffect(err.Error())
@@ -173,7 +173,7 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingPro
 	return h.complete(ctx, intent, p, evidence)
 }
 
-func (h *MethodDeleteAdapter) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *MethodDeleteAdapter) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	p, err := decodeNMIVaultDeletePayload(intent)
 	if err != nil {
 		return intents.Parked(err.Error())
@@ -219,15 +219,15 @@ var (
 	_ intents.UnsentResolver      = (*MethodDeleteAdapter)(nil)
 )
 
-func (h *MethodDeleteAdapter) Resolve(ctx context.Context, intent gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *MethodDeleteAdapter) Resolve(ctx context.Context, intent gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	return h.resolveAbsent(ctx, intent, resolution)
 }
 
-func (h *MethodDeleteAdapter) ResolveUnsent(ctx context.Context, intent gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *MethodDeleteAdapter) ResolveUnsent(ctx context.Context, intent gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	return h.resolveAbsent(ctx, intent, resolution)
 }
 
-func (h *MethodDeleteAdapter) resolveAbsent(ctx context.Context, intent gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *MethodDeleteAdapter) resolveAbsent(ctx context.Context, intent gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	if resolution.NotExecuted || resolution.Step != "" {
 		return intents.Outcome{}, fmt.Errorf("%w: a card removal accepts only --receipt naming the card's NMI vault id", intents.ErrResolutionInvalid)
 	}
@@ -264,13 +264,13 @@ func (h *MethodDeleteAdapter) resolveAbsent(ctx context.Context, intent gen.Bill
 	return h.complete(ctx, intent, p, evidence), nil
 }
 
-func nmiDeleteCredentialProof(intent gen.BillingProviderIntent, client *nmiint.NMIClient) string {
+func nmiDeleteCredentialProof(intent gen.BillingAction, client *nmiint.NMIClient) string {
 	mac := hmac.New(sha256.New, []byte(client.SecurityKey))
 	fmt.Fprintf(mac, "openrails/nmi-card-delete/v1:%s:%d", intent.ID, intent.Attempts)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func (h *MethodDeleteAdapter) loadPaymentMethod(ctx context.Context, intent gen.BillingProviderIntent, p intents.NMIPaymentMethodDeletePayload) (*models.PaymentMethod, error) {
+func (h *MethodDeleteAdapter) loadPaymentMethod(ctx context.Context, intent gen.BillingAction, p intents.NMIPaymentMethodDeletePayload) (*models.PaymentMethod, error) {
 	scope, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil || scope.UUID() != intent.MerchantID || intent.IntentType != intents.TypeMethodDelete || intent.Rail != string(models.RailNMI) {
 		return nil, payments.ErrPaymentMethodDeleteUnsafe
@@ -336,10 +336,10 @@ func (h *MethodDeleteAdapter) Refuse(ctx context.Context, pm *models.PaymentMeth
 	return nil
 }
 
-func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, pm *models.PaymentMethod) (gen.BillingProviderIntent, error) {
+func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, pm *models.PaymentMethod) (gen.BillingAction, error) {
 	tid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
 	origin, actor := intents.PaymentMethodDeleteAuthority(ctx, pm.CustomerID)
 	return store.Enqueue(ctx, intents.EnqueueParams{
@@ -361,17 +361,17 @@ func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, p
 	})
 }
 
-func (*MethodDeleteAdapter) ValidateRequest(in gen.BillingProviderIntent) error {
+func (*MethodDeleteAdapter) ValidateRequest(in gen.BillingAction) error {
 	_, err := decodeNMIVaultDeletePayload(in)
 	return err
 }
 
-func (*MethodDeleteAdapter) MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool {
+func (*MethodDeleteAdapter) MatchesCard(in gen.BillingAction, pm *models.PaymentMethod) bool {
 	p, err := decodeNMIVaultDeletePayload(in)
 	return err == nil && p.PaymentMethodID == pm.ID && p.UserID == pm.CustomerID.String()
 }
 
-func (*MethodDeleteAdapter) TargetCard(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, bool) {
+func (*MethodDeleteAdapter) TargetCard(in gen.BillingAction) (uuid.UUID, uuid.UUID, bool) {
 	p, err := decodeNMIVaultDeletePayload(in)
 	if err != nil || in.IntentType != intents.TypeMethodDelete || in.Rail != string(models.RailNMI) || in.PspID == nil || *in.PspID == uuid.Nil || in.CustodianID != nil || !intents.MethodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
 		return uuid.Nil, uuid.Nil, false
@@ -383,7 +383,7 @@ func (*MethodDeleteAdapter) TargetCard(in gen.BillingProviderIntent) (uuid.UUID,
 	return p.PaymentMethodID, customer, true
 }
 
-func (*MethodDeleteAdapter) ValidateArchived(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+func (*MethodDeleteAdapter) ValidateArchived(in gen.BillingAction) (uuid.UUID, uuid.UUID, error) {
 	invalid := errors.New("invalid terminal payment-method deletion")
 	p, err := decodeNMIVaultDeletePayload(in)
 	if err != nil {
@@ -419,7 +419,7 @@ func (*MethodDeleteAdapter) ValidateArchived(in gen.BillingProviderIntent) (uuid
 	return p.PaymentMethodID, customer, nil
 }
 
-func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingProviderIntent, p intents.NMIPaymentMethodDeletePayload, evidence map[string]any) intents.Outcome {
+func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction, p intents.NMIPaymentMethodDeletePayload, evidence map[string]any) intents.Outcome {
 	var startErr error
 	ctx, startErr = intents.StartLocalCompletion(ctx, in)
 	if startErr != nil {

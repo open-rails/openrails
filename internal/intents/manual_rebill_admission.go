@@ -29,7 +29,7 @@ import (
 // holding the subscription lock, for its operation's own job to run. The same
 // operation owns preparation, submission, recovery and lifecycle effects;
 // there is no second dunning lease to infer ownership.
-func EnqueueScheduledManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID uuid.UUID) (gen.BillingProviderIntent, error) {
+func EnqueueScheduledManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID uuid.UUID) (gen.BillingAction, error) {
 	row, _, err := enqueueManualRebill(ctx, database, clock, subscriptionID, uuid.Nil, "", nil)
 	return row, err
 }
@@ -51,18 +51,18 @@ var (
 // EnqueueCustomerManualRebill shares the scheduled admission lock and
 // ownership. The HTTP command supplies customerID only after verifying the
 // customer's own action.
-func EnqueueCustomerManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, clientKey string, method *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
+func EnqueueCustomerManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, clientKey string, method *uuid.UUID) (gen.BillingAction, bool, error) {
 	if customerID == uuid.Nil || strings.TrimSpace(clientKey) == "" || len(clientKey) > 255 {
-		return gen.BillingProviderIntent{}, false, errors.New("customer and a 1-255 byte idempotency key required")
+		return gen.BillingAction{}, false, errors.New("customer and a 1-255 byte idempotency key required")
 	}
 	if method != nil && *method == uuid.Nil {
-		return gen.BillingProviderIntent{}, false, errors.New("payment method is invalid")
+		return gen.BillingAction{}, false, errors.New("payment method is invalid")
 	}
 	return enqueueManualRebill(ctx, database, clock, subscriptionID, customerID, payments.CustomerPaymentKey(subscriptions.TypeManualRebill, customerID, strings.TrimSpace(clientKey)), method)
 }
 
-func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
-	var accepted gen.BillingProviderIntent
+func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingAction, bool, error) {
+	var accepted gen.BillingAction
 	replayed := false
 	customer := customerKey != ""
 	now := timeutil.FirstClock(clock).Now()

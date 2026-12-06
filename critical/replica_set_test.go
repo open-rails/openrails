@@ -321,7 +321,7 @@ func TestReplicaSet(t *testing.T) {
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		var id uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id) VALUES ($1, 'stripe', 'critical_operation', $2, 'pending', $3, 'system', $4) RETURNING id",
 			a.alpha.MerchantID().UUID(), "skewed-"+uuid.NewString(), a.clock.Now(), psps.Items[0].ID.UUID()).Scan(&id))
 		behind := intents.NewStore(engine.Graph(set.replicas[0].engine).Runtime.DB)
@@ -335,7 +335,7 @@ func TestReplicaSet(t *testing.T) {
 		got, err := early.PrepareDispatch(ctx, id, ahead.Now())
 		require.NoError(t, err)
 		require.Equal(t, intents.StatusInFlight, got.Status, "the replica five minutes ahead finds the claim live")
-		for _, claim := range []func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingProviderIntent, bool, error){early.ClaimDueByID, early.ClaimNowByID} {
+		for _, claim := range []func(context.Context, uuid.UUID, time.Time, time.Duration) (gen.BillingAction, bool, error){early.ClaimDueByID, early.ClaimNowByID} {
 			_, ok, err := claim(ctx, id, ahead.Now(), intents.DefaultLease)
 			require.NoError(t, err)
 			require.False(t, ok, "and cannot take it")
@@ -346,7 +346,7 @@ func TestReplicaSet(t *testing.T) {
 
 		// Its holder stops renewing: once the lease lapses on the database's
 		// clock, the replica ahead recovers it to verify, never to resend.
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET lease_expires_at = now() - interval '1 second' WHERE id = $1", id)
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" SET lease_expires_at = now() - interval '1 second' WHERE id = $1", id)
 		require.NoError(t, err)
 		got, err = early.PrepareDispatch(ctx, id, ahead.Now())
 		require.NoError(t, err)

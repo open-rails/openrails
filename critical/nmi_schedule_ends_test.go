@@ -82,7 +82,7 @@ func (n *nmiEnds) dunToEnd(t *testing.T, fleet *river.Client[pgx.Tx]) {
 func (n *nmiEnds) intents(t *testing.T, intentType, status string) int {
 	t.Helper()
 	var count int
-	require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{n.a.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{n.a.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = $3 AND ($4 = '' OR status = $4)",
 		n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID(), intentType, status).Scan(&count))
 	return count

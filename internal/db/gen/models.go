@@ -11,6 +11,81 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+// Durable side-effect outbox of operations OpenRails runs against a PSP, card vault, or locally (charge, refund, cancel, update a card, end a subscription, apply reconciliation), each written before it is tried, run once per idempotency key and tracked to a verified result. Retention: finished operations that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an operation that moved or refused money, enrolled a membership or erased a card is permanent.
+type BillingAction struct {
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	Rail       string
+	// Registry key of the type's executor, verifier, relevance and backoff.
+	IntentType     string
+	SubscriptionID *uuid.UUID
+	// The payment it concerns (for example the payment a refund reverses).
+	PaymentID *uuid.UUID
+	PriceID   *uuid.UUID
+	// Optional payment method context reference for the action.
+	PaymentMethodID *uuid.UUID
+	// Optional customer context reference for the action.
+	CustomerID *uuid.UUID
+	// Optional invoice context reference for the action (not live-locked here).
+	InvoiceID *uuid.UUID
+	// Optional amount context in native units of currency.
+	Amount   *int64
+	Currency *string
+	Payload  []byte
+	// The logical action: a re-enqueue refreshes a pending one, revives a superseded or expired one, and leaves any other (including discarded).
+	IdempotencyKey string
+	Status         string
+	Attempts       int32
+	NextAttemptAt  time.Time
+	// An in_flight action, claimed in a commit before its provider call, becomes unknown_needs_verify past its lease; a provider read settles it before any retry.
+	LeaseExpiresAt *time.Time
+	// user and admin actions run under limited writes; system actions need full.
+	Origin       string
+	OriginReason *string
+	// The invoker of a user or admin action; keys the per-invoker destructive rate ceiling.
+	Actor *string
+	// Why the latest attempt did not succeed.
+	LastFailureReason *string
+	// Past it an action that has not reached its provider expires instead of firing stale; NULL leaves relevance to the type.
+	ExpiresAt *time.Time
+	// How the terminal status was established. Success slims it to the provider's pointers and an operator's resolution unless its handler keeps it.
+	ResultEvidence []byte
+	CreatedAt      time.Time
+	// When OpenRails recorded confirmation that the action took effect.
+	ExecutedAt *time.Time
+	UpdatedAt  time.Time
+	PspID      *uuid.UUID
+	// Set for a custodian-addressed action (the batch account updater, hosted-vault deletes).
+	CustodianID *uuid.UUID
+	// Whose authority produced a user or admin action.
+	Subject *string
+	// How the subject proved itself, as kind:id (session:…, api_key:…).
+	Credential *string
+	// The admitted command; follow-ups reuse its authority without spending another unit.
+	DestructiveActionID *uuid.UUID
+	// The attempt the destructive-volume breaker last admitted; an in_flight action counts against it only while this is its current attempt.
+	SentAttempt *int32
+	// When a person approved this system action; it then runs as that person's request.
+	ApprovedAt *time.Time
+	ApprovedBy *string
+	// Why the approver approved it. A revive, or a re-enqueue that changes its terms, clears the approval.
+	ApprovalReason *string
+	// When a person last canceled or discarded it before it ran; a revive keeps it, with canceled_by and cancel_reason.
+	CanceledAt   *time.Time
+	CanceledBy   *string
+	CancelReason *string
+	// When the destructive-action breaker admitted the customer's own card removal this action is, on the application's clock: the breaker counts the removal by it.
+	AdmittedAt *time.Time
+	// The holding incident the action waits on (a merchant control, a breaker trip, a PSP's credentials...), the merchant's or the deployment's: it has no next attempt of its own until the incident closes and wakes it.
+	BlockedBy *uuid.UUID
+	// The fencing token of the claim that holds it: every claim, and every recovery of a lapsed one, increments it, and an outcome is written only by the claim whose token it still carries.
+	ClaimToken int32
+	// Whether the action is an irreversible provider write counted by the destructive-action breaker (intents.IsIrreversibleIntentType).
+	Irreversible bool
+	// Derived operator-facing category of the action: charge, end, reconcile, or provider_write.
+	Category string
+}
+
 // A customer's grant of one metered entitlement, folded through the start of its window: the balance is remaining less the event store's usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume or staff refill) burns closed windows into it under the customer lock, once; a reversal gives back to remaining without one; a customer whose usage is never folded and who never consumes exactly has no row.
 type BillingAllowanceBalance struct {
 	MerchantID uuid.UUID
@@ -176,7 +251,7 @@ type BillingCheckoutSession struct {
 	RequestDigest    []byte
 	LinesDigest      []byte
 	InvoiceID        *uuid.UUID
-	OperationID      *uuid.UUID
+	CollectionID     *uuid.UUID
 	PaymentID        *uuid.UUID
 	PaymentMethodID  *uuid.UUID
 	PspID            *uuid.UUID
@@ -643,8 +718,8 @@ type BillingInvoice struct {
 	PaymentMethodID *uuid.UUID
 	PspID           *uuid.UUID
 	// The collection last started for the invoice.
-	OperationID *uuid.UUID
-	PaymentID   *uuid.UUID
+	CollectionID *uuid.UUID
+	PaymentID    *uuid.UUID
 	// On a usage invoice of its own, the chargeback whose reopened debt it bills: issued at once, and settled again or voided when its dispute is won. NULL on every other invoice.
 	ReopensPaymentID *uuid.UUID
 	LastPaymentError []byte
@@ -1016,12 +1091,12 @@ type BillingPaymentAttempt struct {
 	PurchaseID     *uuid.UUID
 	PurchaseTarget *string
 	// The subscription the attempt renews or would create. No foreign key: a declined first charge names a subscription that is never written.
-	SubscriptionID   *uuid.UUID
-	PaymentMethodID  *uuid.UUID
-	PaymentID        *uuid.UUID
-	ProviderIntentID *uuid.UUID
-	Step             string
-	CreatedAt        time.Time
+	SubscriptionID  *uuid.UUID
+	PaymentMethodID *uuid.UUID
+	PaymentID       *uuid.UUID
+	ActionID        *uuid.UUID
+	Step            string
+	CreatedAt       time.Time
 	// A rebill or retry's renewal: the paid period of subscription_id that came due then. A renewal is its subscription's attempts for one due.
 	RenewalDueAt *time.Time
 	// When a read of the PSP first listed the rebill under its subscription: a CCBill rebill reported by an unsigned callback is confirmed then.
@@ -1046,6 +1121,41 @@ type BillingPaymentAttempt struct {
 	NetworkAdviceCode *string
 	// A keyed hash (HMAC-SHA256, its first 16 bytes in unpadded base64url) of the client network the customer attempted from: an IPv6 /64, an IPv4 /24. Its key is the merchant's for the attempt's UTC day, kept in the abuse state (never here) and gone within two days: equal hashes on one day are one network; no address can be read back. NULL when no customer was present or the address was unknown.
 	ClientNetwork *string
+}
+
+// Interactive customer payment collections (Stripe Checkout, CCBill FlexForm, Solana Pay) and live collection locks for direct card charges paying one invoice or checkout session; each invoice or checkout session has at most one live collection. Retention: a Stripe Checkout page or Solana Pay collection that expired with nothing paid is deleted 90 days after expires_at (a CCBill FlexForm link never expires, so its collection stays); all other collections are permanent.
+type BillingPaymentCollection struct {
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	Rail       string
+	// Hosted page, wallet, or direct charge kind: stripe_checkout, ccbill_flexform, solana_pay, or card_charge.
+	CollectionType    string
+	PspID             uuid.UUID
+	CustomerID        uuid.UUID
+	InvoiceID         *uuid.UUID
+	CheckoutSessionID *uuid.UUID
+	// For direct card charges and action-backed collections, the billing.actions row executing the charge.
+	ActionID *uuid.UUID
+	// The payment that settled this collection.
+	PaymentID *uuid.UUID
+	// What the collection collects, in native units of currency, frozen when written.
+	Amount   int64
+	Currency string
+	// A Solana Pay collection's reference, which the buyer's transfer carries.
+	Reference *string
+	// The provider transaction that settled the collection.
+	TransactionID *string
+	Status        string
+	// A payment page or wallet collection's state: its return URL, the page and its URL, a FlexForm's terms, a Solana quote and payer. A watched Solana Pay collection also holds its watch: until watch_ends_at (7 days past its deadline, so late and second transfers are seen) the poller reads its reference's history at next_attempt_at, from where it stopped (seen_until, scan_stack, scan_below), and offers the wallet one transaction at a time (built_transaction, built_valid_height); the watch keys are dropped when it ends.
+	RailState         []byte
+	LastFailureReason *string
+	NextAttemptAt     time.Time
+	ExpiresAt         *time.Time
+	// When it became its invoice's or checkout session's collection, on the application's clock: a payment in progress holds what it buys for a while from it.
+	BoundAt    time.Time
+	ExecutedAt *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // Customers' saved cards, one row per card, each held by one vault (its custodian), with brand, last four, expiry and status.
@@ -1245,86 +1355,6 @@ type BillingProductAccess struct {
 	Note *string
 	// Grace a book supplied a provider-owned subscription, until a read settles it: one that dates the subscription's paid-through ends it there, or for a live subscription where its renewal grace would end (open-ended grace ends nothing); granted_ends_at keeps the book's end.
 	Provisional bool
-}
-
-// Operations OpenRails asks a PSP or card vault to take (charge, open a payment page, refund, cancel, update a card...), each written before it is tried, run once per idempotency key and tracked to a verified result; a row is the record of its operation: what, where, who asked, when it ran and its outcome. A collection pays one invoice or checkout session, and each has at most one live collection. Retention: a Stripe Checkout page or Solana Pay collection that expired with nothing paid is deleted 90 days after expires_at (a CCBill FlexForm link never expires, so its collection stays); finished operations that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an operation that moved or refused money, enrolled a membership or erased a card is permanent.
-type BillingProviderIntent struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-	Rail       string
-	// Registry key of the type's executor, verifier, relevance and backoff.
-	IntentType     string
-	SubscriptionID *uuid.UUID
-	// The payment it concerns: the one a refund reverses, or the one a collection settled.
-	PaymentID *uuid.UUID
-	PriceID   *uuid.UUID
-	Payload   []byte
-	// The logical intent: a re-enqueue refreshes a pending one, revives a superseded or expired one, and leaves any other.
-	IdempotencyKey string
-	// requires_action waits on the customer (a payment page or wallet) until expires_at and is settled by the provider's answer or expired; the runner owns every other unfinished status.
-	Status        string
-	Attempts      int32
-	NextAttemptAt time.Time
-	// An in_flight intent, claimed in a commit before its provider call, becomes unknown_needs_verify past its lease; a provider read settles it before any retry.
-	LeaseExpiresAt *time.Time
-	// user and admin intents run under limited writes; system intents need full.
-	Origin       string
-	OriginReason *string
-	// The invoker of a user or admin intent; keys the per-invoker destructive rate ceiling.
-	Actor *string
-	// Why the latest attempt did not succeed.
-	LastFailureReason *string
-	// Past it an operation that has not reached its provider expires instead of firing stale: a collection waiting on its customer, or a relevance window; NULL leaves relevance to the type.
-	ExpiresAt *time.Time
-	// How the terminal status was established. Success slims it to the provider's pointers and an operator's resolution unless its handler keeps it.
-	ResultEvidence []byte
-	CreatedAt      time.Time
-	// When OpenRails recorded the provider's confirmation that the write took effect.
-	ExecutedAt *time.Time
-	UpdatedAt  time.Time
-	PspID      *uuid.UUID
-	// Set for a custodian-addressed intent (the batch account updater).
-	CustodianID *uuid.UUID
-	// Whose authority produced a user or admin intent.
-	Subject *string
-	// How the subject proved itself, as kind:id (session:…, api_key:…).
-	Credential *string
-	// The admitted command; follow-ups reuse its authority without spending another unit.
-	DestructiveActionID *uuid.UUID
-	// The attempt the destructive-volume breaker last admitted; an in_flight intent counts against it only while this is its current attempt.
-	SentAttempt *int32
-	// When a person approved this system operation; it then runs as that person's request.
-	ApprovedAt *time.Time
-	ApprovedBy *string
-	// Why the approver approved it. A revive, or a re-enqueue that changes its terms, clears the approval.
-	ApprovalReason *string
-	// When a person last canceled or denied it before it ran; a revive keeps it, with canceled_by and cancel_reason.
-	CanceledAt   *time.Time
-	CanceledBy   *string
-	CancelReason *string
-	// When the destructive-action breaker admitted the customer's own card removal this operation is, on the application's clock: the breaker counts the removal by it.
-	AdmittedAt *time.Time
-	// The holding incident the operation waits on (a merchant control, a breaker trip, a PSP's credentials...), the merchant's or the deployment's: it has no next attempt of its own until the incident closes and wakes it.
-	BlockedBy *uuid.UUID
-	// The customer whose invoice or checkout session a collection pays.
-	CustomerID        *uuid.UUID
-	InvoiceID         *uuid.UUID
-	CheckoutSessionID *uuid.UUID
-	// What a collection collects, in native units of currency, frozen when written.
-	Amount   *int64
-	Currency *string
-	// A Solana Pay collection's reference, which the buyer's transfer carries.
-	Reference *string
-	// The provider transaction that settled a collection.
-	TransactionID *string
-	// A payment page or wallet collection's state: its return URL, the page and its URL, a FlexForm's terms, a Solana quote and payer. A watched Solana Pay collection also holds its watch: until watch_ends_at (7 days past its deadline, so late and second transfers are seen) the poller reads its reference's history at next_attempt_at, from where it stopped (seen_until, scan_stack, scan_below), and offers the wallet one transaction at a time (built_transaction, built_valid_height); the watch keys are dropped when it ends.
-	RailState []byte
-	// When it became its invoice's or checkout session's collection, on the application's clock: a payment in progress holds what it buys for a while from it.
-	BoundAt *time.Time
-	// The fencing token of the claim that holds it: every claim, and every recovery of a lapsed one, increments it, and an outcome is written only by the claim whose token it still carries.
-	ClaimToken int32
-	// Whether the operation is an irreversible provider write counted by the destructive-action breaker (intents.IsIrreversibleIntentType).
-	Irreversible bool
 }
 
 // A merchant's accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments and subscriptions name theirs, and an NMI or Stripe PSP's own card vault is a custodian bound to it. Settings and credentials stay in the merchant's configuration.

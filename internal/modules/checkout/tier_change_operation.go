@@ -33,7 +33,7 @@ import (
 
 // tierChangeSubjectConstraint is the one-unresolved-tier-change-per-
 // subscription unique index shared by every durable tier change type.
-const tierChangeSubjectConstraint = "provider_intents_subscription_id_tier_change_subscription_key"
+const tierChangeSubjectConstraint = "actions_subscription_id_tier_change_subscription_key"
 
 // One client key names one tier change of one customer, independent of rail.
 // The ledger's (merchant_id, idempotency_key) unique constraint arbitrates
@@ -73,7 +73,7 @@ func (p StripeTierChangePayload) subject() tierChangeSubject {
 	return tierChangeSubject{UserID: p.UserID, SubscriptionID: p.SubscriptionID, RequestedPrice: p.RequestedPrice, PriceID: p.PriceID}
 }
 
-func decodeTierChangeSubject(in gen.BillingProviderIntent) (tierChangeSubject, error) {
+func decodeTierChangeSubject(in gen.BillingAction) (tierChangeSubject, error) {
 	switch in.IntentType {
 	case TypeTierChange:
 		switch in.Rail {
@@ -107,7 +107,7 @@ func decodeTierChangeSubject(in gen.BillingProviderIntent) (tierChangeSubject, e
 // both miss the replay lookup; the later enqueue then gets the earlier row
 // through ON CONFLICT, and it must neither run nor answer for a different
 // customer, subscription or target.
-func tierChangeOwnedBy(row gen.BillingProviderIntent, want tierChangeSubject) error {
+func tierChangeOwnedBy(row gen.BillingAction, want tierChangeSubject) error {
 	got, err := decodeTierChangeSubject(row)
 	if err != nil || !sameCustomer(got.UserID, want.UserID) || got.SubscriptionID != want.SubscriptionID || got.PriceID != want.PriceID || !subscriptions.SameQuantity(got.Quantity, want.Quantity) {
 		return tierChangeIdempotencyConflict()
@@ -228,7 +228,7 @@ func (s *Collector) replayZeroChargeEngineUpgrade(ctx context.Context, d *db.DB,
 // replayTierChangeOperation answers a request that names an existing
 // operation: its stored result, or its live state after claiming committed
 // work that is still runnable. The frozen payload is never refreshed.
-func (s *Collector) replayTierChangeOperation(ctx context.Context, in gen.BillingProviderIntent, req *SubscriptionChangeRequest, user *CustomerIdentity) (*TierChangeResponse, error) {
+func (s *Collector) replayTierChangeOperation(ctx context.Context, in gen.BillingAction, req *SubscriptionChangeRequest, user *CustomerIdentity) (*TierChangeResponse, error) {
 	subject, err := decodeTierChangeSubject(in)
 	if err != nil {
 		return nil, err
@@ -259,7 +259,7 @@ func (s *Collector) replayTierChangeOperation(ctx context.Context, in gen.Billin
 // tierChangeResponse renders an operation's durable state: the stored
 // result, its coded refusal, or "processing" naming it while the provider
 // outcome is unresolved.
-func (s *Collector) tierChangeResponse(ctx context.Context, in gen.BillingProviderIntent) (*TierChangeResponse, error) {
+func (s *Collector) tierChangeResponse(ctx context.Context, in gen.BillingAction) (*TierChangeResponse, error) {
 	subject, err := decodeTierChangeSubject(in)
 	if err != nil {
 		return nil, err
@@ -304,7 +304,7 @@ func tierChangeProcessing(resp *TierChangeResponse) (*TierChangeResponse, error)
 // (payment_duplicate_refused); any other refusal, or one before submission
 // (providerStatus 0), is subscription_change_refused: the change did not happen and a
 // new request needs a new key.
-func tierChangeRefused(in gen.BillingProviderIntent, rail string, providerStatus int, code string) error {
+func tierChangeRefused(in gen.BillingAction, rail string, providerStatus int, code string) error {
 	message := "tier change was not executed"
 	if in.LastFailureReason != nil && *in.LastFailureReason != "" {
 		message = *in.LastFailureReason

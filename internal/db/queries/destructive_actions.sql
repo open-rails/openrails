@@ -37,9 +37,9 @@ SET state=sqlc.arg(state)::text,
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND state IN ('reserved','started','uncertain');
 
 -- name: DestructiveActionProviderState :one
-SELECT EXISTS(SELECT 1 WHERE EXISTS(SELECT 1 FROM billing.provider_intents WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id=sqlc.arg(id)::uuid AND status NOT IN ('succeeded','failed_terminal','superseded','expired'))
+SELECT EXISTS(SELECT 1 WHERE EXISTS(SELECT 1 FROM billing.actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id=sqlc.arg(id)::uuid AND status NOT IN ('succeeded','failed_terminal','superseded','discarded','expired'))
 )::boolean AS pending,
- EXISTS(SELECT 1 FROM billing.provider_intents WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id=sqlc.arg(id)::uuid AND status='succeeded')::boolean AS succeeded;
+ EXISTS(SELECT 1 FROM billing.actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id=sqlc.arg(id)::uuid AND status='succeeded')::boolean AS succeeded;
 
 -- name: DestructiveArchiveBarrier :one
 -- What keeps a merchant's book from moving, empty when nothing does: a

@@ -70,7 +70,7 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
   AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
-LEFT JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
+LEFT JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
 GROUP BY 1, 2, 3, 4, 5, 6
@@ -234,7 +234,7 @@ func (q *Queries) GetPriceMigration(ctx context.Context, arg GetPriceMigrationPa
 
 const getPushedMigrationForPrice = `-- name: GetPushedMigrationForPrice :one
 SELECT (i.payload->>'price_migration_id')::uuid AS price_migration_id
-FROM billing.provider_intents i
+FROM billing.actions i
 WHERE i.merchant_id = $1::uuid AND i.subscription_id = $2::uuid
   AND i.intent_type = 'price_migration_push' AND i.status = 'succeeded' AND i.price_id = $3::uuid
 ORDER BY i.created_at DESC
@@ -461,7 +461,7 @@ WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid AND m.canceled_at IS NULL
   AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > $3::uuid
   AND s.pending_price_id IS NULL
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
+  AND NOT EXISTS (SELECT 1 FROM billing.actions i
                   WHERE i.merchant_id = s.merchant_id AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text)
 ORDER BY s.id
 LIMIT $4::int
@@ -796,7 +796,7 @@ JOIN billing.prices p ON p.merchant_id = m.merchant_id
        OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
   AND s.rail = 'stripe' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
-JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
+JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
   AND (i.status = 'succeeded' OR COALESCE(i.result_evidence, '{}'::jsonb) ? 'push_sent_at')
 WHERE m.merchant_id = $1::uuid AND m.id = $2::uuid
@@ -842,7 +842,7 @@ JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 JOIN billing.price_migrations m ON m.merchant_id = s.merchant_id AND m.canceled_at IS NULL AND m.created_at >= s.created_at
   AND (m.from_price_id = p.id
        OR (m.from_product_id = p.product_id AND m.from_price_key = p.key AND m.to_price_id <> p.id AND m.created_at >= p.created_at))
-LEFT JOIN billing.provider_intents i ON i.merchant_id = s.merchant_id
+LEFT JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
 WHERE s.merchant_id = $1::uuid AND s.id = ANY($2::uuid[])
   AND s.status IN ('active', 'past_due', 'awaiting_method') AND NOT s.cancel_at_period_end AND s.deleted_at IS NULL

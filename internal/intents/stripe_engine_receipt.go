@@ -17,7 +17,7 @@ import (
 
 // StripeEngineParams derives all provider inputs from the accepted operation.
 // A caller cannot substitute the current card, price or customer during recovery.
-func StripeEngineParams(in gen.BillingProviderIntent) (rails.EnginePaymentParams, error) {
+func StripeEngineParams(in gen.BillingAction) (rails.EnginePaymentParams, error) {
 	var params rails.EnginePaymentParams
 	if in.Rail != "stripe" || in.PspID == nil {
 		return params, errors.New("operation is not Stripe engine payment")
@@ -91,7 +91,7 @@ func StripeEngineParams(in gen.BillingProviderIntent) (rails.EnginePaymentParams
 
 // ReadStripeEngineReceipt qualifies provider readback; a submitted candidate or
 // browser completion redirect can never create a payment/entitlement by itself.
-func ReadStripeEngineReceipt(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) (CollectedReceipt, bool, error) {
+func ReadStripeEngineReceipt(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, reference string) (CollectedReceipt, bool, error) {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return CollectedReceipt{}, false, err

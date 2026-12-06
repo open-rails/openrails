@@ -4,7 +4,7 @@
 -- the cursor. A filter's blocker arrives as the predicate it means: the types
 -- it names (any when null), whether only waiting system ones (unapproved_system)
 -- and whether only ones not yet due.
-SELECT * FROM billing.provider_intents i
+SELECT * FROM billing.actions i
 WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
   AND i.status IN ('pending', 'failed_retryable', 'unknown_needs_verify', 'in_flight')
   AND (sqlc.narg(ids)::uuid[] IS NULL OR i.id = ANY(sqlc.narg(ids)::uuid[]))
@@ -26,7 +26,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- runs as that person's request from now. One held, or blocked on the merchant's limited
 -- writes or held rebills (which hold only the system's), is due again at once.
 -- One that is running, approved before, or not the system's is left.
-UPDATE billing.provider_intents
+UPDATE billing.actions
 SET approved_at = sqlc.arg(now)::timestamptz,
     approved_by = sqlc.arg(approved_by)::text,
     approval_reason = sqlc.arg(approval_reason)::text,

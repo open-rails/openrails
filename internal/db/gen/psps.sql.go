@@ -52,7 +52,7 @@ SELECT psp.id AS psp_id,
       + (SELECT count(*) FROM billing.payments payment
           WHERE payment.merchant_id = psp.merchant_id AND payment.psp_id = psp.id
             AND payment.status = 'pending' AND payment.deleted_at IS NULL)
-      + (SELECT count(*) FROM billing.provider_intents intent
+      + (SELECT count(*) FROM billing.actions intent
           WHERE intent.merchant_id = psp.merchant_id AND intent.psp_id = psp.id
             AND intent.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify'))
        )::bigint AS open_obligations

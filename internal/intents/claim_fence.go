@@ -34,7 +34,7 @@ func (c *claim) lose() { c.lost.Store(true) }
 
 type claimKey struct{}
 
-func withClaim(ctx context.Context, in gen.BillingProviderIntent) (context.Context, *claim) {
+func withClaim(ctx context.Context, in gen.BillingAction) (context.Context, *claim) {
 	c := &claim{id: in.ID, status: in.Status, token: in.ClaimToken}
 	return context.WithValue(ctx, claimKey{}, c), c
 }
@@ -103,7 +103,7 @@ const FencedOutcome = incidents.OperationFenced
 // row no longer carries its token, and answers ErrClaimFenced; when the claim
 // still holds, the transition's own predicate refused it, and it answers
 // refused.
-func (s *Store) fenced(ctx context.Context, in gen.BillingProviderIntent, status, reason string, evidence map[string]any, refused error) error {
+func (s *Store) fenced(ctx context.Context, in gen.BillingAction, status, reason string, evidence map[string]any, refused error) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err

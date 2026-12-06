@@ -206,7 +206,7 @@ func (s *replicaSet) awaitFinal(t *testing.T, id int64) *rivertype.JobRow {
 // advancing a scenario's business clock does not.
 func lapseClaims(t *testing.T, w *world) {
 	t.Helper()
-	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
 		" SET lease_expires_at = now() - interval '1 second' WHERE status = 'in_flight' AND lease_expires_at > now()")
 	require.NoError(t, err)
 }

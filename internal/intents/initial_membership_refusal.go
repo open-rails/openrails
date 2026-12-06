@@ -36,7 +36,7 @@ type initialMembershipRefusal struct {
 	Text          string `json:"text,omitempty"`
 }
 
-func (r InitialMembershipRefusal) Validate(in gen.BillingProviderIntent) error {
+func (r InitialMembershipRefusal) Validate(in gen.BillingAction) error {
 	if _, err := subscriptions.DecodeInitialMembershipPayload(in); err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func (r InitialMembershipRefusal) Declined() (answer decline.Evidence, transacti
 	return decline.Evidence{}, "", false
 }
 
-func LoadInitialMembershipRefusal(in gen.BillingProviderIntent) (InitialMembershipRefusal, bool, error) {
+func LoadInitialMembershipRefusal(in gen.BillingAction) (InitialMembershipRefusal, bool, error) {
 	var evidence map[string]json.RawMessage
 	if len(in.ResultEvidence) == 0 {
 		return InitialMembershipRefusal{}, false, nil
@@ -136,7 +136,7 @@ func LoadInitialMembershipRefusal(in gen.BillingProviderIntent) (InitialMembersh
 // RetainInitialMembershipDecline is called only with the account-bound native
 // submission's structured rejection. Generic progress cannot create this key.
 // response=3 errors are not promoted to proof of no provider-side effects.
-func (s *Store) RetainInitialMembershipDecline(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, rejection *rails.CardRefusal) error {
+func (s *Store) RetainInitialMembershipDecline(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, rejection *rails.CardRefusal) error {
 	if rejection == nil {
 		return errors.New("initial decline requires a provider rejection")
 	}
@@ -183,7 +183,7 @@ func (s *Store) RetainInitialMembershipDecline(ctx context.Context, in gen.Billi
 
 // RetainUnsubmittedInitialMembership runs under the canonical completion lock;
 // SQL also checks the fence so a concurrent submission cannot turn into absence.
-func (s *Store) RetainUnsubmittedInitialMembership(ctx context.Context, in gen.BillingProviderIntent) error {
+func (s *Store) RetainUnsubmittedInitialMembership(ctx context.Context, in gen.BillingAction) error {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return err
@@ -199,7 +199,7 @@ func (s *Store) RetainUnsubmittedInitialMembership(ctx context.Context, in gen.B
 // RetainInitialStripeDecline reads the canceled exact accepted PI before sealing
 // terminal refusal. A recoverable PI with a client secret cannot release the
 // enrollment duplicate fence until Stripe confirms it can no longer be paid.
-func (s *Store) RetainInitialStripeDecline(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) error {
+func (s *Store) RetainInitialStripeDecline(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, reference string) error {
 	if in.IntentType != subscriptions.TypeInitialMembership {
 		return errors.New("not initial Stripe enrollment")
 	}
@@ -246,7 +246,7 @@ func (s *Store) RetainInitialStripeDecline(ctx context.Context, in gen.BillingPr
 // stack. Reloading an operation never recreates authority to declare nonexecution.
 type InitialMembershipNonexecutionProof struct{ binding receiptBinding }
 
-func (s *Store) BeginInitialMembershipPayment(ctx context.Context, in gen.BillingProviderIntent) (InitialMembershipNonexecutionProof, bool, error) {
+func (s *Store) BeginInitialMembershipPayment(ctx context.Context, in gen.BillingAction) (InitialMembershipNonexecutionProof, bool, error) {
 	if in.IntentType != subscriptions.TypeInitialMembership {
 		return InitialMembershipNonexecutionProof{}, false, errors.New("not an initial membership")
 	}
@@ -260,7 +260,7 @@ func (s *Store) BeginInitialMembershipPayment(ctx context.Context, in gen.Billin
 	}
 	return InitialMembershipNonexecutionProof{binding}, true, nil
 }
-func (s *Store) RetainInitialMembershipNonexecution(ctx context.Context, in gen.BillingProviderIntent, proof InitialMembershipNonexecutionProof) error {
+func (s *Store) RetainInitialMembershipNonexecution(ctx context.Context, in gen.BillingAction, proof InitialMembershipNonexecutionProof) error {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return err

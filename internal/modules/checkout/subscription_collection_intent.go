@@ -55,12 +55,12 @@ func (*SubscriptionCollectionHandler) Backoff(n int32) time.Duration {
 }
 func (*SubscriptionCollectionHandler) PrunePolicy() (bool, bool)    { return true, true }
 func (*SubscriptionCollectionHandler) CommitsTerminalOutcome() bool { return true }
-func (*SubscriptionCollectionHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (*SubscriptionCollectionHandler) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
 func (h *SubscriptionCollectionHandler) now() time.Time { return h.Clock.Now() }
 
-func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	current, err := intents.NewStore(h.DB).Get(ctx, in.ID)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -136,7 +136,7 @@ func (h *SubscriptionCollectionHandler) railRegistry() *rails.Registry {
 	return h.Resolver.Rails
 }
 
-func (h *SubscriptionCollectionHandler) obligationOutcome(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload) (intents.Outcome, bool) {
+func (h *SubscriptionCollectionHandler) obligationOutcome(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload) (intents.Outcome, bool) {
 	if in.Rail == "stripe" {
 		return intents.Outcome{}, false
 	}
@@ -165,7 +165,7 @@ func (h *SubscriptionCollectionHandler) obligationOutcome(ctx context.Context, i
 }
 
 // hit runs the named failpoint for this operation.
-func (h *SubscriptionCollectionHandler) hit(ctx context.Context, in gen.BillingProviderIntent, point failpoint.Point) error {
+func (h *SubscriptionCollectionHandler) hit(ctx context.Context, in gen.BillingAction, point failpoint.Point) error {
 	site := failpoint.Site{Point: point, Kind: in.IntentType, Operation: in.ID}
 	if in.SubscriptionID != nil {
 		site.Subscription = *in.SubscriptionID
@@ -175,7 +175,7 @@ func (h *SubscriptionCollectionHandler) hit(ctx context.Context, in gen.BillingP
 
 // submissionHeld is the park of a collection its gates hold before any
 // submission; held is false when it may submit.
-func (h *SubscriptionCollectionHandler) submissionHeld(ctx context.Context, in gen.BillingProviderIntent) (intents.Outcome, bool) {
+func (h *SubscriptionCollectionHandler) submissionHeld(ctx context.Context, in gen.BillingAction) (intents.Outcome, bool) {
 	if h.Config == nil {
 		return intents.Parked("engine execution mode is not configured"), true
 	}
@@ -193,7 +193,7 @@ func (h *SubscriptionCollectionHandler) submissionHeld(ctx context.Context, in g
 
 // dispatchNMI sends the accepted charge under its order reference. Only the
 // writer of the original submission fence calls it.
-func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, charger rails.RecurringCharger, proof intents.CollectionNonexecutionProof) intents.Outcome {
+func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, charger rails.RecurringCharger, proof intents.CollectionNonexecutionProof) intents.Outcome {
 	chargeContext := p.Instrument.Cites(p.Initiator, charge.AgreementRecurring)
 	execute := charger.ChargeRecurringMIT
 	if p.Initiator == charge.InitiatorCustomer {
@@ -258,13 +258,13 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 // transaction: the original submission or one armed resend.
 type submissionFence func(context.Context, *intents.Store) (intents.CollectionNonexecutionProof, bool, error)
 
-func (h *SubscriptionCollectionHandler) firstSubmission(in gen.BillingProviderIntent) submissionFence {
+func (h *SubscriptionCollectionHandler) firstSubmission(in gen.BillingAction) submissionFence {
 	return func(ctx context.Context, s *intents.Store) (intents.CollectionNonexecutionProof, bool, error) {
 		return s.BeginCollectedPayment(ctx, in, h.now())
 	}
 }
 
-func (h *SubscriptionCollectionHandler) resendSubmission(in gen.BillingProviderIntent, attempt int) submissionFence {
+func (h *SubscriptionCollectionHandler) resendSubmission(in gen.BillingAction, attempt int) submissionFence {
 	return func(ctx context.Context, s *intents.Store) (intents.CollectionNonexecutionProof, bool, error) {
 		return s.BeginLostSubmissionResend(ctx, in, attempt, h.now())
 	}
@@ -272,7 +272,7 @@ func (h *SubscriptionCollectionHandler) resendSubmission(in gen.BillingProviderI
 
 // Local lock order matches admission/deletion: customer, subscription, method,
 // then operation. No provider request runs while these locks are held.
-func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, fence submissionFence) (gen.BillingPaymentMethod, intents.CollectionNonexecutionProof, bool, error) {
+func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, fence submissionFence) (gen.BillingPaymentMethod, intents.CollectionNonexecutionProof, bool, error) {
 	var method gen.BillingPaymentMethod
 	if h.now().Before(p.AcceptedAt) {
 		return method, intents.CollectionNonexecutionProof{}, false, errors.New("engine admission time has not arrived")
@@ -357,7 +357,7 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 	return method, proof, first, err
 }
 
-func (h *SubscriptionCollectionHandler) Verify(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *SubscriptionCollectionHandler) Verify(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	current, err := intents.NewStore(h.DB).Get(ctx, in.ID)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -439,7 +439,7 @@ func (h *SubscriptionCollectionHandler) Verify(ctx context.Context, in gen.Billi
 }
 
 // Resolve qualifies operator evidence through the renewal's normal completion paths.
-func (h *SubscriptionCollectionHandler) Resolve(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *SubscriptionCollectionHandler) Resolve(ctx context.Context, in gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	if in.Rail != "nmi" {
 		return intents.Outcome{}, intents.RejectResolution("only NMI engine renewals accept operator resolution")
 	}
@@ -490,7 +490,7 @@ func (h *SubscriptionCollectionHandler) Resolve(ctx context.Context, in gen.Bill
 	return h.completeNotExecuted(ctx, in, p, "not_executed", "operator attested release after NMI order search showed zero transactions"), nil
 }
 
-func (h *SubscriptionCollectionHandler) completeEvidence(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload) (intents.Outcome, bool) {
+func (h *SubscriptionCollectionHandler) completeEvidence(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload) (intents.Outcome, bool) {
 	if receipt, found, err := intents.LoadCollectedReceipt(in); err != nil {
 		return intents.Ambiguous(err.Error()), true
 	} else if found {
@@ -520,7 +520,7 @@ func (h *SubscriptionCollectionHandler) lifecycle(d *db.DB) *subscriptions.Subsc
 	lc.SetConfig(h.Config)
 	return lc
 }
-func (h *SubscriptionCollectionHandler) completion(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, outcome intents.Outcome, apply func(context.Context, *db.DB, *models.Subscription, gen.BillingProviderIntent) error) intents.Outcome {
+func (h *SubscriptionCollectionHandler) completion(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, outcome intents.Outcome, apply func(context.Context, *db.DB, *models.Subscription, gen.BillingAction) error) intents.Outcome {
 	if err := h.hit(ctx, in, failpoint.BeforeComplete); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
@@ -560,7 +560,7 @@ func (h *SubscriptionCollectionHandler) completion(ctx context.Context, in gen.B
 	}
 	return outcome
 }
-func (h *SubscriptionCollectionHandler) completePaid(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, receipt intents.CollectedReceipt) intents.Outcome {
+func (h *SubscriptionCollectionHandler) completePaid(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, receipt intents.CollectedReceipt) intents.Outcome {
 	retained, err := intents.NewStore(h.DB).RetainCollectedReceipt(ctx, in, receipt)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -579,7 +579,7 @@ func (h *SubscriptionCollectionHandler) completePaid(ctx context.Context, in gen
 		}
 	}
 	outcome := intents.Succeeded(map[string]any{"transaction_id": retained.TransactionID(), "rail": in.Rail, "verified_existing": true})
-	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingProviderIntent) error {
+	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingAction) error {
 		if err := h.renewMembership(ctx, d, current, p, retained, params, sub); err != nil {
 			return err
 		}
@@ -592,7 +592,7 @@ func (h *SubscriptionCollectionHandler) completePaid(ctx context.Context, in gen
 
 // renewMembership applies a paid renewal to its subscription: the next
 // period, or, when the lifecycle moved on, the payment kept for review.
-func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, retained intents.CollectedReceipt, params *subscriptions.RenewMembershipParams, sub *models.Subscription) error {
+func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *db.DB, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, retained intents.CollectedReceipt, params *subscriptions.RenewMembershipParams, sub *models.Subscription) error {
 	{
 		if err := recordEngineAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: retained.TransactionID()}, h.now()); err != nil {
 			return err
@@ -642,7 +642,7 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 
 // refundedRenewalAccess applies the merchant's refund policy to a renewal
 // charge its provider reports refunded in full: that payment's access only.
-func (h *SubscriptionCollectionHandler) refundedRenewalAccess(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, retained intents.CollectedReceipt, params *subscriptions.RenewMembershipParams) error {
+func (h *SubscriptionCollectionHandler) refundedRenewalAccess(ctx context.Context, d *db.DB, in gen.BillingAction, retained intents.CollectedReceipt, params *subscriptions.RenewMembershipParams) error {
 	psp := params.Prepared.PSPID
 	if params.PaymentPSPID != uuid.Nil {
 		psp = params.PaymentPSPID
@@ -657,21 +657,21 @@ func (h *SubscriptionCollectionHandler) refundedRenewalAccess(ctx context.Contex
 	}
 	return entitlements.NewEntitlementService(d, h.Clock).RevokeRefundedPaymentAccess(ctx, payment.ID)
 }
-func (h *SubscriptionCollectionHandler) completeDeclined(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, refusal intents.RecurringDecline) intents.Outcome {
+func (h *SubscriptionCollectionHandler) completeDeclined(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, refusal intents.RecurringDecline) intents.Outcome {
 	outcome := intents.TerminalWithEvidence("engine renewal declined", map[string]any{"declined": true, "response_code": refusal.ResponseCode})
 	return h.completeDecline(ctx, in, p, refusal.Evidence(), refusal.Reference, refusal.At, outcome)
 }
 
 // completeDecline settles a refusal: answer is the rail's code with the
 // advice that came with it, declined when it was made (zero: now).
-func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, answer decline.Evidence, reference string, declined time.Time, outcome intents.Outcome) intents.Outcome {
+func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, answer decline.Evidence, reference string, declined time.Time, outcome intents.Outcome) intents.Outcome {
 	answer.Rail = in.Rail
 	code := answer.Code
 	verdict := decline.ClassifyEvidence(answer)
 	if declined.IsZero() {
 		declined = h.now()
 	}
-	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingProviderIntent) error {
+	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingAction) error {
 		if err := recordEngineAttempt(ctx, d, in, p, payments.Attempt{Answer: answer, TransactionID: reference}, declined); err != nil {
 			return err
 		}
@@ -727,7 +727,7 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 		return nil
 	})
 }
-func (h *SubscriptionCollectionHandler) completeNotExecuted(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, code, reason string, proof ...intents.CollectionNonexecutionProof) intents.Outcome {
+func (h *SubscriptionCollectionHandler) completeNotExecuted(ctx context.Context, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, code, reason string, proof ...intents.CollectionNonexecutionProof) intents.Outcome {
 	if len(proof) > 1 {
 		return intents.Ambiguous("invalid engine nonexecution capability")
 	}
@@ -737,7 +737,7 @@ func (h *SubscriptionCollectionHandler) completeNotExecuted(ctx context.Context,
 		}
 	}
 	outcome := intents.TerminalWithEvidence(reason, map[string]any{"not_executed": true, "declined": false, "not_executed_code": code})
-	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingProviderIntent) error {
+	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingAction) error {
 		if intents.EvidenceString(current, unresolvedRenewalGraceKey) != "" && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
 			if err := h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, false); err != nil {
 				return err
@@ -752,7 +752,7 @@ var _ intents.OperatorResolver = (*SubscriptionCollectionHandler)(nil)
 
 // recordEngineAttempt records an engine charge's answer for its rebill cycle
 // in the completion transaction.
-func recordEngineAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, a payments.Attempt, at time.Time) error {
+func recordEngineAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p subscriptions.SubscriptionCollectionPayload, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Renewal.CustomerID, p.Instrument.PSPID, in.Rail
 	a.Kind, a.Owner, a.At, a.Step = payments.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), payments.OwnerEngine, at, "charge"
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
@@ -769,7 +769,7 @@ func recordEngineAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIn
 // A restored book may have lost the original operation, while its stable
 // obligation is already paid. Verify may recover an exact positive receipt
 // without inventing a local submission fence; absence never authorizes a POST.
-func (h *SubscriptionCollectionHandler) awaitRecoveredSubmission(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *SubscriptionCollectionHandler) awaitRecoveredSubmission(ctx context.Context, in gen.BillingAction) intents.Outcome {
 	if out, held := h.submissionHeld(ctx, in); held {
 		return out
 	}

@@ -70,7 +70,7 @@ type intentRow struct {
 
 func merchantIntents(t *testing.T, a *authorityWorld) map[uuid.UUID]intentRow {
 	t.Helper()
-	rows, err := a.pool.Query(t.Context(), "SELECT id, intent_type, status, subscription_id, payload->'renewal'->>'amount' FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+	rows, err := a.pool.Query(t.Context(), "SELECT id, intent_type, status, subscription_id, payload->'renewal'->>'amount' FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
 	require.NoError(t, err)
 	defer rows.Close()
@@ -89,7 +89,7 @@ func merchantIntents(t *testing.T, a *authorityWorld) map[uuid.UUID]intentRow {
 func ledgerFootprint(t *testing.T, a *authorityWorld) string {
 	t.Helper()
 	var out []string
-	for _, table := range []string{"provider_intents", "eventlog_events", "incidents", "payments", "invoices", "subscription_changes"} {
+	for _, table := range []string{"actions", "eventlog_events", "incidents", "payments", "invoices", "subscription_changes"} {
 		var n int64
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
 		out = append(out, table+"="+strconv.FormatInt(n, 10))
@@ -365,7 +365,7 @@ func (w *pendingWorld) act(t *testing.T, control string, action incidents.Action
 func pendingDecision(t *testing.T, a *authorityWorld, intent billing.ProviderOperationID) (approvedBy, approvalReason, reason string) {
 	t.Helper()
 	var by, why, last *string
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT approved_by, approval_reason, last_failure_reason FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT approved_by, approval_reason, last_failure_reason FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), intent.UUID()).Scan(&by, &why, &last))
 	deref := func(s *string) string {
 		if s == nil {

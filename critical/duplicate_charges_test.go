@@ -265,7 +265,7 @@ func TestDuplicateCharges(t *testing.T) {
 		wakeJobs(t, w.fleet, "openrails.provider_operation")
 		settleOperations(t, w.fleet)
 		require.Equal(t, []int64{0, 0, 0}, refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), "no refund reaches NMI")
-		require.Equal(t, 1, w.count(t, "provider_intents", "intent_type = 'refund' AND status <> 'succeeded'"), "the refund waits on the ledger")
+		require.Equal(t, 1, w.count(t, "actions", "intent_type = 'refund' AND status <> 'succeeded'"), "the refund waits on the ledger")
 
 		// The item names who approved it and waits on its refund: the same
 		// item of the same episode, open until the refund runs.

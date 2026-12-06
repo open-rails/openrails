@@ -116,7 +116,7 @@ func (p NMISalePayload) SavesCard() bool {
 	return p.NewCard && !p.PurchaseScoped
 }
 
-func DecodeNMISalePayload(in gen.BillingProviderIntent) (NMISalePayload, error) {
+func DecodeNMISalePayload(in gen.BillingAction) (NMISalePayload, error) {
 	var p NMISalePayload
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return p, err
@@ -128,18 +128,18 @@ func DecodeNMISalePayload(in gen.BillingProviderIntent) (NMISalePayload, error) 
 	return p, validateInvoiceSale(in, p, customer, err)
 }
 
-// boundTo reports a sale operation that is the collection of exactly the
-// payable, customer and terms its payload froze.
-func boundTo(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID) bool {
+// boundTo reports a sale action that carries the payable context, customer and
+// terms its payload froze (checkout_session_id lives on payment_collections).
+func boundTo(in gen.BillingAction, p NMISalePayload, customer uuid.UUID) bool {
 	same := func(column *uuid.UUID, frozen uuid.UUID) bool {
 		return column == nil && frozen == uuid.Nil || column != nil && *column == frozen
 	}
-	return same(in.InvoiceID, p.InvoiceID) && same(in.CheckoutSessionID, p.CheckoutSessionID) && same(in.CustomerID, customer) &&
+	return same(in.InvoiceID, p.InvoiceID) && same(in.CustomerID, customer) &&
 		in.Amount != nil && *in.Amount == p.Amount && in.Currency != nil && *in.Currency == p.Currency
 }
 
 // validateInvoiceSale checks an invoice sale: money, instrument and binding.
-func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, customer uuid.UUID, parseErr error) error {
+func validateInvoiceSale(in gen.BillingAction, p NMISalePayload, customer uuid.UUID, parseErr error) error {
 	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeCardSale || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
 		(p.InvoiceID == uuid.Nil) == (p.CheckoutSessionID == uuid.Nil) || !boundTo(in, p, customer) ||
 		p.PaymentID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Amount <= 0 || p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) || p.AcceptedAt.IsZero() || !p.AcceptedAt.Equal(p.AcceptedAt.Truncate(time.Microsecond)) {
@@ -204,7 +204,7 @@ func NMISaleOrderReference(id uuid.UUID, runID string) string {
 
 // invalidInvoiceCustodianAddress: a sale of a token-intent custodian card is
 // addressed to exactly its custodian, any other sale to none.
-func invalidInvoiceCustodianAddress(in gen.BillingProviderIntent, instrument FrozenInstrument) bool {
+func invalidInvoiceCustodianAddress(in gen.BillingAction, instrument FrozenInstrument) bool {
 	desc, ok := custodians.DescriptorOf(instrument.Custodian)
 	if !ok || desc.CaptureMode != custodians.CaptureTokenIntent {
 		return in.CustodianID != nil

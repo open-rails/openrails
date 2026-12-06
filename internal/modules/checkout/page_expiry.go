@@ -38,7 +38,7 @@ func (s *Collector) ExpireLapsedPages(ctx context.Context, now time.Time, limit 
 	return errors.Join(errs...)
 }
 
-func (s *Collector) expireLapsedPage(ctx context.Context, attempt gen.BillingProviderIntent, now time.Time) error {
+func (s *Collector) expireLapsedPage(ctx context.Context, attempt gen.BillingPaymentCollection, now time.Time) error {
 	id := railStateText(attempt.RailState, "checkout_session_id")
 	if id == "" {
 		// No page reached the customer: nothing at Stripe can be paid.

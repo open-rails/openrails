@@ -575,7 +575,7 @@ func TestSolanaContracts(t *testing.T) {
 		invoice := s.invoice(t, false)
 		s.walletTransaction(t, invoice)
 		reference := invoice.Payment.NextAction.Payload["reference"]
-		table := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+		table := pgx.Identifier{s.schema, "payment_collections"}.Sanitize()
 		var created, next time.Time
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT created_at, next_attempt_at FROM "+table+" WHERE reference = $1 AND rail_state ? 'watch_ends_at'", reference).Scan(&created, &next))
 		require.WithinDuration(t, created, next, 3*time.Second)
@@ -665,7 +665,7 @@ func TestSolanaContracts(t *testing.T) {
 		// The read is seen on arrival. The verdict schedules the next read from
 		// the clock at the instant it is recorded, so it is recorded before the
 		// transaction lands and the clock moves.
-		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+		operations := pgx.Identifier{s.schema, "actions"}.Sanitize()
 		t.Cleanup(func() {
 			if !t.Failed() {
 				return
@@ -1138,7 +1138,7 @@ func (s *solanaWorld) watchOf(t *testing.T, invoice billing.Invoice) (uuid.UUID,
 	t.Helper()
 	var id uuid.UUID
 	var ends string
-	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id, rail_state ->> 'watch_ends_at' FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id, rail_state ->> 'watch_ends_at' FROM "+pgx.Identifier{s.schema, "payment_collections"}.Sanitize()+
 		" WHERE reference = $1", invoice.Payment.NextAction.Payload["reference"]).Scan(&id, &ends))
 	at, err := time.Parse(time.RFC3339Nano, ends)
 	require.NoError(t, err)
@@ -1149,7 +1149,7 @@ func (s *solanaWorld) watchOf(t *testing.T, invoice billing.Invoice) (uuid.UUID,
 func (s *solanaWorld) watching(t *testing.T, id uuid.UUID) bool {
 	t.Helper()
 	var on bool
-	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT rail_state ? 'watch_ends_at' FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT rail_state ? 'watch_ends_at' FROM "+pgx.Identifier{s.schema, "payment_collections"}.Sanitize()+
 		" WHERE id = $1", id).Scan(&on))
 	return on
 }
@@ -1159,7 +1159,7 @@ func (s *solanaWorld) watching(t *testing.T, id uuid.UUID) bool {
 // they were.
 func (s *solanaWorld) unwatched(t *testing.T, invoice billing.Invoice, id uuid.UUID, at time.Time, why string) {
 	t.Helper()
-	operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+	operations := pgx.Identifier{s.schema, "payment_collections"}.Sanitize()
 	collection := func() (status string, settled *string) {
 		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT status, transaction_id FROM "+operations+" WHERE id = $1", id).Scan(&status, &settled))
 		return status, settled
@@ -1185,7 +1185,7 @@ func (s *solanaWorld) unwatched(t *testing.T, invoice billing.Invoice, id uuid.U
 // rescan makes the reference's watch forget how far it read, due now.
 func (s *solanaWorld) rescan(t *testing.T, reference string) {
 	t.Helper()
-	tag, err := s.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+	tag, err := s.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{s.schema, "payment_collections"}.Sanitize()+
 		" SET rail_state = rail_state - ARRAY['seen_until', 'scan_stack', 'scan_below']::text[], next_attempt_at = $2 WHERE reference = $1 AND rail_state ? 'watch_ends_at'", reference, s.clock.Now())
 	require.NoError(t, err)
 	require.EqualValues(t, 1, tag.RowsAffected(), "the collection is still watched")
@@ -1197,7 +1197,7 @@ func (s *solanaWorld) rescan(t *testing.T, reference string) {
 func (s *solanaWorld) scannedThrough(t *testing.T, reference string) string {
 	t.Helper()
 	var seen *string
-	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT rail_state ->> 'seen_until' FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT rail_state ->> 'seen_until' FROM "+pgx.Identifier{s.schema, "payment_collections"}.Sanitize()+
 		" WHERE reference = $1", reference).Scan(&seen))
 	if seen == nil {
 		return ""

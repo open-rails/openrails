@@ -28,7 +28,7 @@ var excludedTables = map[string]string{
 	"destructive_actions": "deployment command admissions; never imported, re-exported or reset by merchant restore",
 	"eventlog_events":     "retained deployment facts; readers resynchronize at the destination",
 	"eventlog_streams":    "deployment cursor identity; never import source cursors",
-	"idempotency_keys":    "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
+	"idempotency_keys":    "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions, payment_collections, and actions; money is payment_collections, actions, and webhook_events",
 	"import_records":      "import working state: what each source id landed as; the destination imports again",
 	"imports":             "import working state: the destination imports its book and pulls its PSPs again",
 	"incident_items":      "an incident's records: what an approved action did moves as its refund, change and operations; a kept provider fact refuses the export until placed or dismissed",
@@ -37,7 +37,7 @@ var excludedTables = map[string]string{
 	"merchants":           "destination identity is explicitly provisioned; its operator controls are never moved: export sets the source's writes readonly, restore the destination's",
 	"notice_circuits":     "transient: a failing notice destination of the source; the destination's notices open their own",
 	"notifier_contacts":   "the source's kept contacts: at the destination the customer signs in again and an import declares them",
-	"payment_attempts":    "decline analytics, kept 25 months; money is payments and provider_intents",
+	"payment_attempts":    "decline analytics, kept 25 months; money is payments, payment_collections, and actions",
 	"psp_reads":           "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
 	"psp_sync_state":      "the source's reads and webhooks: a restore opens a stale episode until the destination reads",
 	"replicas":            "the processes running OpenRails on this database; the destination's register their own",
@@ -77,7 +77,7 @@ var omittedColumns = map[string][]string{
 	},
 	// Breaker attempts, operator approvals/cancels, claims and incident blocks
 	// belong to the source deployment.
-	"provider_intents": {
+	"actions": {
 		"claim_token",
 		"destructive_action_id",
 		"sent_attempt",

@@ -27,7 +27,7 @@ func manualDeleteAllowed(ctx context.Context, id uuid.UUID) bool {
 
 // ManualPaymentMethodDelete identifies request-only operations. Their ledger
 // supplies locks and retry evidence, never permission for a worker to run them.
-func ManualPaymentMethodDelete(in gen.BillingProviderIntent) bool {
+func ManualPaymentMethodDelete(in gen.BillingAction) bool {
 	return manualMethodDeleteType(in.IntentType)
 }
 
@@ -52,13 +52,13 @@ func methodDeleteKeyMatches(key string, id uuid.UUID) bool {
 // revivable reports a removal a person's retry starts again: one set aside
 // (superseded) or expired before it finished. Admitting it again revives the
 // same operation (EnqueueProviderIntent).
-func revivable(in gen.BillingProviderIntent) bool {
+func revivable(in gen.BillingAction) bool {
 	return in.Status == StatusSuperseded || in.Status == StatusExpired
 }
 
 // removalOf reports whether in is the admitted removal of card: its key names
 // the card, and the admission ended the card (removalEnds).
-func removalOf(in gen.BillingProviderIntent, card gen.BillingPaymentMethod) bool {
+func removalOf(in gen.BillingAction, card gen.BillingPaymentMethod) bool {
 	return methodDeleteKeyMatches(in.IdempotencyKey, card.ID) && card.Status != payments.CardStatusActive && card.Status != payments.CardStatusRequiresAction
 }
 
@@ -103,7 +103,7 @@ func removalErased(ctx context.Context, q *gen.Queries, merchantID, methodID uui
 // executeManual runs at most one provider mutation for this HTTP request.
 // A previous ambiguous attempt is read back first; it is never blindly sent
 // again. A fresh ambiguous response gets one readback before returning an error.
-func (t *PaymentMethodDeleteThrough) executeManual(ctx context.Context, in gen.BillingProviderIntent) (gen.BillingProviderIntent, error) {
+func (t *PaymentMethodDeleteThrough) executeManual(ctx context.Context, in gen.BillingAction) (gen.BillingAction, error) {
 	store := t.Runner.Store
 	if store == nil || !ManualPaymentMethodDelete(in) {
 		return in, errors.New("manual payment-method deletion store unavailable")
@@ -127,7 +127,7 @@ func (t *PaymentMethodDeleteThrough) executeManual(ctx context.Context, in gen.B
 	return t.Runner.VerifyByID(ctx, row.ID)
 }
 
-func deleteRecordMatches(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool {
+func deleteRecordMatches(in gen.BillingAction, pm *models.PaymentMethod) bool {
 	if pm == nil || in.IntentType != TypeMethodDelete {
 		return false
 	}
@@ -141,10 +141,10 @@ func deleteRecordMatches(in gen.BillingProviderIntent, pm *models.PaymentMethod)
 // existingDelete finds the card's removal by its key, so a person's retry
 // reuses it: a completed one needs no provider call; an uncertain one is
 // verified by executeManual, not sent again.
-func (t *PaymentMethodDeleteThrough) existingDelete(ctx context.Context, pm *models.PaymentMethod) (gen.BillingProviderIntent, bool, error) {
+func (t *PaymentMethodDeleteThrough) existingDelete(ctx context.Context, pm *models.PaymentMethod) (gen.BillingAction, bool, error) {
 	row, err := t.Runner.Store.GetByIdempotencyKey(ctx, MethodDeleteKey(pm.ID))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return gen.BillingProviderIntent{}, false, nil
+		return gen.BillingAction{}, false, nil
 	}
 	if err != nil {
 		return row, false, err

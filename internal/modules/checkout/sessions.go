@@ -663,17 +663,17 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, now); err != nil {
 		return nil, err
 	}
-	if row.OperationID != nil {
+	if row.CollectionID != nil {
 		// A page or wallet closes with the session; a challenged card
 		// payment is closed by its verifier (abandonAttempt).
 		reason := "the checkout session expired"
 		if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{
-			MerchantID: row.MerchantID, ID: *row.OperationID, Status: models.OperationExpired, Reason: &reason, Now: now,
+			MerchantID: row.MerchantID, ID: *row.CollectionID, Status: models.OperationExpired, Reason: &reason, Now: now,
 		}); err != nil {
 			return nil, err
 		}
 		if row.PaymentStatus == string(billing.PaymentIntentRequiresAction) {
-			return row.OperationID, nil
+			return row.CollectionID, nil
 		}
 	}
 	return nil, nil

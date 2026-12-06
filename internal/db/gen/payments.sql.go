@@ -1085,7 +1085,7 @@ UPDATE billing.payments r SET status = 'failed'
 WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid
   AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
   AND EXISTS (
-    SELECT 1 FROM billing.provider_intents i
+    SELECT 1 FROM billing.actions i
     WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
       AND i.intent_type = 'refund'
       AND i.payload->>'reservation_id' = r.id::text

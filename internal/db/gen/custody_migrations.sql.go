@@ -12,7 +12,7 @@ import (
 )
 
 const countInFlightChargeIntentsForPaymentMethod = `-- name: CountInFlightChargeIntentsForPaymentMethod :one
-SELECT count(*)::bigint FROM billing.provider_intents ri
+SELECT count(*)::bigint FROM billing.actions ri
 JOIN billing.subscriptions s ON s.merchant_id = ri.merchant_id AND s.id = ri.subscription_id
 LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE s.merchant_id = $1::uuid AND ri.merchant_id = $1::uuid
@@ -37,7 +37,7 @@ func (q *Queries) CountInFlightChargeIntentsForPaymentMethod(ctx context.Context
 }
 
 const countUnresolvedOperationsNamingPaymentMethod = `-- name: CountUnresolvedOperationsNamingPaymentMethod :one
-SELECT count(*)::bigint FROM billing.provider_intents ri
+SELECT count(*)::bigint FROM billing.actions ri
 WHERE ri.merchant_id = $1::uuid
   AND ri.status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'failed_retryable'::text, 'unknown_needs_verify'::text])
   AND ((CASE WHEN ri.intent_type='initial_membership' THEN ri.payload->'terms'->>'payment_method_id' ELSE ri.payload->>'payment_method_id' END) = $2::uuid::text

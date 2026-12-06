@@ -296,7 +296,7 @@ func (b *MerchantCollectionAdapterBuilder) resolveScope(ctx context.Context, _ *
 // absence from a search alone never releases a potentially charged operation.
 // NMI search absence is not authoritative. Stripe objects can be cleaned up
 // under the same operation key, then read back in an unchargeable state.
-func (b *MerchantCollectionAdapterBuilder) ConfirmCollectionNotExecuted(ctx context.Context, in gen.BillingProviderIntent) error {
+func (b *MerchantCollectionAdapterBuilder) ConfirmCollectionNotExecuted(ctx context.Context, in gen.BillingAction) error {
 	p, err := intents.DecodeInvoiceCollectionPayload(in)
 	if err != nil {
 		return err
@@ -331,7 +331,7 @@ func (b *MerchantCollectionAdapterBuilder) ConfirmCollectionNotExecuted(ctx cont
 
 // ReadCollectionReceipt resolves the immutable accepted account before reading
 // provider facts. A boolean reconciliation result cannot settle a collection.
-func (b *MerchantCollectionAdapterBuilder) ReadCollectionReceipt(ctx context.Context, in gen.BillingProviderIntent, reference string) (intents.CollectedReceipt, bool, error) {
+func (b *MerchantCollectionAdapterBuilder) ReadCollectionReceipt(ctx context.Context, in gen.BillingAction, reference string) (intents.CollectedReceipt, bool, error) {
 	p, err := intents.DecodeInvoiceCollectionPayload(in)
 	if err != nil {
 		return intents.CollectedReceipt{}, false, err

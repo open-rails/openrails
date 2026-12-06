@@ -43,7 +43,7 @@ var (
 // operator evidence. A returned error rejects the evidence and leaves the
 // operation unchanged; an Outcome is applied exactly like a verifier result.
 type OperatorResolver interface {
-	Resolve(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error)
+	Resolve(ctx context.Context, intent gen.BillingAction, resolution Resolution) (Outcome, error)
 }
 
 // UnsentResolver is implemented by handlers whose pending or retryable
@@ -53,17 +53,17 @@ type OperatorResolver interface {
 // claim), so the handler rejects any operation carrying a submission fence;
 // only its verifier may close those. A rejection parks the operation.
 type UnsentResolver interface {
-	ResolveUnsent(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error)
+	ResolveUnsent(ctx context.Context, intent gen.BillingAction, resolution Resolution) (Outcome, error)
 }
 
 // resolveSupport and unsentResolveSupport let a rail-agnostic handler declare
 // per-row resolution capability before the runner claims the operation.
 type resolveSupport interface {
-	SupportsResolve(gen.BillingProviderIntent) bool
+	SupportsResolve(gen.BillingAction) bool
 }
 
 type unsentResolveSupport interface {
-	SupportsUnsentResolve(gen.BillingProviderIntent) bool
+	SupportsUnsentResolve(gen.BillingAction) bool
 }
 
 func (r Resolution) normalized() (Resolution, error) {
@@ -120,21 +120,21 @@ func RejectResolution(format string, args ...any) error {
 // Resolve applies operator evidence to one unknown operation in the caller's
 // merchant scope. The handler validates the evidence and derives the outcome;
 // local effects then commit through the same paths a provider receipt uses.
-func (r *Runner) Resolve(ctx context.Context, id uuid.UUID, resolution Resolution) (gen.BillingProviderIntent, error) {
+func (r *Runner) Resolve(ctx context.Context, id uuid.UUID, resolution Resolution) (gen.BillingAction, error) {
 	resolution, err := resolution.normalized()
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
 	row, err := r.Store.Get(ctx, id)
 	if err != nil {
-		return gen.BillingProviderIntent{}, err
+		return gen.BillingAction{}, err
 	}
 	if row.MerchantID != mid.UUID() {
-		return gen.BillingProviderIntent{}, fmt.Errorf("%w: operation belongs to another merchant", ErrResolutionInvalid)
+		return gen.BillingAction{}, fmt.Errorf("%w: operation belongs to another merchant", ErrResolutionInvalid)
 	}
 	if row.Status == StatusPending || row.Status == StatusFailedRetryable {
 		return r.resolveUnsent(ctx, row, resolution)
@@ -180,7 +180,7 @@ func (r *Runner) Resolve(ctx context.Context, id uuid.UUID, resolution Resolutio
 
 // resolveUnsent applies operator evidence to a pending or retryable
 // operation. The lease is the executor's; a rejection parks the operation.
-func (r *Runner) resolveUnsent(ctx context.Context, row gen.BillingProviderIntent, resolution Resolution) (gen.BillingProviderIntent, error) {
+func (r *Runner) resolveUnsent(ctx context.Context, row gen.BillingAction, resolution Resolution) (gen.BillingAction, error) {
 	resolver, ok := r.Registry.Lookup(row.IntentType).(UnsentResolver)
 	if !ok {
 		return row, fmt.Errorf("%w (status=%s)", ErrResolutionNotUnknown, row.Status)
@@ -215,11 +215,11 @@ func (r *Runner) resolveUnsent(ctx context.Context, row gen.BillingProviderInten
 	return r.applyResolution(ctx, logEntry, claimed, resolution, outcome, now)
 }
 
-func (r *Runner) resolutionLog(ctx context.Context, claimed gen.BillingProviderIntent, resolution Resolution) *slog.Logger {
+func (r *Runner) resolutionLog(ctx context.Context, claimed gen.BillingAction, resolution Resolution) *slog.Logger {
 	return r.Log.With("intent_id", claimed.ID, "intent_type", claimed.IntentType, "provider", claimed.Rail, "actor", resolution.Actor)
 }
 
-func (r *Runner) applyResolution(ctx context.Context, logEntry *slog.Logger, claimed gen.BillingProviderIntent, resolution Resolution, outcome Outcome, now time.Time) (gen.BillingProviderIntent, error) {
+func (r *Runner) applyResolution(ctx context.Context, logEntry *slog.Logger, claimed gen.BillingAction, resolution Resolution, outcome Outcome, now time.Time) (gen.BillingAction, error) {
 	record := resolution.Record(now)
 	evidence := map[string]any{"operator_resolution": record}
 	for k, v := range outcome.Evidence {

@@ -47,24 +47,24 @@ func TestStripeHostedIncompleteDetectsPartialWrite(t *testing.T) {
 	missingURL, _ := json.Marshal(map[string]any{"return_url": "https://shop.example/return", "checkout_session_id": "cs_123"})
 	complete, _ := json.Marshal(map[string]any{"return_url": "https://shop.example/return", "checkout_session_id": "cs_123", "checkout_url": "https://checkout.stripe.test/c/pay/cs_123"})
 
-	require.True(t, stripeHostedIncomplete(gen.BillingProviderIntent{
-		Rail: string(models.RailStripe), IntentType: models.CollectionStripeCheckout,
+	require.True(t, stripeHostedIncomplete(gen.BillingPaymentCollection{
+		Rail: string(models.RailStripe), CollectionType: models.CollectionStripeCheckout,
 		Status: string(billing.PaymentIntentRequiresAction), RailState: missingSession,
 	}))
-	require.True(t, stripeHostedIncomplete(gen.BillingProviderIntent{
-		Rail: string(models.RailStripe), IntentType: models.CollectionStripeCheckout,
+	require.True(t, stripeHostedIncomplete(gen.BillingPaymentCollection{
+		Rail: string(models.RailStripe), CollectionType: models.CollectionStripeCheckout,
 		Status: string(billing.PaymentIntentRequiresAction), RailState: missingURL,
 	}))
-	require.False(t, stripeHostedIncomplete(gen.BillingProviderIntent{
-		Rail: string(models.RailStripe), IntentType: models.CollectionStripeCheckout,
+	require.False(t, stripeHostedIncomplete(gen.BillingPaymentCollection{
+		Rail: string(models.RailStripe), CollectionType: models.CollectionStripeCheckout,
 		Status: string(billing.PaymentIntentRequiresAction), RailState: complete,
 	}))
-	require.False(t, stripeHostedIncomplete(gen.BillingProviderIntent{
-		Rail: string(models.RailStripe), IntentType: models.CollectionStripeCheckout,
+	require.False(t, stripeHostedIncomplete(gen.BillingPaymentCollection{
+		Rail: string(models.RailStripe), CollectionType: models.CollectionStripeCheckout,
 		Status: "failed_terminal", RailState: missingSession,
 	}), "declined attempt must not be treated as incomplete")
-	require.False(t, stripeHostedIncomplete(gen.BillingProviderIntent{
-		Rail: string(models.RailCCBill), IntentType: models.CollectionCCBillFlexForm,
+	require.False(t, stripeHostedIncomplete(gen.BillingPaymentCollection{
+		Rail: string(models.RailCCBill), CollectionType: models.CollectionCCBillFlexForm,
 		Status: string(billing.PaymentIntentRequiresAction), RailState: missingSession,
 	}))
 }
@@ -91,12 +91,12 @@ func TestAbandonInvoiceHostedSettlesNoPaymentRequiredSession(t *testing.T) {
 	require.NoError(t, err)
 	pspID := uuid.New()
 	ctx := merchant.WithID(t.Context(), billing.MerchantID(uuid.New()))
-	err = svc.abandonInvoiceHosted(ctx, gen.BillingProviderIntent{
-		ID:         uuid.New(),
-		Rail:       string(models.RailStripe),
-		IntentType: models.CollectionStripeCheckout,
-		PspID:      &pspID,
-		RailState:  state,
+	err = svc.abandonInvoiceHosted(ctx, gen.BillingPaymentCollection{
+		ID:             uuid.New(),
+		Rail:           string(models.RailStripe),
+		CollectionType: models.CollectionStripeCheckout,
+		PspID:          pspID,
+		RailState:      state,
 	})
 	require.EqualError(t, err, "invoice settlement is unavailable")
 }

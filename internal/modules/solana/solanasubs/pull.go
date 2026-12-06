@@ -62,7 +62,7 @@ func SchedulePull(ctx context.Context, d *db.DB, subscriptionID uuid.UUID) error
 			return err
 		}
 		reason := "solana recurring pull"
-		op, err := q.EnqueueProviderIntent(ctx, gen.EnqueueProviderIntentParams{
+		op, err := q.EnqueueAction(ctx, gen.EnqueueActionParams{
 			MerchantID: mid.UUID(), Rail: "solana", IntentType: PullType, SubscriptionID: &episode.ID,
 			Payload: payload, IdempotencyKey: PullKey(episode.ID, episode.DueAt), NextAttemptAt: episode.DueAt.Add(PullMargin).UTC(),
 			Origin: "system", OriginReason: &reason, PspID: &episode.PspID,

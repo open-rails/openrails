@@ -13,15 +13,15 @@ import (
 // MethodDeleteCodec inspects stored method_delete rows without a DB, HTTP
 // client, or wired adapter handler. Every MethodDeleteAdapter satisfies it.
 type MethodDeleteCodec interface {
-	ValidateRequest(in gen.BillingProviderIntent) error
-	MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool
-	TargetCard(in gen.BillingProviderIntent) (paymentMethodID, customerID uuid.UUID, ok bool)
-	ValidateArchived(in gen.BillingProviderIntent) (paymentMethodID, customerID uuid.UUID, err error)
+	ValidateRequest(in gen.BillingAction) error
+	MatchesCard(in gen.BillingAction, pm *models.PaymentMethod) bool
+	TargetCard(in gen.BillingAction) (paymentMethodID, customerID uuid.UUID, ok bool)
+	ValidateArchived(in gen.BillingAction) (paymentMethodID, customerID uuid.UUID, err error)
 }
 
 // DecodeNMIVaultDeletePayload decodes and validates an NMI native-vault card
 // removal intent payload.
-func DecodeNMIVaultDeletePayload(intent gen.BillingProviderIntent) (NMIPaymentMethodDeletePayload, error) {
+func DecodeNMIVaultDeletePayload(intent gen.BillingAction) (NMIPaymentMethodDeletePayload, error) {
 	var p NMIPaymentMethodDeletePayload
 	if len(intent.Payload) == 0 {
 		return p, errors.New("nmi vault delete intent has no payload")
@@ -37,17 +37,17 @@ func DecodeNMIVaultDeletePayload(intent gen.BillingProviderIntent) (NMIPaymentMe
 
 type nmiMethodDeleteCodec struct{}
 
-func (nmiMethodDeleteCodec) ValidateRequest(in gen.BillingProviderIntent) error {
+func (nmiMethodDeleteCodec) ValidateRequest(in gen.BillingAction) error {
 	_, err := DecodeNMIVaultDeletePayload(in)
 	return err
 }
 
-func (nmiMethodDeleteCodec) MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool {
+func (nmiMethodDeleteCodec) MatchesCard(in gen.BillingAction, pm *models.PaymentMethod) bool {
 	p, err := DecodeNMIVaultDeletePayload(in)
 	return err == nil && p.PaymentMethodID == pm.ID && p.UserID == pm.CustomerID.String()
 }
 
-func (nmiMethodDeleteCodec) TargetCard(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, bool) {
+func (nmiMethodDeleteCodec) TargetCard(in gen.BillingAction) (uuid.UUID, uuid.UUID, bool) {
 	p, err := DecodeNMIVaultDeletePayload(in)
 	if err != nil || in.IntentType != TypeMethodDelete || in.Rail != string(models.RailNMI) || in.PspID == nil || *in.PspID == uuid.Nil || in.CustodianID != nil || !methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
 		return uuid.Nil, uuid.Nil, false
@@ -59,7 +59,7 @@ func (nmiMethodDeleteCodec) TargetCard(in gen.BillingProviderIntent) (uuid.UUID,
 	return p.PaymentMethodID, customer, true
 }
 
-func (nmiMethodDeleteCodec) ValidateArchived(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+func (nmiMethodDeleteCodec) ValidateArchived(in gen.BillingAction) (uuid.UUID, uuid.UUID, error) {
 	invalid := errors.New("invalid terminal payment-method deletion")
 	p, err := DecodeNMIVaultDeletePayload(in)
 	if err != nil {
@@ -97,7 +97,7 @@ func (nmiMethodDeleteCodec) ValidateArchived(in gen.BillingProviderIntent) (uuid
 
 // DeletedMethod validates a terminal instrument decision without requiring the
 // removed row. Archives use its immutable customer/ID to explain nullable history.
-func DeletedMethod(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+func DeletedMethod(in gen.BillingAction) (uuid.UUID, uuid.UUID, error) {
 	invalid := errors.New("invalid terminal payment-method deletion")
 	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeMethodDelete || in.Status != StatusSucceeded {
 		return uuid.Nil, uuid.Nil, invalid
@@ -109,7 +109,7 @@ func DeletedMethod(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
 	return adapter.ValidateArchived(in)
 }
 
-func deletedMethodActorMatches(in gen.BillingProviderIntent, customer uuid.UUID) bool {
+func deletedMethodActorMatches(in gen.BillingAction, customer uuid.UUID) bool {
 	switch Origin(in.Origin) {
 	case OriginUser:
 		if in.Actor == nil {
@@ -127,7 +127,7 @@ func deletedMethodActorMatches(in gen.BillingProviderIntent, customer uuid.UUID)
 // DecodeMethodDeleteRequest reads a payment-method removal's accepted request
 // whatever became of it: a removal that never ran, expired or was set aside
 // keeps only that.
-func DecodeMethodDeleteRequest(in gen.BillingProviderIntent) error {
+func DecodeMethodDeleteRequest(in gen.BillingAction) error {
 	if in.IntentType != TypeMethodDelete {
 		return errors.New("not a payment-method removal")
 	}

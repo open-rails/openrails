@@ -13,7 +13,7 @@ import (
 )
 
 const countCheckoutDeclines = `-- name: CountCheckoutDeclines :one
-SELECT count(*) FROM billing.provider_intents
+SELECT count(*) FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
   AND status = 'failed_terminal'
 `
@@ -31,7 +31,7 @@ func (q *Queries) CountCheckoutDeclines(ctx context.Context, arg CountCheckoutDe
 }
 
 const countInvoiceDeclines = `-- name: CountInvoiceDeclines :one
-SELECT count(*) FROM billing.provider_intents
+SELECT count(*) FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid AND status = 'failed_terminal'
 `
 

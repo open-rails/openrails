@@ -101,7 +101,7 @@ func (s *Collector) findObservedUsagePayment(ctx context.Context, q *gen.Queries
 // submission fence. Its own provider order remains canonical. Another invoice is
 // never adopted as its charge: only atomic, still-unsent completion can release
 // this operation before the observed receipt is recorded.
-func (h *InvoiceCollectionHandler) recoverBeforeDispatch(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) (intents.Outcome, bool) {
+func (h *InvoiceCollectionHandler) recoverBeforeDispatch(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload) (intents.Outcome, bool) {
 	if p.Rail != string(models.RailNMI) {
 		return intents.Outcome{}, false
 	}
@@ -198,8 +198,8 @@ func (s *Collector) RecoverObservedUsagePayment(ctx context.Context, receipt Obs
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.OperationID != nil {
-			return &UsageRecoveryOperationOwned{OperationID: *invoice.OperationID}
+		if invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.CollectionID != nil {
+			return &UsageRecoveryOperationOwned{OperationID: *invoice.CollectionID}
 		}
 		if invoice.Currency != facts.Sale.Currency {
 			return fmt.Errorf("%w: invoice currency contradicts provider", ErrUsageRecoveryHeld)

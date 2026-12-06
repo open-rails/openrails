@@ -114,11 +114,11 @@ func (h *InvoiceCollectionHandler) CommitsTerminalOutcome() bool { return true }
 // live attempt blocks every competing mutation while the operation lives, and a
 // possibly submitted charge must reconcile, so only a terminal outcome (or an
 // operator release of a never-submitted operation) ends it.
-func (h *InvoiceCollectionHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *InvoiceCollectionHandler) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
 
-func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	current, err := intents.NewStore(h.DB).Get(ctx, intent.ID)
 	if err != nil {
 		return intents.Ambiguous("load canonical collection progress: " + err.Error())
@@ -204,7 +204,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 	return h.classify(ctx, intent, p, res, err)
 }
 
-func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) ChargeRequest {
+func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingAction, p intents.InvoiceCollectionPayload) ChargeRequest {
 	invoiceID := p.InvoiceID
 	return ChargeRequest{
 		MerchantID:          intent.MerchantID,
@@ -226,7 +226,7 @@ func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingProviderInten
 // classify turns one submission answer into the operation outcome: a parsed
 // refusal is terminal, a receipt settles, every error is a possible
 // submission.
-func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, res ChargeResult, err error) intents.Outcome {
+func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload, res ChargeResult, err error) intents.Outcome {
 	if errors.Is(err, rails.ErrReceiptMismatch) {
 		return contradicted(err)
 	}
@@ -263,7 +263,7 @@ func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.Bill
 
 // replayStripe re-sends the same idempotent sequence while Stripe still holds
 // the key; beyond that window only an exact receipt resolves the operation.
-func (h *InvoiceCollectionHandler) replayStripe(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) intents.Outcome {
+func (h *InvoiceCollectionHandler) replayStripe(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload) intents.Outcome {
 	if !h.stripeReplayable(intent) {
 		return intents.Ambiguous("stripe idempotency window elapsed; resolve with the exact stripe invoice or provider-confirmed non-execution")
 	}
@@ -278,7 +278,7 @@ func (h *InvoiceCollectionHandler) replayStripe(ctx context.Context, intent gen.
 	return h.classify(ctx, intent, p, res, err)
 }
 
-func (h *InvoiceCollectionHandler) stripeReplayable(intent gen.BillingProviderIntent) bool {
+func (h *InvoiceCollectionHandler) stripeReplayable(intent gen.BillingAction) bool {
 	submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(intent, collectionEvidenceSubmittedAt))
 	if err != nil {
 		submitted = intent.CreatedAt
@@ -288,7 +288,7 @@ func (h *InvoiceCollectionHandler) stripeReplayable(intent gen.BillingProviderIn
 
 // Verify reconciles a submitted operation from retained evidence or a
 // positive provider read. An empty search never authorizes another send.
-func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	current, err := intents.NewStore(h.DB).Get(ctx, intent.ID)
 	if err != nil {
 		return intents.Ambiguous("load canonical collection progress: " + err.Error())
@@ -335,7 +335,7 @@ func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.Billin
 // Resolve applies operator evidence: an exact provider object confirmed as
 // this operation's settled charge, or provider-confirmed non-execution. It
 // never re-sends.
-func (h *InvoiceCollectionHandler) Resolve(ctx context.Context, intent gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *InvoiceCollectionHandler) Resolve(ctx context.Context, intent gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	p, err := intents.DecodeInvoiceCollectionPayload(intent)
 	if err != nil {
 		return intents.Outcome{}, err
@@ -390,7 +390,7 @@ func contradicted(err error) intents.Outcome {
 // the write-ahead fence is absent, so nothing can have been charged. The
 // attempt fails without a decline and the invoice becomes due again. An
 // operation carrying the fence belongs to its verifier.
-func (h *InvoiceCollectionHandler) ResolveUnsent(ctx context.Context, intent gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *InvoiceCollectionHandler) ResolveUnsent(ctx context.Context, intent gen.BillingAction, resolution intents.Resolution) (intents.Outcome, error) {
 	current, err := intents.NewStore(h.DB).Get(ctx, intent.ID)
 	if err != nil {
 		return intents.Outcome{}, err
@@ -414,7 +414,7 @@ func (h *InvoiceCollectionHandler) ResolveUnsent(ctx context.Context, intent gen
 
 // finalizeFromEvidence retries local effects for an answer the operation
 // already holds (a receipt, a parsed refusal, confirmed non-execution).
-func (h *InvoiceCollectionHandler) finalizeFromEvidence(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) (intents.Outcome, bool) {
+func (h *InvoiceCollectionHandler) finalizeFromEvidence(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload) (intents.Outcome, bool) {
 	rail := intents.EvidenceString(intent, collectionEvidenceRail)
 	if rail == "" {
 		rail = p.Rail
@@ -464,7 +464,7 @@ func (h *InvoiceCollectionHandler) finalizeFromEvidence(ctx context.Context, int
 // payment, the usage invoice paid and its attempt ended, all or nothing. A
 // local failure retains the receipt on the operation for the verifier and
 // keeps the invoice's collection live.
-func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent gen.BillingProviderIntent, receipt intents.CollectedReceipt) intents.Outcome {
+func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent gen.BillingAction, receipt intents.CollectedReceipt) intents.Outcome {
 	p, err := intents.DecodeInvoiceCollectionPayload(intent)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -608,7 +608,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 // usage invoice dunned on its own billing cycle under the merchant's
 // dunning_policy and the networks' advice, and open again (or uncollectible),
 // with why. A local failure retains the refusal for the verifier.
-func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, answer decline.Evidence, transactionID string) intents.Outcome {
+func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload, answer decline.Evidence, transactionID string) intents.Outcome {
 	if strings.TrimSpace(answer.Code) == "" {
 		answer.Code = "declined"
 	}
@@ -689,7 +689,7 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 // finalizeNotExecuted records a collection that provably never charged: the
 // attempt fails without a decline and the invoice is due again immediately.
 // code/reason default to provider-confirmed non-execution.
-func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, intent gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, code, reason string, proof ...intents.CollectionNonexecutionProof) intents.Outcome {
+func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, intent gen.BillingAction, p intents.InvoiceCollectionPayload, code, reason string, proof ...intents.CollectionNonexecutionProof) intents.Outcome {
 	if code == "" {
 		code, reason = "not_executed", "provider confirmed the collection was not executed"
 	}
@@ -786,7 +786,7 @@ func queueCollectionOutcome(ctx context.Context, database *db.DB, id uuid.UUID, 
 	return subscriptions.CreateNotificationIfAbsent(ctx, database, notification)
 }
 
-func (h *InvoiceCollectionHandler) qualifyAndSettle(ctx context.Context, in gen.BillingProviderIntent, reference string) intents.Outcome {
+func (h *InvoiceCollectionHandler) qualifyAndSettle(ctx context.Context, in gen.BillingAction, reference string) intents.Outcome {
 	if h.Verifier == nil {
 		return intents.Ambiguous("no collection receipt reader wired")
 	}
@@ -805,7 +805,7 @@ func (h *InvoiceCollectionHandler) qualifyAndSettle(ctx context.Context, in gen.
 
 // recordCollectionAttempt records the collection charge's answer as a
 // payment attempt on the invoice, in the transaction that settles or fails it.
-func recordCollectionAttempt(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, rail string, a payments.Attempt, at time.Time) error {
+func recordCollectionAttempt(ctx context.Context, q *gen.Queries, in gen.BillingAction, p intents.InvoiceCollectionPayload, rail string, a payments.Attempt, at time.Time) error {
 	if rail == "" {
 		rail = in.Rail
 	}
@@ -818,7 +818,7 @@ func recordCollectionAttempt(ctx context.Context, q *gen.Queries, in gen.Billing
 
 // invoicePaymentRecorded reports whether the collection's payment is written:
 // the charge settled the invoice.
-func invoicePaymentRecorded(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) (bool, error) {
+func invoicePaymentRecorded(ctx context.Context, q *gen.Queries, in gen.BillingAction, p intents.InvoiceCollectionPayload) (bool, error) {
 	_, err := q.GetInvoicePayment(ctx, gen.GetInvoicePaymentParams{MerchantID: in.MerchantID, CustomerID: p.CustomerID, InvoiceID: p.InvoiceID, ID: p.PaymentID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -828,7 +828,7 @@ func invoicePaymentRecorded(ctx context.Context, q *gen.Queries, in gen.BillingP
 
 // collectionOwned locks the invoice and reports whether this collection is
 // still its live attempt; one that ended released it.
-func collectionOwned(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p intents.InvoiceCollectionPayload) (bool, error) {
+func collectionOwned(ctx context.Context, q *gen.Queries, in gen.BillingAction, p intents.InvoiceCollectionPayload) (bool, error) {
 	row, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: in.MerchantID, ID: p.InvoiceID})
 	if err != nil {
 		return false, fmt.Errorf("lock order: %w", err)
@@ -840,7 +840,7 @@ func collectionOwned(ctx context.Context, q *gen.Queries, in gen.BillingProvider
 func collectionLive(invoice gen.BillingInvoice, operation uuid.UUID) bool {
 	return invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) &&
 		(invoice.Origin == string(billing.InvoiceOriginUsage) || invoice.Origin == string(billing.InvoiceOriginMerchant)) &&
-		invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.OperationID != nil && *invoice.OperationID == operation
+		invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.CollectionID != nil && *invoice.CollectionID == operation
 }
 
 func derefInt32(v *int32) int32 {

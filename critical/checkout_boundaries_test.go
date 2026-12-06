@@ -444,19 +444,19 @@ func payNMICheckout(t *testing.T, a *authorityWorld, invoice billing.Invoice, to
 	return *current
 }
 
-func nmiCheckoutOperation(t *testing.T, a *authorityWorld, invoice billing.Invoice, verify bool) gen.BillingProviderIntent {
+func nmiCheckoutOperation(t *testing.T, a *authorityWorld, invoice billing.Invoice, verify bool) gen.BillingAction {
 	t.Helper()
 	return nmiCheckoutOperationFor(t, a, invoice.ID.UUID(), verify)
 }
 
-func nmiCheckoutOperationFor(t *testing.T, a *authorityWorld, payableID uuid.UUID, verify bool) gen.BillingProviderIntent {
+func nmiCheckoutOperationFor(t *testing.T, a *authorityWorld, payableID uuid.UUID, verify bool) gen.BillingAction {
 	t.Helper()
 	rt := internalengine.Graph(a.engine).Runtime
-	var row gen.BillingProviderIntent
+	var row gen.BillingAction
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		var id uuid.UUID
-		err := a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND (payload->>'order_id'=$2 OR payload->>'checkout_session_id'=$2)", a.alpha.MerchantID().UUID(), payableID.String()).Scan(&id)
+		err := a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND (payload->>'order_id'=$2 OR payload->>'checkout_session_id'=$2)", a.alpha.MerchantID().UUID(), payableID.String()).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -473,7 +473,7 @@ func nmiCheckoutOperationFor(t *testing.T, a *authorityWorld, payableID uuid.UUI
 // runVaultDiscards runs alpha's queued decline cleanups, as their worker does.
 func runVaultDiscards(t *testing.T, a *authorityWorld) {
 	t.Helper()
-	rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+	rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = 'nmi_vault_discard' AND status = 'pending'", a.alpha.MerchantID().UUID())
 	require.NoError(t, err)
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
@@ -992,7 +992,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, current.Status)
 		var id uuid.UUID
-		err = a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE payload->>'order_id'=$1", invoice.ID.UUID().String()).Scan(&id)
+		err = a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+" WHERE payload->>'order_id'=$1", invoice.ID.UUID().String()).Scan(&id)
 		require.ErrorIs(t, err, pgx.ErrNoRows)
 		require.Empty(t, p.core.Attempts())
 		p.money(t, 0, 0)

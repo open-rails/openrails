@@ -268,7 +268,7 @@ func RiskNowSQL(now, customers, currencies, since string) string {
    AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, cust.default_payment_method_id) END
   LEFT JOIN unnest(` + customers + `::uuid[], ` + currencies + `::text[], ` + since + `::timestamptz[]) AS d (customer_id, currency, since)
    ON d.customer_id = n.customer_id AND d.currency = n.currency
-  LEFT JOIN billing.provider_intents u ON u.merchant_id = s.merchant_id AND u.subscription_id = s.id AND s.collection_policy = 'engine'
+  LEFT JOIN billing.actions u ON u.merchant_id = s.merchant_id AND u.subscription_id = s.id AND s.collection_policy = 'engine'
    AND u.intent_type = 'subscription_collection' AND u.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
    AND u.status = 'unknown_needs_verify' AND (u.payload ->> 'previous_period_end')::timestamptz = s.current_period_ends_at
   CROSS JOIN LATERAL (SELECT (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at

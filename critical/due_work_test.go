@@ -506,7 +506,7 @@ func TestDueWork(t *testing.T) {
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		psp := psps.Items[0].ID.UUID()
-		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		// What a terminal outcome leaves: Terminal(...) records no decline.
 		terminal := map[string]*string{"no-evidence": nil, "other-evidence": ptr(`{"reason":"gone"}`), "not-declined": ptr(`{"declined":false}`), "declined": ptr(`{"declined":true}`)}
 		seed := func(key, status string, expires *time.Time, evidence *string) string {
@@ -578,7 +578,7 @@ func TestDueWork(t *testing.T) {
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		psp := psps.Items[0].ID.UUID()
-		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
 		now := a.clock.Now()
 		// Each was queued two days ago, and nothing runs it.
 		seed := func(key, status string, attempts int, next time.Time, failure *string) string {

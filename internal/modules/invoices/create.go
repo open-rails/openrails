@@ -420,13 +420,13 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 			return err
 		}
 		if invoice.AwaitsCustomer() {
-			awaiting = invoice.OperationID
+			awaiting = invoice.CollectionID
 		}
 		// A page or wallet waiting on the customer closes with the bill; a
 		// challenged card payment is closed by its verifier (Abandon).
-		if invoice.OperationID != nil {
+		if invoice.CollectionID != nil {
 			reason := "the invoice was voided"
-			if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{MerchantID: invoice.MerchantID, ID: *invoice.OperationID, Status: models.OperationExpired, Reason: &reason, Now: now}); err != nil {
+			if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{MerchantID: invoice.MerchantID, ID: *invoice.CollectionID, Status: models.OperationExpired, Reason: &reason, Now: now}); err != nil {
 				return err
 			}
 		}

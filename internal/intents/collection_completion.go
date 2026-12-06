@@ -18,28 +18,28 @@ var errCollectionNonexecutionUnproven = errors.New("fenced collection has no qua
 // CompleteInvoiceCollection is called at the end of the domain transaction,
 // after its customer/invoice/attempt locks. It is deliberately collection-specific:
 // a successful state requires retained, validated provider receipt custody.
-func (s *Store) CompleteInvoiceCollection(ctx context.Context, in gen.BillingProviderIntent, outcome Outcome, now time.Time) error {
+func (s *Store) CompleteInvoiceCollection(ctx context.Context, in gen.BillingAction, outcome Outcome, now time.Time) error {
 	if in.IntentType != TypeInvoiceCollection {
 		return errors.New("invoice collection completion received another operation kind")
 	}
 	return s.completeCollectedPayment(ctx, in, outcome, now)
 }
 
-func (s *Store) CompleteManualRebill(ctx context.Context, in gen.BillingProviderIntent, outcome Outcome, now time.Time) error {
+func (s *Store) CompleteManualRebill(ctx context.Context, in gen.BillingAction, outcome Outcome, now time.Time) error {
 	if in.IntentType != subscriptions.TypeManualRebill {
 		return errors.New("rebill completion received another operation kind")
 	}
 	return s.completeCollectedPayment(ctx, in, outcome, now)
 }
 
-func (s *Store) CompleteSubscriptionCollection(ctx context.Context, in gen.BillingProviderIntent, outcome Outcome, now time.Time) error {
+func (s *Store) CompleteSubscriptionCollection(ctx context.Context, in gen.BillingAction, outcome Outcome, now time.Time) error {
 	if in.IntentType != subscriptions.TypeSubscriptionCollection {
 		return errors.New("subscription completion received another operation kind")
 	}
 	return s.completeCollectedPayment(ctx, in, outcome, now)
 }
 
-func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingProviderIntent, outcome Outcome, now time.Time) error {
+func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingAction, outcome Outcome, now time.Time) error {
 	if s == nil || s.db == nil || s.db.Pool() != nil {
 		return errors.New("collection completion requires a transaction-bound database")
 	}
@@ -218,6 +218,22 @@ func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingProv
 	}
 	if result != 1 {
 		return errors.New("collection terminal write did not update its accepted operation")
+	}
+	if status != StatusSucceeded {
+		if _, err := s.db.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+			MerchantID: in.MerchantID, ActionID: in.ID, Status: status, Reason: textOrNil(reason), Now: &now,
+		}); err != nil {
+			return err
+		}
+	} else {
+		// Safety close: if a succeeded collection settled without a payment
+		// (e.g., a reversed renewal voided with payment == nil), release any
+		// still-processing payment_collections row so the invoice is not wedged.
+		if _, err := s.db.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+			MerchantID: in.MerchantID, ActionID: in.ID, Status: StatusExpired, Reason: textOrNil(reason), Now: &now,
+		}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

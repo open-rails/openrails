@@ -89,7 +89,7 @@ func scheduleUpdates(j *nmiJournal) int {
 // scheduleSwaps are the statuses of sub's payment-source swaps, oldest first.
 func scheduleSwaps(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []string {
 	t.Helper()
-	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
 		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'nmi_payment_source_update' ORDER BY created_at, id", a.alpha.MerchantID().UUID(), sub.UUID())
 	require.NoError(t, err)
 	statuses, err := pgx.CollectRows(rows, pgx.RowTo[string])

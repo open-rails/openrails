@@ -11,7 +11,7 @@ import (
 // ValidateSubscriptionCollectionTerminal retains the accepted obligation and
 // terminal evidence through archive/reload. Generic terminal statuses,
 // disappeared provider searches and expired leases are not retry authority.
-func ValidateSubscriptionCollectionTerminal(in gen.BillingProviderIntent) error {
+func ValidateSubscriptionCollectionTerminal(in gen.BillingAction) error {
 	if _, err := subscriptions.DecodeSubscriptionCollectionPayload(in); err != nil {
 		return err
 	}

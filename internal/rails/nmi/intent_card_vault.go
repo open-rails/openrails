@@ -57,13 +57,13 @@ func NewNMICardVaultHandler(d *db.DB, resolver NMIClientResolver, store *intents
 func (h *NMICardVaultHandler) Type() string                         { return intents.TypeNMICardVault }
 func (h *NMICardVaultHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
 func (h *NMICardVaultHandler) PruneTerminalPayload() bool           { return true }
-func (h *NMICardVaultHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMICardVaultHandler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	return h.advance(ctx, intent, false)
 }
-func (h *NMICardVaultHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *NMICardVaultHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	return h.advance(ctx, intent, true)
 }
-func (h *NMICardVaultHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *NMICardVaultHandler) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
 
@@ -74,7 +74,7 @@ func reenterCard(reason string) intents.Outcome {
 	return intents.TerminalWithEvidence(reason, map[string]any{"retokenize": true})
 }
 
-func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingProviderIntent, verifying bool) intents.Outcome {
+func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingAction, verifying bool) intents.Outcome {
 	var payload intents.NMICardVaultPayload
 	if err := json.Unmarshal(intent.Payload, &payload); err != nil || payload.PaymentMethodID == uuid.Nil || !payload.Card.Complete() {
 		return intents.Terminal("nmi card vault payload is incomplete")

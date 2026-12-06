@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/psphold"
 )
 
-// Intent statuses (billing.provider_intents.status).
+// Action statuses (billing.actions.status).
 const (
 	StatusPending            = "pending"
 	StatusInFlight           = "in_flight"
@@ -20,8 +20,13 @@ const (
 	StatusFailedRetryable    = "failed_retryable"
 	StatusFailedTerminal     = "failed_terminal"
 	StatusSuperseded         = "superseded"
+	StatusDiscarded          = "discarded"
 	StatusExpired            = "expired"
 )
+
+// RailLocal is the rail for local-only staged actions (subscription_end,
+// period_end_cancel, reconcile_apply) that require neither a PSP nor a custodian.
+const RailLocal = "local"
 
 // Origin identifies who wanted the mutation; it gates execution under the
 // merchant's write posture: user/admin-origin intents are reactive
@@ -162,21 +167,21 @@ func WaitUntil(reason string, until time.Time) Relevance {
 // Handler implements one intent type's semantics. Implementations must be
 // safe for concurrent use.
 type Handler interface {
-	// Type is the registry key (billing.provider_intents.intent_type).
+	// Type is the registry key (billing.actions.intent_type).
 	Type() string
 	// CheckRelevance reports whether the intent is still applicable. A
 	// returned error keeps the intent pending (re-checked on the next run);
 	// Applicable=false marks it superseded.
-	CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error)
+	CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error)
 	// Execute performs the provider mutation, honoring per-type
 	// effectively-once semantics (deletes verify-then-execute, money movers
 	// never blind-retry, ...). Kill switches are checked here, at execution
 	// time, and reported as OutcomeParked.
-	Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome
+	Execute(ctx context.Context, intent gen.BillingAction) Outcome
 	// Verify resolves an unknown_needs_verify intent using provider READS
 	// only. OutcomeRetryable means "verified NOT executed" (the executor may
 	// retry); OutcomeAmbiguous means still inconclusive.
-	Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome
+	Verify(ctx context.Context, intent gen.BillingAction) Outcome
 	// Backoff returns the delay before the next attempt after the given
 	// number of attempts (>= 1).
 	Backoff(attempts int32) time.Duration
@@ -224,7 +229,7 @@ func (r *Registry) Types() []string {
 }
 
 // EvidenceString reads a captured operation receipt from durable intent state.
-func EvidenceString(intent gen.BillingProviderIntent, key string) string {
+func EvidenceString(intent gen.BillingAction, key string) string {
 	var evidence map[string]json.RawMessage
 	if json.Unmarshal(intent.ResultEvidence, &evidence) != nil {
 		return ""
@@ -237,7 +242,7 @@ func EvidenceString(intent gen.BillingProviderIntent, key string) string {
 // hasSubmissionEvidence is shared by parking and recovery redispatch. A
 // durable marker is evidence of possible provider acceptance, never permission
 // to infer non-execution from an empty read or to issue another POST.
-func hasSubmissionEvidence(in gen.BillingProviderIntent) (bool, error) {
+func hasSubmissionEvidence(in gen.BillingAction) (bool, error) {
 	var evidence map[string]json.RawMessage
 	if len(in.ResultEvidence) > 0 {
 		if err := json.Unmarshal(in.ResultEvidence, &evidence); err != nil {

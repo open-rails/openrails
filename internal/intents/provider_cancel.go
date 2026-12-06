@@ -17,9 +17,9 @@ const TypeProviderCancel = "provider_cancel"
 // behavior behind ProviderCancelHandler.
 type ProviderCancelAdapter interface {
 	Rail() string
-	CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error)
-	Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome
-	Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome
+	CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error)
+	Execute(ctx context.Context, intent gen.BillingAction) Outcome
+	Verify(ctx context.Context, intent gen.BillingAction) Outcome
 }
 
 // ProviderCancelHandler dispatches provider subscription cancellations by rail.
@@ -59,7 +59,7 @@ func (h *ProviderCancelHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
-func (h *ProviderCancelHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (h *ProviderCancelHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error) {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return StillRelevant(), nil
@@ -67,7 +67,7 @@ func (h *ProviderCancelHandler) CheckRelevance(ctx context.Context, intent gen.B
 	return adapter.CheckRelevance(ctx, intent)
 }
 
-func (h *ProviderCancelHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *ProviderCancelHandler) Execute(ctx context.Context, intent gen.BillingAction) Outcome {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return parkedBeforeEffect(fmt.Sprintf("unsupported provider cancel rail %q", intent.Rail))
@@ -75,7 +75,7 @@ func (h *ProviderCancelHandler) Execute(ctx context.Context, intent gen.BillingP
 	return adapter.Execute(ctx, intent)
 }
 
-func (h *ProviderCancelHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *ProviderCancelHandler) Verify(ctx context.Context, intent gen.BillingAction) Outcome {
 	adapter, ok := h.adapter(intent.Rail)
 	if !ok {
 		return Ambiguous(fmt.Sprintf("unsupported provider cancel rail %q", intent.Rail))

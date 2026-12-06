@@ -64,7 +64,7 @@ ORDER BY "position";
 
 -- name: StartCheckoutCollection :execrows
 UPDATE billing.checkout_sessions
-SET payment_status = 'processing', operation_id = sqlc.arg(operation_id)::uuid,
+SET payment_status = 'processing', collection_id = sqlc.arg(operation_id)::uuid,
     payment_method_id = sqlc.narg(payment_method_id)::uuid, psp_id = sqlc.arg(psp_id)::uuid,
     last_payment_error = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'open'
@@ -74,7 +74,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 UPDATE billing.checkout_sessions
 SET payment_status = sqlc.arg(payment_status)::text, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND status = 'open' AND operation_id = sqlc.arg(operation_id)::uuid
+  AND status = 'open' AND collection_id = sqlc.arg(operation_id)::uuid
   AND sqlc.arg(payment_status)::text IN ('requires_action', 'processing');
 
 -- name: SetCheckoutPaymentFailed :execrows
@@ -82,7 +82,7 @@ UPDATE billing.checkout_sessions
 SET payment_status = 'requires_payment_method', last_payment_error = sqlc.arg(last_payment_error)::jsonb,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND status = 'open' AND operation_id = sqlc.arg(operation_id)::uuid;
+  AND status = 'open' AND collection_id = sqlc.arg(operation_id)::uuid;
 
 -- name: CompleteCheckoutSession :execrows
 UPDATE billing.checkout_sessions
@@ -180,10 +180,10 @@ WHERE (c.merchant_id, c.id) IN (
     SELECT pending.merchant_id, pending.id
     FROM billing.checkout_sessions pending
     WHERE pending.merchant_id = sqlc.arg(merchant_id)::uuid AND pending.status = 'expired'
-      AND pending.payment_id IS NULL AND pending.operation_id IS NULL
+      AND pending.payment_id IS NULL AND pending.collection_id IS NULL
       AND pending.expired_at < sqlc.arg(before)::timestamptz
       AND NOT EXISTS (
-          SELECT 1 FROM billing.provider_intents ca
+          SELECT 1 FROM billing.payment_collections ca
           WHERE ca.merchant_id = pending.merchant_id AND ca.checkout_session_id = pending.id
       )
       AND NOT EXISTS (

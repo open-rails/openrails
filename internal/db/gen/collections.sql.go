@@ -13,16 +13,24 @@ import (
 )
 
 const bindCollection = `-- name: BindCollection :execrows
-UPDATE billing.provider_intents
-SET customer_id = $1::uuid, invoice_id = $2::uuid,
-    checkout_session_id = $3::uuid, amount = $4::bigint,
-    currency = $5::text, bound_at = COALESCE(bound_at, $6::timestamptz),
-    updated_at = $6::timestamptz
-WHERE merchant_id = $7::uuid AND id = $8::uuid
-  AND (num_nonnulls(invoice_id, checkout_session_id) = 0
-       OR (customer_id = $1::uuid AND invoice_id IS NOT DISTINCT FROM $2::uuid
-           AND checkout_session_id IS NOT DISTINCT FROM $3::uuid
-           AND amount = $4::bigint AND currency = $5::text))
+INSERT INTO billing.payment_collections (
+    id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id,
+    action_id, amount, currency, status, bound_at, created_at, updated_at
+)
+SELECT a.id, a.merchant_id, a.rail, 'card_charge', a.psp_id,
+       $1::uuid, $2::uuid, $3::uuid,
+       a.id, $4::bigint, $5::text, 'processing',
+       $6::timestamptz, $6::timestamptz, $6::timestamptz
+FROM billing.actions a
+WHERE a.merchant_id = $7::uuid AND a.id = $8::uuid
+  AND a.psp_id IS NOT NULL
+ON CONFLICT (merchant_id, id) DO UPDATE SET
+    updated_at = billing.payment_collections.updated_at
+WHERE billing.payment_collections.customer_id = $1::uuid
+  AND billing.payment_collections.invoice_id IS NOT DISTINCT FROM $2::uuid
+  AND billing.payment_collections.checkout_session_id IS NOT DISTINCT FROM $3::uuid
+  AND billing.payment_collections.amount = $4::bigint
+  AND billing.payment_collections.currency = $5::text
 `
 
 type BindCollectionParams struct {
@@ -36,9 +44,9 @@ type BindCollectionParams struct {
 	ID                uuid.UUID
 }
 
-// Makes an operation written in this transaction the collection of an
-// invoice or checkout session, from now; the live-collection index refuses a
-// second live one. Binding it again to the same payable changes nothing.
+// Makes an action written in this transaction the collection of an invoice or
+// checkout session, from now; the live-collection index refuses a second live
+// one. Binding it again to the same payable changes nothing.
 func (q *Queries) BindCollection(ctx context.Context, arg BindCollectionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, bindCollection,
 		arg.CustomerID,
@@ -57,12 +65,12 @@ func (q *Queries) BindCollection(ctx context.Context, arg BindCollectionParams) 
 }
 
 const bindSolanaCollection = `-- name: BindSolanaCollection :execrows
-UPDATE billing.provider_intents SET
+UPDATE billing.payment_collections SET
     reference = $1,
     rail_state = COALESCE(rail_state, '{}'::jsonb) || $2::jsonb,
     updated_at = $3
 WHERE merchant_id = $4::uuid AND id = $5::uuid
-  AND intent_type = 'solana_pay'
+  AND collection_type = 'solana_pay'
   AND status = 'requires_action'
   AND (reference IS NULL OR reference = $1)
   AND (COALESCE(rail_state ->> 'payer', '') = '' OR rail_state ->> 'payer' = $6::text)
@@ -93,9 +101,9 @@ func (q *Queries) BindSolanaCollection(ctx context.Context, arg BindSolanaCollec
 }
 
 const claimSolanaCollectionSignature = `-- name: ClaimSolanaCollectionSignature :execrows
-UPDATE billing.provider_intents SET transaction_id = $1::text
+UPDATE billing.payment_collections SET transaction_id = $1::text
 WHERE merchant_id = $2::uuid AND id = $3::uuid
-  AND rail = 'solana' AND num_nonnulls(invoice_id, checkout_session_id) = 1
+  AND rail = 'solana'
   AND (transaction_id IS NULL OR transaction_id = $1::text)
 `
 
@@ -107,7 +115,7 @@ type ClaimSolanaCollectionSignatureParams struct {
 
 // Binds a verified landed Solana transaction to the one collection it
 // settles. Zero rows: the collection is already settled by another
-// transaction. A unique violation (provider_intents_solana_transaction_id_key):
+// transaction. A unique violation (payment_collections_solana_transaction_id_key):
 // the transaction already settles another collection.
 func (q *Queries) ClaimSolanaCollectionSignature(ctx context.Context, arg ClaimSolanaCollectionSignatureParams) (int64, error) {
 	result, err := q.db.Exec(ctx, claimSolanaCollectionSignature, arg.Signature, arg.MerchantID, arg.ID)
@@ -117,8 +125,41 @@ func (q *Queries) ClaimSolanaCollectionSignature(ctx context.Context, arg ClaimS
 	return result.RowsAffected(), nil
 }
 
+const closeActionCollection = `-- name: CloseActionCollection :execrows
+UPDATE billing.payment_collections
+SET status = CASE WHEN $1::text = 'failed_terminal' THEN 'failed_terminal' ELSE 'expired' END,
+    last_failure_reason = $2::text,
+    updated_at = COALESCE($3::timestamptz, NOW())
+WHERE merchant_id = $4::uuid AND action_id = $5::uuid
+  AND status = 'processing'
+`
+
+type CloseActionCollectionParams struct {
+	Status     string
+	Reason     *string
+	Now        *time.Time
+	MerchantID uuid.UUID
+	ActionID   uuid.UUID
+}
+
+// Ends a direct card-charge collection whose backing action terminated without
+// settling money, releasing the live-collection lock on its payable.
+func (q *Queries) CloseActionCollection(ctx context.Context, arg CloseActionCollectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, closeActionCollection,
+		arg.Status,
+		arg.Reason,
+		arg.Now,
+		arg.MerchantID,
+		arg.ActionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const closeCollection = `-- name: CloseCollection :execrows
-UPDATE billing.provider_intents
+UPDATE billing.payment_collections
 SET status = $1::text, last_failure_reason = $2::text, updated_at = $3::timestamptz
 WHERE merchant_id = $4::uuid AND id = $5::uuid
   AND status = 'requires_action' AND $1::text IN ('failed_terminal', 'expired')
@@ -133,7 +174,8 @@ type CloseCollectionParams struct {
 }
 
 // Ends a collection waiting on its customer without money: failed_terminal
-// (declined, or its page lapsed) or expired. The runner closes its own.
+// (declined, or its page lapsed) or expired. Direct card charges close when
+// their action terminates (CloseActionCollection).
 func (q *Queries) CloseCollection(ctx context.Context, arg CloseCollectionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, closeCollection,
 		arg.Status,
@@ -149,7 +191,7 @@ func (q *Queries) CloseCollection(ctx context.Context, arg CloseCollectionParams
 }
 
 const countCheckoutSessionFailedCollectionsByPSP = `-- name: CountCheckoutSessionFailedCollectionsByPSP :many
-SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.provider_intents
+SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
   AND status = 'failed_terminal'
 GROUP BY psp_id
@@ -187,7 +229,7 @@ func (q *Queries) CountCheckoutSessionFailedCollectionsByPSP(ctx context.Context
 }
 
 const countInvoiceFailedCollectionsByPSP = `-- name: CountInvoiceFailedCollectionsByPSP :many
-SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.provider_intents
+SELECT psp_id::uuid AS psp_id, count(*)::int AS failed FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND invoice_id = $2::uuid
   AND status = 'failed_terminal'
 GROUP BY psp_id
@@ -225,15 +267,14 @@ func (q *Queries) CountInvoiceFailedCollectionsByPSP(ctx context.Context, arg Co
 }
 
 const createCollection = `-- name: CreateCollection :exec
-INSERT INTO billing.provider_intents (
-    id, merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, origin_reason, actor,
+INSERT INTO billing.payment_collections (
+    id, merchant_id, rail, collection_type, status, next_attempt_at,
     psp_id, customer_id, invoice_id, checkout_session_id, amount, currency, reference, expires_at, rail_state,
     bound_at, created_at, updated_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::text, $4::text,
-    $4::text || ':' || $1::uuid::text, 'requires_action', $5::timestamptz,
-    'user', 'purchase payment', $6::uuid::text,
-    $7::uuid, $6::uuid, $8::uuid, $9::uuid,
+    'requires_action', $5::timestamptz,
+    $6::uuid, $7::uuid, $8::uuid, $9::uuid,
     $10::bigint, $11::text, $12::text, $13::timestamptz,
     $14::jsonb, $5::timestamptz, $5::timestamptz, $5::timestamptz
 )
@@ -243,10 +284,10 @@ type CreateCollectionParams struct {
 	ID                uuid.UUID
 	MerchantID        uuid.UUID
 	Rail              string
-	IntentType        string
+	CollectionType    string
 	Now               time.Time
-	CustomerID        uuid.UUID
 	PspID             uuid.UUID
+	CustomerID        uuid.UUID
 	InvoiceID         *uuid.UUID
 	CheckoutSessionID *uuid.UUID
 	Amount            int64
@@ -257,16 +298,16 @@ type CreateCollectionParams struct {
 }
 
 // A payment page or wallet collection: it waits on its customer from the
-// start, until expires_at. The runner never claims it.
+// start, until expires_at.
 func (q *Queries) CreateCollection(ctx context.Context, arg CreateCollectionParams) error {
 	_, err := q.db.Exec(ctx, createCollection,
 		arg.ID,
 		arg.MerchantID,
 		arg.Rail,
-		arg.IntentType,
+		arg.CollectionType,
 		arg.Now,
-		arg.CustomerID,
 		arg.PspID,
+		arg.CustomerID,
 		arg.InvoiceID,
 		arg.CheckoutSessionID,
 		arg.Amount,
@@ -279,14 +320,14 @@ func (q *Queries) CreateCollection(ctx context.Context, arg CreateCollectionPara
 }
 
 const expireWaitingCollections = `-- name: ExpireWaitingCollections :execrows
-UPDATE billing.provider_intents
+UPDATE billing.payment_collections
 SET status = 'expired', last_failure_reason = 'the customer did not pay before it expired', updated_at = $1::timestamptz
 WHERE status = 'requires_action'
   AND ctid IN (
-    SELECT w.ctid FROM billing.provider_intents w
+    SELECT w.ctid FROM billing.payment_collections w
     WHERE w.merchant_id = $2::uuid
       AND w.status = 'requires_action' AND w.expires_at < $1::timestamptz AND w.checkout_session_id IS NULL
-      AND w.intent_type <> 'stripe_checkout'
+      AND w.collection_type <> 'stripe_checkout'
     LIMIT $3::int
 )
 `
@@ -309,7 +350,7 @@ func (q *Queries) ExpireWaitingCollections(ctx context.Context, arg ExpireWaitin
 }
 
 const extendWaitingCollection = `-- name: ExtendWaitingCollection :execrows
-UPDATE billing.provider_intents
+UPDATE billing.payment_collections
 SET expires_at = $1::timestamptz, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'requires_action'
 `
@@ -390,9 +431,8 @@ func (q *Queries) GetCardCaptureAccountsForShare(ctx context.Context, arg GetCar
 
 const getCollection = `-- name: GetCollection :one
 
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token, irreversible FROM billing.provider_intents
+SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND id = $2::uuid
-  AND num_nonnulls(invoice_id, checkout_session_id) = 1
 `
 
 type GetCollectionParams struct {
@@ -400,68 +440,43 @@ type GetCollectionParams struct {
 	ID         uuid.UUID
 }
 
-// billing.provider_intents as collections: the operations that pay one
-// invoice or checkout session. The runner moves an operation it executes;
-// settlement writes the money facts on any collection and moves only the
-// statuses the runner does not own.
-func (q *Queries) GetCollection(ctx context.Context, arg GetCollectionParams) (BillingProviderIntent, error) {
+// billing.payment_collections: interactive payment pages, wallets, and direct
+// card-charge locks that pay one invoice or checkout session. Settlement writes
+// the money facts on any collection; the action runner never touches this table.
+func (q *Queries) GetCollection(ctx context.Context, arg GetCollectionParams) (BillingPaymentCollection, error) {
 	row := q.db.QueryRow(ctx, getCollection, arg.MerchantID, arg.ID)
-	var i BillingProviderIntent
+	var i BillingPaymentCollection
 	err := row.Scan(
 		&i.ID,
 		&i.MerchantID,
 		&i.Rail,
-		&i.IntentType,
-		&i.SubscriptionID,
-		&i.PaymentID,
-		&i.PriceID,
-		&i.Payload,
-		&i.IdempotencyKey,
-		&i.Status,
-		&i.Attempts,
-		&i.NextAttemptAt,
-		&i.LeaseExpiresAt,
-		&i.Origin,
-		&i.OriginReason,
-		&i.Actor,
-		&i.LastFailureReason,
-		&i.ExpiresAt,
-		&i.ResultEvidence,
-		&i.CreatedAt,
-		&i.ExecutedAt,
-		&i.UpdatedAt,
+		&i.CollectionType,
 		&i.PspID,
-		&i.CustodianID,
-		&i.Subject,
-		&i.Credential,
-		&i.DestructiveActionID,
-		&i.SentAttempt,
-		&i.ApprovedAt,
-		&i.ApprovedBy,
-		&i.ApprovalReason,
-		&i.CanceledAt,
-		&i.CanceledBy,
-		&i.CancelReason,
-		&i.AdmittedAt,
-		&i.BlockedBy,
 		&i.CustomerID,
 		&i.InvoiceID,
 		&i.CheckoutSessionID,
+		&i.ActionID,
+		&i.PaymentID,
 		&i.Amount,
 		&i.Currency,
 		&i.Reference,
 		&i.TransactionID,
+		&i.Status,
 		&i.RailState,
+		&i.LastFailureReason,
+		&i.NextAttemptAt,
+		&i.ExpiresAt,
 		&i.BoundAt,
-		&i.ClaimToken,
-		&i.Irreversible,
+		&i.ExecutedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const listLapsedStripePages = `-- name: ListLapsedStripePages :many
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token, irreversible FROM billing.provider_intents
-WHERE merchant_id = $1::uuid AND status = 'requires_action' AND intent_type = 'stripe_checkout'
+SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at FROM billing.payment_collections
+WHERE merchant_id = $1::uuid AND status = 'requires_action' AND collection_type = 'stripe_checkout'
   AND expires_at < $2::timestamptz AND checkout_session_id IS NULL
 ORDER BY expires_at, id
 LIMIT $3::int
@@ -475,63 +490,39 @@ type ListLapsedStripePagesParams struct {
 
 // Invoice collections on a Stripe Checkout page past their deadline, a
 // bounded batch, oldest first: each is asked of Stripe before it closes.
-func (q *Queries) ListLapsedStripePages(ctx context.Context, arg ListLapsedStripePagesParams) ([]BillingProviderIntent, error) {
+func (q *Queries) ListLapsedStripePages(ctx context.Context, arg ListLapsedStripePagesParams) ([]BillingPaymentCollection, error) {
 	rows, err := q.db.Query(ctx, listLapsedStripePages, arg.MerchantID, arg.Now, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingProviderIntent
+	var items []BillingPaymentCollection
 	for rows.Next() {
-		var i BillingProviderIntent
+		var i BillingPaymentCollection
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
 			&i.Rail,
-			&i.IntentType,
-			&i.SubscriptionID,
-			&i.PaymentID,
-			&i.PriceID,
-			&i.Payload,
-			&i.IdempotencyKey,
-			&i.Status,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.LeaseExpiresAt,
-			&i.Origin,
-			&i.OriginReason,
-			&i.Actor,
-			&i.LastFailureReason,
-			&i.ExpiresAt,
-			&i.ResultEvidence,
-			&i.CreatedAt,
-			&i.ExecutedAt,
-			&i.UpdatedAt,
+			&i.CollectionType,
 			&i.PspID,
-			&i.CustodianID,
-			&i.Subject,
-			&i.Credential,
-			&i.DestructiveActionID,
-			&i.SentAttempt,
-			&i.ApprovedAt,
-			&i.ApprovedBy,
-			&i.ApprovalReason,
-			&i.CanceledAt,
-			&i.CanceledBy,
-			&i.CancelReason,
-			&i.AdmittedAt,
-			&i.BlockedBy,
 			&i.CustomerID,
 			&i.InvoiceID,
 			&i.CheckoutSessionID,
+			&i.ActionID,
+			&i.PaymentID,
 			&i.Amount,
 			&i.Currency,
 			&i.Reference,
 			&i.TransactionID,
+			&i.Status,
 			&i.RailState,
+			&i.LastFailureReason,
+			&i.NextAttemptAt,
+			&i.ExpiresAt,
 			&i.BoundAt,
-			&i.ClaimToken,
-			&i.Irreversible,
+			&i.ExecutedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -544,7 +535,7 @@ func (q *Queries) ListLapsedStripePages(ctx context.Context, arg ListLapsedStrip
 }
 
 const mergeCollectionRailState = `-- name: MergeCollectionRailState :execrows
-UPDATE billing.provider_intents
+UPDATE billing.payment_collections
 SET rail_state = COALESCE(rail_state, '{}'::jsonb) || $1::jsonb, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'requires_action'
 `
@@ -571,11 +562,11 @@ func (q *Queries) MergeCollectionRailState(ctx context.Context, arg MergeCollect
 }
 
 const saveSolanaSubscriptionPDA = `-- name: SaveSolanaSubscriptionPDA :execrows
-UPDATE billing.provider_intents
+UPDATE billing.payment_collections
 SET rail_state = jsonb_set(rail_state, '{subscription_pda}', to_jsonb($1::text)),
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
-  AND intent_type = 'solana_pay' AND status = 'requires_action'
+  AND collection_type = 'solana_pay' AND status = 'requires_action'
   AND reference = $5::text
   AND rail_state ->> 'subscriber_wallet' = $6::text
   AND (rail_state ->> 'subscription_pda' IS NULL OR rail_state ->> 'subscription_pda' = $1::text)
@@ -607,22 +598,17 @@ func (q *Queries) SaveSolanaSubscriptionPDA(ctx context.Context, arg SaveSolanaS
 }
 
 const settleCollection = `-- name: SettleCollection :execrows
-UPDATE billing.provider_intents
+UPDATE billing.payment_collections
 SET payment_id = $1::uuid,
     transaction_id = COALESCE($2::text, transaction_id),
-    status = CASE WHEN status = 'requires_action'
-                    OR (status IN ('failed_terminal', 'expired') AND intent_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay'))
-                  THEN 'succeeded' ELSE status END,
-    executed_at = CASE WHEN status = 'requires_action'
-                         OR (status IN ('failed_terminal', 'expired') AND intent_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay'))
-                       THEN $3::timestamptz ELSE executed_at END,
-    last_failure_reason = CASE WHEN status IN ('requires_action', 'failed_terminal', 'expired')
-                                AND intent_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay')
-                               THEN NULL ELSE last_failure_reason END,
+    status = 'succeeded',
+    executed_at = $3::timestamptz,
+    last_failure_reason = NULL,
     updated_at = $3::timestamptz
 WHERE merchant_id = $4::uuid AND id = $5::uuid
-  AND num_nonnulls(invoice_id, checkout_session_id) = 1
   AND status <> 'succeeded' AND payment_id IS NULL
+  AND (status IN ('requires_action', 'processing')
+       OR (status IN ('failed_terminal', 'expired') AND collection_type IN ('stripe_checkout', 'ccbill_flexform', 'solana_pay')))
 `
 
 type SettleCollectionParams struct {
@@ -634,9 +620,9 @@ type SettleCollectionParams struct {
 }
 
 // Money moved for a collection: it names its payment and transaction. A
-// waiting page succeeds, as does a closed one money proves paid late; a run
-// status is left to the runner's completion in this transaction. A settled
-// collection keeps its first payment.
+// waiting page or processing card charge succeeds, as does a closed hosted page
+// or wallet collection money proves paid late. A settled collection keeps its
+// first payment.
 func (q *Queries) SettleCollection(ctx context.Context, arg SettleCollectionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, settleCollection,
 		arg.PaymentID,

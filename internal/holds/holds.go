@@ -1,7 +1,7 @@
 // Package holds is the one gate held work goes through: the merchant's
 // controls, and the open holding incidents of the merchant and of the
 // deployment, each holding a class of work (incidents.Hold). Work a hold
-// stops is parked on its incident (provider_intents.blocked_by,
+// stops is parked on its incident (actions.blocked_by,
 // psp_reads.blocked_by) and polls nothing; closing the incident, however it
 // closes, releases it (internal/incidents).
 //
@@ -162,6 +162,24 @@ func Controls(c controls.Controls, w Work) []Hold {
 			": what it would remove or stop waits. Review it, then `openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`"))
 	}
 	return out
+}
+
+// MatchControlHold reports whether an open hold.controls incident holds w.
+func MatchControlHold(f gen.BillingIncident, w Work) bool {
+	if f.Type != incidents.HoldControls || !w.Write {
+		return false
+	}
+	switch f.Subject {
+	case incidents.ControlReadonly:
+		return true
+	case incidents.ControlLimited:
+		return w.System
+	case incidents.ControlRebills:
+		return w.System && w.Rebill
+	case incidents.ControlDisarmed:
+		return w.Armed
+	}
+	return false
 }
 
 // PostureHoldPrefix begins every reason the write posture holds work for.

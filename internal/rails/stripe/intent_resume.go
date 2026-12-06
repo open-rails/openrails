@@ -42,7 +42,7 @@ func NewStripeResumeHandler(d *db.DB, rails railresolve.Source, clients *stripea
 func (h *StripeResumeHandler) Type() string                         { return intents.TypeStripeResumeSubscription }
 func (h *StripeResumeHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
 
-func (h *StripeResumeHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *StripeResumeHandler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -56,7 +56,7 @@ func (h *StripeResumeHandler) CheckRelevance(ctx context.Context, intent gen.Bil
 	return awaitEarlierStripeWrite(ctx, h.DB, intent, h.Clock)
 }
 
-func (h *StripeResumeHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *StripeResumeHandler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	_, key, err := RequireStripeSecretKey(ctx, h.Rails)
 	if err != nil {
 		return intents.ParkedBeforeEffect("stripe not configured: " + err.Error())
@@ -100,7 +100,7 @@ func (h *StripeResumeHandler) Execute(ctx context.Context, intent gen.BillingPro
 
 // Verify reads: billing on is success; still set to cancel means the resume
 // did not apply and may be retried.
-func (h *StripeResumeHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *StripeResumeHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	_, key, err := RequireStripeSecretKey(ctx, h.Rails)
 	if err != nil {
 		return intents.Ambiguous("stripe not configured; cannot verify: " + err.Error())
@@ -130,7 +130,7 @@ const stripeInvoiceWait = time.Minute
 // awaitEarlierStripeWrite keeps a Stripe cancel or resume unattempted while
 // one of the same subscription committed before it is in flight or
 // unresolved, so they reach Stripe in the order they were committed.
-func awaitEarlierStripeWrite(ctx context.Context, d *db.DB, intent gen.BillingProviderIntent, clock clockwork.Clock) (intents.Relevance, error) {
+func awaitEarlierStripeWrite(ctx context.Context, d *db.DB, intent gen.BillingAction, clock clockwork.Clock) (intents.Relevance, error) {
 	if intent.SubscriptionID == nil {
 		return intents.StillRelevant(), nil
 	}

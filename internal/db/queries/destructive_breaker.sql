@@ -20,10 +20,10 @@ WITH spent AS (
    AND ((to_status='canceled' AND from_status IS DISTINCT FROM 'canceled' AND decision IS DISTINCT FROM 'period_ended')
         OR (to_status<>'canceled' AND cancel_type IS NOT NULL AND decision='cancel'))
  UNION ALL
- SELECT 1, admitted_at, false FROM billing.provider_intents
+ SELECT 1, admitted_at, false FROM billing.actions
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND admitted_at>=sqlc.arg(day_since)::timestamptz
  UNION ALL
- SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
+ SELECT 1, coalesce(executed_at,updated_at), false FROM billing.actions
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id IS NULL AND irreversible AND updated_at>=sqlc.arg(day_since)::timestamptz
    AND origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=sqlc.arg(day_since)::timestamptz)
@@ -48,10 +48,10 @@ WITH spent AS (
    AND ((to_status='canceled' AND from_status IS DISTINCT FROM 'canceled' AND decision IS DISTINCT FROM 'period_ended')
         OR (to_status<>'canceled' AND cancel_type IS NOT NULL AND decision='cancel'))
  UNION ALL
- SELECT 1, admitted_at, false FROM billing.provider_intents
+ SELECT 1, admitted_at, false FROM billing.actions
  WHERE admitted_at>=sqlc.arg(day_since)::timestamptz
  UNION ALL
- SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
+ SELECT 1, coalesce(executed_at,updated_at), false FROM billing.actions
  WHERE destructive_action_id IS NULL AND irreversible AND updated_at>=sqlc.arg(day_since)::timestamptz
    AND origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=sqlc.arg(day_since)::timestamptz)
@@ -66,7 +66,7 @@ SELECT coalesce(sum(units) FILTER (WHERE pending OR at>=sqlc.arg(hour_since)::ti
 -- name: BreakerCleanupSpend :one
 SELECT count(*) FILTER (WHERE coalesce(executed_at,updated_at)>=sqlc.arg(hour_since)::timestamptz OR status='in_flight')::bigint AS hourly,
  count(*)::bigint AS daily
-FROM billing.provider_intents
+FROM billing.actions
 WHERE (sqlc.narg(merchant_id)::uuid IS NULL OR merchant_id=sqlc.narg(merchant_id)::uuid)
   AND destructive_action_id IS NULL AND irreversible AND intent_type=ANY(sqlc.arg(cleanup_types)::text[]) AND updated_at>=sqlc.arg(day_since)::timestamptz
   AND ((executed_at IS NOT NULL AND executed_at>=sqlc.arg(day_since)::timestamptz)
@@ -95,5 +95,5 @@ SELECT EXISTS (
 -- The breaker's admission of a customer's own card removal, on the
 -- application's clock; a retry keeps the first.
 -- name: StampProviderIntentAdmission :exec
-UPDATE billing.provider_intents SET admitted_at=sqlc.arg(at)::timestamptz
+UPDATE billing.actions SET admitted_at=sqlc.arg(at)::timestamptz
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND admitted_at IS NULL;

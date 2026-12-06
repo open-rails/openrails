@@ -76,7 +76,7 @@ func (h *Handler) Backoff(attempts int32) time.Duration {
 
 // SubmittedAt is when the intent's recorded pull was signed and sent. A pull
 // is created a period before it is due, so its verification ages from here.
-func (h *Handler) SubmittedAt(intent gen.BillingProviderIntent) (time.Time, bool) {
+func (h *Handler) SubmittedAt(intent gen.BillingAction) (time.Time, bool) {
 	var evidence struct {
 		Execution *observed.Execution `json:"execution"`
 	}
@@ -87,7 +87,7 @@ func (h *Handler) SubmittedAt(intent gen.BillingProviderIntent) (time.Time, bool
 	return evidence.Execution.SubmittedAt, true
 }
 
-func decodePayload(intent gen.BillingProviderIntent) (Payload, error) {
+func decodePayload(intent gen.BillingAction) (Payload, error) {
 	var p Payload
 	if len(intent.Payload) == 0 {
 		return p, errors.New("solana pull intent has no payload")
@@ -103,7 +103,7 @@ func decodePayload(intent gen.BillingProviderIntent) (Payload, error) {
 
 // recordedSignature is the intent's signed pull still to resolve: none once
 // the chain proved it never moved money (reverted_transaction_id).
-func recordedSignature(intent gen.BillingProviderIntent) (string, error) {
+func recordedSignature(intent gen.BillingAction) (string, error) {
 	if len(intent.ResultEvidence) == 0 {
 		return "", nil
 	}
@@ -121,14 +121,14 @@ func recordedSignature(intent gen.BillingProviderIntent) (string, error) {
 }
 
 // loadRow reads the pulled subscription's chain accounts and due time.
-func (h *Handler) loadRow(ctx context.Context, intent gen.BillingProviderIntent) (*models.SolanaSubscription, error) {
+func (h *Handler) loadRow(ctx context.Context, intent gen.BillingAction) (*models.SolanaSubscription, error) {
 	return solanasubs.NewSolanaSubscriptionRepo(h.DB).GetBySubscriptionID(ctx, *intent.SubscriptionID)
 }
 
 // CheckRelevance: the pull applies while its subscription is live and still
 // due at the same time. A cancel or a moved due time (renewal applied, dunning
 // rescheduled) supersedes the intent.
-func (h *Handler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (intents.Relevance, error) {
+func (h *Handler) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	p, err := decodePayload(intent)
 	if err != nil {
 		return intents.SupersededBy("unusable solana pull intent: " + err.Error()), nil
@@ -159,7 +159,7 @@ func (h *Handler) CheckRelevance(ctx context.Context, intent gen.BillingProvider
 	return intents.StillRelevant(), nil
 }
 
-func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *Handler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	if h.Cranker == nil || h.Lifecycle == nil {
 		return intents.Parked("solana cranker not fully wired (no cranker/lifecycle)")
 	}
@@ -359,7 +359,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 // Verify repairs successful pulls and judges reverted ones: only an
 // operational revert is pulled again. A missing transaction stays unresolved
 // until its expiry is proven (expiredUnseen).
-func (h *Handler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
+func (h *Handler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	p, err := decodePayload(intent)
 	if err != nil {
 		return intents.Terminal(err.Error())
@@ -406,7 +406,7 @@ func (h *Handler) Verify(ctx context.Context, intent gen.BillingProviderIntent) 
 // judgeRecordedRevert judges the finalized revert of the intent's recorded
 // pull under the agreement it was signed with. A non-nil outcome is the
 // intent's when the revert cannot be judged.
-func (h *Handler) judgeRecordedRevert(ctx context.Context, intent gen.BillingProviderIntent, p Payload, sig string, failed *rpc.GetTransactionResult) (crankOutcome, *intents.Outcome) {
+func (h *Handler) judgeRecordedRevert(ctx context.Context, intent gen.BillingAction, p Payload, sig string, failed *rpc.GetTransactionResult) (crankOutcome, *intents.Outcome) {
 	if h.Lifecycle == nil {
 		out := intents.Parked("solana cranker not fully wired (no lifecycle)")
 		return crankOutcome{}, &out
@@ -469,7 +469,7 @@ func (h *Handler) recordExpiredSignature(ctx context.Context, id uuid.UUID, sig 
 // its submitted execution names the last block height that could include it,
 // and the chain proves that height finalized with the signature unknown.
 // Anything less, a missing execution or terminal included, proves nothing.
-func (h *Handler) expiredUnseen(ctx context.Context, intent gen.BillingProviderIntent, sig string) bool {
+func (h *Handler) expiredUnseen(ctx context.Context, intent gen.BillingAction, sig string) bool {
 	if h.Chain == nil {
 		return false
 	}
@@ -490,7 +490,7 @@ func (h *Handler) expiredUnseen(ctx context.Context, intent gen.BillingProviderI
 
 // repairFromSignature runs the renewal repair for a pull FINALIZED on-chain:
 // RenewMembership (idempotent on the signature), then the next period's pull.
-func (h *Handler) repairFromSignature(ctx context.Context, agreement *Agreement, intent gen.BillingProviderIntent, sig string) intents.Outcome {
+func (h *Handler) repairFromSignature(ctx context.Context, agreement *Agreement, intent gen.BillingAction, sig string) intents.Outcome {
 	receipt, err := recurring.VerifyPullReceipt(ctx, h.Chain, &agreement.Row, sig, agreement.TokenAmount, agreement.PeriodHours, agreement.TokenDecimals, intent.ID)
 	if errors.Is(err, recurring.ErrPaymentNotLanded) {
 		return intents.Ambiguous("pull landed; its settlement awaits finality")

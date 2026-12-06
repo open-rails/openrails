@@ -11,7 +11,7 @@ JOIN billing.invoices i ON i.merchant_id = sub.merchant_id AND i.subscription_id
 LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL
   AND sub.status = 'past_due' AND i.next_collection_attempt_at <= sqlc.arg(now)::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM billing.provider_intents p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
+  AND NOT EXISTS (SELECT 1 FROM billing.actions p WHERE p.merchant_id = sub.merchant_id AND p.subscription_id = sub.id
                   AND p.intent_type = 'manual_rebill' AND p.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
   AND EXISTS (SELECT 1 FROM billing.merchants c WHERE c.id = sub.merchant_id AND NOT c.rebills_held)
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL)
@@ -25,7 +25,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: CountResumedAttempts :one
 -- The resumed dunning attempts admitted on one budget day, which their
 -- operations name (origin_reason); created_at only bounds the index range.
-SELECT count(*)::int AS attempts FROM billing.provider_intents
+SELECT count(*)::int AS attempts FROM billing.actions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND origin = 'system'
   AND created_at >= clock_timestamp() - interval '48 hours'
   AND intent_type = 'manual_rebill' AND origin_reason = sqlc.arg(origin_reason)::text;

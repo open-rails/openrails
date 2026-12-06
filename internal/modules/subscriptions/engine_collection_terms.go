@@ -81,7 +81,7 @@ func SelectEngineRenewalPeriod(terms RenewalTerms, admittedAt time.Time) (Renewa
 	return terms, terms.Validate()
 }
 
-func DecodeSubscriptionCollectionPayload(in gen.BillingProviderIntent) (SubscriptionCollectionPayload, error) {
+func DecodeSubscriptionCollectionPayload(in gen.BillingAction) (SubscriptionCollectionPayload, error) {
 	var p SubscriptionCollectionPayload
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return p, err
