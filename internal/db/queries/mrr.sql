@@ -74,15 +74,18 @@ SELECT * FROM billing.prices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ListPaidSubscriptionBills :many
--- The named subscriptions' paid bills by period start, each with its first
--- priced line: what it paid, for how many seats, over what cycle.
+-- The named subscriptions' paid bills by period start, each with its primary
+-- item's priced line (falling back to the first priced line when unlinked):
+-- what it paid, for how many seats, over what cycle.
 SELECT inv.subscription_id::uuid AS subscription_id, inv.id, inv.period_starts_at::timestamptz AS period_starts_at,
        l.price_id::uuid AS price_id, l.quantity, l.amount, l.billing_interval_months, l.billing_interval_hours
 FROM billing.invoices inv
 JOIN LATERAL (SELECT x.price_id, x.quantity, x.amount, x.billing_interval_months, x.billing_interval_hours
               FROM billing.invoice_lines x
+              LEFT JOIN billing.subscription_items si
+                ON si.merchant_id = x.merchant_id AND si.id = x.subscription_item_id
               WHERE x.merchant_id = inv.merchant_id AND x.invoice_id = inv.id AND x.price_id IS NOT NULL
-              ORDER BY x.position LIMIT 1) l ON true
+              ORDER BY COALESCE(si.is_primary, false) DESC, x.position LIMIT 1) l ON true
 WHERE inv.merchant_id = sqlc.arg(merchant_id)::uuid AND inv.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
   AND inv.origin = 'subscription' AND inv.status = 'paid' AND inv.period_starts_at IS NOT NULL
 ORDER BY inv.subscription_id, inv.period_starts_at, inv.id;

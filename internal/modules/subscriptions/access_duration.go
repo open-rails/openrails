@@ -156,6 +156,26 @@ func itemAccessForPeriod(sub *models.Subscription, item gen.BillingSubscriptionI
 	}
 }
 
+func itemAccessFrom(sub *models.Subscription, item gen.BillingSubscriptionItem, start, periodEnd *time.Time) entitlements.PushAccessParams {
+	if start != nil {
+		return itemAccessForPeriod(sub, item, *start, periodEnd)
+	}
+	p := entitlements.PushAccessParams{
+		UserID:       sub.CustomerID.String(),
+		ProductID:    item.ProductID,
+		StartUnknown: true,
+		SourceType:   models.AccessSourceSubscription,
+		SourceID:     sub.ID.String(),
+		Quantity:     models.DerefIntPtr(item.Quantity),
+	}
+	if item.ProviderAccessDefaultSnapshot || item.AccessDurationHoursSnapshot != nil || sub.CalendarAnchorAt != nil {
+		p.EndsAt = periodEnd
+	} else {
+		p.Indefinite = true
+	}
+	return p
+}
+
 func paidPeriodItemAccess(sub *models.Subscription, item gen.BillingSubscriptionItem, start, periodEnd time.Time) entitlements.PushAccessParams {
 	grant := itemAccessForPeriod(sub, item, start, &periodEnd)
 	if grant.EndsAt != nil && grant.EndsAt.After(periodEnd) {

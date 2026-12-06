@@ -26,14 +26,15 @@ import (
 )
 
 var (
-	_ rails.RefundReadinessChecker    = (*Rail)(nil)
-	_ rails.WriteReadinessChecker     = (*Rail)(nil)
-	_ rails.CardSetupAdapter          = (*Rail)(nil)
-	_ rails.CardEngineAdapter         = (*Rail)(nil)
-	_ rails.HostedCheckoutAdapter     = (*Rail)(nil)
-	_ rails.SubscriptionChangeAdapter = (*Rail)(nil)
-	_ rails.PriceMigrationPusher      = (*Rail)(nil)
-	_ rails.PriceMigrationReleaser    = (*Rail)(nil)
+	_ rails.RefundReadinessChecker        = (*Rail)(nil)
+	_ rails.WriteReadinessChecker         = (*Rail)(nil)
+	_ rails.CardSetupAdapter              = (*Rail)(nil)
+	_ rails.CardEngineAdapter             = (*Rail)(nil)
+	_ rails.HostedCheckoutAdapter         = (*Rail)(nil)
+	_ rails.SubscriptionChangeAdapter     = (*Rail)(nil)
+	_ rails.StripeSubscriptionItemAdapter = (*Rail)(nil)
+	_ rails.PriceMigrationPusher          = (*Rail)(nil)
+	_ rails.PriceMigrationReleaser        = (*Rail)(nil)
 )
 
 func (r *Rail) scopedContext(ctx context.Context, target rails.PSPTarget) context.Context {
@@ -545,4 +546,21 @@ func (r *Rail) PushPriceMigration(ctx context.Context, target rails.PSPTarget, r
 func (r *Rail) ReleaseSubscriptionSchedule(ctx context.Context, target rails.PSPTarget, scheduleID, idempotencyKey string) (rails.StripeScheduleState, error) {
 	ctx = r.scopedContext(ctx, target)
 	return r.requestService().ReleaseSubscriptionSchedule(ctx, scheduleID, idempotencyKey)
+}
+
+// StripeSubscriptionItemAdapter
+
+func (r *Rail) CreateSubscriptionItem(ctx context.Context, target rails.PSPTarget, params rails.StripeCreateSubscriptionItemParams) (rails.StripeSubscriptionItemState, error) {
+	ctx = r.scopedContext(ctx, target)
+	return r.requestService().CreateSubscriptionItem(ctx, params)
+}
+
+func (r *Rail) UpdateSubscriptionItem(ctx context.Context, target rails.PSPTarget, params rails.StripeUpdateSubscriptionItemParams) (rails.StripeSubscriptionItemState, error) {
+	ctx = r.scopedContext(ctx, target)
+	return r.requestService().UpdateSubscriptionItem(ctx, params)
+}
+
+func (r *Rail) DeleteSubscriptionItem(ctx context.Context, target rails.PSPTarget, params rails.StripeDeleteSubscriptionItemParams) (rails.StripeSubscriptionItemState, error) {
+	ctx = r.scopedContext(ctx, target)
+	return r.requestService().DeleteSubscriptionItem(ctx, params)
 }

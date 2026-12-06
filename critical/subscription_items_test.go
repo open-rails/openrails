@@ -15,7 +15,9 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -30,6 +32,9 @@ func TestSubscriptionItems(t *testing.T) {
 	t.Run("product-scoped-recurring-discount-on-multi-item-renewal", testProductScopedRecurringDiscountMultiItemRenewal)
 	t.Run("primary-item-price-change-preview-charge-parity-and-addons", testPrimaryItemPriceChangePreviewChargeParity)
 	t.Run("non-primary-seated-to-non-seated-and-cross-product-refusal", testNonPrimarySeatedToNonSeatedAndCrossProduct)
+	t.Run("provider-stripe-converge-multi-item-add-drop-unmapped-and-duplicate", testProviderStripeConvergeMultiItem)
+	t.Run("provider-stripe-observed-multi-line-renewal-invoice", testProviderStripeObservedMultiLineInvoice)
+	t.Run("provider-stripe-outbound-items-crud-preview-and-readonly-staging", testProviderStripeOutboundItemsCRUDAndReadOnly)
 }
 
 func collectSubItems(t *testing.T, client *openrails.Client, subID billing.SubscriptionID) []billing.SubscriptionItem {
@@ -630,14 +635,14 @@ func testUnifiedCancelAllAndResume(t *testing.T) {
 }
 
 func testMultiItemHardRefusalsAndIsolation(t *testing.T) {
-	// 1. Provider-billed Stripe subscription -> 409 subscription_multi_item_unsupported_on_rail.
-	t.Run("provider-stripe-refused", func(t *testing.T) {
-		s := stripeSeatMembership(t)
-		_, addonPrice := createItemCatalogProductPrice(t, s.alpha, "ps-addon", "Addon", "USD", 5_000_000, nil, ptr(1), nil, nil, 0, []string{"ps:addon"}, nil)
-		_, err := s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+	// 1. CCBill subscription -> 409 subscription_multi_item_unsupported_on_rail.
+	t.Run("ccbill-refused", func(t *testing.T) {
+		c := newCCBillRebill(t)
+		_, addonPrice := createItemCatalogProductPrice(t, c.a.alpha, "ccbill-addon", "Addon", "USD", 5_000_000, ptr(24), nil, nil, nil, 0, []string{"ccbill:addon"}, nil)
+		_, err := c.a.alpha.Subscriptions().CreateItem(t.Context(), c.sub, billing.AddSubscriptionItemParams{
 			PriceID:           addonPrice.ID,
 			ProrationBehavior: "none",
-		}, openrails.WithIdempotencyKey("ps-refuse"))
+		}, openrails.WithIdempotencyKey("ccbill-refuse"))
 		assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionMultiItemUnsupportedOnRail)
 	})
 
@@ -650,6 +655,18 @@ func testMultiItemHardRefusalsAndIsolation(t *testing.T) {
 			PriceID:           addonPrice.ID,
 			ProrationBehavior: "none",
 		}, openrails.WithIdempotencyKey("nmi-sched-refuse"))
+		assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionMultiItemUnsupportedOnRail)
+	})
+
+	// 3. Solana subscription -> 409 subscription_multi_item_unsupported_on_rail.
+	t.Run("solana-refused", func(t *testing.T) {
+		s := newSolanaWorld(t, true)
+		_, solSub := s.subscribe(t)
+		_, addonPrice := createItemCatalogProductPrice(t, s.alpha, "sol-addon", "Addon", "USD", 5_000_000, ptr(24), nil, nil, nil, 0, []string{"sol:addon"}, nil)
+		_, err := s.alpha.Subscriptions().CreateItem(t.Context(), solSub.ID, billing.AddSubscriptionItemParams{
+			PriceID:           addonPrice.ID,
+			ProrationBehavior: "none",
+		}, openrails.WithIdempotencyKey("sol-refuse"))
 		assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionMultiItemUnsupportedOnRail)
 	})
 
@@ -1129,4 +1146,678 @@ func testNonPrimarySeatedToNonSeatedAndCrossProduct(t *testing.T) {
 	require.Equal(t, flatPrice.ID, *itemsAfter[1].PriceID)
 	effects := provider.effects(t)
 	require.EqualValues(t, 2500, effects[len(effects)-1].Amount)
+}
+
+func testProviderStripeConvergeMultiItem(t *testing.T) {
+	tw := newTrailWorld(t, "stripe")
+	aliceID := customerOf(tw.alice)
+
+	// Configure 3 mapped Stripe prices: Base ($50/mo), Add-on A ($20/mo), Seated Add-on B ($10/seat/mo),
+	// plus an unmapped price and two same-tier-group prices for duplicate-tier testing.
+	for _, p := range []stripemock.Price{
+		{ID: "price_ps_base", Product: "prod_ps_base", Amount: 5000, Interval: "month"},
+		{ID: "price_ps_addon_a", Product: "prod_ps_addon_a", Amount: 2000, Interval: "month"},
+		{ID: "price_ps_addon_b", Product: "prod_ps_addon_b", Amount: 1000, Interval: "month"},
+		{ID: "price_ps_unmapped", Product: "prod_ps_unmapped", Amount: 1500, Interval: "month"},
+		{ID: "price_ps_tier_a", Product: "prod_ps_tier_a", Amount: 1000, Interval: "month"},
+		{ID: "price_ps_tier_b", Product: "prod_ps_tier_b", Amount: 2000, Interval: "month"},
+	} {
+		tw.stripe.AddProduct(p.Product, p.Product)
+		tw.stripe.AddPrice(p)
+	}
+	createPSProd := func(key, ent string) billing.ProductID {
+		p, err := invoke[*billing.Product](t.Context(), tw.alphaRemote, "CreateProduct", billing.CreateProductParams{
+			Key: key, DisplayName: key, Entitlements: []string{ent},
+		})
+		require.NoError(t, err)
+		return p.ID
+	}
+	baseProd := createPSProd("ps-base", "ps:base")
+	basePrice := tw.mapStripe(t, baseProd, "stripe-ps-base", "price_ps_base")
+	addonAProd := createPSProd("ps-addon-a", "ps:addon_a")
+	addonAPrice := tw.mapStripe(t, addonAProd, "stripe-ps-addon-a", "price_ps_addon_a")
+	addonBProd := createPSProd("ps-addon-b", "ps:addon_b")
+	addonBPrice := tw.mapStripe(t, addonBProd, "stripe-ps-addon-b", "price_ps_addon_b")
+
+	// 1. Converge a 3-item provider-billed Stripe subscription (base $50 + addon A $20 + seated addon B 3×$10 = $100).
+	start := tw.clock.Now().Add(-24 * time.Hour).Truncate(time.Second)
+	end := start.AddDate(0, 1, 0)
+	cusAlice := tw.stripe.AddCustomer(tw.alice.Email, "Alice", nil)
+	remoteSub := tw.stripe.AddSubscription(cusAlice, "pm_alice", "price_ps_base", 5000, start, end)
+	siAddonA := tw.stripe.AddSubscriptionItemWithQuantity(remoteSub, "price_ps_addon_a", 2000, 1)
+	siAddonB := tw.stripe.AddSubscriptionItemWithQuantity(remoteSub, "price_ps_addon_b", 1000, 3)
+	tw.stripe.RecutInitialInvoice(remoteSub, true)
+	tw.stripe.TagSubscription(remoteSub, "user_id", tw.alice.ID, start)
+
+	tw.invoicePaid(t, remoteSub)
+	completedOnce(t, tw.fleet, kindConverge)
+
+	held := tw.subscriptions(t, aliceID)
+	require.Len(t, held, 1)
+	sub := held[0]
+	require.Equal(t, billing.SubscriptionActive, sub.Status)
+	require.Equal(t, basePrice.ID, *sub.PriceID)
+
+	items := collectSubItems(t, tw.alpha, sub.ID)
+	require.Len(t, items, 3, "all 3 Stripe items must converge onto billing.subscription_items")
+	require.True(t, items[0].IsPrimary)
+	require.NotNil(t, items[0].RailItemID)
+	require.Equal(t, basePrice.ID, *items[0].PriceID)
+
+	byRailID := map[string]billing.SubscriptionItem{}
+	for _, it := range items {
+		require.NotNil(t, it.RailItemID, "every synced Stripe item must carry rail_item_id")
+		byRailID[*it.RailItemID] = it
+	}
+	require.Contains(t, byRailID, siAddonA)
+	require.Equal(t, addonAPrice.ID, *byRailID[siAddonA].PriceID)
+	require.Contains(t, byRailID, siAddonB)
+	require.Equal(t, addonBPrice.ID, *byRailID[siAddonB].PriceID)
+	require.NotNil(t, byRailID[siAddonB].Quantity)
+	require.Equal(t, 3, *byRailID[siAddonB].Quantity)
+
+	// Verify product_access granted for ALL 3 products with exact seat quantity (3) on Add-on B.
+	ent, err := tw.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+		CustomerID:   aliceID,
+		Entitlements: []string{"ps:base", "ps:addon_a", "ps:addon_b"},
+	})
+	require.NoError(t, err)
+	require.True(t, ent.Entitlements["ps:base"])
+	require.True(t, ent.Entitlements["ps:addon_a"])
+	require.True(t, ent.Entitlements["ps:addon_b"])
+	require.NotNil(t, ent.Quantities["ps:addon_b"])
+	require.Equal(t, 3, *ent.Quantities["ps:addon_b"])
+
+	// Verify combined MRR ($100) and per-product MRR ($50, $20, $30).
+	mrrRange := &billing.MetricsRange{
+		From: tw.clock.Now().Add(-time.Hour).Format(time.RFC3339),
+		To:   tw.clock.Now().Add(time.Hour).Format(time.RFC3339),
+	}
+	mrrRows := metricTable(t, tw.alpha, billing.QueryMetricsParams{
+		Measures: []string{"mrr"},
+		Range:    mrrRange,
+		Filters:  map[string][]string{"currency": {"USD"}},
+	})
+	require.NotEmpty(t, mrrRows)
+	require.EqualValues(t, int64(100_000_000), mrrRows[0]["mrr"].(metricMoney).native)
+	mrrByProd := metricTable(t, tw.alpha, billing.QueryMetricsParams{
+		Measures: []string{"mrr"},
+		By:       []string{"product_id"},
+		Range:    mrrRange,
+		Filters:  map[string][]string{"currency": {"USD"}},
+	})
+	prodMRR := map[string]int64{}
+	for _, row := range mrrByProd {
+		prodMRR[fmt.Sprint(row["product_id"])] = row["mrr"].(metricMoney).native
+	}
+	require.EqualValues(t, int64(50_000_000), prodMRR[baseProd.String()])
+	require.EqualValues(t, int64(20_000_000), prodMRR[addonAProd.String()])
+	require.EqualValues(t, int64(30_000_000), prodMRR[addonBProd.String()])
+
+	// 2. Drop siAddonA on Stripe and re-converge -> soft-removed, access revoked, contraction MRR ($100 -> $80, logo_delta = 0).
+	tw.clock.Advance(15 * time.Minute)
+	tw.stripe.RemoveSubscriptionItem(remoteSub, siAddonA)
+	tw.send(t, "customer.subscription.updated", tw.stripe.Subscription(remoteSub))
+	settle(t, tw.fleet, kindConverge)
+
+	itemsAfterDrop := collectSubItems(t, tw.alpha, sub.ID)
+	require.Len(t, itemsAfterDrop, 2, "dropped Stripe item must be soft-removed")
+	for _, it := range itemsAfterDrop {
+		require.NotEqual(t, siAddonA, deref(it.RailItemID))
+	}
+	var removedAt *time.Time
+	require.NoError(t, tw.pool.QueryRow(t.Context(),
+		"SELECT removed_at FROM "+pgx.Identifier{tw.schema, "subscription_items"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND rail_item_id = $3",
+		tw.alpha.MerchantID().UUID(), sub.ID.UUID(), siAddonA).Scan(&removedAt))
+	require.NotNil(t, removedAt, "dropped item must have removed_at populated")
+
+	entAfterDrop, err := tw.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+		CustomerID:   aliceID,
+		Entitlements: []string{"ps:base", "ps:addon_a", "ps:addon_b"},
+	})
+	require.NoError(t, err)
+	require.True(t, entAfterDrop.Entitlements["ps:base"])
+	require.False(t, entAfterDrop.Entitlements["ps:addon_a"], "dropped add-on entitlement must be revoked")
+	require.True(t, entAfterDrop.Entitlements["ps:addon_b"])
+
+	mrrAfterDrop := metricTable(t, tw.alpha, billing.QueryMetricsParams{
+		Measures: []string{"mrr"},
+		Range: &billing.MetricsRange{
+			From: tw.clock.Now().Add(-time.Hour).Format(time.RFC3339),
+			To:   tw.clock.Now().Add(time.Hour).Format(time.RFC3339),
+		},
+		Filters: map[string][]string{"currency": {"USD"}},
+	})
+	require.NotEmpty(t, mrrAfterDrop)
+	require.EqualValues(t, int64(80_000_000), mrrAfterDrop[0]["mrr"].(metricMoney).native)
+
+	// 3. Unmapped price on one item blocks cleanly in PriceUnmapped without dropping mapped items.
+	cusBob := tw.stripe.AddCustomer(tw.bob.Email, "Bob", nil)
+	unmappedSub := tw.stripe.AddSubscription(cusBob, "pm_bob", "price_ps_base", 5000, start, end)
+	tw.stripe.AddSubscriptionItem(unmappedSub, "price_ps_unmapped", 1500)
+	tw.stripe.RecutInitialInvoice(unmappedSub, true)
+	tw.stripe.TagSubscription(unmappedSub, "user_id", tw.bob.ID, start)
+	tw.invoicePaid(t, unmappedSub)
+	settle(t, tw.fleet, kindConverge)
+
+	require.Empty(t, tw.subscriptions(t, customerOf(tw.bob)), "subscription with unmapped add-on must not land partially")
+	o := tw.orphan(t, unmappedSub)
+	require.Equal(t, "price.unmapped", o.Kind)
+	require.Equal(t, "price_ps_unmapped", o.Evidence["price"])
+
+	// 4. Duplicate product on the SAME Stripe subscription quarantines cleanly without 23505 crash.
+	dupSub := tw.stripe.AddSubscription(cusBob, "pm_bob", "price_ps_base", 5000, start, end)
+	tw.stripe.AddSubscriptionItem(dupSub, "price_ps_base", 5000)
+	tw.stripe.RecutInitialInvoice(dupSub, true)
+	tw.stripe.TagSubscription(dupSub, "user_id", tw.bob.ID, start)
+	tw.invoicePaid(t, dupSub)
+	settle(t, tw.fleet, kindConverge)
+	require.Empty(t, tw.subscriptions(t, customerOf(tw.bob)))
+	unattr := tw.incidentsOf(t, incidents.OrphanUnattributed, "")
+	require.Contains(t, unattr, "duplicate_item_product")
+
+	// 5. Duplicate tier_group across 2 different products on the SAME Stripe subscription quarantines cleanly.
+	tierAProd, err := invoke[*billing.Product](t.Context(), tw.alpha, "CreateProduct", billing.CreateProductParams{
+		Key: "ps-tier-a", DisplayName: "Tier A", TierGroup: ptr("ps-shared-group"), TierRank: 1, Entitlements: []string{"ps:tier_a"},
+	})
+	require.NoError(t, err)
+	tw.mapStripe(t, tierAProd.ID, "stripe-ps-tier-a", "price_ps_tier_a")
+	tierBProd, err := invoke[*billing.Product](t.Context(), tw.alpha, "CreateProduct", billing.CreateProductParams{
+		Key: "ps-tier-b", DisplayName: "Tier B", TierGroup: ptr("ps-shared-group"), TierRank: 2, Entitlements: []string{"ps:tier_b"},
+	})
+	require.NoError(t, err)
+	tw.mapStripe(t, tierBProd.ID, "stripe-ps-tier-b", "price_ps_tier_b")
+
+	dupTierSub := tw.stripe.AddSubscription(cusBob, "pm_bob", "price_ps_tier_a", 1000, start, end)
+	tw.stripe.AddSubscriptionItem(dupTierSub, "price_ps_tier_b", 2000)
+	tw.stripe.RecutInitialInvoice(dupTierSub, true)
+	tw.stripe.TagSubscription(dupTierSub, "user_id", tw.bob.ID, start)
+	tw.invoicePaid(t, dupTierSub)
+	settle(t, tw.fleet, kindConverge)
+	require.Empty(t, tw.subscriptions(t, customerOf(tw.bob)))
+	unattr2 := tw.incidentsOf(t, incidents.OrphanUnattributed, "")
+	require.Contains(t, unattr2, "duplicate_item_tier_group")
+
+	// 6. Primary deletion/promotion regression: Stripe deletes si_1 (primary) leaving si_2 (add-on) active.
+	// First converge with allowPrimaryMove=false (no paid invoice covering si_2): must NOT crash 23505 and must NOT delete/revoke si_2.
+	// Then converge with allowPrimaryMove=true (paid renewal invoice covering si_2): promotes si_2 to primary without 23505, preserves si_2 access, revokes si_1 access.
+	promoSub := tw.stripe.AddSubscription(cusBob, "pm_bob", "price_ps_base", 5000, start, end)
+	tw.stripe.TagSubscription(promoSub, "user_id", tw.bob.ID, start)
+	tw.invoicePaid(t, promoSub)
+	settle(t, tw.fleet, kindConverge)
+	bobSubs := tw.subscriptions(t, customerOf(tw.bob))
+	require.Len(t, bobSubs, 1)
+	bobSubID := bobSubs[0].ID
+	bobItems0 := collectSubItems(t, tw.alpha, bobSubID)
+	require.Len(t, bobItems0, 1)
+	si1 := deref(bobItems0[0].RailItemID)
+	require.NotEmpty(t, si1)
+
+	tw.clock.Advance(15 * time.Minute)
+	si2 := tw.stripe.AddSubscriptionItemWithQuantity(promoSub, "price_ps_addon_a", 2000, 1)
+	tw.send(t, "customer.subscription.updated", tw.stripe.Subscription(promoSub))
+	settle(t, tw.fleet, kindConverge)
+	bobItems2 := collectSubItems(t, tw.alpha, bobSubID)
+	require.Len(t, bobItems2, 2)
+
+	// Delete si_1 on Stripe while latest_invoice only covers price_ps_base (allowPrimaryMove == false).
+	tw.clock.Advance(15 * time.Minute)
+	tw.stripe.RemoveSubscriptionItem(promoSub, si1)
+	tw.send(t, "customer.subscription.updated", tw.stripe.Subscription(promoSub))
+	settle(t, tw.fleet, kindConverge)
+
+	bobItemsHeld := collectSubItems(t, tw.alpha, bobSubID)
+	var foundSi2Held bool
+	for _, it := range bobItemsHeld {
+		if deref(it.RailItemID) == si2 {
+			foundSi2Held = true
+		}
+	}
+	require.True(t, foundSi2Held, "si_2 must NOT be soft-removed when primary move is held (allowPrimaryMove=false)")
+	entHeld, err := tw.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+		CustomerID:   customerOf(tw.bob),
+		Entitlements: []string{"ps:addon_a"},
+	})
+	require.NoError(t, err)
+	require.True(t, entHeld.Entitlements["ps:addon_a"], "si_2 entitlement must stay active when primary move is held")
+
+	// Now Stripe renews and pays for si_2 (allowPrimaryMove == true) -> si_2 promotes cleanly to primary, si_1 access revoked.
+	tw.clock.advanceTo(end.Add(time.Hour))
+	tw.stripe.RenewSubscription(promoSub, true)
+	tw.invoicePaid(t, promoSub)
+	settle(t, tw.fleet, kindConverge)
+
+	bobItemsPromoted := collectSubItems(t, tw.alpha, bobSubID)
+	require.Len(t, bobItemsPromoted, 1, "promoted si_2 must be the sole live primary item")
+	require.True(t, bobItemsPromoted[0].IsPrimary)
+	require.Equal(t, si2, deref(bobItemsPromoted[0].RailItemID))
+	require.Equal(t, addonAPrice.ID, *bobItemsPromoted[0].PriceID)
+	entPromoted, err := tw.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+		CustomerID:   customerOf(tw.bob),
+		Entitlements: []string{"ps:base", "ps:addon_a"},
+	})
+	require.NoError(t, err)
+	require.False(t, entPromoted.Entitlements["ps:base"], "deleted primary si_1 access must be revoked after promotion")
+	require.True(t, entPromoted.Entitlements["ps:addon_a"], "promoted si_2 access must be preserved")
+}
+
+func testProviderStripeObservedMultiLineInvoice(t *testing.T) {
+	tw := newTrailWorld(t, "stripe")
+	aliceID := customerOf(tw.alice)
+
+	for _, p := range []stripemock.Price{
+		{ID: "price_obs_base", Product: "prod_obs_base", Amount: 5000, Interval: "month"},
+		{ID: "price_obs_addon", Product: "prod_obs_addon", Amount: 2000, Interval: "month"},
+	} {
+		tw.stripe.AddProduct(p.Product, p.Product)
+		tw.stripe.AddPrice(p)
+	}
+	createObsProd := func(key, ent string) billing.ProductID {
+		p, err := invoke[*billing.Product](t.Context(), tw.alphaRemote, "CreateProduct", billing.CreateProductParams{
+			Key: key, DisplayName: key, Entitlements: []string{ent},
+		})
+		require.NoError(t, err)
+		return p.ID
+	}
+	baseProd := createObsProd("obs-base", "obs:base")
+	tw.mapStripe(t, baseProd, "stripe-obs-base", "price_obs_base")
+	addonProd := createObsProd("obs-addon", "obs:addon")
+	tw.mapStripe(t, addonProd, "stripe-obs-addon", "price_obs_addon")
+
+	start := tw.clock.Now().Add(-30 * 24 * time.Hour).Truncate(time.Second)
+	end := start.AddDate(0, 1, 0)
+	cus := tw.stripe.AddCustomer(tw.alice.Email, "Alice", nil)
+	remoteSub := tw.stripe.AddSubscription(cus, "pm_alice", "price_obs_base", 5000, start, end)
+	tw.stripe.AddSubscriptionItemWithQuantity(remoteSub, "price_obs_addon", 2000, 1)
+	tw.stripe.RecutInitialInvoice(remoteSub, true)
+	tw.stripe.TagSubscription(remoteSub, "user_id", tw.alice.ID, start)
+
+	tw.invoicePaid(t, remoteSub)
+	completedOnce(t, tw.fleet, kindConverge)
+
+	held := tw.subscriptions(t, aliceID)
+	require.Len(t, held, 1)
+	sub := held[0]
+	items := collectSubItems(t, tw.alpha, sub.ID)
+	require.Len(t, items, 2)
+
+	// Advance past first period and emit a 2-line Stripe renewal invoice ($50 + $20 = $70).
+	tw.clock.advanceTo(end.Add(time.Hour))
+	tw.stripe.RenewSubscription(remoteSub, true)
+	tw.invoicePaid(t, remoteSub)
+	settle(t, tw.fleet, kindConverge)
+
+	// Verify 1 observed renewal invoice with 2 lines linked to their respective subscription_item_ids.
+	invs, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), tw.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: aliceID})
+	require.NoError(t, err)
+	require.Len(t, invs.Items, 2, "expected initial invoice plus 1 multi-line renewal invoice")
+	var renewalInv *billing.Invoice
+	for i := range invs.Items {
+		inv := &invs.Items[i]
+		if inv.Origin == "subscription" && len(inv.Lines) == 2 && inv.Total == decUSD(70_000_000) {
+			renewalInv = inv
+			break
+		}
+	}
+	require.NotNil(t, renewalInv, "expected observed multi-line renewal invoice")
+	require.Equal(t, billing.InvoicePaid, renewalInv.Status)
+	require.Equal(t, decUSD(70_000_000), renewalInv.Total)
+	require.Len(t, renewalInv.Lines, 2)
+
+	seenItems := map[billing.SubscriptionItemID]bool{}
+	for _, line := range renewalInv.Lines {
+		require.NotNil(t, line.SubscriptionID)
+		require.Equal(t, sub.ID, *line.SubscriptionID)
+		require.NotNil(t, line.SubscriptionItemID, "each observed Stripe invoice line must link to its subscription_item_id")
+		seenItems[*line.SubscriptionItemID] = true
+	}
+	require.True(t, seenItems[items[0].ID])
+	require.True(t, seenItems[items[1].ID])
+
+	// Verify BOTH products have access extended into the renewed period.
+	renewedSub, err := tw.alpha.Subscriptions().Get(t.Context(), sub.ID)
+	require.NoError(t, err)
+	require.NotNil(t, renewedSub.CurrentPeriodEndsAt)
+	require.True(t, renewedSub.CurrentPeriodEndsAt.After(end))
+
+	checkAt := end.Add(24 * time.Hour)
+	ent, err := tw.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+		CustomerID:   aliceID,
+		Entitlements: []string{"obs:base", "obs:addon"},
+		At:           checkAt,
+	})
+	require.NoError(t, err)
+	require.True(t, ent.Entitlements["obs:base"])
+	require.True(t, ent.Entitlements["obs:addon"])
+
+	// Emit a paid subscription_update proration invoice carrying a negative
+	// credit line with quantity=5 (-$50) and a positive charge line (+$80, qty=8)
+	// -> must land cleanly without violating invoice_lines_seats_check (23514).
+	siAddon := deref(items[1].RailItemID)
+	require.NotEmpty(t, siAddon)
+	tw.stripe.AddPaidProrationAdjustmentInvoice(remoteSub, siAddon, "price_obs_addon", -5000, 5, siAddon, "price_obs_addon", 8000, 8)
+	tw.invoicePaid(t, remoteSub)
+	settle(t, tw.fleet, kindConverge)
+
+	invsAfterAdj, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), tw.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: aliceID})
+	require.NoError(t, err)
+	var adjInv *billing.Invoice
+	for i := range invsAfterAdj.Items {
+		inv := &invsAfterAdj.Items[i]
+		if inv.Origin == "subscription" && inv.Total == decUSD(30_000_000) && len(inv.Lines) == 2 {
+			adjInv = inv
+			break
+		}
+	}
+	require.NotNil(t, adjInv, "paid proration invoice with negative quantity=5 credit line must land cleanly")
+	require.Equal(t, billing.InvoicePaid, adjInv.Status)
+}
+
+func testProviderStripeOutboundItemsCRUDAndReadOnly(t *testing.T) {
+	s := stripeSeatMembership(t)
+	aliceID := s.sub.CustomerID
+
+	// Add mapped Stripe add-on prices on the same "seats" PSP, plus unmapped/wrong-currency/wrong-cadence/credit prices for hard refusals.
+	for _, p := range []stripemock.Price{
+		{ID: "price_out_addon", Product: "prod_out_addon", Amount: 1000, Interval: "month"},
+		{ID: "price_out_addon_v2", Product: "prod_out_addon", Amount: 1500, Interval: "month"},
+		{ID: "price_out_addon_2", Product: "prod_out_addon_2", Amount: 800, Interval: "month"},
+		{ID: "price_out_addon_3", Product: "prod_out_addon_3", Amount: 900, Interval: "month"},
+		{ID: "price_out_eur", Product: "prod_out_eur", Amount: 1000, Currency: "eur", Interval: "month"},
+		{ID: "price_out_year", Product: "prod_out_year", Amount: 10000, Interval: "year"},
+		{ID: "price_out_credit", Product: "prod_out_credit", Amount: 1000, Interval: "month"},
+	} {
+		s.stripe.AddProduct(p.Product, p.Product)
+		s.stripe.AddPrice(p)
+	}
+	mapPrice := func(prodKey, entKey, priceKey, stripePriceID string) (*billing.Product, *billing.Price) {
+		prod, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: prodKey, DisplayName: prodKey, Entitlements: []string{entKey},
+		})
+		require.NoError(t, err)
+		pr, err := invoke[*billing.Price](t.Context(), s.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{
+			ProductID: prod.ID, Key: priceKey, PSP: "seats", PriceID: stripePriceID,
+		})
+		require.NoError(t, err)
+		return prod, pr
+	}
+	addonProd, addonPrice := mapPrice("out-addon", "out:addon", "stripe-out-addon", "price_out_addon")
+	addonPriceV2, err := invoke[*billing.Price](t.Context(), s.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{
+		ProductID: addonProd.ID, Key: "stripe-out-addon-v2", PSP: "seats", PriceID: "price_out_addon_v2",
+	})
+	require.NoError(t, err)
+	_, addon2Price := mapPrice("out-addon-2", "out:addon2", "stripe-out-addon-2", "price_out_addon_2")
+	_, addon3Price := mapPrice("out-addon-3", "out:addon3", "stripe-out-addon-3", "price_out_addon_3")
+	_, eurPrice := mapPrice("out-eur", "out:eur", "stripe-out-eur", "price_out_eur")
+	_, yearPrice := mapPrice("out-year", "out:year", "stripe-out-year", "price_out_year")
+
+	// Unmapped local engine price (not mapped on "seats" PSP).
+	_, unmappedPrice := createItemCatalogProductPrice(t, s.alpha, "out-unmapped", "Unmapped", "USD", 5_000_000, nil, ptr(1), nil, nil, 0, []string{"out:unmapped"}, nil)
+
+	// Credit-granting product (recurring credit_grant products are engine-owned only and always refused as subscription items).
+	creditProd, err := invoke[*billing.Product](t.Context(), s.alpha, "CreateProduct", billing.CreateProductParams{
+		Key: "out-credit", DisplayName: "Out Credit", CreditGrant: &catalog.CreditGrantSpec{Amount: ptr(decUSD(5_000_000)), Currency: "USD"},
+	})
+	require.NoError(t, err)
+	creditPrice, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{
+		ProductID:       creditProd.ID,
+		Key:             "out-credit-monthly",
+		Currency:        "USD",
+		Kind:            "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)},
+	})
+	require.NoError(t, err)
+
+	// 1. Preview add (zero Stripe writes!).
+	writesBefore := len(s.stripe.Submitted("/v1/subscription_items"))
+	prev, err := s.alpha.Subscriptions().PreviewItemChange(t.Context(), s.sub.ID, billing.PreviewSubscriptionItemChangeParams{
+		Action:            "add",
+		PriceID:           &addonPrice.ID,
+		Quantity:          ptr(2),
+		ProrationBehavior: "none",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "now", prev.Effective)
+	require.Equal(t, billing.RailStripe, prev.Rail)
+	require.Equal(t, decUSD(0), prev.AmountDueNow)
+	require.Len(t, s.stripe.Submitted("/v1/subscription_items"), writesBefore, "preview must send zero Stripe writes")
+
+	// 2a. Staff CreateItem with immediate proration charge (amountDueNow > 0) -> 403 customer_action_required (zero Stripe writes).
+	_, err = s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+		PriceID:           addonPrice.ID,
+		Quantity:          ptr(2),
+		ProrationBehavior: "create_prorations",
+		Reason:            "staff attempted prorated add",
+	}, openrails.WithIdempotencyKey("ps-out-add-staff-charge"))
+	assertStatusErrorCode(t, err, http.StatusForbidden, billing.CodeCustomerActionRequired)
+	require.Len(t, s.stripe.Submitted("/v1/subscription_items"), writesBefore, "refused staff charge must send zero Stripe writes")
+
+	// 2b. Armed staff CreateItem with proration_behavior=none -> calls POST /v1/subscription_items, converges si_… locally, grants access with 2 seats.
+	created, err := s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+		PriceID:           addonPrice.ID,
+		Quantity:          ptr(2),
+		ProrationBehavior: "none",
+		Reason:            "add seated stripe add-on",
+	}, openrails.WithIdempotencyKey("ps-out-add-1"))
+	require.NoError(t, err)
+	require.Equal(t, "succeeded", created.Status)
+	require.NotNil(t, created.ItemID)
+	require.NotNil(t, created.Item)
+	require.NotNil(t, created.Item.RailItemID)
+	siID := *created.Item.RailItemID
+	require.NotEmpty(t, siID)
+	require.NotNil(t, created.Item.Quantity)
+	require.Equal(t, 2, *created.Item.Quantity)
+
+	createCalls := s.stripe.Submitted("/v1/subscription_items")
+	require.Len(t, createCalls, 1)
+	require.Equal(t, http.MethodPost, createCalls[0].Method)
+	require.NotEmpty(t, createCalls[0].IdempotencyKey)
+	require.Equal(t, "price_out_addon", createCalls[0].Form.Get("price"))
+	require.Equal(t, "2", createCalls[0].Form.Get("quantity"))
+
+	ent, err := s.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+		CustomerID:   aliceID,
+		Entitlements: []string{"member:gold", "out:addon"},
+	})
+	require.NoError(t, err)
+	require.True(t, ent.Entitlements["member:gold"])
+	require.True(t, ent.Entitlements["out:addon"])
+	require.NotNil(t, ent.Quantities["out:addon"])
+	require.Equal(t, 2, *ent.Quantities["out:addon"])
+
+	// 3a. Staff UpdateItem with immediate proration charge -> 403 customer_action_required (zero Stripe writes).
+	s.clock.Advance(time.Minute)
+	_, err = s.alpha.Subscriptions().UpdateItem(t.Context(), s.sub.ID, *created.ItemID, billing.UpdateSubscriptionItemParams{
+		PriceID:           &addonPriceV2.ID,
+		Quantity:          ptr(4),
+		ProrationBehavior: "create_prorations",
+		Reason:            "staff attempted prorated upgrade",
+	}, openrails.WithIdempotencyKey("ps-out-upd-staff-charge"))
+	assertStatusErrorCode(t, err, http.StatusForbidden, billing.CodeCustomerActionRequired)
+	require.Empty(t, s.stripe.Submitted("/v1/subscription_items/"+siID), "refused staff update must send zero Stripe writes")
+
+	// 3b. Armed staff UpdateItem with proration_behavior=none (seats 2 -> 3) -> calls POST /v1/subscription_items/{si_id}.
+	updatedStaff, err := s.alpha.Subscriptions().UpdateItem(t.Context(), s.sub.ID, *created.ItemID, billing.UpdateSubscriptionItemParams{
+		PriceID:           &addonPriceV2.ID,
+		Quantity:          ptr(3),
+		ProrationBehavior: "none",
+		Reason:            "staff upgrade seats to 3 without immediate charge",
+	}, openrails.WithIdempotencyKey("ps-out-upd-1"))
+	require.NoError(t, err)
+	require.Equal(t, "succeeded", updatedStaff.Status)
+	require.NotNil(t, updatedStaff.Item)
+	require.Equal(t, addonPriceV2.ID, *updatedStaff.Item.PriceID)
+	require.NotNil(t, updatedStaff.Item.Quantity)
+	require.Equal(t, 3, *updatedStaff.Item.Quantity)
+
+	// 3c. Customer self-service PATCH /v1/me/subscriptions/{id}/items/{item_id} WITH create_prorations (amountDueNow > 0, seats 3 -> 4) -> succeeds!
+	s.clock.Advance(time.Minute)
+	custStatus, custRaw := s.request(t, http.MethodPatch, "/v1/me/subscriptions/"+s.sub.ID.String()+"/items/"+created.ItemID.String(), s.aliceToken, map[string]any{
+		"price_id":           addonPriceV2.ID.String(),
+		"quantity":           4,
+		"proration_behavior": "create_prorations",
+		"reason":             "customer upgrade seats to 4",
+	}, map[string]string{"Idempotency-Key": "ps-out-upd-cust-1"})
+	require.Equal(t, http.StatusOK, custStatus, string(custRaw))
+	var updated billing.SubscriptionItemChange
+	require.NoError(t, json.Unmarshal(custRaw, &updated))
+	require.Equal(t, "succeeded", updated.Status)
+	require.NotNil(t, updated.Item)
+	require.Equal(t, addonPriceV2.ID, *updated.Item.PriceID)
+	require.NotNil(t, updated.Item.Quantity)
+	require.Equal(t, 4, *updated.Item.Quantity)
+
+	updCalls := s.stripe.Submitted("/v1/subscription_items/" + siID)
+	require.Len(t, updCalls, 2)
+	require.Equal(t, http.MethodPost, updCalls[1].Method)
+	require.Equal(t, "price_out_addon_v2", updCalls[1].Form.Get("price"))
+	require.Equal(t, "4", updCalls[1].Form.Get("quantity"))
+	require.Equal(t, "create_prorations", updCalls[1].Form.Get("proration_behavior"))
+
+	entUpd, err := s.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+		CustomerID:   aliceID,
+		Entitlements: []string{"out:addon"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, entUpd.Quantities["out:addon"])
+	require.Equal(t, 4, *entUpd.Quantities["out:addon"])
+
+	// 4. Hard refusals on provider-billed Stripe:
+	// Unmapped Stripe price -> 409 subscription_change_requires_linked_plan.
+	_, err = s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+		PriceID: unmappedPrice.ID, ProrationBehavior: "none",
+	}, openrails.WithIdempotencyKey("ps-ref-unmapped"))
+	assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionChangeRequiresLinkedPlan)
+
+	// Duplicate product -> 409 already_owned.
+	_, err = s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+		PriceID: addonPrice.ID, ProrationBehavior: "none",
+	}, openrails.WithIdempotencyKey("ps-ref-dup"))
+	assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeAlreadyOwned)
+
+	// Currency mismatch -> 422 price_change_currency_mismatch.
+	_, err = s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+		PriceID: eurPrice.ID, ProrationBehavior: "none",
+	}, openrails.WithIdempotencyKey("ps-ref-eur"))
+	assertStatusErrorCode(t, err, http.StatusUnprocessableEntity, billing.CodePriceChangeCurrencyMismatch)
+
+	// Cadence mismatch -> 409 subscription_item_cadence_mismatch.
+	_, err = s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+		PriceID: yearPrice.ID, ProrationBehavior: "none",
+	}, openrails.WithIdempotencyKey("ps-ref-cadence"))
+	assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionItemCadenceMismatch)
+
+	// Credit product -> 409 subscription_item_credit_unsupported.
+	_, err = s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+		PriceID: creditPrice.ID, ProrationBehavior: "none",
+	}, openrails.WithIdempotencyKey("ps-ref-credit"))
+	assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionItemCreditUnsupported)
+
+	// Primary item removal -> 409 subscription_item_cannot_remove_primary.
+	liveItems := collectSubItems(t, s.alpha, s.sub.ID)
+	require.Len(t, liveItems, 2)
+	_, err = s.alpha.Subscriptions().DeleteItem(t.Context(), s.sub.ID, liveItems[0].ID, billing.RemoveSubscriptionItemParams{
+		Effective: "now",
+	}, openrails.WithIdempotencyKey("ps-ref-primary"))
+	assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionItemCannotRemovePrimary)
+
+	// 5. Armed DeleteItem -> calls DELETE /v1/subscription_items/{si_id}, soft-removes locally, revokes access.
+	deleted, err := s.alpha.Subscriptions().DeleteItem(t.Context(), s.sub.ID, *created.ItemID, billing.RemoveSubscriptionItemParams{
+		Effective:    "now",
+		RevokeAccess: true,
+		Reason:       "remove stripe add-on",
+	}, openrails.WithIdempotencyKey("ps-out-del-1"))
+	require.NoError(t, err)
+	require.Equal(t, "succeeded", deleted.Status)
+	require.Len(t, collectSubItems(t, s.alpha, s.sub.ID), 1)
+	entDel, err := s.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+		CustomerID:   aliceID,
+		Entitlements: []string{"member:gold", "out:addon"},
+	})
+	require.NoError(t, err)
+	require.True(t, entDel.Entitlements["member:gold"])
+	require.False(t, entDel.Entitlements["out:addon"])
+
+	// 6. ReadOnly staging: ZERO Stripe HTTP writes, visible in ListPendingActions, discardable, and executable when armed!
+	fleet := quietFleet(t, s.world)
+	ro := ops.ProviderWritesReadOnly
+	setMerchantControls(t, s.authorityWorld, &ro, nil, nil, "stage provider stripe item writes")
+
+	writesAtReadOnly := len(s.stripe.Submitted("/v1/subscription_items"))
+
+	// 6a. Stage addon2 and discard via DiscardPendingActions.
+	staged1, err := s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+		PriceID:           addon2Price.ID,
+		ProrationBehavior: "none",
+		Reason:            "staged discardable addon",
+	}, openrails.WithIdempotencyKey("ps-stage-discard"))
+	require.NoError(t, err)
+	require.Equal(t, "processing", staged1.Status)
+	require.Len(t, s.stripe.Submitted("/v1/subscription_items"), writesAtReadOnly, "ReadOnly must perform ZERO Stripe HTTP writes")
+
+	// While staged1 is unresolved, a concurrent item mutation under a DIFFERENT key is refused (409 subscription_change_in_flight),
+	// whereas retrying staged1 under its SAME key replays cleanly.
+	_, err = s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+		PriceID:           addon3Price.ID,
+		ProrationBehavior: "none",
+		Reason:            "concurrent blocked addon",
+	}, openrails.WithIdempotencyKey("ps-stage-concurrent"))
+	assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionChangeInFlight)
+
+	replayedStaged, err := s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+		PriceID:           addon2Price.ID,
+		ProrationBehavior: "none",
+		Reason:            "staged discardable addon",
+	}, openrails.WithIdempotencyKey("ps-stage-discard"))
+	require.NoError(t, err)
+	require.Equal(t, "processing", replayedStaged.Status)
+	require.Len(t, s.stripe.Submitted("/v1/subscription_items"), writesAtReadOnly)
+
+	pending := getPendingActionsHTTP(t, s.authorityWorld, s.aliceToken)
+	var staged1ID string
+	for _, it := range pending.Items {
+		if it.Kind == "stripe_subscription_item" && it.SubscriptionID != nil && *it.SubscriptionID == s.sub.ID {
+			staged1ID = it.ID
+			require.True(t, it.CanDiscard)
+		}
+	}
+	require.NotEmpty(t, staged1ID, "staged Stripe item action must appear in ListPendingActions")
+	discRes, err := s.alpha.Merchant().DiscardPendingActions(t.Context(), billing.DiscardPendingActionsParams{
+		IDs:    []string{staged1ID},
+		Reason: "discard staged stripe item",
+	})
+	require.NoError(t, err)
+	require.Len(t, discRes.Discarded, 1)
+	require.Len(t, s.stripe.Submitted("/v1/subscription_items"), writesAtReadOnly, "discarding staged action must send zero Stripe writes")
+
+	// 6b. Stage addon3 under ReadOnly, then re-arm writes=full -> wakes & executes cleanly!
+	staged2, err := s.alpha.Subscriptions().CreateItem(t.Context(), s.sub.ID, billing.AddSubscriptionItemParams{
+		PriceID:           addon3Price.ID,
+		Quantity:          ptr(2),
+		ProrationBehavior: "none",
+		Reason:            "staged executable addon",
+	}, openrails.WithIdempotencyKey("ps-stage-exec"))
+	require.NoError(t, err)
+	require.Equal(t, "processing", staged2.Status)
+	require.Len(t, s.stripe.Submitted("/v1/subscription_items"), writesAtReadOnly, "ReadOnly must still send zero Stripe writes")
+
+	full := ops.ProviderWritesFull
+	setMerchantControls(t, s.authorityWorld, &full, nil, nil, "arm writes to flush staged stripe item")
+	settleOperations(t, fleet)
+
+	eventually(t, func() bool {
+		return len(collectSubItems(t, s.alpha, s.sub.ID)) == 2
+	}, 20*time.Second, 25*time.Millisecond, "staged stripe item mutation must execute and converge once armed")
+
+	require.Len(t, s.stripe.Submitted("/v1/subscription_items"), writesAtReadOnly+1)
+	entArmed, err := s.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+		CustomerID:   aliceID,
+		Entitlements: []string{"out:addon3"},
+	})
+	require.NoError(t, err)
+	require.True(t, entArmed.Entitlements["out:addon3"])
+	require.NotNil(t, entArmed.Quantities["out:addon3"])
+	require.Equal(t, 2, *entArmed.Quantities["out:addon3"])
 }

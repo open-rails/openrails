@@ -1623,6 +1623,8 @@ SELECT EXISTS (
       AND pa.source_id = $5::text
       AND ($6::timestamptz IS NULL OR pa.starts_at = $6::timestamptz)
       AND pa.granted_ends_at IS NOT DISTINCT FROM $7::timestamptz
+      AND COALESCE(pa.quantity, 1) = COALESCE($8::integer, 1)
+      AND (pa.revoked_at IS NULL OR pa.revoke_reason IS DISTINCT FROM 'superseded')
 ) AS exists
 `
 
@@ -1634,6 +1636,7 @@ type ProductAccessWindowExistsParams struct {
 	SourceID   string
 	StartsAt   *time.Time
 	EndsAt     *time.Time
+	Quantity   *int32
 }
 
 // An access window is a distinct fact even when it overlaps another paid
@@ -1649,6 +1652,7 @@ func (q *Queries) ProductAccessWindowExists(ctx context.Context, arg ProductAcce
 		arg.SourceID,
 		arg.StartsAt,
 		arg.EndsAt,
+		arg.Quantity,
 	)
 	var exists bool
 	err := row.Scan(&exists)

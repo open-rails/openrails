@@ -37,7 +37,11 @@ DO UPDATE SET
     product_id = EXCLUDED.product_id,
     price_id = EXCLUDED.price_id,
     tier_group = EXCLUDED.tier_group,
-    quantity = EXCLUDED.quantity,
+    quantity = CASE
+        WHEN billing.subscription_items.rail_item_id IS NOT NULL AND EXCLUDED.quantity IS NULL
+            THEN billing.subscription_items.quantity
+        ELSE EXCLUDED.quantity
+    END,
     access_duration_hours_snapshot = EXCLUDED.access_duration_hours_snapshot,
     provider_access_default_snapshot = EXCLUDED.provider_access_default_snapshot,
     pending_price_id = EXCLUDED.pending_price_id,
@@ -67,6 +71,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND subscription_id = sqlc.arg(subscription_id)::uuid
   AND removed_at IS NULL
 ORDER BY "position", id;
+
+-- name: ListAllSubscriptionItems :many
+SELECT * FROM billing.subscription_items
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = sqlc.arg(subscription_id)::uuid
+ORDER BY (removed_at IS NOT NULL), "position", id;
 
 -- name: ListLiveSubscriptionItemsBySubscriptions :many
 SELECT * FROM billing.subscription_items

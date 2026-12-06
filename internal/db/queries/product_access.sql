@@ -57,6 +57,8 @@ SELECT EXISTS (
       AND pa.source_id = sqlc.arg(source_id)::text
       AND (sqlc.narg(starts_at)::timestamptz IS NULL OR pa.starts_at = sqlc.narg(starts_at)::timestamptz)
       AND pa.granted_ends_at IS NOT DISTINCT FROM sqlc.narg(ends_at)::timestamptz
+      AND COALESCE(pa.quantity, 1) = COALESCE(sqlc.narg(quantity)::integer, 1)
+      AND (pa.revoked_at IS NULL OR pa.revoke_reason IS DISTINCT FROM 'superseded')
 ) AS exists;
 
 -- name: GetProductAccessRecord :one

@@ -432,6 +432,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// operation of an unregistered kind would never run.
 		checkout.NewCardSaleIntentHandler(r.Log, r.Collector),
 		checkout.NewInitialMembershipIntentHandler(r.Log, r.Collector, r.Rails),
+		checkout.NewStripeSubscriptionItemHandler(r.Collector),
 		tierChanges,
 		// A price migration's moves carried to Stripe and NMI schedules, and
 		// pushed Stripe schedules released on cancel.

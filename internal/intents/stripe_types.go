@@ -67,3 +67,13 @@ type StripePaymentMethodDomainPayload struct {
 func StripePaymentMethodDomainKey(psp uuid.UUID, domain string) string {
 	return TypeStripePaymentMethodDomain + ":" + psp.String() + ":" + domain
 }
+
+// TypeStripeSubscriptionItem creates, updates, or deletes a recurring item on
+// a provider-billed Stripe subscription via Stripe's Subscription Items API.
+const TypeStripeSubscriptionItem = "stripe_subscription_item"
+
+// StripeSubscriptionItemIdempotencyKey keys one outbound Stripe subscription
+// item mutation per subscription and request idempotency key.
+func StripeSubscriptionItemIdempotencyKey(subscriptionID uuid.UUID, key string) string {
+	return TypeStripeSubscriptionItem + ":" + subscriptionID.String() + ":" + strings.TrimSpace(key)
+}

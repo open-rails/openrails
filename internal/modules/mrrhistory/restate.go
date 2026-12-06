@@ -47,10 +47,11 @@ func Restate(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subscripti
 // span is one subscription's history to write: from its start to its
 // cutoff, where it adds cut (or nothing), or to its end.
 type span struct {
-	sub    *gen.BillingSubscription
-	cutoff time.Time
-	cut    level
-	ends   *time.Time
+	sub      *gen.BillingSubscription
+	quantity *int32
+	cutoff   time.Time
+	cut      level
+	ends     *time.Time
 }
 
 // bill is a paid bill of a subscription, valued by what it paid.
@@ -98,10 +99,10 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 	if err != nil {
 		return fmt.Errorf("read subscription items: %w", err)
 	}
-	primaryItemBySub := map[uuid.UUID]uuid.UUID{}
+	primaryItemBySub := map[uuid.UUID]gen.BillingSubscriptionItem{}
 	for _, it := range liveItems {
 		if it.IsPrimary {
-			primaryItemBySub[it.SubscriptionID] = it.ID
+			primaryItemBySub[it.SubscriptionID] = it
 		}
 	}
 	billRows, err := q.ListPaidSubscriptionBills(ctx, gen.ListPaidSubscriptionBillsParams{MerchantID: merchant, SubscriptionIds: ids})
@@ -144,15 +145,16 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 	var rows []logRow
 	for i := range subs {
 		s := &subs[i]
-		primaryID, ok := primaryItemBySub[s.ID]
+		primaryItem, ok := primaryItemBySub[s.ID]
 		if !ok {
 			item, err := syncPrimaryItemForMRR(ctx, q, s)
 			if err != nil {
 				return err
 			}
-			primaryID = item.ID
-			primaryItemBySub[s.ID] = primaryID
+			primaryItem = item
+			primaryItemBySub[s.ID] = primaryItem
 		}
+		primaryID := primaryItem.ID
 		if err := q.NameRestatedSubscription(ctx, s.ID.String()); err != nil {
 			return err
 		}
@@ -175,11 +177,11 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		if s.PriceID == nil || prices[*s.PriceID] == nil {
 			continue
 		}
-		now, adding, err := levelNow(ctx, q, s, asOf)
+		now, adding, err := levelNow(ctx, q, s, primaryItem.Quantity, asOf)
 		if err != nil {
 			return err
 		}
-		sp := &span{sub: s, cutoff: asOf, cut: now}
+		sp := &span{sub: s, quantity: primaryItem.Quantity, cutoff: asOf, cut: now}
 		l, hasLive := firstLive[primaryID]
 		if hasLive {
 			sp.cutoff, sp.cut = l.OccurredAt, level{currency: l.Currency, product: l.ProductID, price: l.PriceID, mrr: l.MrrBefore}
@@ -276,6 +278,8 @@ func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*
 	subQuantity := int32(1)
 	if s.Quantity != nil {
 		subQuantity = *s.Quantity
+	} else if sp.quantity != nil && *sp.quantity > 0 {
+		subQuantity = *sp.quantity
 	}
 	// Each bill's MRR is its own: what it paid over the cycle its line
 	// states, never its price's amount today.

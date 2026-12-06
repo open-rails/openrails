@@ -23,6 +23,17 @@ import (
 // probe (GET /v1/subscriptions/{id}, latest invoice expanded) that repairs
 // long webhook outages.
 
+// StripeLivenessItem is one recurring item (si_…) on a fetched Stripe
+// subscription.
+type StripeLivenessItem struct {
+	ID                 string
+	PriceID            string
+	Price              json.RawMessage
+	Quantity           *int
+	CurrentPeriodStart time.Time
+	CurrentPeriodEnd   time.Time
+}
+
 // StripeLivenessRecord is the normalized remote-truth view of one Stripe
 // subscription for liveness classification. Found=false means Stripe answered
 // that it does not know the subscription (404 resource_missing).
@@ -47,10 +58,11 @@ type StripeLivenessRecord struct {
 	CustomerID string
 	Metadata   map[string]string
 	PriceID    string
-	// Price is that price as the item states it.
+	// Price is that price as the first item states it.
 	Price json.RawMessage
-	// Items is how many prices it bills: one held on a price bills one.
-	Items int
+	// Items holds every recurring item (si_…) billed on this subscription.
+	Items        []StripeLivenessItem
+	itemsHasMore bool
 	// Latest invoice evidence (zero values when no invoice is attached).
 	// LatestInvoiceTransactionID is the charge, else the PaymentIntent; an
 	// invoice id names the bill, never a money movement. LatestBill is the
@@ -121,7 +133,10 @@ type stripeLivenessSubscriptionEnvelope struct {
 	// lives on the subscription items; the top-level fields are the legacy
 	// shape and are read only when present.
 	Items struct {
-		Data []struct {
+		HasMore bool `json:"has_more"`
+		Data    []struct {
+			ID                 string          `json:"id"`
+			Quantity           *int            `json:"quantity"`
 			CurrentPeriodStart int64           `json:"current_period_start"`
 			CurrentPeriodEnd   int64           `json:"current_period_end"`
 			Price              json.RawMessage `json:"price"`
@@ -192,19 +207,38 @@ func parseStripeLivenessSubscription(body []byte) (StripeLivenessRecord, error) 
 	if env.CurrentPeriodEnd > 0 {
 		rec.CurrentPeriodEnd = time.Unix(env.CurrentPeriodEnd, 0).UTC()
 	}
-	rec.Items = len(env.Items.Data)
-	if len(env.Items.Data) > 0 {
-		item := env.Items.Data[0]
+	rec.itemsHasMore = env.Items.HasMore
+	rec.Items = make([]StripeLivenessItem, 0, len(env.Items.Data))
+	for _, rawItem := range env.Items.Data {
 		var price struct {
 			ID string `json:"id"`
 		}
-		_ = json.Unmarshal(item.Price, &price)
-		rec.PriceID, rec.Price = strings.TrimSpace(price.ID), item.Price
-		if env.CurrentPeriodStart == 0 && item.CurrentPeriodStart > 0 {
-			rec.CurrentPeriodStart = time.Unix(item.CurrentPeriodStart, 0).UTC()
+		_ = json.Unmarshal(rawItem.Price, &price)
+		it := StripeLivenessItem{
+			ID:      strings.TrimSpace(rawItem.ID),
+			PriceID: strings.TrimSpace(price.ID),
+			Price:   rawItem.Price,
 		}
-		if env.CurrentPeriodEnd == 0 && item.CurrentPeriodEnd > 0 {
-			rec.CurrentPeriodEnd = time.Unix(item.CurrentPeriodEnd, 0).UTC()
+		if rawItem.Quantity != nil && *rawItem.Quantity > 0 {
+			q := *rawItem.Quantity
+			it.Quantity = &q
+		}
+		if rawItem.CurrentPeriodStart > 0 {
+			it.CurrentPeriodStart = time.Unix(rawItem.CurrentPeriodStart, 0).UTC()
+		}
+		if rawItem.CurrentPeriodEnd > 0 {
+			it.CurrentPeriodEnd = time.Unix(rawItem.CurrentPeriodEnd, 0).UTC()
+		}
+		rec.Items = append(rec.Items, it)
+	}
+	if len(rec.Items) > 0 {
+		first := rec.Items[0]
+		rec.PriceID, rec.Price = first.PriceID, first.Price
+		if env.CurrentPeriodStart == 0 && !first.CurrentPeriodStart.IsZero() {
+			rec.CurrentPeriodStart = first.CurrentPeriodStart
+		}
+		if env.CurrentPeriodEnd == 0 && !first.CurrentPeriodEnd.IsZero() {
+			rec.CurrentPeriodEnd = first.CurrentPeriodEnd
 		}
 	}
 	inv := env.LatestInvoice
@@ -286,8 +320,54 @@ func (p *HTTPStripeLivenessProber) ProbeSubscription(ctx context.Context, railSu
 		return StripeLivenessRecord{}, fmt.Errorf("stripe subscription probe failed (%d): %s", resp.StatusCode, ParseStripeAPIError(body))
 	}
 	rec, err := parseStripeLivenessSubscription(body)
-	if err != nil || rec.LatestInvoiceID == "" || rec.LatestInvoiceStatus == "draft" {
+	if err != nil {
 		return rec, err
+	}
+	if rec.itemsHasMore {
+		var fullItems []StripeLivenessItem
+		if listErr := p.visitBillList(ctx, "/v1/subscription_items", url.Values{"subscription": {id}}, func(raw json.RawMessage) error {
+			var rawItem struct {
+				ID                 string          `json:"id"`
+				Quantity           *int            `json:"quantity"`
+				CurrentPeriodStart int64           `json:"current_period_start"`
+				CurrentPeriodEnd   int64           `json:"current_period_end"`
+				Price              json.RawMessage `json:"price"`
+			}
+			if err := json.Unmarshal(raw, &rawItem); err != nil {
+				return fmt.Errorf("decode stripe subscription item: %w", err)
+			}
+			var price struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(rawItem.Price, &price)
+			it := StripeLivenessItem{
+				ID:      strings.TrimSpace(rawItem.ID),
+				PriceID: strings.TrimSpace(price.ID),
+				Price:   rawItem.Price,
+			}
+			if rawItem.Quantity != nil && *rawItem.Quantity > 0 {
+				q := *rawItem.Quantity
+				it.Quantity = &q
+			}
+			if rawItem.CurrentPeriodStart > 0 {
+				it.CurrentPeriodStart = time.Unix(rawItem.CurrentPeriodStart, 0).UTC()
+			}
+			if rawItem.CurrentPeriodEnd > 0 {
+				it.CurrentPeriodEnd = time.Unix(rawItem.CurrentPeriodEnd, 0).UTC()
+			}
+			fullItems = append(fullItems, it)
+			return nil
+		}); listErr != nil {
+			return rec, fmt.Errorf("stripe subscription items list failed: %w", listErr)
+		}
+		rec.Items = fullItems
+		rec.itemsHasMore = false
+		if len(rec.Items) > 0 {
+			rec.PriceID, rec.Price = rec.Items[0].PriceID, rec.Items[0].Price
+		}
+	}
+	if rec.LatestInvoiceID == "" || rec.LatestInvoiceStatus == "draft" {
+		return rec, nil
 	}
 	bill, err := p.ReadBill(ctx, rec.LatestInvoiceID)
 	if err != nil {

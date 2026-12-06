@@ -338,7 +338,7 @@ func (a *Access) deriveAccessWindow(ctx context.Context, w customerWindow) (bool
 	}
 	exists, err := a.q.ProductAccessWindowExists(ctx, gen.ProductAccessWindowExistsParams{
 		MerchantID: a.merchant, CustomerID: w.Customer, ProductID: w.Product, SourceType: string(w.Source), SourceID: w.SourceID,
-		StartsAt: start, EndsAt: w.End,
+		StartsAt: start, EndsAt: w.End, Quantity: models.IntPtrTo32(w.Quantity),
 	})
 	if err != nil {
 		return false, fmt.Errorf("access: derive replay check: %w", err)
