@@ -54,6 +54,7 @@ func (f *Fetcher) Capabilities() reconcile.Capabilities {
 const nmiV5PageLimit = 100
 
 func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*reconcile.RemoteSnapshot, error) {
+	ctx = nmiint.Bulk(ctx)
 	now := reconcile.FetchObservedAt(params)
 	snap := &reconcile.RemoteSnapshot{
 		Provider:     reconcile.ProviderNMI,
@@ -324,6 +325,7 @@ func (f *Fetcher) readTransactions(ctx context.Context, filter nmiint.QueryFilte
 // read's start. Consecutive windows read through now list each transaction
 // once, in the window of its last change, wherever its actions are dated.
 func ChangedTransactions(ctx context.Context, client *nmiint.NMIClient, since, until, asOf time.Time) ([]reconcile.RemoteTransaction, error) {
+	ctx = nmiint.Bulk(ctx)
 	var filter nmiint.QueryFilter
 	if !since.IsZero() {
 		filter.StartDate = since.UTC().Format(nmiint.QueryTimeFormat)
@@ -338,6 +340,7 @@ func ChangedTransactions(ctx context.Context, client *nmiint.NMIClient, since, u
 // request, each as its charge action (chargeAction). An id NMI does not
 // report, or reports unreadably, is absent from the result.
 func (f *Fetcher) TransactionsByID(ctx context.Context, ids []string) (map[string]reconcile.RemoteTransaction, error) {
+	ctx = nmiint.Bulk(ctx)
 	out := make(map[string]reconcile.RemoteTransaction, len(ids))
 	for len(ids) > 0 {
 		n := min(len(ids), nmiint.MaxQueryIDs)
@@ -533,6 +536,7 @@ func (f *Fetcher) fetchPaymentMethods(ctx context.Context, params reconcile.Fetc
 // ConfirmPaymentMethods re-reads one vault (GET /v5/customers/{id}); an
 // absent vault yields no cards.
 func (f *Fetcher) ConfirmPaymentMethods(ctx context.Context, railCustomerRef string) ([]reconcile.RemotePaymentMethod, error) {
+	ctx = nmiint.Bulk(ctx)
 	customer, found, err := f.Client.GetCustomer(ctx, railCustomerRef)
 	if err != nil || !found {
 		return nil, err
@@ -633,7 +637,7 @@ func (f *Fetcher) ConfirmRosterAbsence(ctx context.Context, railSubscriptionID s
 	if f.Client == nil {
 		return true, false, nil
 	}
-	live, err := f.Client.GetRecurringLiveness(ctx, railSubscriptionID)
+	live, err := f.Client.GetRecurringLiveness(nmiint.Bulk(ctx), railSubscriptionID)
 	if err != nil {
 		return false, false, err
 	}

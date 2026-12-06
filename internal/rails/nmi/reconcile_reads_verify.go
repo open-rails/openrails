@@ -22,6 +22,7 @@ const verifyLookback = 400 * 24 * time.Hour
 // whose sales the batch cannot place has them searched alone. A failure of
 // either batch request reads nothing; anything else fails its row alone.
 func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, now time.Time) (map[uuid.UUID]*reconcile.PSPRead, error) {
+	ctx = nmiint.Bulk(ctx)
 	out := make(map[uuid.UUID]*reconcile.PSPRead, len(subs))
 	if len(subs) == 0 {
 		return out, nil
@@ -58,6 +59,9 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 		a.add(sale)
 	}
 	for _, sub := range subs {
+		if ctx.Err() != nil {
+			return out, nil
+		}
 		read := &reconcile.PSPRead{}
 		out[sub.ID] = read
 		if read.Err = a.failed[sub.ID]; read.Err != nil {
@@ -68,6 +72,9 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 			// Another schedule of the batch shares its vault, or its vault is
 			// unknown: its sales are searched by its own id.
 			if txns, read.Err = scheduleSales(ctx, n.client, sub, vaults, records, since); read.Err != nil {
+				if shouldAbortRead(ctx, read.Err) {
+					return out, nil
+				}
 				continue
 			}
 		}
@@ -82,6 +89,9 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 			switch {
 			case err != nil:
 				read.Err = fmt.Errorf("nmi schedule read: %w", err)
+				if shouldAbortRead(ctx, err) {
+					return out, nil
+				}
 				continue
 			case live.Found:
 				snap.Subscriptions = []reconcile.RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, live.NextChargeDate, now)}

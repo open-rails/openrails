@@ -28,9 +28,9 @@ import (
 // when it is idle, so reads yield to writes. A bulk read (Bulk: a one-time
 // bootstrap's) takes it only while no other request of the account waits in
 // this process, so live reads never queue behind a bootstrap: up to
-// bulkInFlight at once at bulkSpacing until the account's first rate-limit
-// refusal in this process, then one at a time at readSpacing for the rest of
-// the process's life, so a throttle never repeats. The account may be shared
+// bulkInFlight at once at bulkSpacing until the account's rate-limit refusal,
+// then one at a time at readSpacing for throttleCooldown after the backoff
+// ends before probing the faster bulk pace again. The account may be shared
 // with another system, so the steady limits are conservative.
 const (
 	maxInFlight = 4
@@ -39,10 +39,13 @@ const (
 	// second, reads at most 3.
 	writeSpacing = time.Second / 5
 	readSpacing  = time.Second / 3
-	// bulkSpacing and bulkInFlight pace bulk reads until a refusal: at most
+	// bulkSpacing and bulkInFlight pace bulk reads while unthrottled: at most
 	// 10 a second, 4 at once.
 	bulkSpacing  = time.Second / 10
 	bulkInFlight = 4
+	// throttleCooldown is how long bulk reads stay at the steady read pace
+	// after a rate-limit backoff ends before returning to the bulk pace.
+	throttleCooldown = 15 * time.Minute
 	// writeWait and readWait are the longest a request waits for its
 	// instant; beyond it, it is not sent.
 	writeWait = 10 * time.Second
@@ -123,9 +126,36 @@ type pacer struct {
 	bulkOne chan struct{}
 	waiting atomic.Int32
 	streak  atomic.Int32
-	// throttled: NMI refused the account for its rate limit in this process,
-	// and bulk reads go at the steady read pace from then on.
-	throttled atomic.Bool
+	// throttledUntil is the UnixNano timestamp until which bulk reads stay at
+	// the steady read pace after a rate-limit refusal (0 when unthrottled).
+	throttledUntil atomic.Int64
+	// clock overrides time.Now in tests; nil uses wall clock.
+	clock atomic.Pointer[func() time.Time]
+}
+
+func (p *pacer) now() time.Time {
+	if fn := p.clock.Load(); fn != nil && *fn != nil {
+		return (*fn)()
+	}
+	return time.Now()
+}
+
+func (p *pacer) setThrottledUntil(until time.Time) {
+	target := until.UnixNano()
+	for {
+		cur := p.throttledUntil.Load()
+		if cur >= target {
+			return
+		}
+		if p.throttledUntil.CompareAndSwap(cur, target) {
+			return
+		}
+	}
+}
+
+func (p *pacer) isThrottled() bool {
+	until := p.throttledUntil.Load()
+	return until > 0 && p.now().UnixNano() < until
 }
 
 type bulkKey struct{}
@@ -161,15 +191,16 @@ func (p *pacer) admit(ctx context.Context, write bool) (func(), error) {
 		p.waiting.Add(1)
 		defer p.waiting.Add(-1)
 	}
-	limit := time.Now().Add(readWait)
+	now := p.now()
+	limit := now.Add(readWait)
 	if write {
-		limit = time.Now().Add(writeWait)
+		limit = now.Add(writeWait)
 	}
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(limit) {
 		limit = deadline
 	}
 	for {
-		fast := bulk && !p.throttled.Load()
+		fast := bulk && !p.isThrottled()
 		release, err := take(ctx, p.slots(write, bulk, fast))
 		if err != nil {
 			return nil, err
@@ -185,7 +216,7 @@ func (p *pacer) admit(ctx context.Context, write bool) (func(), error) {
 		// Another request waits: the bulk read lets it go first, holding no
 		// slot meanwhile.
 		jitter := time.Duration(rand.Int64N(int64(25 * time.Millisecond))) // #nosec G404 -- jitter, not a secret
-		if err := sleepUntil(ctx, time.Now().Add(readSpacing/2+jitter)); err != nil {
+		if err := p.sleepUntil(ctx, p.now().Add(readSpacing/2+jitter)); err != nil {
 			return nil, errors.Join(ErrRateLimited, err)
 		}
 	}
@@ -229,7 +260,7 @@ var errYield = errors.New("nmi: a bulk read yields")
 
 func (p *pacer) wait(ctx context.Context, write, bulk, fast bool, limit time.Time) error {
 	for {
-		now := time.Now()
+		now := p.now()
 		if bulk && p.waiting.Load() > 0 {
 			if now.After(limit) {
 				return &Backoff{Until: now.Add(readWait), Cause: "the account's other requests kept a bulk read waiting"}
@@ -253,7 +284,7 @@ func (p *pacer) wait(ctx context.Context, write, bulk, fast bool, limit time.Tim
 			// Readers wake a little apart so one does not lose every race.
 			at = at.Add(time.Duration(rand.Int64N(int64(25 * time.Millisecond)))) // #nosec G404 -- jitter, not a secret
 		}
-		if err := sleepUntil(ctx, at); err != nil {
+		if err := p.sleepUntil(ctx, at); err != nil {
 			return errors.Join(ErrRateLimited, err)
 		}
 		if ok {
@@ -262,8 +293,8 @@ func (p *pacer) wait(ctx context.Context, write, bulk, fast bool, limit time.Tim
 	}
 }
 
-func sleepUntil(ctx context.Context, at time.Time) error {
-	d := time.Until(at)
+func (p *pacer) sleepUntil(ctx context.Context, at time.Time) error {
+	d := at.Sub(p.now())
 	if d <= 0 {
 		return ctx.Err()
 	}
@@ -279,17 +310,18 @@ func sleepUntil(ctx context.Context, at time.Time) error {
 
 // limited shuts the account's schedule after NMI's rate-limit answer: for
 // Retry-After when it names a wait, else a jittered exponential backoff. Bulk
-// reads go at the steady pace from then on.
+// reads stay at the steady read pace for throttleCooldown past the backoff's
+// end before recovering.
 func (p *pacer) limited(ctx context.Context, header http.Header) time.Duration {
-	p.throttled.Store(true)
 	n := p.streak.Add(1)
-	now := time.Now()
+	now := p.now()
 	wait := retryAfter(header, now)
 	if wait <= 0 {
 		d := min(backoffBase<<min(n-1, 10), backoffMax)
 		wait = d/2 + time.Duration(rand.Int64N(int64(d/2)+1)) // #nosec G404 -- jitter, not a secret
 	}
 	wait = min(wait, maxRetryAfter)
+	p.setThrottledUntil(now.Add(wait + throttleCooldown))
 	schedule().Defer(context.WithoutCancel(ctx), p.key, now, now.Add(wait))
 	return wait
 }

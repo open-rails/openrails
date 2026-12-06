@@ -18,10 +18,19 @@ const MaxQueryIDs = 50
 // QueryPageLimit is the result_limit of one paged transaction read.
 const QueryPageLimit = 1000
 
+// maxScheduleTransactionPages caps ScheduleTransactions pagination so a
+// misbehaving gateway cannot loop forever.
+const maxScheduleTransactionPages = 100
+
 // ScheduleRecord is one schedule from the recurring report.
 type ScheduleRecord struct {
 	SubscriptionID string
 	OrderID        string
+	PONumber       string
+	Email          string
+	FirstName      string
+	LastName       string
+	PlanID         string
 	NextChargeDate time.Time // zero when absent or unparseable
 }
 
@@ -55,6 +64,11 @@ func (c *NMIClient) ReadSchedules(ctx context.Context, ids []string) (map[string
 		Subscriptions []struct {
 			SubscriptionID string `xml:"subscription_id"`
 			OrderID        string `xml:"orderid"`
+			PONumber       string `xml:"ponumber"`
+			Email          string `xml:"email"`
+			FirstName      string `xml:"first_name"`
+			LastName       string `xml:"last_name"`
+			PlanID         string `xml:"plan>plan_id"`
 			NextChargeDate string `xml:"next_charge_date"`
 		} `xml:"subscription"`
 	}
@@ -66,7 +80,15 @@ func (c *NMIClient) ReadSchedules(ctx context.Context, ids []string) (map[string
 	}
 	out := make(map[string]ScheduleRecord, len(report.Subscriptions))
 	for _, s := range report.Subscriptions {
-		rec := ScheduleRecord{SubscriptionID: strings.TrimSpace(s.SubscriptionID), OrderID: strings.TrimSpace(s.OrderID)}
+		rec := ScheduleRecord{
+			SubscriptionID: strings.TrimSpace(s.SubscriptionID),
+			OrderID:        strings.TrimSpace(s.OrderID),
+			PONumber:       strings.TrimSpace(s.PONumber),
+			Email:          strings.TrimSpace(s.Email),
+			FirstName:      strings.TrimSpace(s.FirstName),
+			LastName:       strings.TrimSpace(s.LastName),
+			PlanID:         strings.TrimSpace(s.PlanID),
+		}
 		if next, err := parseV5Date(s.NextChargeDate); err == nil {
 			rec.NextChargeDate = next
 		}
@@ -97,16 +119,29 @@ func (c *NMIClient) ScheduleTransactions(ctx context.Context, ids []string, sinc
 	if err != nil {
 		return nil, err
 	}
-	filter := QueryFilter{SubscriptionID: list, ResultLimit: QueryPageLimit}
+	filter := QueryFilter{SubscriptionID: list, ResultLimit: QueryPageLimit, ResultOrder: "standard"}
 	if !since.IsZero() {
 		filter.StartDate = since.UTC().Truncate(time.Second).Format(QueryTimeFormat)
 	}
+	firsts := map[string]int{}
 	var out []QueryTransaction
 	for page := 0; ; page++ {
+		if page >= maxScheduleTransactionPages {
+			return nil, fmt.Errorf("nmi schedule transactions exceeded %d pages; refusing unbounded pagination", maxScheduleTransactionPages)
+		}
 		filter.PageNumber = page
 		report, err := c.TransactionReport(ctx, filter)
 		if err != nil {
 			return nil, err
+		}
+		if len(report.Transactions) > 0 {
+			first := strings.TrimSpace(report.Transactions[0].TransactionID)
+			if first != "" {
+				if at, seen := firsts[first]; seen && at != page {
+					return nil, fmt.Errorf("nmi schedule transaction pagination repeated page starting at transaction_id=%s; refusing incomplete snapshot", first)
+				}
+				firsts[first] = page
+			}
 		}
 		out = append(out, report.Transactions...)
 		if len(report.Transactions) < QueryPageLimit {

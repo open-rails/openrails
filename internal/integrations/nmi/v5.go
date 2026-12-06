@@ -179,7 +179,11 @@ func (c *NMIClient) v5Once(ctx context.Context, pace *pacer, method, path string
 	if encoded != nil {
 		reqBody = bytes.NewReader(encoded)
 	}
-	req, cancel, err := c.newRequest(ctx, method, c.v5BaseURL()+path, reqBody, mutating)
+	bound := nmiReadTimeout
+	if mutating {
+		bound = nmiMutationTimeout
+	}
+	req, cancel, err := c.newRequest(ctx, method, c.v5BaseURL()+path, reqBody, bound)
 	if err != nil {
 		return nil, fmt.Errorf("build v5 request: %w", err)
 	}

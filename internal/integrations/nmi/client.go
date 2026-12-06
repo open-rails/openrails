@@ -63,14 +63,16 @@ type NMIClient struct {
 	Log        *slog.Logger
 }
 
-// Per-request deadlines, split mutation vs read. A mutation that times out is
+// Per-request deadlines, split by request kind. A mutation that times out is
 // an unknown outcome the caller must verify, so its bound is generous: a card
-// authorization can take double-digit seconds. A read that times out is just
-// retried, so its bound is short to free the worker slot. A shorter or
-// canceled caller ctx still wins.
+// authorization can take double-digit seconds. A single-object v5 read that
+// times out is retried quickly to free the worker slot. A Query API XML report
+// can take tens of seconds on large live accounts, so query.php gets its own
+// longer bound. A shorter or canceled caller ctx always wins.
 const (
 	nmiMutationTimeout = 25 * time.Second
 	nmiReadTimeout     = 10 * time.Second
+	nmiQueryTimeout    = 60 * time.Second
 )
 
 // The most a response may hold: a Direct Post answer is a short form, a
@@ -202,8 +204,8 @@ func newClient(logger *slog.Logger, provider string, cfg *config.NMIProviderSett
 		Environment:   cfg.Environment,
 		httpClient: &http.Client{
 			// Backstop only; the real bound is the per-request context
-			// deadline (nmiMutationTimeout / nmiReadTimeout).
-			Timeout:       nmiMutationTimeout,
+			// deadline (nmiMutationTimeout / nmiReadTimeout / nmiQueryTimeout).
+			Timeout:       nmiQueryTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
 				Proxy:                 http.ProxyFromEnvironment,
@@ -224,22 +226,18 @@ func (c *NMIClient) client() *http.Client {
 	if c.httpClient != nil {
 		return c.httpClient
 	}
-	return &http.Client{Timeout: nmiMutationTimeout}
+	return &http.Client{Timeout: nmiQueryTimeout}
 }
 
 // newRequest builds every outbound NMI request (direct, query and v5): it
-// carries the caller's ctx under the mutation or read deadline. The noctx
-// linter forbids any other constructor.
+// carries the caller's ctx under bound. The noctx linter forbids any other
+// constructor.
 //
 // The caller must defer cancel until the body is fully read; canceling
 // earlier aborts the read.
-func (c *NMIClient) newRequest(ctx context.Context, method, url string, body io.Reader, mutating bool) (*http.Request, context.CancelFunc, error) {
+func (c *NMIClient) newRequest(ctx context.Context, method, url string, body io.Reader, bound time.Duration) (*http.Request, context.CancelFunc, error) {
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	bound := nmiReadTimeout
-	if mutating {
-		bound = nmiMutationTimeout
 	}
 	rctx, cancel := context.WithTimeout(ctx, bound)
 	req, err := http.NewRequestWithContext(rctx, method, url, body)
@@ -415,7 +413,7 @@ func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body
 		return "", errors.Join(ErrNotDispatched, err)
 	}
 	defer release()
-	req, cancel, err := c.newRequest(ctx, http.MethodPost, c.DirectPostURL, bytes.NewReader(body), true)
+	req, cancel, err := c.newRequest(ctx, http.MethodPost, c.DirectPostURL, bytes.NewReader(body), nmiMutationTimeout)
 	if err != nil {
 		return "", errors.Join(ErrNotDispatched, fmt.Errorf("build direct request: %w", err))
 	}
@@ -499,7 +497,7 @@ func (c *NMIClient) TagBook(ctx context.Context, form url.Values) {
 }
 
 // sendQueryRequest posts to the Query API: a POST on the wire but a read, so
-// it takes the read bound and its failures are never ambiguous. A read NMI
+// it takes the query bound and its failures are never ambiguous. A read NMI
 // rate-limits is sent again once the account's backoff ends.
 func (c *NMIClient) sendQueryRequest(ctx context.Context, data url.Values) (string, error) {
 	body, pace := data.Encode(), c.pacer()
@@ -527,7 +525,7 @@ func (c *NMIClient) queryOnce(ctx context.Context, pace *pacer, body string) (_ 
 		return "", nil, err
 	}
 	defer release()
-	req, cancel, err := c.newRequest(ctx, http.MethodPost, c.QueryURL, strings.NewReader(body), false)
+	req, cancel, err := c.newRequest(ctx, http.MethodPost, c.QueryURL, strings.NewReader(body), nmiQueryTimeout)
 	if err != nil {
 		return "", nil, fmt.Errorf("build query request: %w", err)
 	}
@@ -592,7 +590,7 @@ func NewAccountClient(logger *slog.Logger, merchantID, pspID uuid.UUID, provider
 // exempts nothing: posture is still verified through the same transport.
 func (c *NMIClient) UseTransport(transport http.RoundTripper) {
 	if c.httpClient == nil {
-		c.httpClient = &http.Client{Timeout: nmiMutationTimeout}
+		c.httpClient = &http.Client{Timeout: nmiQueryTimeout}
 	}
 	c.httpClient.Transport = transport
 }

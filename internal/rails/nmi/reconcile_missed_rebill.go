@@ -62,6 +62,7 @@ func overdueNMICycle(sub *models.Subscription, now time.Time) bool {
 // subs are the rows as the read found them. It answers each row it could
 // not settle with why.
 func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, subs []*models.Subscription, snaps map[uuid.UUID]*reconcile.RemoteSnapshot, now time.Time) (map[uuid.UUID]error, error) {
+	ctx = nmiint.Bulk(ctx)
 	var due []*models.Subscription
 	for _, sub := range subs {
 		settled, err := database.Gen(ctx).RenewalSettled(ctx, gen.RenewalSettledParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: sub.CurrentPeriodEndsAt.UTC()})
@@ -83,33 +84,60 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 	since := map[string]time.Time{}
 	for i, sub := range due {
 		refs[i] = nmiScheduleRef{ID: sub.RailSubscriptionID, Vault: vaults[sub.ID]}
-		since[sub.RailSubscriptionID] = cycleWindowStart(sub)
+		since[sub.RailSubscriptionID] = cycleWindowStart(sub, now)
 	}
 	var counts nmiReadCounts
 	txns, searched := searchSchedules(ctx, client, refs, func(id string) time.Time { return since[id] }, &counts)
-	readonly := (controls.View{DB: database}).Posture(ctx, due[0].MerchantID).ReadOnly()
 	failed := map[uuid.UUID]error{}
+	aborted := ctx.Err() != nil
+	if !aborted {
+		for _, err := range searched {
+			if shouldAbortRead(ctx, err) {
+				aborted = true
+				break
+			}
+		}
+	}
+	if aborted {
+		for _, sub := range due {
+			if err := searched[sub.RailSubscriptionID]; err != nil {
+				failed[sub.ID] = fmt.Errorf("nmi cycle transactions: %w", err)
+			} else if ctx.Err() != nil {
+				failed[sub.ID] = fmt.Errorf("nmi cycle transactions: %w", ctx.Err())
+			}
+		}
+		return failed, nil
+	}
+	readonly := (controls.View{DB: database}).Posture(ctx, due[0].MerchantID).ReadOnly()
 	for _, sub := range due {
+		if ctx.Err() != nil {
+			failed[sub.ID] = fmt.Errorf("nmi cycle transactions: %w", ctx.Err())
+			return failed, nil
+		}
 		if err := searched[sub.RailSubscriptionID]; err != nil {
 			failed[sub.ID] = fmt.Errorf("nmi cycle transactions: %w", err)
 			continue
 		}
+		windowStart := cycleWindowStart(sub, now)
 		var held []nmiint.CycleTransaction
 		for _, t := range txns[sub.RailSubscriptionID] {
-			if c, ok := nmiint.CycleTransactionOf(t, cycleWindowStart(sub)); ok {
+			if c, ok := nmiint.CycleTransactionOf(t, windowStart); ok {
 				held = append(held, c)
 			}
 		}
 		reason := nmiMissReason(sub, snaps[sub.ID], held)
 		if reason == missProviderSkipped && !readonly {
 			scope := nmiint.CycleScope{OrderIDs: []string{sub.ID.String()}, VaultID: vaults[sub.ID]}
-			more, err := client.ReadCycleTransactions(ctx, scope, cycleWindowStart(sub))
+			more, err := client.ReadCycleTransactions(ctx, scope, windowStart)
 			if err != nil {
 				failed[sub.ID] = fmt.Errorf("nmi cycle transactions: %w", err)
+				if shouldAbortRead(ctx, err) {
+					return failed, nil
+				}
 				continue
 			}
 			for _, txn := range more {
-				if c, ok := nmiint.CycleTransactionOf(txn, cycleWindowStart(sub)); ok {
+				if c, ok := nmiint.CycleTransactionOf(txn, windowStart); ok {
 					held = append(held, c)
 				}
 			}
@@ -137,7 +165,7 @@ func settleOffScheduleNMICharge(ctx context.Context, database *db.DB, lc *subscr
 	var order []string
 	for _, txn := range raw {
 		id := strings.TrimSpace(txn.TransactionID)
-		cycle, ok := nmiint.CycleTransactionOf(txn, cycleWindowStart(sub))
+		cycle, ok := nmiint.CycleTransactionOf(txn, cycleWindowStart(sub, now))
 		if !ok || !cycle.Approved || cycle.Reversed || id == "" || strings.TrimSpace(txn.SubscriptionID) != "" || qualifyNMITransaction(txn) != nil {
 			continue
 		}
@@ -212,15 +240,27 @@ func nmiMissReason(sub *models.Subscription, snap *reconcile.RemoteSnapshot, hel
 	return missProviderStalled
 }
 
+// cycleFallbackLookback bounds cycle queries when a subscription's period
+// start is missing or invalid so query.php never scans unbounded history.
+const cycleFallbackLookback = 90 * 24 * time.Hour
+
 // cycleWindowStart is the earliest a cycle's own transaction can be: half way
 // through its period, so neither the charge that opened it nor one off the
-// schedule's date by days passes for the other. Unknown bounds read all.
-func cycleWindowStart(sub *models.Subscription) time.Time {
+// schedule's date by days passes for the other. Missing bounds fall back to
+// cycleFallbackLookback before the period end (or now) instead of reading all
+// history.
+func cycleWindowStart(sub *models.Subscription, now time.Time) time.Time {
 	start, end := sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt
-	if start == nil || end == nil || !end.After(*start) {
-		return time.Time{}
+	if start != nil && end != nil && end.After(*start) {
+		return start.Add(end.Sub(*start) / 2).UTC()
 	}
-	return start.Add(end.Sub(*start) / 2).UTC()
+	if end != nil {
+		return end.UTC().Add(-cycleFallbackLookback)
+	}
+	if !now.IsZero() {
+		return now.UTC().Add(-cycleFallbackLookback)
+	}
+	return time.Time{}
 }
 
 // missCycle records the renewal as missed, once (a later read never decides

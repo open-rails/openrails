@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
@@ -147,8 +148,13 @@ func (r *Rail) ReadCharge(ctx context.Context, armed reconcile.MerchantPullClien
 	sale, approved := t.Authorization()
 	out := reconcile.ChargeStanding{Settled: approved && sale.Succeeded(), Reversed: t.Reversed()}
 	if out.Settled && !out.Reversed {
-		// A refund is a transaction of its own, naming the sale.
-		refunds, err := client.ReadRefundTransactions(ctx, transactionID, paidAt)
+		// A refund is a transaction of its own, naming the sale. Try the
+		// vault/order-scoped fast path first; ReadRefundTransactions falls
+		// back to an unfiltered refund scan when the fast path finds none.
+		refunds, err := client.ReadRefundTransactions(ctx, transactionID, paidAt, nmiint.RefundScope{
+			CustomerVaultID: t.Vault(),
+			OrderID:         strings.TrimSpace(t.OrderID),
+		})
 		if err != nil {
 			return reconcile.ChargeStanding{}, err
 		}

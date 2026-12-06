@@ -194,11 +194,16 @@ type CycleTransaction struct {
 	At            time.Time `json:"at,omitzero"`
 }
 
+// defaultCycleLookback bounds ReadCycleTransactions when a caller passes a
+// zero since so it can never pull unbounded lifetime history from query.php.
+const defaultCycleLookback = 90 * 24 * time.Hour
+
 // ReadCycleTransactions reads every transaction created on or after since
 // under the scope's schedule, orders or vault: sales, voids, refunds and
 // authorizations, approved or not. One with an unreadable date counts. Card
 // validations move no money and are left out. Each read is unpaged, so it is
-// NMI's whole answer.
+// NMI's whole answer. When since is zero, it falls back to defaultCycleLookback
+// ago so the query stays date-bounded.
 func (c *NMIClient) ReadCycleTransactions(ctx context.Context, scope CycleScope, since time.Time) ([]QueryTransaction, error) {
 	var filters []QueryFilter
 	if id := strings.TrimSpace(scope.ScheduleID); id != "" {
@@ -215,13 +220,14 @@ func (c *NMIClient) ReadCycleTransactions(ctx context.Context, scope CycleScope,
 	if len(filters) == 0 {
 		return nil, errors.New("a schedule, order or vault is required")
 	}
+	if since.IsZero() {
+		since = time.Now().UTC().Add(-defaultCycleLookback)
+	}
 	seen := map[string]bool{}
 	var out []QueryTransaction
 	since = since.Truncate(time.Second) // NMI dates whole seconds
 	for _, filter := range filters {
-		if !since.IsZero() {
-			filter.StartDate = since.UTC().Format(QueryTimeFormat)
-		}
+		filter.StartDate = since.UTC().Format(QueryTimeFormat)
 		report, err := c.TransactionReport(ctx, filter)
 		if err != nil {
 			return nil, err
