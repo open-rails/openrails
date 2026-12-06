@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	auth "github.com/open-rails/authkit/auth"
@@ -17,7 +18,9 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/customerscope"
+	"github.com/open-rails/openrails/internal/customersession"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
@@ -215,10 +218,48 @@ func bindVerified(r *httprequest.Request, v billingauth.Verified) {
 	r.Request = r.Request.WithContext(billingauth.BindVerified(r.Request.Context(), v))
 }
 
-// verify asks a, once, who the request is, and binds the Verified.
+// bearerToken extracts the single Bearer credential from the Authorization
+// header. Multiple headers or extra whitespace tokens return empty so callers
+// fail closed.
+func bearerToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	vals := r.Header.Values("Authorization")
+	if len(vals) != 1 {
+		return ""
+	}
+	fields := strings.Fields(vals[0])
+	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
+		return ""
+	}
+	return fields[1]
+}
+
+// hasCustomerSessionToken reports whether any Authorization header carries a
+// csess_ bearer credential, even alongside another Authorization header.
+func hasCustomerSessionToken(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	for _, val := range r.Header.Values("Authorization") {
+		fields := strings.Fields(val)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "Bearer") && customersession.IsToken(fields[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// verify asks a, once, who the request is, and binds the Verified. A csess_
+// browser session token is never accepted on a non-customer tier.
 func verify(route Route, a billingauth.Authenticator) router.Middleware {
 	return func(next router.Handler) router.Handler {
 		return func(r *httprequest.Request) {
+			if route.Auth != AuthCustomer && hasCustomerSessionToken(r.Request) {
+				refuseCode(r, route, a, billing.CodeAuthenticationRequired, "")
+				return
+			}
 			v, err := authenticate(a, r.Request)
 			if err != nil {
 				refuse(r, route, a, stepAuthenticate, err)
@@ -469,16 +510,154 @@ func authorize(ctx context.Context, route Route, a any, v billingauth.Verified, 
 }
 
 // customerGates gates a customer route: a person acting for itself as the
-// customer, at the merchant its credential is bound to.
+// customer, at the merchant its credential is bound to. On CustomerMount,
+// short-lived opaque customer session tokens (csess_) are authenticated
+// directly against billing.customer_sessions and scoped strictly to /v1/me/*.
 func (e *Env) customerGates(route Route) []router.Middleware {
 	a := e.Customers
 	if IsNilAuth(a) {
 		panic(MountError{Route: route.Key(), Reason: "a customer route needs Routes.Auth"})
 	}
 	if e.resolveCustomer != nil {
-		return []router.Middleware{verify(route, a), e.mappedCustomerCheck(route, a)}
+		return []router.Middleware{refuseCustomerSessionToken(route, a), verify(route, a), e.mappedCustomerCheck(route, a)}
 	}
-	return []router.Middleware{verify(route, a), e.customerCheck(route, a)}
+	if e.payURL {
+		return []router.Middleware{verify(route, a), e.customerCheck(route, a)}
+	}
+	return []router.Middleware{e.customerOrSessionGate(route, a)}
+}
+
+func refuseCustomerSessionToken(route Route, a billingauth.Authenticator) router.Middleware {
+	return func(next router.Handler) router.Handler {
+		return func(r *httprequest.Request) {
+			if hasCustomerSessionToken(r.Request) {
+				refuseCode(r, route, a, billing.CodeAuthenticationRequired, "")
+				return
+			}
+			next(r)
+		}
+	}
+}
+
+func (e *Env) customerOrSessionGate(route Route, a billingauth.Authenticator) router.Middleware {
+	std := verify(route, a)
+	check := e.customerCheck(route, a)
+	return func(next router.Handler) router.Handler {
+		standard := std(check(next))
+		return func(r *httprequest.Request) {
+			if hasCustomerSessionToken(r.Request) {
+				tok := bearerToken(r.Request)
+				if !e.authenticateCustomerSession(r, route, a, tok) {
+					return
+				}
+				next(r)
+				return
+			}
+			standard(r)
+		}
+	}
+}
+
+type customerSessionVerified struct {
+	billingauth.MerchantBinding
+	id billingauth.Identity
+}
+
+func (v customerSessionVerified) Identity() billingauth.Identity { return v.id }
+
+func (e *Env) now() time.Time {
+	if e.clock != nil {
+		return e.clock().UTC()
+	}
+	if e.Runtime != nil && e.Runtime.Clock != nil {
+		return e.Runtime.Clock.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (e *Env) lookupSession(ctx context.Context, hash []byte) (gen.GetCustomerSessionBySecretHashRow, error) {
+	if e.lookupCustomerSession != nil {
+		return e.lookupCustomerSession(ctx, hash)
+	}
+	if e.Runtime == nil || e.Runtime.DB == nil {
+		return gen.GetCustomerSessionBySecretHashRow{}, errors.Join(auth.ErrUnavailable, errors.New("no database authenticates customer sessions"))
+	}
+	return e.Runtime.DB.GenDirectory().GetCustomerSessionBySecretHash(ctx, hash)
+}
+
+func (e *Env) authenticateCustomerSession(r *httprequest.Request, route Route, a billingauth.Authenticator, tok string) bool {
+	hash, ok := customersession.Hash(tok)
+	if !ok {
+		refuseCode(r, route, a, billing.CodeAuthenticationRequired, "")
+		return false
+	}
+	ctx := r.Request.Context()
+	row, err := e.lookupSession(ctx, hash[:])
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		refuseCode(r, route, a, billing.CodeAuthenticationRequired, "")
+		return false
+	case err != nil:
+		refuse(r, route, a, stepAuthenticate, errors.Join(auth.ErrUnavailable, err))
+		return false
+	}
+
+	// Check credential revocation and expiry before merchant liveness or
+	// expected-merchant preconditions so revoked/expired tokens cannot probe
+	// merchant state.
+	if row.RevokedAt != nil {
+		refuse(r, route, a, stepAuthenticate, billingauth.Refusal(billing.CodeCredentialRevoked))
+		return false
+	}
+	if !e.now().Before(row.ExpiresAt) {
+		refuse(r, route, a, stepAuthenticate, billingauth.Refusal(billing.CodeCredentialExpired))
+		return false
+	}
+
+	mid := billing.MerchantID(row.MerchantID)
+	if boundMid, hasBound := merchant.FromContext(ctx); hasBound && boundMid != mid {
+		r.AbortCode(billing.CodeMerchantMismatch, "The credential is bound to a different merchant; the operation was not executed.")
+		return false
+	}
+	switch live, err := e.live(ctx, mid); {
+	case err != nil:
+		refuse(r, route, a, stepCan, errors.Join(auth.ErrUnavailable, err))
+		return false
+	case !live:
+		refuseCode(r, route, a, billing.CodeMerchantUnresolved, "")
+		return false
+	}
+	target := billingauth.Target{MerchantID: mid}
+	if !expectedMerchant(r, mid) {
+		return false
+	}
+
+	if !customersession.AllowsRoute(row.Scopes, route.Method, route.Path) {
+		refuseCode(r, route, a, billing.CodePermissionRequired, "")
+		return false
+	}
+	// A customer session cannot prove a recent interactive sign-in for
+	// sensitive routes.
+	if route.Sensitive {
+		refuse(r, route, a, stepRecentSignIn, auth.ErrForbidden)
+		return false
+	}
+
+	cid := billing.CustomerID(row.CustomerID)
+	sid := billing.CustomerSessionID(row.ID)
+	ident := billingauth.Identity{
+		Issuer:      customersession.Issuer,
+		Subject:     cid.String(),
+		SubjectKind: billingauth.SubjectUser,
+		Invoker:     billingauth.Invoker{Issuer: customersession.Issuer, ID: cid.String()},
+		Credential:  billingauth.Credential{Kind: billingauth.CredentialCustomerSession, ID: sid.String()},
+	}
+	bindVerified(r, customerSessionVerified{
+		MerchantBinding: billingauth.BindsMerchant(target),
+		id:              ident,
+	})
+	bindCustomer(r, ident, cid, target)
+	return true
 }
 
 func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Middleware {

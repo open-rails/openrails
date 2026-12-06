@@ -13,6 +13,7 @@ migration 0009_recurring_credit_grants_contract.up.sql sha256:37afb49b6ce3f16ac6
 migration 0010_invoice_number_on_open_contract.up.sql sha256:fecb84cd7178d141a4ec223bd5cff077066a0a354dce28c068befbe36980b5f0
 migration 0011_subscription_cancel_at_period_end.up.sql sha256:67489109d39aa5fd7715e7969ef1369f19bf2bc5d3828ca8317f25f062d4b989
 migration 0012_webhook_endpoints.up.sql sha256:328494668807179a99fc560e42777abc532f0ee99c794a6b36817144b87fcc5b
+migration 0013_customer_sessions.up.sql sha256:f83efd05e3b88e5c18e3a1ef76b874fadc85b0b615a21d81f84f41a1d4c8f655
 
 table billing.allowance_balances
   column merchant_id uuid NOT NULL
@@ -370,6 +371,29 @@ table billing.customer_limits
   constraint customer_limits_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint customer_limits_pkey PRIMARY KEY (merchant_id, customer_id, limit_key)
   index CREATE UNIQUE INDEX customer_limits_pkey ON billing.customer_limits USING btree (merchant_id, customer_id, limit_key)
+
+table billing.customer_sessions
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column customer_id uuid NOT NULL
+  column secret_hash bytea NOT NULL
+  column scopes text[] COLLATE "C" NOT NULL
+  column created_by text NOT NULL
+  column expires_at timestamp with time zone NOT NULL
+  column revoked_at timestamp with time zone
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint customer_sessions_created_by_check CHECK (((char_length(created_by) >= 1) AND (char_length(created_by) <= 256)))
+  constraint customer_sessions_expiry_check CHECK ((expires_at > created_at))
+  constraint customer_sessions_merchant_id_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE CASCADE
+  constraint customer_sessions_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint customer_sessions_pkey PRIMARY KEY (merchant_id, id)
+  constraint customer_sessions_scopes_check CHECK (((COALESCE(array_ndims(scopes), 1) = 1) AND ((cardinality(scopes) >= 1) AND (cardinality(scopes) <= 3)) AND (scopes <@ ARRAY['portal'::text, 'checkout'::text, 'read_only'::text]) AND (NOT (('read_only'::text = ANY (scopes)) AND (cardinality(scopes) > 1)))))
+  constraint customer_sessions_secret_hash_check CHECK ((octet_length(secret_hash) = 32))
+  constraint customer_sessions_secret_hash_key UNIQUE (secret_hash)
+  index CREATE INDEX customer_sessions_customer_idx ON billing.customer_sessions USING btree (merchant_id, customer_id, created_at DESC) WHERE (revoked_at IS NULL)
+  index CREATE INDEX customer_sessions_expires_idx ON billing.customer_sessions USING btree (expires_at, merchant_id, id)
+  index CREATE UNIQUE INDEX customer_sessions_pkey ON billing.customer_sessions USING btree (merchant_id, id)
+  index CREATE UNIQUE INDEX customer_sessions_secret_hash_key ON billing.customer_sessions USING btree (secret_hash)
 
 table billing.customers
   column id uuid NOT NULL DEFAULT uuidv7()

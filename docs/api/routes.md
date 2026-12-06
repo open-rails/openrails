@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (210), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (213), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -31,6 +31,7 @@ An invoice's Solana Pay transaction requests.
 | POST | `/v1/invoices/{id}/solana-pay` | public | — | `SolanaPayPostRequest` | 200 `SolanaPayPostResponse` | when `solana` |
 | GET | `/v1/checkout-sessions/{id}/solana-pay` | public | — | — | 200 `SolanaPayGetResponse` | when `solana` |
 | POST | `/v1/checkout-sessions/{id}/solana-pay` | public | — | `SolanaPayPostRequest` | 200 `SolanaPayPostResponse` | when `solana` |
+| GET | `/v1/merchants/{slug}/pricing` | public | — | — | 200 `PublicPricingTable` |  |
 
 ## Customer (`/v1/me`)
 
@@ -122,6 +123,8 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | POST | `/v1/customers/batch` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `EnsureCustomersParams` | 200 `EnsureCustomersResult` |  |
 | DELETE | `/v1/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | GET | `/v1/shared-cards` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<SharedCard>` |  |
+| POST | `/v1/customer-sessions` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerSessionParams` | 201 `CustomerSession` |  |
+| DELETE | `/v1/customer-sessions/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | POST | `/v1/credit-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCreditGrantParams` | 201 `CreditGrant`<br>200 `CreditGrant` | limit `grant` |
 | POST | `/v1/credit-grants/batch` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCreditGrantBatchParams` | 201 `CreateCreditGrantBatchResult`<br>200 `CreateCreditGrantBatchResult` | limit `grant` |
 | GET | `/v1/credit-grants` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CreditGrant>` |  |

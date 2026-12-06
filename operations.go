@@ -293,6 +293,23 @@ func (g Customers) Delete(ctx context.Context, id billing.CustomerID) (*billing.
 	})
 }
 
+// CreateSession mints a short-lived opaque browser session (csess_) scoped
+// strictly to /v1/me/* routes for one existing customer. ClientSecret is
+// returned only once.
+func (g Customers) CreateSession(ctx context.Context, params billing.CreateCustomerSessionParams) (*billing.CustomerSession, error) {
+	return call(ctx, g.c, "POST /v1/customer-sessions", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.CustomerSession, error) {
+		return s.CreateCustomerSession(ctx, params)
+	})
+}
+
+// RevokeSession immediately revokes an active customer session so its bearer
+// secret is rejected on subsequent /v1/me/* calls.
+func (g Customers) RevokeSession(ctx context.Context, id billing.CustomerSessionID) (*billing.DeleteResult, error) {
+	return call(ctx, g.c, "DELETE /v1/customer-sessions/{id}", []string{id.String()}, "", nil, func(ctx context.Context, s *service.Service) (*billing.DeleteResult, error) {
+		return s.RevokeCustomerSession(ctx, id)
+	})
+}
+
 // CreateCreditGrant grants prepaid credit to one customer. SourceID makes its
 // retry answer the same grant.
 func (g Customers) CreateCreditGrant(ctx context.Context, params billing.CreateCreditGrantParams) (*billing.CreditGrant, error) {

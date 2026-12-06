@@ -23,6 +23,7 @@ import (
 // in pg_catalog is archived automatically.
 var excludedTables = map[string]string{
 	"book_identity":       "the deployment's database and event store identity",
+	"customer_sessions":   "ephemeral browser session tokens; customers re-authenticate at the destination",
 	"dashboard_configs":   "presentation",
 	"destructive_actions": "deployment command admissions; never imported, re-exported or reset by merchant restore",
 	"eventlog_events":     "retained deployment facts; readers resynchronize at the destination",

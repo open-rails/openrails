@@ -53,6 +53,7 @@ var merchantOwnedTables = []string{
 	"notice_circuits",
 	"webhook_deliveries",
 	"webhook_endpoints",
+	"customer_sessions",
 	"customer_billing_contacts",
 	"customer_keys",
 	"invoice_billing_contacts",
@@ -117,6 +118,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsWebhookDeliveries(ctx, id)
 	case "webhook_endpoints":
 		return q.CountMerchantRowsWebhookEndpoints(ctx, id)
+	case "customer_sessions":
+		return q.CountMerchantRowsCustomerSessions(ctx, id)
 	case "customer_billing_contacts":
 		return q.CountMerchantRowsCustomerBillingContacts(ctx, id)
 	case "customer_keys":
@@ -195,6 +198,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsWebhookDeliveries(ctx, id)
 	case "webhook_endpoints":
 		return q.PurgeMerchantRowsWebhookEndpoints(ctx, id)
+	case "customer_sessions":
+		return q.PurgeMerchantRowsCustomerSessions(ctx, id)
 	case "customer_billing_contacts":
 		return q.PurgeMerchantRowsCustomerBillingContacts(ctx, id)
 	case "customer_keys":

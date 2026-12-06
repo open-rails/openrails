@@ -166,6 +166,12 @@ SELECT count(*) FROM billing.webhook_endpoints WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsWebhookEndpoints :exec
 DELETE FROM billing.webhook_endpoints WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsCustomerSessions :one
+SELECT count(*) FROM billing.customer_sessions WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsCustomerSessions :exec
+DELETE FROM billing.customer_sessions WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsCustomerBillingContacts :one
 SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND invoice_billing_contacts IS NOT NULL;
 

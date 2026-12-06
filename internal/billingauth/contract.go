@@ -60,19 +60,22 @@ const (
 	// CredentialPayURL is a pay URL's secret: its invoice's customer at the
 	// checkout origin.
 	CredentialPayURL CredentialKind = "pay_url"
+	// CredentialCustomerSession is a short-lived opaque customer session secret
+	// (csess_) scoped strictly to CustomerMount (/v1/me/*).
+	CredentialCustomerSession CredentialKind = "customer_session"
 )
 
 // Interactive reports a user acting itself in person: by a session, a device
-// key, an access token its issuer minted for it, or its invoice's pay URL. Any
-// other credential is not: an API key, a personal access token, a signed
-// token, or a kind this does not know. Only an interactive subject starts a
-// payment for itself or takes a Person action.
+// key, an access token its issuer minted for it, a customer session secret, or
+// its invoice's pay URL. Any other credential is not: an API key, a personal
+// access token, a signed token, or a kind this does not know. Only an
+// interactive subject starts a payment for itself or takes a Person action.
 func Interactive(who Identity) bool {
 	if who.SubjectKind != SubjectUser || !SelfActing(who) {
 		return false
 	}
 	switch who.Credential.Kind {
-	case CredentialSession, CredentialDeviceKey, CredentialAccessToken, CredentialPayURL:
+	case CredentialSession, CredentialDeviceKey, CredentialAccessToken, CredentialPayURL, CredentialCustomerSession:
 		return true
 	}
 	return false

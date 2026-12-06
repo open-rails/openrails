@@ -89,6 +89,7 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	prod, walletGrant, mig := billing.ProductID(uuid.New()), billing.CreditGrantID(uuid.New()), billing.PriceMigrationID(uuid.New())
 	webhookEndpoint := billing.WebhookEndpointID(uuid.New())
 	webhookDelivery := billing.WebhookDeliveryID(uuid.New())
+	customerSession := billing.CustomerSessionID(uuid.New())
 	price, _ := billing.ParsePriceID("pro:monthly:v1")
 	rev := int64(3)
 	for _, c := range []struct {
@@ -199,6 +200,14 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		}},
 		{"DELETE /v1/customers/{customer_id}", "/v1/customers/" + customer.String(), "", nil, func(c *Client) error {
 			_, err := c.Customers().Delete(ctx, customer)
+			return err
+		}},
+		{"POST /v1/customer-sessions", "/v1/customer-sessions", "", billing.CreateCustomerSessionParams{CustomerID: customer, Scopes: []billing.CustomerSessionScope{billing.CustomerSessionScopePortal}}, func(c *Client) error {
+			_, err := c.Customers().CreateSession(ctx, billing.CreateCustomerSessionParams{CustomerID: customer, Scopes: []billing.CustomerSessionScope{billing.CustomerSessionScopePortal}})
+			return err
+		}},
+		{"DELETE /v1/customer-sessions/{id}", "/v1/customer-sessions/" + customerSession.String(), "", nil, func(c *Client) error {
+			_, err := c.Customers().RevokeSession(ctx, customerSession)
 			return err
 		}},
 		{"POST /v1/credit-grants", "/v1/credit-grants", "", billing.CreateCreditGrantParams{CustomerID: customer}, func(c *Client) error {
@@ -513,6 +522,7 @@ func TestOperationTypesSurviveTheWire(t *testing.T) {
 		&billing.UsageSession{}, &billing.UpdateMerchantConfigurationParams{}, &billing.MerchantConfigurationState{},
 		&billing.BillingImportResult{}, &billing.CreatePriceMigrationParams{}, &billing.PriceMigration{}, &billing.PriceMigrationPreview{},
 		&billing.Product{}, &billing.Price{}, &billing.CatalogApplicationReceipt{}, &billing.AdmitParams{}, &billing.Reservation{},
+		&billing.CreateCustomerSessionParams{}, &billing.CustomerSession{}, &billing.PublicPricingTable{},
 	} {
 		t.Run(reflect.TypeOf(v).Elem().Name(), func(t *testing.T) {
 			mirror.Fill(v)

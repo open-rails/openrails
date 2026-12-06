@@ -111,7 +111,7 @@ func TestScreenRefusesCardNumbersAndSecrets(t *testing.T) {
 		{products, map[string]string{"entitlements": `{member,"4111 1111 1111 1111"}`}},
 		{paymentsPlan, map[string]string{"transaction_id": "4111111111111111"}},
 	}
-	for _, secret := range []string{"sk_live_x", "sk_test_x", "rk_live_x", "rk_test_x", "whsec_x", "pus_x", "key_prod_x", "key_test_x", "token hvs.CAESIx", "token hvb.CAESIx", "-----BEGIN PRIVATE KEY-----"} {
+	for _, secret := range []string{"sk_live_x", "sk_test_x", "rk_live_x", "rk_test_x", "whsec_x", "pus_x", "csess_x", "key_prod_x", "key_test_x", "token hvs.CAESIx", "token hvb.CAESIx", "-----BEGIN PRIVATE KEY-----"} {
 		refused = append(refused, struct {
 			t   *tablePlan
 			row map[string]string
@@ -135,6 +135,7 @@ func TestScreenRefusesCardNumbersAndSecrets(t *testing.T) {
 	for _, bad := range []string{
 		`{"order": "4111111111111111"}`,
 		`{"secret": "pus_secret123"}`,
+		`{"session": "csess_secret123"}`,
 		`{"bt": "key_prod_abc123"}`,
 		`{"vault": "hvb.batchToken123"}`,
 	} {
@@ -146,7 +147,7 @@ func TestScreenRefusesCardNumbersAndSecrets(t *testing.T) {
 		t.Errorf("valid payments.metadata refused: %v", err)
 	}
 	// A secret's short prefix inside a word is no secret.
-	for _, word := range []string{"campus_plan", "monkey_test_run", "archvb.x"} {
+	for _, word := range []string{"campus_plan", "monkey_test_run", "archvb.x", "access_level", "process_id", "success_code"} {
 		if err := inspectRow(customers, map[string]string{"invoice_memo": word}); err != nil {
 			t.Errorf("%s refused: %v", word, err)
 		}

@@ -49,6 +49,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/customersessions"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
@@ -193,6 +194,9 @@ type Runtime struct {
 	// WebhookEndpoints manages typed outbound webhook endpoints and their
 	// Vault-backed signing secrets.
 	WebhookEndpoints *webhookendpoints.Service
+	// CustomerSessions manages short-lived opaque browser customer sessions
+	// (csess_) stored as SHA-256 hashes in PostgreSQL.
+	CustomerSessions *customersessions.Service
 	// CustodianTransports holds optional test HTTP transports for custodian
 	// adapters wired by the composition root.
 	CustodianTransports custodians.Transports

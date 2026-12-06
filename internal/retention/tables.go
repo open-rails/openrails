@@ -61,6 +61,7 @@ var Tables = map[string]Table{
 	"webhook_deliveries":     {Rows, "rows are deleted 90 days after created_at."},
 	"payment_attempts":       {Rows, "rows are deleted 25 months (761 days) after attempted_at."},
 	"idempotency_keys":       {Rows, "rows are deleted at expires_at."},
+	"customer_sessions":      {Rows, "rows are deleted 24 hours after expires_at."},
 	"allowance_log":          {Rows, "rows are deleted 90 days after created_at."},
 	"usage_streams":          {Rows, "rows are deleted 61 days after last_sync_at."},
 	"signal_counts":          {Rows, "rows are deleted 90 days after hour_at."},

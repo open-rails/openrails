@@ -38,6 +38,8 @@ type (
 	// WebhookEndpointID names one outbound webhook endpoint; WebhookDeliveryID one delivery record.
 	WebhookEndpointID uuid.UUID
 	WebhookDeliveryID uuid.UUID
+	// CustomerSessionID names one short-lived browser customer session.
+	CustomerSessionID uuid.UUID
 )
 
 const (
@@ -53,6 +55,7 @@ const (
 	invoiceLineIDPrefix     = "il_"
 	webhookEndpointIDPrefix = "we_"
 	webhookDeliveryIDPrefix = "whd_"
+	customerSessionIDPrefix = "cs_"
 )
 
 // MerchantID is the merchant's own UUID (billing.merchants.id, never an
@@ -120,6 +123,10 @@ func ParseWebhookDeliveryID(s string) (WebhookDeliveryID, error) {
 	u, err := parsePrefixedID("webhook delivery", webhookDeliveryIDPrefix, s)
 	return WebhookDeliveryID(u), err
 }
+func ParseCustomerSessionID(s string) (CustomerSessionID, error) {
+	u, err := parsePrefixedID("customer session", customerSessionIDPrefix, s)
+	return CustomerSessionID(u), err
+}
 
 // ParseCustomerID reads the plain UUID spelling of a customer id.
 func ParseCustomerID(s string) (CustomerID, error) {
@@ -139,6 +146,7 @@ func (id PaymentAttemptID) UUID() uuid.UUID  { return uuid.UUID(id) }
 func (id PSPID) UUID() uuid.UUID             { return uuid.UUID(id) }
 func (id WebhookEndpointID) UUID() uuid.UUID { return uuid.UUID(id) }
 func (id WebhookDeliveryID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id CustomerSessionID) UUID() uuid.UUID { return uuid.UUID(id) }
 
 func (id CustomerID) IsZero() bool        { return uuid.UUID(id) == uuid.Nil }
 func (id ProductID) IsZero() bool         { return uuid.UUID(id) == uuid.Nil }
@@ -152,6 +160,7 @@ func (id PaymentAttemptID) IsZero() bool  { return uuid.UUID(id) == uuid.Nil }
 func (id PSPID) IsZero() bool             { return uuid.UUID(id) == uuid.Nil }
 func (id WebhookEndpointID) IsZero() bool { return uuid.UUID(id) == uuid.Nil }
 func (id WebhookDeliveryID) IsZero() bool { return uuid.UUID(id) == uuid.Nil }
+func (id CustomerSessionID) IsZero() bool { return uuid.UUID(id) == uuid.Nil }
 
 // String is the wire spelling; the zero id is "".
 func (id CustomerID) String() string { return formatPrefixedID("", uuid.UUID(id)) }
@@ -176,6 +185,9 @@ func (id WebhookEndpointID) String() string {
 func (id WebhookDeliveryID) String() string {
 	return formatPrefixedID(webhookDeliveryIDPrefix, uuid.UUID(id))
 }
+func (id CustomerSessionID) String() string {
+	return formatPrefixedID(customerSessionIDPrefix, uuid.UUID(id))
+}
 
 func (id CustomerID) MarshalText() ([]byte, error)        { return []byte(id.String()), nil }
 func (id ProductID) MarshalText() ([]byte, error)         { return []byte(id.String()), nil }
@@ -189,6 +201,7 @@ func (id PaymentAttemptID) MarshalText() ([]byte, error)  { return []byte(id.Str
 func (id PSPID) MarshalText() ([]byte, error)             { return []byte(id.String()), nil }
 func (id WebhookEndpointID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
 func (id WebhookDeliveryID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+func (id CustomerSessionID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
 
 func (id *CustomerID) UnmarshalText(text []byte) error {
 	parsed, err := ParseCustomerID(string(text))
@@ -248,6 +261,11 @@ func (id *WebhookEndpointID) UnmarshalText(text []byte) error {
 }
 func (id *WebhookDeliveryID) UnmarshalText(text []byte) error {
 	parsed, err := ParseWebhookDeliveryID(string(text))
+	*id = parsed
+	return err
+}
+func (id *CustomerSessionID) UnmarshalText(text []byte) error {
+	parsed, err := ParseCustomerSessionID(string(text))
 	*id = parsed
 	return err
 }
