@@ -508,7 +508,16 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			}
 			outcome.Evidence = saleResultEvidence(evidence)
 			return nil
-
+		}
+		if current.Status != intents.StatusInFlight && current.Status != intents.StatusUnknownNeedsVerify {
+			return intents.ErrClaimLost
+		}
+		claimToken, err := intents.ClaimTokenForRow(ctx, in)
+		if err != nil {
+			return err
+		}
+		if current.ClaimToken != claimToken {
+			return intents.ErrClaimLost
 		}
 		if success && p.Terms.ItemChange != nil {
 			transaction := ""
@@ -644,12 +653,12 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			return err
 		}
 		reason := outcome.Reason
-		n, err := d.Gen(ctx).CompleteInitialEnrollmentOutcome(ctx, gen.CompleteInitialEnrollmentOutcomeParams{MerchantID: in.MerchantID, ID: in.ID, Status: status, Evidence: raw, Reason: &reason, Now: h.Collector.now()})
+		n, err := d.Gen(ctx).CompleteInitialEnrollmentOutcome(ctx, gen.CompleteInitialEnrollmentOutcomeParams{MerchantID: in.MerchantID, ID: in.ID, ClaimToken: claimToken, Status: status, Evidence: raw, Reason: &reason, Now: h.Collector.now()})
 		if err != nil {
 			return err
 		}
 		if n != 1 {
-			return errors.New("initial terminal decision did not commit")
+			return intents.ErrClaimLost
 		}
 		outcome.Evidence = saleResultEvidence(evidence)
 		return nil

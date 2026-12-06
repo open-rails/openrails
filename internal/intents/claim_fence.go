@@ -39,6 +39,44 @@ func withClaim(ctx context.Context, in gen.BillingAction) (context.Context, *cla
 	return context.WithValue(ctx, claimKey{}, c), c
 }
 
+// claimFor returns the active claim's status and token ctx carries for
+// operation id. A missing, mismatched, non-claimed, or heartbeat-lost claim
+// returns ErrClaimLost.
+func claimFor(ctx context.Context, id uuid.UUID) (string, int32, error) {
+	c, ok := ctx.Value(claimKey{}).(*claim)
+	if !ok || c == nil || c.id != id || c.token <= 0 || (c.status != StatusInFlight && c.status != StatusUnknownNeedsVerify) || c.lost.Load() {
+		return "", 0, ErrClaimLost
+	}
+	return c.status, c.token, nil
+}
+
+// claimForRow resolves the claim status and token for store methods that
+// receive the claimed row directly. When ctx carries a runner claim, it must
+// match in and still be live (so reloading a row after losing a claim cannot
+// adopt a successor's token). Without a runner claim on ctx (e.g., direct
+// store claims), in itself must carry a positive claim token in a claimed
+// status; Postgres enforces both status and token against the live row.
+func claimForRow(ctx context.Context, in gen.BillingAction) (string, int32, error) {
+	if c, ok := ctx.Value(claimKey{}).(*claim); ok && c != nil {
+		if c.id != in.ID || c.token <= 0 || c.token != in.ClaimToken || (c.status != StatusInFlight && c.status != StatusUnknownNeedsVerify) || c.lost.Load() {
+			return "", 0, ErrClaimLost
+		}
+		return c.status, c.token, nil
+	}
+	if in.ClaimToken <= 0 || (in.Status != StatusInFlight && in.Status != StatusUnknownNeedsVerify) {
+		return "", 0, ErrClaimLost
+	}
+	return in.Status, in.ClaimToken, nil
+}
+
+// ClaimTokenForRow resolves the active claim token for in so handlers that
+// commit their own terminal or evidence transitions can pass the fenced token
+// to Postgres. A lapsed, mismatched, or missing claim returns ErrClaimLost.
+func ClaimTokenForRow(ctx context.Context, in gen.BillingAction) (int32, error) {
+	_, token, err := claimForRow(ctx, in)
+	return token, err
+}
+
 // ProviderCallHold is the lease a charge still needs when it starts: the
 // longest provider call (NMI's 25s mutation timeout) plus slack. No other
 // executor can claim the row until the call has returned or timed out.

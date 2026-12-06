@@ -38,12 +38,16 @@ func (s *Store) BeginCollectedPayment(ctx context.Context, in gen.BillingAction,
 	if err != nil {
 		return CollectionNonexecutionProof{}, false, err
 	}
+	status, token, err := claimForRow(ctx, in)
+	if err != nil {
+		return CollectionNonexecutionProof{}, false, err
+	}
 	marker := now.UTC().Format(time.RFC3339Nano)
-	first, err := s.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", marker)
+	first, err := s.recordProgressIfAbsentWithClaim(ctx, in.ID, status, token, "submitted_at", marker)
 	if err != nil || !first {
 		return CollectionNonexecutionProof{}, false, err
 	}
-	return CollectionNonexecutionProof{binding: binding, submittedAt: marker, claim: in.ClaimToken}, true, nil
+	return CollectionNonexecutionProof{binding: binding, submittedAt: marker, claim: token}, true, nil
 }
 
 // ConfirmCollectedPaymentNotExecuted preserves the existing positive provider-read

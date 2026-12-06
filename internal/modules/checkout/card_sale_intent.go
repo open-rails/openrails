@@ -718,6 +718,16 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 			outcome.Evidence = saleResultEvidence(evidence)
 			return nil
 		}
+		if current.Status != intents.StatusInFlight && current.Status != intents.StatusUnknownNeedsVerify {
+			return intents.ErrClaimLost
+		}
+		claimToken, err := intents.ClaimTokenForRow(ctx, in)
+		if err != nil {
+			return err
+		}
+		if current.ClaimToken != claimToken {
+			return intents.ErrClaimLost
+		}
 		now := h.Collector.now()
 		if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.OperationUnsettled, SaleUnresolved, in.ID.String()); err != nil {
 			return err
@@ -777,12 +787,12 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 			return err
 		}
 		reason := outcome.Reason
-		n, err := d.Gen(ctx).CompleteSaleOutcome(ctx, gen.CompleteSaleOutcomeParams{MerchantID: in.MerchantID, ID: in.ID, Status: status, Evidence: raw, Reason: &reason, Now: now})
+		n, err := d.Gen(ctx).CompleteSaleOutcome(ctx, gen.CompleteSaleOutcomeParams{MerchantID: in.MerchantID, ID: in.ID, ClaimToken: claimToken, Status: status, Evidence: raw, Reason: &reason, Now: now})
 		if err != nil {
 			return err
 		}
 		if n != 1 {
-			return errors.New("sale terminal outcome did not commit")
+			return intents.ErrClaimLost
 		}
 		if status != intents.StatusSucceeded {
 			if _, err := d.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{

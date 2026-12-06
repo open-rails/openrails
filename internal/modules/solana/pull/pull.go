@@ -231,6 +231,8 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingAction) intents
 	switch {
 	case errors.Is(err, errPullEpisodeOver):
 		return intents.TerminalWithEvidence(err.Error(), map[string]any{"not_executed": true})
+	case errors.Is(err, intents.ErrClaimLost):
+		return intents.Ambiguous("nothing sent: " + err.Error())
 	case errors.Is(err, errPullChangePending):
 		return intents.Deferred(err.Error(), h.now().Add(pendingChangeRecheck))
 	case err != nil:
@@ -261,20 +263,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingAction) intents
 			}
 			execution = &observed.Execution{IntentID: intent.ID, ClaimAttempt: intent.Attempts, Signature: sig, SubmittedAt: h.now(),
 				LastValidBlockHeight: terminal.LastValidBlockHeight}
-			encoded, err := json.Marshal(execution)
-			if err != nil {
-				return err
-			}
-			fenced, err := d.Gen(ctx).FenceSolanaPullSubmission(ctx, gen.FenceSolanaPullSubmissionParams{
-				MerchantID: intent.MerchantID, ID: intent.ID, Attempts: intent.Attempts, Signature: sig, Execution: encoded, Now: execution.SubmittedAt,
-			})
-			if err != nil {
-				return err
-			}
-			if fenced != 1 {
-				return errPullEpisodeOver
-			}
-			return nil
+			return h.fencePullSubmissionTx(ctx, d, intent, sig, execution)
 		})
 		if err != nil {
 			return err
@@ -292,22 +281,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingAction) intents
 		h.Gas(ctx, billing.MerchantID(intent.MerchantID))
 	}
 	if crankErr != nil {
-		if errors.Is(crankErr, errPullEpisodeOver) {
-			return intents.TerminalWithEvidence(errPullEpisodeOver.Error(), map[string]any{"not_executed": true})
-		}
-		if errors.Is(crankErr, errPullTermsMoved) && recorded == "" {
-			return intents.Retryable(crankErr.Error())
-		}
-		if errors.Is(crankErr, errPullChangePending) && recorded == "" {
-			return intents.Deferred(crankErr.Error(), h.now().Add(pendingChangeRecheck))
-		}
-		if recorded != "" || outcome.signature != "" {
-			// The tx was signed (and its signature durably recorded) before the
-			// failure: submit or local finalize may have half-happened. The
-			// verifier resolves via the signature.
-			return intents.Ambiguous("pull submitted but unresolved: " + crankErr.Error())
-		}
-		return intents.Retryable("pull attempt failed cleanly: " + crankErr.Error())
+		return h.classifyCrankError(crankErr, recorded, outcome.signature)
 	}
 
 	evidence := map[string]any{}
@@ -349,6 +323,49 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingAction) intents
 	default:
 		return intents.Ambiguous("unrecognized crank outcome")
 	}
+}
+
+func (h *Handler) fencePullSubmissionTx(ctx context.Context, d *db.DB, intent gen.BillingAction, sig string, execution *observed.Execution) error {
+	claimToken, err := intents.ClaimTokenForRow(ctx, intent)
+	if err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(execution)
+	if err != nil {
+		return err
+	}
+	fenced, err := d.Gen(ctx).FenceSolanaPullSubmission(ctx, gen.FenceSolanaPullSubmissionParams{
+		MerchantID: intent.MerchantID, ID: intent.ID, Attempts: intent.Attempts, ClaimToken: claimToken, Signature: sig, Execution: encoded, Now: execution.SubmittedAt,
+	})
+	if err != nil {
+		return err
+	}
+	if fenced != 1 {
+		return intents.ErrClaimLost
+	}
+	return nil
+}
+
+func (h *Handler) classifyCrankError(crankErr error, recorded, outcomeSig string) intents.Outcome {
+	if errors.Is(crankErr, errPullEpisodeOver) {
+		return intents.TerminalWithEvidence(errPullEpisodeOver.Error(), map[string]any{"not_executed": true})
+	}
+	if errors.Is(crankErr, intents.ErrClaimLost) {
+		return intents.Ambiguous("nothing sent: " + crankErr.Error())
+	}
+	if errors.Is(crankErr, errPullTermsMoved) && recorded == "" {
+		return intents.Retryable(crankErr.Error())
+	}
+	if errors.Is(crankErr, errPullChangePending) && recorded == "" {
+		return intents.Deferred(crankErr.Error(), h.now().Add(pendingChangeRecheck))
+	}
+	if recorded != "" || outcomeSig != "" {
+		// The tx was signed (and its signature durably recorded) before the
+		// failure: submit or local finalize may have half-happened. The
+		// verifier resolves via the signature.
+		return intents.Ambiguous("pull submitted but unresolved: " + crankErr.Error())
+	}
+	return intents.Retryable("pull attempt failed cleanly: " + crankErr.Error())
 }
 
 // Verify repairs successful pulls and judges reverted ones: only an

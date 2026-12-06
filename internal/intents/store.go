@@ -773,13 +773,18 @@ func slimEvidence(evidence map[string]any) map[string]any {
 	return slim
 }
 
-// RecordProgress merges keys into result_evidence on a live (non-terminal)
-// intent. Handlers use it to pin provider references (e.g. a signed Solana tx
-// signature) before the side effect is sent, so a crash mid-send resolves via
-// a provider read keyed on the recorded reference.
+// RecordProgress merges keys into result_evidence on a claimed
+// (in_flight/unknown_needs_verify) intent. Handlers use it to pin provider
+// references (e.g. a signed Solana tx signature) before the side effect is
+// sent, so a crash mid-send resolves via a provider read keyed on the recorded
+// reference. Postgres enforces the caller's active claim_token directly; a
+// lapsed claim receives ErrClaimLost with result_evidence untouched.
 func (s *Store) RecordProgress(ctx context.Context, id uuid.UUID, keys map[string]any) error {
 	if _, ok := keys["initial_submitted"]; ok {
 		return errors.New("initial submission fence is write-once")
+	}
+	if _, ok := keys["sale_submitted"]; ok {
+		return errors.New("sale submission fence is write-once")
 	}
 	if err := refuseCustodyKeys(keys); err != nil {
 		return err
@@ -787,6 +792,10 @@ func (s *Store) RecordProgress(ctx context.Context, id uuid.UUID, keys map[strin
 
 	if len(keys) == 0 {
 		return nil
+	}
+	status, token, err := claimFor(ctx, id)
+	if err != nil {
+		return err
 	}
 	b, err := json.Marshal(keys)
 	if err != nil {
@@ -796,13 +805,7 @@ func (s *Store) RecordProgress(ctx context.Context, id uuid.UUID, keys map[strin
 	if err != nil {
 		return fmt.Errorf("intents: record progress: %w", err)
 	}
-	return s.db.Gen(ctx).RecordProviderIntentProgress(ctx, gen.RecordProviderIntentProgressParams{ID: id, MerchantID: mid.UUID(), Progress: b})
-}
-
-// TakeBackProgress removes the progress marker key in's claim wrote, while
-// that claim still holds the operation.
-func (s *Store) TakeBackProgress(ctx context.Context, in gen.BillingAction, key string) error {
-	n, err := s.db.Gen(ctx).TakeBackProviderIntentProgress(ctx, gen.TakeBackProviderIntentProgressParams{Key: key, ID: in.ID, MerchantID: in.MerchantID, ClaimToken: in.ClaimToken})
+	n, err := s.db.Gen(ctx).RecordProviderIntentProgress(ctx, gen.RecordProviderIntentProgressParams{ID: id, MerchantID: mid.UUID(), Progress: b, Status: status, ClaimToken: token})
 	if err != nil {
 		return err
 	}
@@ -812,22 +815,66 @@ func (s *Store) TakeBackProgress(ctx context.Context, in gen.BillingAction, key 
 	return nil
 }
 
-// RecordProgressIfAbsent writes one write-ahead progress marker atomically.
-// It is intentionally narrower than RecordProgress: a provider step's
-// "started" marker must never be overwritten by a racing executor or by a
-// retry with a different operation identity. The returned boolean is false
-// when the key already exists (the caller must reconcile that step instead of
-// sending another provider request).
+// MarkInvoiceClosed marks an unresolved sale/collection action whose invoice
+// closed while awaiting the customer so the next verify abandons the challenge.
+func (s *Store) MarkInvoiceClosed(ctx context.Context, id uuid.UUID) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return fmt.Errorf("intents: mark invoice closed: %w", err)
+	}
+	return s.db.Gen(ctx).MarkActionInvoiceClosed(ctx, gen.MarkActionInvoiceClosedParams{ID: id, MerchantID: mid.UUID()})
+}
+
+// TakeBackProgress removes the progress marker key in's claim wrote, while
+// that claim still holds the operation.
+func (s *Store) TakeBackProgress(ctx context.Context, in gen.BillingAction, key string) error {
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return err
+	}
+	n, err := s.db.Gen(ctx).TakeBackProviderIntentProgress(ctx, gen.TakeBackProviderIntentProgressParams{Key: key, ID: in.ID, MerchantID: in.MerchantID, ClaimToken: token})
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrClaimLost
+	}
+	return nil
+}
+
+// RecordProgressIfAbsent writes one write-ahead progress marker atomically
+// under the caller's active claim. It is intentionally narrower than
+// RecordProgress: a provider step's "started" marker must never be overwritten
+// by a racing executor or by a retry with a different operation identity, and
+// Postgres enforces status, claim_token, and a live lease so a lapsed claim
+// receives ErrClaimLost with result_evidence untouched. The returned boolean is
+// false with nil error only when the claim still holds and the key already
+// exists (or a contradicting refusal marker already exists); the caller must
+// reconcile instead of sending.
 func (s *Store) RecordProgressIfAbsent(ctx context.Context, id uuid.UUID, key string, value any) (bool, error) {
+	status, token, err := claimFor(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return s.recordProgressIfAbsentWithClaim(ctx, id, status, token, key, value)
+}
+
+func (s *Store) recordProgressIfAbsentWithClaim(ctx context.Context, id uuid.UUID, status string, claimToken int32, key string, value any) (bool, error) {
 	key = strings.TrimSpace(key)
 	if key == "initial_submitted" && value != true {
 		return false, errors.New("initial submission fence must be true")
+	}
+	if key == "sale_submitted" && value != true {
+		return false, errors.New("sale submission fence must be true")
 	}
 	if err := refuseCustodyKeys(map[string]any{key: value}); err != nil {
 		return false, err
 	}
 	if key == "" {
 		return false, fmt.Errorf("intents: progress key is required")
+	}
+	if claimToken <= 0 || (status != StatusInFlight && status != StatusUnknownNeedsVerify) {
+		return false, ErrClaimLost
 	}
 	b, err := json.Marshal(value)
 	if err != nil {
@@ -837,11 +884,21 @@ func (s *Store) RecordProgressIfAbsent(ctx context.Context, id uuid.UUID, key st
 	if err != nil {
 		return false, fmt.Errorf("intents: record progress: %w", err)
 	}
-	n, err := s.db.Gen(ctx).RecordProviderIntentProgressIfAbsent(ctx, gen.RecordProviderIntentProgressIfAbsentParams{ID: id, MerchantID: mid.UUID(), Key: key, Value: b})
+	res, err := s.db.Gen(ctx).RecordProviderIntentProgressIfAbsent(ctx, gen.RecordProviderIntentProgressIfAbsentParams{
+		Status:     status,
+		ClaimToken: claimToken,
+		ID:         id,
+		MerchantID: mid.UUID(),
+		Key:        key,
+		Value:      b,
+	})
 	if err != nil {
 		return false, err
 	}
-	return n == 1, nil
+	if !res.ClaimMatches {
+		return false, ErrClaimLost
+	}
+	return res.Written, nil
 }
 
 func (s *Store) MarkFailedRetryable(ctx context.Context, in gen.BillingAction, nextAttemptAt time.Time, reason string) error {

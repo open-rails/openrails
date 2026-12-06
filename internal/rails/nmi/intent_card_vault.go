@@ -123,9 +123,14 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingAct
 			return intents.Parked("card vault progress store not wired")
 		}
 		submitted := h.now()
-		if err := h.Store.RecordProgress(ctx, intent.ID, map[string]any{"submitted_at": submitted}); err != nil {
+		first, err := h.Store.RecordProgressIfAbsent(ctx, intent.ID, "submitted_at", submitted)
+		if err != nil {
 			card.Zero()
 			return intents.Retryable("record card vault submission boundary: " + err.Error())
+		}
+		if !first {
+			card.Zero()
+			return intents.Ambiguous("card vault submission boundary already recorded; reconcile via vault read")
 		}
 		progress.SubmittedAt = &submitted
 		created, err := client.CreateCustomerVaultFromCard(ctx, vault, billingEntry, billing, card)

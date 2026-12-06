@@ -460,18 +460,22 @@ func (s *Store) RetainCollectionCandidate(ctx context.Context, in gen.BillingAct
 	if s == nil || s.db == nil || s.db.Pool() == nil {
 		return errors.New("candidate custody requires the base database")
 	}
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return err
+	}
 	raw, err := json.Marshal(candidate)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	result, err := s.db.Gen(ctx).RetainProviderIntentCollectionCandidate(ctx, gen.RetainProviderIntentCollectionCandidateParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, Candidate: raw})
+	result, err := s.db.Gen(ctx).RetainProviderIntentCollectionCandidate(ctx, gen.RetainProviderIntentCollectionCandidateParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, IntentType: in.IntentType, Payload: in.Payload, ClaimToken: token, Candidate: raw})
 	if err != nil {
 		return err
 	}
 	if result != 1 {
-		return errors.New("candidate custody refused stale or conflicting operation")
+		return fmt.Errorf("candidate custody refused stale or conflicting operation: %w", ErrClaimLost)
 	}
 	return nil
 }

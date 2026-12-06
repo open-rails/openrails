@@ -182,9 +182,14 @@ func (s *Store) RetainInitialMembershipDecline(ctx context.Context, in gen.Billi
 }
 
 // RetainUnsubmittedInitialMembership runs under the canonical completion lock;
-// SQL also checks the fence so a concurrent submission cannot turn into absence.
+// SQL also checks the fence and claim token so a concurrent submission or a
+// lapsed claim cannot turn into absence.
 func (s *Store) RetainUnsubmittedInitialMembership(ctx context.Context, in gen.BillingAction) error {
 	binding, err := collectionBinding(in)
+	if err != nil {
+		return err
+	}
+	token, err := ClaimTokenForRow(ctx, in)
 	if err != nil {
 		return err
 	}
@@ -192,7 +197,7 @@ func (s *Store) RetainUnsubmittedInitialMembership(ctx context.Context, in gen.B
 	if err := fact.Validate(in); err != nil {
 		return err
 	}
-	_, err = s.retainQualifiedEvidence(ctx, in, qualifiedInitialRefusalKey, fact.data)
+	_, err = s.retainClaimedEvidence(ctx, in, qualifiedInitialRefusalKey, fact.data, &token)
 	return err
 }
 
@@ -244,7 +249,10 @@ func (s *Store) RetainInitialStripeDecline(ctx context.Context, in gen.BillingAc
 
 // InitialMembershipNonexecutionProof exists only in the unique fresh sender's
 // stack. Reloading an operation never recreates authority to declare nonexecution.
-type InitialMembershipNonexecutionProof struct{ binding receiptBinding }
+type InitialMembershipNonexecutionProof struct {
+	binding receiptBinding
+	claim   int32
+}
 
 func (s *Store) BeginInitialMembershipPayment(ctx context.Context, in gen.BillingAction) (InitialMembershipNonexecutionProof, bool, error) {
 	if in.IntentType != subscriptions.TypeInitialMembership {
@@ -254,11 +262,15 @@ func (s *Store) BeginInitialMembershipPayment(ctx context.Context, in gen.Billin
 	if err != nil {
 		return InitialMembershipNonexecutionProof{}, false, err
 	}
-	first, err := s.RecordProgressIfAbsent(ctx, in.ID, "initial_submitted", true)
+	status, token, err := claimForRow(ctx, in)
+	if err != nil {
+		return InitialMembershipNonexecutionProof{}, false, err
+	}
+	first, err := s.recordProgressIfAbsentWithClaim(ctx, in.ID, status, token, "initial_submitted", true)
 	if err != nil || !first {
 		return InitialMembershipNonexecutionProof{}, first, err
 	}
-	return InitialMembershipNonexecutionProof{binding}, true, nil
+	return InitialMembershipNonexecutionProof{binding: binding, claim: token}, true, nil
 }
 func (s *Store) RetainInitialMembershipNonexecution(ctx context.Context, in gen.BillingAction, proof InitialMembershipNonexecutionProof) error {
 	binding, err := collectionBinding(in)
@@ -268,6 +280,13 @@ func (s *Store) RetainInitialMembershipNonexecution(ctx context.Context, in gen.
 	if proof.binding != binding {
 		return errors.New("initial nonexecution requires the unique fresh sender")
 	}
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return err
+	}
+	if proof.claim != 0 && proof.claim != token {
+		return ErrClaimLost
+	}
 	current, err := s.Get(ctx, in.ID)
 	if err != nil {
 		return err
@@ -276,6 +295,6 @@ func (s *Store) RetainInitialMembershipNonexecution(ctx context.Context, in gen.
 	if err := fact.Validate(current); err != nil {
 		return err
 	}
-	_, err = s.retainQualifiedEvidence(ctx, in, qualifiedInitialRefusalKey, fact.data)
+	_, err = s.retainClaimedEvidence(ctx, in, qualifiedInitialRefusalKey, fact.data, &token)
 	return err
 }

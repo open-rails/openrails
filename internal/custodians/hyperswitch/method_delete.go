@@ -356,6 +356,16 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction
 		if current.Status == intents.StatusSucceeded {
 			return nil
 		}
+		if current.Status != intents.StatusInFlight && current.Status != intents.StatusUnknownNeedsVerify {
+			return intents.ErrClaimLost
+		}
+		claimToken, err := intents.ClaimTokenForRow(ctx, in)
+		if err != nil {
+			return err
+		}
+		if current.ClaimToken != claimToken {
+			return intents.ErrClaimLost
+		}
 		method, err := q.LockPaymentMethodForCustodyRemap(ctx, gen.LockPaymentMethodForCustodyRemapParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID})
 		if err != nil {
 			return err
@@ -367,12 +377,12 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction
 			return err
 		}
 		evidence, _ := json.Marshal(deletionEvidence(p))
-		n, err := q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, Evidence: evidence, Now: h.Clock.Now()})
+		n, err := q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, ClaimToken: claimToken, Evidence: evidence, Now: h.Clock.Now()})
 		if err != nil {
 			return err
 		}
 		if n != 1 {
-			return payments.ErrPaymentMethodDeleteUnsafe
+			return intents.ErrClaimLost
 		}
 		return intents.FinishIntentActionTx(ctx, tx, in, destructive.OutcomeSucceeded)
 	})

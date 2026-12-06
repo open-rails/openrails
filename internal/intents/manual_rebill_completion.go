@@ -279,18 +279,22 @@ func (s *Store) RetainRecurringDecline(ctx context.Context, in gen.BillingAction
 		at := refusal.At.UTC()
 		fact.DeclinedAt = &at
 	}
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return err
+	}
 	raw, err := json.Marshal(fact)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	n, err := s.db.Gen(ctx).RetainProviderIntentRebillDecline(ctx, gen.RetainProviderIntentRebillDeclineParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, Payload: in.Payload, Decline: raw})
+	n, err := s.db.Gen(ctx).RetainProviderIntentRebillDecline(ctx, gen.RetainProviderIntentRebillDeclineParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, Payload: in.Payload, ClaimToken: token, Decline: raw})
 	if err != nil {
 		return err
 	}
 	if n != 1 {
-		return errors.New("rebill refusal custody rejected a changed or terminal operation")
+		return fmt.Errorf("rebill refusal custody rejected a changed or terminal operation: %w", ErrClaimLost)
 	}
 	return nil
 }

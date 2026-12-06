@@ -1232,7 +1232,7 @@ func (s *Collector) AbandonCollection(ctx context.Context, attemptID uuid.UUID) 
 	if err != nil || operation.Status == intents.StatusSucceeded || operation.Status == intents.StatusFailedTerminal {
 		return err
 	}
-	if err := intents.NewStore(s.deps.db).RecordProgress(ctx, operation.ID, map[string]any{invoiceClosedKey: "true"}); err != nil {
+	if err := intents.NewStore(s.deps.db).MarkInvoiceClosed(ctx, operation.ID); err != nil {
 		return err
 	}
 	if s.deps.intents != nil {

@@ -146,13 +146,17 @@ func isAcceptedCustomerCancel(in gen.BillingAction) bool {
 // the claim holding attempt goes to the provider: the breaker counts it from
 // then. A claim that lost the intent, or whose attempt is already marked,
 // marks nothing.
-func (s *Store) MarkSent(ctx context.Context, merchantID, id uuid.UUID, attempt int32) error {
-	rows, err := s.db.Gen(ctx).MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: merchantID, ID: id, Attempt: attempt})
+func (s *Store) MarkSent(ctx context.Context, in gen.BillingAction) error {
+	token, err := ClaimTokenForRow(ctx, in)
+	if err != nil {
+		return err
+	}
+	rows, err := s.db.Gen(ctx).MarkProviderIntentSent(ctx, gen.MarkProviderIntentSentParams{MerchantID: in.MerchantID, ID: in.ID, Attempt: in.Attempts, ClaimToken: token})
 	if err != nil {
 		return err
 	}
 	if rows != 1 {
-		return fmt.Errorf("intents: attempt %d of %s is no longer in flight", attempt, id)
+		return fmt.Errorf("intents: attempt %d of %s is no longer in flight: %w", in.Attempts, in.ID, ErrClaimLost)
 	}
 	return nil
 }

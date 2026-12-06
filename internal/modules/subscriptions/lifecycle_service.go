@@ -1504,7 +1504,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 			if err != nil {
 				return nil, err
 			}
-			if _, err := txDB.Gen(ctx).RecordProviderIntentProgressIfAbsent(ctx, gen.RecordProviderIntentProgressIfAbsentParams{MerchantID: subscription.MerchantID, ID: collection.ID, Key: "cancel_revoked_access_at", Value: at}); err != nil {
+			if _, err := txDB.Gen(ctx).MarkSubscriptionCollectionCancelRevoked(ctx, gen.MarkSubscriptionCollectionCancelRevokedParams{MerchantID: subscription.MerchantID, ID: collection.ID, RevokedAt: at}); err != nil {
 				return nil, err
 			}
 		}

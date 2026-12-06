@@ -86,11 +86,18 @@ func (h *ManualRebillHandler) prepareProvider(ctx context.Context, in gen.Billin
 		if err != nil {
 			return err
 		}
-		writeCtx, cancel := intents.LedgerWriteContext(ctx)
-		defer cancel()
-		_, err = h.DB.Gen(writeCtx).RetainProviderIntentRebillPreparation(writeCtx, gen.RetainProviderIntentRebillPreparationParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, Payload: in.Payload, Preparation: raw})
+		token, err := intents.ClaimTokenForRow(ctx, in)
 		if err != nil {
 			return err
+		}
+		writeCtx, cancel := intents.LedgerWriteContext(ctx)
+		defer cancel()
+		n, err := h.DB.Gen(writeCtx).RetainProviderIntentRebillPreparation(writeCtx, gen.RetainProviderIntentRebillPreparationParams{ID: in.ID, MerchantID: in.MerchantID, PspID: *in.PspID, Payload: in.Payload, ClaimToken: token, Preparation: raw})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return intents.ErrClaimLost
 		}
 		current, err := intents.NewStore(h.DB).Get(writeCtx, in.ID)
 		if err != nil {

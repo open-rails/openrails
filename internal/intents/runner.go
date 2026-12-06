@@ -154,7 +154,7 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingAction, stats
 		err := errors.New("destructive-action breaker not wired")
 		if r.Admissions != nil {
 			err = r.Admissions.AdmitWrite(ctx, writeSpend(intent), spentAtAdmission(intent), func(ctx context.Context, d *db.DB) error {
-				return NewStore(d).MarkSent(ctx, intent.MerchantID, intent.ID, intent.Attempts)
+				return NewStore(d).MarkSent(ctx, intent)
 			})
 		}
 		var held *destructive.HeldError
