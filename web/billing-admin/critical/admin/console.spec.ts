@@ -221,10 +221,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   // following the defaults.
   const saves: string[] = []
   page.on("request", (request) => {
-    if (
-      request.method() === "PUT" &&
-      request.url().includes("/v1/dashboard")
-    )
+    if (request.method() === "PUT" && request.url().includes("/v1/dashboard"))
       saves.push(request.url())
   })
   await open(page, "/")
@@ -390,6 +387,8 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   for (const tile of ["kpi-authorization-rate", "kpi-chargeback-ratio"])
     await expect(page.locator(`[data-widget="${tile}"]`)).toBeVisible()
   await expect(page.getByTestId("payment-health-alert")).toHaveCount(0)
+  // Single-PSP merchant: toolbar PSP filter stays hidden.
+  await expect(page.locator("[data-psp-picker]")).toHaveCount(0)
   // In a narrower or wider column every tile label still fits its two
   // lines: a tile too narrow for one reflows the grid instead of clamping.
   for (let width = 1000; width <= 1440; width += 40) {
@@ -759,6 +758,32 @@ test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {
   await expect(psp).toContainText("no credentials")
   await expect(psp).toContainText("MRR awaiting nmi")
   await expect(page.locator('[data-psp="live"]')).toHaveCount(0)
+  await page.keyboard.press("Escape")
+
+  // Multi-PSP merchant: PSP filter lives in the top toolbar, never per tile,
+  // and narrows via ?psp=<id> without saving the layout.
+  await expect(page.locator("[data-widget] [data-psp-picker]")).toHaveCount(0)
+  const pspPicker = page.locator("[data-page-controls] [data-psp-picker]")
+  await expect(pspPicker).toBeVisible()
+  await expect(pspPicker).toContainText("All PSPs")
+  const narrowedBatch = page.waitForRequest(
+    (req) =>
+      req.method() === "POST" &&
+      new URL(req.url()).pathname === "/v1/metrics/batch" &&
+      (req.postData() ?? "").includes('"psp":[')
+  )
+  await pspPicker.click()
+  await page.getByRole("option", { name: "live", exact: true }).click()
+  await expect(pspPicker).toContainText("live")
+  await expect(page).toHaveURL(/[?&]psp=[^&]+/)
+  const batchReq = await narrowedBatch
+  const pickedId = new URL(page.url()).searchParams.get("psp")
+  expect(pickedId).toBeTruthy()
+  expect(batchReq.postData() ?? "").toContain(`"psp":["${pickedId}"]`)
+  await pspPicker.click()
+  await page.getByRole("option", { name: "All PSPs", exact: true }).click()
+  await expect(pspPicker).toContainText("All PSPs")
+  expect(new URL(page.url()).searchParams.get("psp")).toBeNull()
 })
 
 // Soft: a run reports every property it breaks, not only the first.
@@ -1626,9 +1651,9 @@ test("console-customer-page-shows-spending-limits-where-credit-is-sold", async (
   await panel.getByLabel("Why the limit changes").fill("pays reliably")
   await panel.getByRole("button", { name: "Set credit limit" }).click()
   await expect(usd).toContainText("$25.00")
-  await expect(panel.locator('[data-section="customer-changes"]')).toContainText(
-    "pays reliably"
-  )
+  await expect(
+    panel.locator('[data-section="customer-changes"]')
+  ).toContainText("pays reliably")
   // A merchant selling credit has a Usage billing settings tab: its default
   // credit limits.
   await open(page, "/settings?tab=usage")
@@ -1735,12 +1760,18 @@ test("console-allowance-edit-keeps-rollover", async ({ page }) => {
   await expect(allowances).toContainText("rolls over up to 20")
   await allowances.getByRole("button", { name: "Edit" }).click()
   // A label wrapping a select holds its options' text too: by role.
-  await expect(allowances.getByRole("combobox", { name: "Meter", exact: true })).toHaveValue("ai-requests")
+  await expect(
+    allowances.getByRole("combobox", { name: "Meter", exact: true })
+  ).toHaveValue("ai-requests")
   await expect(allowances.getByLabel("Carries over at most")).toHaveValue("20")
   await allowances.getByLabel("Amount", { exact: true }).fill("12")
   await allowances.getByRole("button", { name: "Save allowance" }).click()
-  await expect(allowances.getByRole("button", { name: "Save allowance" })).toHaveCount(0)
-  await expect(allowances).toContainText("12 · 1 week · rolls over up to 20 · ai-requests")
+  await expect(
+    allowances.getByRole("button", { name: "Save allowance" })
+  ).toHaveCount(0)
+  await expect(allowances).toContainText(
+    "12 · 1 week · rolls over up to 20 · ai-requests"
+  )
 })
 
 test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry-a-failed-one", async ({

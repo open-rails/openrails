@@ -173,12 +173,13 @@ export function fitGrain(
 
 // DashboardView is what the page applies to every widget: its range, the
 // currency each widget whose measures take one shows alone, the window a
-// change is measured against and its products.
+// change is measured against, its products, and an optional PSP filter.
 export interface DashboardView extends ProductView {
   range: DashboardRange
   dates?: CalendarRange
   currency?: string
   compare?: Compare
+  psp?: string
 }
 
 // widgetQuery is the query a widget runs on a dashboard showing view, as
