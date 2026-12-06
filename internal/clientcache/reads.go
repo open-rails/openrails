@@ -74,6 +74,8 @@ var readChanges = []string{
 	"/v1/meters",
 	"/v1/allowances",
 	"/v1/price-migrations",
+	"/v1/discounts",
+	"/v1/discount-codes",
 	"/v1/configuration",
 	"/v1/billing-archive",
 }

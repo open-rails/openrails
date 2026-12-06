@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -51,6 +52,7 @@ type CreateInput struct {
 	Lines         []billing.LineParams
 	Draft         uuid.UUID
 	DraftRevision int64
+	DiscountCode  string
 	ExpectedTotal *catalog.Decimal
 	CheckPayment  func(context.Context, *invoices.Quote) error
 	Key           string
@@ -64,22 +66,55 @@ type CreateInput struct {
 // lines (DraftLines), which are priced on every read.
 type Session struct {
 	gen.BillingCheckoutSession
-	Lines           []gen.BillingCheckoutSessionLine
-	DraftLines      []billing.LineParams
-	priceReferences map[uuid.UUID]billing.PriceID
-	Reg             currency.Registry
+	Lines            []gen.BillingCheckoutSessionLine
+	DraftLines       []billing.LineParams
+	DiscountSnapshot *models.DiscountSnapshot
+	priceReferences  map[uuid.UUID]billing.PriceID
+	Reg              currency.Registry
 }
 
 // IsDraft is a session its customer still edits.
 func (s *Session) IsDraft() bool { return s.Status == string(billing.CheckoutSessionDraft) }
 
-// Preview prices the same lines as Create.
-func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams) (*invoices.Quote, error) {
+// Preview prices the same lines as Create, applying an optional promo code
+// without reserving a redemption.
+func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams, discountCode string) (*invoices.Quote, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.deps.invoices.Quote(ctx, s.deps.db.Gen(ctx), mid.UUID(), customer, lines, s.now())
+	now := s.now()
+	q := s.deps.db.Gen(ctx)
+	quote, err := s.deps.invoices.Quote(ctx, q, mid.UUID(), customer, lines, now)
+	if err != nil {
+		return nil, err
+	}
+	if discountCode != "" && quote.Refused() < 0 && quote.Currency != "" {
+		applied, err := discounts.ValidateAndPrice(ctx, q, mid.UUID(), customer, discountCode, quote.Currency, discountCandidates(quote), now, false)
+		if err != nil {
+			return nil, err
+		}
+		quote.ApplyDiscount(applied)
+	}
+	return quote, nil
+}
+
+func discountCandidates(quote *invoices.Quote) []discounts.PriceCandidate {
+	out := make([]discounts.PriceCandidate, len(quote.Lines))
+	for i, l := range quote.Lines {
+		if l.Price == nil || l.Product == nil {
+			continue
+		}
+		out[i] = discounts.PriceCandidate{
+			ProductID:     l.Product.ID,
+			PriceID:       l.Price.ID,
+			Amount:        l.Amount,
+			Recurring:     l.Price.IsRecurring(),
+			ProviderOwned: l.Price.ProviderOwned,
+			Credit:        l.Credit != nil,
+		}
+	}
+	return out
 }
 
 // errRaced is a concurrent create of the same key or open lines: the create
@@ -173,13 +208,18 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			}
 		}
 		lines := in.Lines
+		discountCode := in.DiscountCode
 		if in.Draft != uuid.Nil {
 			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: FreezeFailpointKind, Operation: in.Draft}); err != nil {
 				return err
 			}
+			var draftCode string
 			var err error
-			if lines, err = lockDraft(ctx, q, merchantID, in, now); err != nil {
+			if lines, draftCode, err = lockDraft(ctx, q, merchantID, in, now); err != nil {
 				return err
+			}
+			if discountCode == "" {
+				discountCode = draftCode
 			}
 		}
 		quote, err := s.deps.invoices.Quote(ctx, q, merchantID, in.CustomerID, lines, now)
@@ -188,6 +228,33 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		}
 		if i := quote.Refused(); i >= 0 {
 			return &invoices.LineError{Index: i, Refusal: *quote.Lines[i].Refusal}
+		}
+		customerLocked := false
+		if lapsed != nil || discountCode != "" {
+			// Strict lock hierarchy: customer -> lapsed session -> discount -> discount_code.
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
+				return err
+			}
+			customerLocked = true
+		}
+		if lapsed != nil {
+			current, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: lapsed.ID})
+			if err != nil {
+				return err
+			}
+			if current.Status == string(billing.CheckoutSessionOpen) {
+				if expiredAttempt, err = expire(ctx, q, current, now); err != nil && !errors.Is(err, ErrNotExpirable) {
+					return err
+				}
+			}
+		}
+		var applied *discounts.Applied
+		if discountCode != "" {
+			applied, err = discounts.ValidateAndPrice(ctx, q, merchantID, in.CustomerID, discountCode, quote.Currency, discountCandidates(quote), now, true)
+			if err != nil {
+				return err
+			}
+			quote.ApplyDiscount(applied)
 		}
 		if in.ExpectedTotal != nil {
 			want, perr := moneyutil.ParseWire(quote.Reg, quote.Currency, *in.ExpectedTotal)
@@ -213,27 +280,23 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 				return apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "A checkout in a merchant's unit requires the Idempotency-Key header.")
 			}
 			// Paid as it is created: the payment's start, under the customer lock.
-			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
-				return err
+			if !customerLocked {
+				if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
+					return err
+				}
 			}
 			if err := s.deps.invoices.QuoteStillBuyable(ctx, q, merchantID, in.CustomerID, quote, now); err != nil {
 				return err
 			}
 		}
-		if lapsed != nil {
-			current, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: lapsed.ID})
-			if err != nil {
-				return err
-			}
-			if current.Status == string(billing.CheckoutSessionOpen) {
-				if expiredAttempt, err = expire(ctx, q, current, now); err != nil && !errors.Is(err, ErrNotExpirable) {
-					return err
-				}
-			}
-		}
 		params := gen.CreateCheckoutSessionParams{
 			MerchantID: merchantID, CustomerID: in.CustomerID, Origin: string(in.Origin), Currency: quote.Currency,
-			Total: quote.Total, RequestDigest: in.Digest, LinesDigest: in.LinesDigest, Now: now, ExpiresAt: now.Add(lifetime),
+			Subtotal: quote.Subtotal, DiscountAmount: quote.DiscountAmount, Total: quote.Total,
+			RequestDigest: in.Digest, LinesDigest: in.LinesDigest, Now: now, ExpiresAt: now.Add(lifetime),
+		}
+		if applied != nil {
+			dID, cID := applied.Discount.ID, applied.Code.ID
+			params.DiscountID, params.DiscountCodeID = &dID, &cID
 		}
 		if !unit {
 			kind, number, err := invoices.CheckoutCustomerHistory(ctx, q, merchantID, in.CustomerID, now)
@@ -265,6 +328,11 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if err := storeLines(ctx, q, row, quote); err != nil {
 			return err
 		}
+		if applied != nil {
+			if err := discounts.Reserve(ctx, q, merchantID, row.ID, in.CustomerID, quote.Currency, applied, now); err != nil {
+				return err
+			}
+		}
 		if in.Draft != uuid.Nil {
 			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeComplete, Kind: FreezeFailpointKind, Operation: in.Draft}); err != nil {
 				return err
@@ -284,7 +352,7 @@ func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSess
 		p := gen.CreateCheckoutSessionLineParams{
 			MerchantID: row.MerchantID, CheckoutSessionID: row.ID, Position: int32(i),
 			PriceID: line.Price.ID, ProductID: line.Product.ID, Description: line.Product.DisplayName,
-			UnitAmount: line.UnitAmount, Amount: line.Amount, Ownership: string(line.Ownership),
+			UnitAmount: line.UnitAmount, Amount: line.Amount, DiscountAmount: line.DiscountAmount, Ownership: string(line.Ownership),
 			ProviderAccessDefault: line.Price.ProviderAccessDefault,
 		}
 		if line.ClaimKey != "" {
@@ -365,7 +433,11 @@ func (s *Service) session(ctx context.Context, q *gen.Queries, row gen.BillingCh
 			return nil, err
 		}
 	}
-	return &Session{BillingCheckoutSession: asOf(row, s.now()), Lines: lines, priceReferences: refs, Reg: reg}, nil
+	snap, err := discounts.SnapshotForIDs(ctx, q, row.MerchantID, row.DiscountID, row.DiscountCodeID)
+	if err != nil {
+		return nil, err
+	}
+	return &Session{BillingCheckoutSession: asOf(row, s.now()), Lines: lines, DiscountSnapshot: snap, priceReferences: refs, Reg: reg}, nil
 }
 
 func asOf(row gen.BillingCheckoutSession, now time.Time) gen.BillingCheckoutSession {
@@ -445,10 +517,14 @@ func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListPa
 			break
 		}
 	}
+	snapshots, err := discounts.SnapshotsForCheckouts(ctx, q, mid.UUID(), cut.Items)
+	if err != nil {
+		return page, err
+	}
 	page.HasMore = cut.HasMore
 	page.Next = cut.Next
 	for _, row := range cut.Items {
-		s := Session{BillingCheckoutSession: asOf(row, now), Lines: bySession[row.ID], priceReferences: refs, Reg: reg}
+		s := Session{BillingCheckoutSession: asOf(row, now), Lines: bySession[row.ID], DiscountSnapshot: snapshots[row.ID], priceReferences: refs, Reg: reg}
 		view, err := s.View()
 		if err != nil {
 			return page, err
@@ -581,6 +657,9 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	if n != 1 {
 		return nil, ErrNotExpirable
 	}
+	if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, discounts.ReleaseSessionExpired, now); err != nil {
+		return nil, err
+	}
 	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, now); err != nil {
 		return nil, err
 	}
@@ -604,15 +683,18 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 func (s *Session) View() (billing.CheckoutSession, error) {
 	cur := models.DerefStr(s.Currency)
 	money := moneyutil.Wire{Reg: s.Reg}
-	// A draft names no currency until it is frozen: its total is zero.
-	total := catalog.Decimal("0")
+	// A draft names no currency until it is frozen: its amounts are zero.
+	subtotal, discountAmt, total := catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0")
 	if cur != "" {
+		subtotal = money.Amount(models.DerefInt64(s.Subtotal), cur)
+		discountAmt = money.Amount(models.DerefInt64(s.DiscountAmount), cur)
 		total = money.Amount(models.DerefInt64(s.Total), cur)
 	}
 	out := billing.CheckoutSession{
 		ID: billing.CheckoutSessionID(s.ID), CustomerID: billing.CustomerID(s.CustomerID),
 		Origin: billing.CheckoutSessionOrigin(s.Origin), Status: billing.CheckoutSessionStatus(s.Status), Revision: s.Revision,
-		Currency: catalog.Currency(cur), Total: total,
+		Currency: catalog.Currency(cur), Subtotal: subtotal, DiscountAmount: discountAmt, Total: total,
+		Discount:  s.DiscountSnapshot.Wire(&money),
 		CreatedAt: s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
 		Payment:        billing.PaymentState{Status: billing.PaymentIntentStatus(s.PaymentStatus)},
 		PaymentOptions: []billing.PaymentOption{}, Lines: make([]billing.CheckoutSessionLine, 0, len(s.Lines)),
@@ -644,6 +726,7 @@ func (s *Session) View() (billing.CheckoutSession, error) {
 		out.Lines = append(out.Lines, billing.CheckoutSessionLine{
 			PriceID: s.priceReferences[line.PriceID], ProductID: billing.ProductID(line.ProductID),
 			Description: line.Description, Quantity: asInt(line.Quantity), UnitAmount: money.Amount(line.UnitAmount, cur), Amount: money.Amount(line.Amount, cur),
+			DiscountAmount:       money.Amount(line.DiscountAmount, cur),
 			BillingIntervalHours: asInt(line.BillingIntervalHours), BillingIntervalMonths: asInt(line.BillingIntervalMonths),
 			AccessDurationHours: asInt(line.AccessDurationHours),
 		})

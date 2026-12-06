@@ -205,6 +205,33 @@ func saleAccessHours(p *models.Price) *int {
 	return p.AccessDurationHours
 }
 
+// FilterDiscountedOptions removes fixed-amount provider options (CCBill
+// FlexForm and recurring Solana plans) that cannot collect a discounted total.
+func FilterDiscountedOptions(options []InvoiceOption, discounted bool, prices []*models.Price) []InvoiceOption {
+	if !discounted {
+		return options
+	}
+	recurring := false
+	for _, p := range prices {
+		if p != nil && p.IsRecurring() {
+			recurring = true
+			break
+		}
+	}
+	filtered := make([]InvoiceOption, 0, len(options))
+	for _, o := range options {
+		rail := models.Rail(o.Rail)
+		if rail == models.RailCCBill {
+			continue
+		}
+		if rail == models.RailSolana && recurring {
+			continue
+		}
+		filtered = append(filtered, o)
+	}
+	return filtered
+}
+
 // CustomerInvoiceOptions adds saved platform cards with active reuse consent on
 // an offered NMI account. Changing custody for new cards does not move these cards.
 func (s *Collector) CustomerInvoiceOptions(ctx context.Context, customer uuid.UUID, prices []*models.Price, products []*models.Product) ([]InvoiceOption, error) {

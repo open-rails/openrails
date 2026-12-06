@@ -42,7 +42,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 var merchantOwnedTables = []string{
 	"payment_attempts", "mandates",
 	"provider_intents",
-	"product_access", "allowance_log", "allowance_balances", "customer_limits", "charge_checkpoints", "disputes", "payments", "subscriptions",
+	"product_access", "allowance_log", "allowance_balances", "customer_limits", "charge_checkpoints", "disputes", "payments", "subscription_discounts", "subscriptions",
 	"checkout_session_lines", "checkout_sessions",
 	// receivables: their settings; what is owed stays.
 	"receivables", "payment_methods", "psp_customers",
@@ -80,6 +80,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantNotificationFacts(ctx, id)
 	case "payment_methods":
 		return q.CountMerchantRowsPaymentMethods(ctx, id)
+	case "subscription_discounts":
+		return q.CountMerchantRowsSubscriptionDiscounts(ctx, id)
 	case "subscriptions":
 		return q.CountMerchantRowsSubscriptions(ctx, id)
 	case "checkout_session_lines":
@@ -145,6 +147,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantNotificationFacts(ctx, id)
 	case "payment_methods":
 		return q.PurgeMerchantRowsPaymentMethods(ctx, id)
+	case "subscription_discounts":
+		return q.PurgeMerchantRowsSubscriptionDiscounts(ctx, id)
 	case "subscriptions":
 		return q.PurgeMerchantRowsSubscriptions(ctx, id)
 	case "checkout_session_lines":

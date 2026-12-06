@@ -51,6 +51,11 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `database_busy` | 503 | `api_error` | No database connection is available; retry shortly. |
 | `default_payment_method_invalid` | 400 | `invalid_request_error` | The card cannot be the customer's default. |
 | `default_payment_method_required` | 400 | `invalid_request_error` | The customer has no default card. |
+| `discount_code_already_exists` | 409 | `invalid_request_error` | A promo code with that case-insensitive code already exists for this merchant. |
+| `discount_exhausted` | 409 | `invalid_request_error` | The discount or promo code has reached its redemption limit. |
+| `discount_expired` | 400 | `invalid_request_error` | The discount or promo code has expired. |
+| `discount_invalid` | 400 | `invalid_request_error` | The discount or promo code is invalid, archived or inactive; param names the field. |
+| `discount_not_applicable` | 400 | `invalid_request_error` | The discount or promo code does not apply to this customer, currency, subtotal or purchase. |
 | `embed_origins_required` | 400 | `invalid_request_error` | An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins. |
 | `entitlement_required` | 403 | `invalid_request_error` | A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks. |
 | `event_cursor_expired` | 410 | `invalid_request_error` | The event cursor is no longer retained; resynchronize current state. |

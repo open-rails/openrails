@@ -36,12 +36,12 @@ LIMIT 1;
 -- collected. due_at is its period's end until then. A chargeback's reopened
 -- debt is one of its own (reopens_payment_id), issued at once.
 INSERT INTO billing.invoices (
-    merchant_id, id, customer_id, origin, status, payment_status, currency, total, amount_paid,
+    merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, discount_amount, total, amount_paid,
     period_starts_at, period_ends_at, due_at, collection_method, tax, billing_contacts,
     dunning_declines, dunning_transient_declines, reopens_payment_id, created_at, updated_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'usage', 'draft', 'requires_payment_method',
-    sqlc.arg(currency)::text, 0, 0, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
+    sqlc.arg(currency)::text, 0, 0, 0, 0, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
     sqlc.arg(period_ends_at)::timestamptz, sqlc.arg(collection_method)::text, '{}'::jsonb, '[]'::jsonb,
     0, 0, sqlc.narg(reopens_payment_id)::uuid, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 );
@@ -117,7 +117,8 @@ SELECT sqlc.arg(merchant_id)::uuid, line.id, sqlc.arg(amount)::bigint, sqlc.arg(
 -- net, and what it still has due by the owed the posting accrued less what
 -- a fall took back.
 UPDATE billing.invoices
-SET total = total + sqlc.arg(total)::bigint,
+SET subtotal = subtotal + sqlc.arg(total)::bigint,
+    total = total + sqlc.arg(total)::bigint,
     amount_paid = amount_paid + sqlc.arg(total)::bigint - sqlc.arg(due)::bigint,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND status = 'draft'
@@ -307,7 +308,8 @@ SELECT sqlc.arg(merchant_id)::uuid, line.id, -sqlc.arg(amount)::bigint, sqlc.arg
 -- What a won dispute recovered off a chargeback's reopened debt still due:
 -- its total falls with what it has due; nothing due ends its collection.
 UPDATE billing.invoices
-SET total = total - sqlc.arg(amount)::bigint,
+SET subtotal = subtotal - sqlc.arg(amount)::bigint,
+    total = total - sqlc.arg(amount)::bigint,
     next_collection_attempt_at = CASE WHEN amount_paid = total - sqlc.arg(amount)::bigint THEN NULL ELSE next_collection_attempt_at END,
     dunning_wait = CASE WHEN amount_paid = total - sqlc.arg(amount)::bigint THEN NULL ELSE dunning_wait END,
     updated_at = sqlc.arg(now)::timestamptz
@@ -524,7 +526,8 @@ GROUP BY l.period_starts_at;
 -- What a price drop takes off an issued usage invoice still due: its total
 -- falls with what it has due; nothing due ends its collection.
 UPDATE billing.invoices
-SET total = total - sqlc.arg(amount)::bigint,
+SET subtotal = subtotal - sqlc.arg(amount)::bigint,
+    total = total - sqlc.arg(amount)::bigint,
     next_collection_attempt_at = CASE WHEN amount_paid = total - sqlc.arg(amount)::bigint THEN NULL ELSE next_collection_attempt_at END,
     dunning_wait = CASE WHEN amount_paid = total - sqlc.arg(amount)::bigint THEN NULL ELSE dunning_wait END,
     updated_at = sqlc.arg(now)::timestamptz

@@ -46,7 +46,7 @@ func Record(ctx context.Context, q *gen.Queries, merchant, invoiceID uuid.UUID, 
 		return err
 	}
 	for _, line := range lines {
-		if line.ServiceStartsAt != nil || line.Amount <= 0 || line.Source != nil && *line.Source == "provider_adjustment" {
+		if line.ServiceStartsAt != nil || line.Amount-line.DiscountAmount <= 0 || line.Source != nil && *line.Source == "provider_adjustment" {
 			continue
 		}
 		credit, err := creditLine(ctx, q, line)

@@ -27,6 +27,9 @@ JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.c
 WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
   );
 
 -- name: PurgeMerchantRowsCheckoutSessionLines :execrows
@@ -35,6 +38,9 @@ WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
   AND s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
   );
 
 -- name: PurgeMerchantRowsCheckoutSessions :execrows
@@ -44,12 +50,16 @@ DELETE FROM billing.checkout_sessions s
 WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
   );
 
 -- name: ScrubMerchantCheckoutSessions :execrows
 UPDATE billing.checkout_sessions
 SET payment_method_id = NULL, last_payment_error = NULL,
     idempotency_key = NULL, request_digest = NULL, lines_digest = NULL,
+    draft_discount_code = NULL,
     pay_url_secret_hash = NULL, success_url = NULL, cancel_url = NULL,
     saved_payment_methods = NULL, embedded = NULL,
     customer_type = NULL, purchase_number = NULL, opened_at = NULL, submitted_at = NULL,
@@ -58,6 +68,12 @@ SET payment_method_id = NULL, last_payment_error = NULL,
     attribution_term = NULL, attribution_content = NULL, attribution_referrer = NULL,
     attribution_affiliate = NULL
 WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsSubscriptionDiscounts :one
+SELECT count(*) FROM billing.subscription_discounts WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsSubscriptionDiscounts :exec
+DELETE FROM billing.subscription_discounts WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsSubscriptions :one
 SELECT count(*) FROM billing.subscriptions WHERE merchant_id = $1;

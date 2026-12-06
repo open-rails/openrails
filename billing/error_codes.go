@@ -71,6 +71,12 @@ const (
 	// Payments recorded outside OpenRails.
 	CodePaymentExceedsDue       ErrorCode = "payment_exceeds_due"
 	CodeInvoiceHasRecurringLine ErrorCode = "invoice_has_recurring_line"
+	// Discounts and promo codes.
+	CodeDiscountInvalid           ErrorCode = "discount_invalid"
+	CodeDiscountExpired           ErrorCode = "discount_expired"
+	CodeDiscountExhausted         ErrorCode = "discount_exhausted"
+	CodeDiscountNotApplicable     ErrorCode = "discount_not_applicable"
+	CodeDiscountCodeAlreadyExists ErrorCode = "discount_code_already_exists"
 )
 
 // Refusals of buying a product again while a canceled subscription to it is
@@ -511,6 +517,13 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeBillingArchiveUnsupportedState, 409, invalid, "The merchant has state that cannot safely be moved."},
 	{CodeBillingArchivePlatformCards, 409, invalid, "The merchant holds cards in the platform vault; export or remove them first."},
 	{CodeBillingArchiveIntegrity, 422, invalid, "The billing archive failed integrity validation."},
+
+	// Discounts and promo codes.
+	{CodeDiscountInvalid, 400, invalid, "The discount or promo code is invalid, archived or inactive; param names the field."},
+	{CodeDiscountExpired, 400, invalid, "The discount or promo code has expired."},
+	{CodeDiscountExhausted, 409, invalid, "The discount or promo code has reached its redemption limit."},
+	{CodeDiscountNotApplicable, 400, invalid, "The discount or promo code does not apply to this customer, currency, subtotal or purchase."},
+	{CodeDiscountCodeAlreadyExists, 409, invalid, "A promo code with that case-insensitive code already exists for this merchant."},
 
 	// Customer links (openrails.app).
 }

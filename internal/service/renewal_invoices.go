@@ -80,6 +80,9 @@ func (s *Service) payRenewal(ctx context.Context, actor InvoiceActor, invoice *i
 		}
 	}
 	accepted, replayed, err := s.collector().AdmitCustomerSubscriptionCollection(ctx, sub.ID, customer, admitKey, &pay.method, actor.Principal)
+	if errors.Is(err, checkout.ErrEngineCollectionSettledZero) {
+		return checkout.InvoiceCharge{}, false, nil
+	}
 	if err != nil {
 		return checkout.InvoiceCharge{}, false, renewalRefusal(err)
 	}

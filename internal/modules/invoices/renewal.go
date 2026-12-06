@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/servicelog"
@@ -38,9 +39,14 @@ type Renewal struct {
 	ProductID      uuid.UUID
 	Description    string
 	// Quantity is the seats of a per-seat price; Amount is the period's
-	// total.
+	// net total (Subtotal - DiscountAmount).
 	Quantity              *int
+	Subtotal              int64
+	DiscountAmount        int64
 	Amount                int64
+	DiscountID            *uuid.UUID
+	DiscountCodeID        *uuid.UUID
+	DiscountSnapshot      *models.DiscountSnapshot
 	Currency              string
 	PeriodStart           time.Time
 	PeriodEnd             time.Time
@@ -84,8 +90,24 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 	if err != nil {
 		return gen.BillingInvoice{}, err
 	}
-	n, err := q.CreateRenewalInvoice(ctx, gen.CreateRenewalInvoiceParams{MerchantID: merchantID, ID: id, CustomerID: r.CustomerID, Currency: r.Currency, Total: r.Amount, Number: number,
-		SubscriptionID: r.SubscriptionID, PeriodStartsAt: start, PeriodEndsAt: r.PeriodEnd.UTC(), DueAt: start, Now: now, CollectionMethod: r.method()})
+	subtotal := r.Subtotal
+	if subtotal == 0 && r.DiscountAmount == 0 {
+		subtotal = r.Amount
+	}
+	var discountSnap []byte
+	if r.DiscountSnapshot != nil {
+		discountSnap, err = json.Marshal(r.DiscountSnapshot)
+		if err != nil {
+			return gen.BillingInvoice{}, err
+		}
+	}
+	n, err := q.CreateRenewalInvoice(ctx, gen.CreateRenewalInvoiceParams{
+		MerchantID: merchantID, ID: id, CustomerID: r.CustomerID, Currency: r.Currency,
+		Subtotal: subtotal, DiscountAmount: r.DiscountAmount, Total: r.Amount,
+		DiscountID: r.DiscountID, DiscountCodeID: r.DiscountCodeID, DiscountSnapshot: discountSnap,
+		Number: number, SubscriptionID: r.SubscriptionID, PeriodStartsAt: start, PeriodEndsAt: r.PeriodEnd.UTC(),
+		DueAt: start, Now: now, CollectionMethod: r.method(),
+	})
 	if err != nil {
 		return gen.BillingInvoice{}, err
 	}
@@ -122,9 +144,9 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		if err != nil {
 			return gen.BillingInvoice{}, err
 		}
-		unit := r.Amount
+		unit := subtotal
 		if r.Quantity != nil && *r.Quantity > 1 {
-			unit = r.Amount / int64(*r.Quantity)
+			unit = subtotal / int64(*r.Quantity)
 		}
 		// The subscription holds the product: the line names it.
 		product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: r.ProductID})
@@ -134,7 +156,7 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		claim := ownership.Key(product.ID, product.TierGroup)
 		line := uuidutil.NewV7()
 		if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{MerchantID: merchantID, ID: line, InvoiceID: id, CustomerID: r.CustomerID, Position: 0,
-			PriceID: r.PriceID, ProductID: r.ProductID, Description: r.Description, Quantity: quantity, UnitAmount: unit, Amount: r.Amount,
+			PriceID: r.PriceID, ProductID: r.ProductID, Description: r.Description, Quantity: quantity, UnitAmount: unit, Amount: subtotal, DiscountAmount: r.DiscountAmount,
 			Ownership: string(catalog.OwnershipUnique), ClaimKey: &claim, BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, CreditGrant: credit, Now: now}); err != nil {
 			return gen.BillingInvoice{}, err
 		}
@@ -214,7 +236,7 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if ended && !keepCanceled {
 		return voidRenewal(ctx, d, &invoice, payment, now)
 	}
-	if payment == nil {
+	if payment == nil && invoice.Total > 0 {
 		return fmt.Errorf("renewal invoice %s was paid without a payment", invoiceID)
 	}
 	if invoice.Number == nil {
@@ -223,15 +245,22 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: merchantID, ID: invoiceID, PaymentID: payment, Now: now}); err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("renewal invoice %s did not complete", invoiceID))
 	}
+	if invoice.DiscountID != nil && invoice.SubscriptionID != nil {
+		if err := discounts.AdvanceSubscriptionDiscountCycle(ctx, q, merchantID, *invoice.SubscriptionID, *invoice.DiscountID, now); err != nil {
+			return err
+		}
+	}
 	before := invoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded)
 	lines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: merchantID, InvoiceIds: []uuid.UUID{invoiceID}})
 	if err != nil {
 		return err
 	}
-	for _, line := range lines {
-		if err := fundCreditLine(ctx, d, line, *payment, now, clock); err != nil {
-			return err
+	if payment != nil {
+		for _, line := range lines {
+			if err := fundCreditLine(ctx, d, line, *payment, now, clock); err != nil {
+				return err
+			}
 		}
 	}
 	if err := servicelog.Record(ctx, q, invoice.MerchantID, invoiceID, nil); err != nil {

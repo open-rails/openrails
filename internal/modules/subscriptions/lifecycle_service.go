@@ -894,26 +894,28 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			if subscription.ID != terms.SubscriptionID || subscription.CustomerID != terms.CustomerID || subscription.PspID != terms.PSPID {
 				return errors.New("renewal scope does not match the accepted subscription")
 			}
-			if !params.AmountProvided || params.Amount != terms.Amount || params.Currency != terms.Currency || params.TransactionID == "" {
+			if !params.AmountProvided || params.Amount != terms.Amount || params.Currency != terms.Currency || (params.TransactionID == "" && terms.Amount > 0) {
 				return errors.New("confirmed charge does not match the accepted renewal terms")
 			}
 			// A webhook or an earlier completion may already have materialized this
 			// exact payment. Check before applying a change or advancing the period.
-			existing, err := paymentService.GetByPSPTransactionID(ctx, params.Rail, params.TransactionID)
-			if err == nil {
-				if existing.SubscriptionID == nil || *existing.SubscriptionID != terms.SubscriptionID || existing.CustomerID != terms.CustomerID || existing.InvoiceID == nil {
-					return errors.New("renewal transaction already belongs to different accepted terms")
+			if params.TransactionID != "" {
+				existing, err := paymentService.GetByPSPTransactionID(ctx, params.Rail, params.TransactionID)
+				if err == nil {
+					if existing.SubscriptionID == nil || *existing.SubscriptionID != terms.SubscriptionID || existing.CustomerID != terms.CustomerID || existing.InvoiceID == nil {
+						return errors.New("renewal transaction already belongs to different accepted terms")
+					}
+					if err := validateCompletedPayment(existing, terms.Amount, terms.Currency); err != nil {
+						return err
+					}
+					if err := paymentHasPrice(ctx, db, existing, terms.PriceID); err != nil {
+						return err
+					}
+					acceptedPayment = existing
 				}
-				if err := validateCompletedPayment(existing, terms.Amount, terms.Currency); err != nil {
-					return err
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return fmt.Errorf("load accepted renewal payment: %w", err)
 				}
-				if err := paymentHasPrice(ctx, db, existing, terms.PriceID); err != nil {
-					return err
-				}
-				acceptedPayment = existing
-			}
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("load accepted renewal payment: %w", err)
 			}
 			preserveLifecycle, err = applyRenewalTerms(ctx, db, subscription, *terms, params.PreviousPeriodEnd)
 			if err != nil {

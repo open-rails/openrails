@@ -13,6 +13,7 @@ pkg openrails, method (*BoundMerchantError) Error() string
 pkg openrails, method (*Client) Catalog() Catalog
 pkg openrails, method (*Client) Checkouts() Checkouts
 pkg openrails, method (*Client) Customers() Customers
+pkg openrails, method (*Client) Discounts() Discounts
 pkg openrails, method (*Client) Entitlements() Entitlements
 pkg openrails, method (*Client) Events() eventlog.Reader
 pkg openrails, method (*Client) Invoices() Invoices
@@ -73,6 +74,14 @@ pkg openrails, method (Customers) ListCreditGrants(context.Context, billing.Cred
 pkg openrails, method (Customers) ListCreditTransactions(context.Context, billing.CustomerID, billing.CreditTransactionListParams) iter.Seq2[billing.CreditTransaction, error]
 pkg openrails, method (Customers) RevokeSession(context.Context, billing.CustomerSessionID) (*billing.DeleteResult, error)
 pkg openrails, method (Customers) Update(context.Context, billing.CustomerID, billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error)
+pkg openrails, method (Discounts) Create(context.Context, billing.CreateDiscountParams) (*billing.Discount, error)
+pkg openrails, method (Discounts) CreateCode(context.Context, billing.CreateDiscountCodeParams) (*billing.DiscountCode, error)
+pkg openrails, method (Discounts) Get(context.Context, billing.DiscountID) (*billing.Discount, error)
+pkg openrails, method (Discounts) GetCode(context.Context, billing.DiscountCodeID) (*billing.DiscountCode, error)
+pkg openrails, method (Discounts) List(context.Context, billing.DiscountListParams) iter.Seq2[billing.Discount, error]
+pkg openrails, method (Discounts) ListCodes(context.Context, billing.DiscountCodeListParams) iter.Seq2[billing.DiscountCode, error]
+pkg openrails, method (Discounts) Update(context.Context, billing.DiscountID, billing.UpdateDiscountParams) (*billing.Discount, error)
+pkg openrails, method (Discounts) UpdateCode(context.Context, billing.DiscountCodeID, billing.UpdateDiscountCodeParams) (*billing.DiscountCode, error)
 pkg openrails, method (Entitlements) Check(context.Context, billing.CheckEntitlementsParams) (*billing.EntitlementCheck, error)
 pkg openrails, method (Entitlements) CreateGrant(context.Context, billing.CreateEntitlementGrantParams, ...CallOption) (*billing.EntitlementGrant, error)
 pkg openrails, method (Entitlements) Grant(context.Context, []billing.CreateEntitlementGrantParams, ...CallOption) ([]billing.EntitlementGrant, error)
@@ -128,6 +137,7 @@ pkg openrails, type Catalog struct
 pkg openrails, type Checkouts struct
 pkg openrails, type Client struct
 pkg openrails, type Customers struct
+pkg openrails, type Discounts struct
 pkg openrails, type EntitlementCheckCacheOptions struct
 pkg openrails, type EntitlementCheckCacheOptions struct, Disabled bool
 pkg openrails, type EntitlementCheckCacheOptions struct, MaxAge time.Duration
@@ -269,6 +279,11 @@ pkg openrails/billing, const CodeDashboardInvalid ErrorCode = "dashboard_invalid
 pkg openrails/billing, const CodeDatabaseBusy ErrorCode = "database_busy"
 pkg openrails/billing, const CodeDefaultPaymentMethodInvalid ErrorCode = "default_payment_method_invalid"
 pkg openrails/billing, const CodeDefaultPaymentMethodRequired ErrorCode = "default_payment_method_required"
+pkg openrails/billing, const CodeDiscountCodeAlreadyExists ErrorCode = "discount_code_already_exists"
+pkg openrails/billing, const CodeDiscountExhausted ErrorCode = "discount_exhausted"
+pkg openrails/billing, const CodeDiscountExpired ErrorCode = "discount_expired"
+pkg openrails/billing, const CodeDiscountInvalid ErrorCode = "discount_invalid"
+pkg openrails/billing, const CodeDiscountNotApplicable ErrorCode = "discount_not_applicable"
 pkg openrails/billing, const CodeEmbedOriginsRequired ErrorCode = "embed_origins_required"
 pkg openrails/billing, const CodeEntitlementRequired ErrorCode = "entitlement_required"
 pkg openrails/billing, const CodeEventCursorExpired ErrorCode = "event_cursor_expired"
@@ -493,6 +508,15 @@ pkg openrails/billing, const DenyInsufficientBalance DenyCode = "insufficient_ba
 pkg openrails/billing, const DenyInsufficientCredit DenyCode = "insufficient_credit"
 pkg openrails/billing, const DenyOutstandingCapReached DenyCode = "outstanding_cap_reached"
 pkg openrails/billing, const DenyUsageSuspended DenyCode = "usage_suspended"
+pkg openrails/billing, const DiscountCodeStatusActive DiscountCodeStatus = "active"
+pkg openrails/billing, const DiscountCodeStatusInactive DiscountCodeStatus = "inactive"
+pkg openrails/billing, const DiscountDurationForever DiscountDuration = "forever"
+pkg openrails/billing, const DiscountDurationOnce DiscountDuration = "once"
+pkg openrails/billing, const DiscountDurationRepeating DiscountDuration = "repeating"
+pkg openrails/billing, const DiscountKindFixed DiscountKind = "fixed"
+pkg openrails/billing, const DiscountKindPercent DiscountKind = "percent"
+pkg openrails/billing, const DiscountStatusActive DiscountStatus = "active"
+pkg openrails/billing, const DiscountStatusArchived DiscountStatus = "archived"
 pkg openrails/billing, const DisputeAuthorization DisputeReason = "authorization"
 pkg openrails/billing, const DisputeCanceledRecurring DisputeReason = "canceled_recurring"
 pkg openrails/billing, const DisputeChargeback DisputeKind = "chargeback"
@@ -902,6 +926,9 @@ pkg openrails/billing, const SharedCardMatchFingerprint SharedCardMatch = "finge
 pkg openrails/billing, const SubscriptionActive SubscriptionStatus = "active"
 pkg openrails/billing, const SubscriptionAwaitingMethod SubscriptionStatus = "awaiting_method"
 pkg openrails/billing, const SubscriptionCanceled SubscriptionStatus = "canceled"
+pkg openrails/billing, const SubscriptionDiscountActive SubscriptionDiscountStatus = "active"
+pkg openrails/billing, const SubscriptionDiscountExhausted SubscriptionDiscountStatus = "exhausted"
+pkg openrails/billing, const SubscriptionDiscountRemoved SubscriptionDiscountStatus = "removed"
 pkg openrails/billing, const SubscriptionPastDue SubscriptionStatus = "past_due"
 pkg openrails/billing, const SubscriptionPending SubscriptionStatus = "pending"
 pkg openrails/billing, const SubscriptionSortCanceledAt SubscriptionSort = "canceled_at"
@@ -961,6 +988,8 @@ pkg openrails/billing, func ParseCreditGrantID(string) (CreditGrantID, error)
 pkg openrails/billing, func ParseCreditTransactionID(string) (CreditTransactionID, error)
 pkg openrails/billing, func ParseCustomerID(string) (CustomerID, error)
 pkg openrails/billing, func ParseCustomerSessionID(string) (CustomerSessionID, error)
+pkg openrails/billing, func ParseDiscountCodeID(string) (DiscountCodeID, error)
+pkg openrails/billing, func ParseDiscountID(string) (DiscountID, error)
 pkg openrails/billing, func ParseDisputeID(string) (DisputeID, error)
 pkg openrails/billing, func ParseEntitlementGrantID(string) (EntitlementGrantID, error)
 pkg openrails/billing, func ParseGateSessionID(string) (GateSessionID, error)
@@ -988,6 +1017,7 @@ pkg openrails/billing, func ParseProviderOperationID(string) (ProviderOperationI
 pkg openrails/billing, func ParseRenewalID(string) (RenewalID, error)
 pkg openrails/billing, func ParseReservationID(string) (ReservationID, error)
 pkg openrails/billing, func ParseRunID(string) (RunID, error)
+pkg openrails/billing, func ParseSubscriptionDiscountID(string) (SubscriptionDiscountID, error)
 pkg openrails/billing, func ParseSubscriptionID(string) (SubscriptionID, error)
 pkg openrails/billing, func ParseUsageSessionID(string) (UsageSessionID, error)
 pkg openrails/billing, func ParseWebhookDeliveryID(string) (WebhookDeliveryID, error)
@@ -1014,6 +1044,8 @@ pkg openrails/billing, method (*CreditGrantID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CreditTransactionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CustomerID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*CustomerSessionID) UnmarshalText([]byte) error
+pkg openrails/billing, method (*DiscountCodeID) UnmarshalText([]byte) error
+pkg openrails/billing, method (*DiscountID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*DisputeID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*EntitlementGrantID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*GateSessionID) UnmarshalText([]byte) error
@@ -1042,6 +1074,7 @@ pkg openrails/billing, method (*ReservationID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*RunID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*StatusError) Error() string
 pkg openrails/billing, method (*StatusError) Is(error) bool
+pkg openrails/billing, method (*SubscriptionDiscountID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*SubscriptionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*UsageEvent) UnmarshalJSON([]byte) error
 pkg openrails/billing, method (*UsageProperties) UnmarshalJSON([]byte) error
@@ -1083,6 +1116,14 @@ pkg openrails/billing, method (CustomerSessionID) UUID() uuid.UUID
 pkg openrails/billing, method (DeclineCause) Outcome() AttemptOutcome
 pkg openrails/billing, method (DeclineReason) Failure() PaymentFailure
 pkg openrails/billing, method (DeclineReason) FraudSignal() bool
+pkg openrails/billing, method (DiscountCodeID) IsZero() bool
+pkg openrails/billing, method (DiscountCodeID) MarshalText() ([]byte, error)
+pkg openrails/billing, method (DiscountCodeID) String() string
+pkg openrails/billing, method (DiscountCodeID) UUID() uuid.UUID
+pkg openrails/billing, method (DiscountID) IsZero() bool
+pkg openrails/billing, method (DiscountID) MarshalText() ([]byte, error)
+pkg openrails/billing, method (DiscountID) String() string
+pkg openrails/billing, method (DiscountID) UUID() uuid.UUID
 pkg openrails/billing, method (DisputeID) IsZero() bool
 pkg openrails/billing, method (DisputeID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (DisputeID) String() string
@@ -1196,6 +1237,10 @@ pkg openrails/billing, method (RunID) IsZero() bool
 pkg openrails/billing, method (RunID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (RunID) String() string
 pkg openrails/billing, method (RunID) UUID() uuid.UUID
+pkg openrails/billing, method (SubscriptionDiscountID) IsZero() bool
+pkg openrails/billing, method (SubscriptionDiscountID) MarshalText() ([]byte, error)
+pkg openrails/billing, method (SubscriptionDiscountID) String() string
+pkg openrails/billing, method (SubscriptionDiscountID) UUID() uuid.UUID
 pkg openrails/billing, method (SubscriptionID) IsZero() bool
 pkg openrails/billing, method (SubscriptionID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (SubscriptionID) String() string
@@ -1457,6 +1502,8 @@ pkg openrails/billing, type CheckoutSession struct, CreatedAt time.Time `json:"c
 pkg openrails/billing, type CheckoutSession struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type CheckoutSession struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
 pkg openrails/billing, type CheckoutSession struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type CheckoutSession struct, Discount *DiscountSnapshot `json:"discount"`
+pkg openrails/billing, type CheckoutSession struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
 pkg openrails/billing, type CheckoutSession struct, Embedded bool `json:"embedded"`
 pkg openrails/billing, type CheckoutSession struct, ExpiredAt *time.Time `json:"expired_at"`
 pkg openrails/billing, type CheckoutSession struct, ExpiresAt time.Time `json:"expires_at"`
@@ -1471,6 +1518,7 @@ pkg openrails/billing, type CheckoutSession struct, PaymentOptions []PaymentOpti
 pkg openrails/billing, type CheckoutSession struct, Revision int64 `json:"revision"`
 pkg openrails/billing, type CheckoutSession struct, SavedPaymentMethods bool `json:"saved_payment_methods"`
 pkg openrails/billing, type CheckoutSession struct, Status CheckoutSessionStatus `json:"status"`
+pkg openrails/billing, type CheckoutSession struct, Subtotal catalog.Decimal `json:"subtotal"`
 pkg openrails/billing, type CheckoutSession struct, SuccessURL *string `json:"success_url"`
 pkg openrails/billing, type CheckoutSession struct, Total catalog.Decimal `json:"total"`
 pkg openrails/billing, type CheckoutSessionHostEvent struct
@@ -1486,6 +1534,7 @@ pkg openrails/billing, type CheckoutSessionLine struct, Amount catalog.Decimal `
 pkg openrails/billing, type CheckoutSessionLine struct, BillingIntervalHours *int `json:"billing_interval_hours"`
 pkg openrails/billing, type CheckoutSessionLine struct, BillingIntervalMonths *int `json:"billing_interval_months"`
 pkg openrails/billing, type CheckoutSessionLine struct, Description string `json:"description"`
+pkg openrails/billing, type CheckoutSessionLine struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
 pkg openrails/billing, type CheckoutSessionLine struct, PriceID PriceID `json:"price_id"`
 pkg openrails/billing, type CheckoutSessionLine struct, ProductID ProductID `json:"product_id"`
 pkg openrails/billing, type CheckoutSessionLine struct, Quantity *int `json:"quantity"`
@@ -1533,6 +1582,7 @@ pkg openrails/billing, type CountrySource string
 pkg openrails/billing, type CreateCheckoutSessionParams struct
 pkg openrails/billing, type CreateCheckoutSessionParams struct, Attribution *Attribution `json:"attribution,omitempty"`
 pkg openrails/billing, type CreateCheckoutSessionParams struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type CreateCheckoutSessionParams struct, DiscountCode string `json:"discount_code,omitempty"`
 pkg openrails/billing, type CreateCheckoutSessionParams struct, ExpectedTotal *catalog.Decimal `json:"expected_total,omitempty"`
 pkg openrails/billing, type CreateCheckoutSessionParams struct, Lines []LineParams `json:"lines"`
 pkg openrails/billing, type CreateCheckoutSessionParams struct, PayURL *CheckoutPayURLParams `json:"pay_url,omitempty"`
@@ -1557,6 +1607,29 @@ pkg openrails/billing, type CreateCustomerSessionParams struct
 pkg openrails/billing, type CreateCustomerSessionParams struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type CreateCustomerSessionParams struct, ExpiresInSeconds *int `json:"expires_in_seconds,omitempty"`
 pkg openrails/billing, type CreateCustomerSessionParams struct, Scopes []CustomerSessionScope `json:"scopes,omitempty"`
+pkg openrails/billing, type CreateDiscountCodeParams struct
+pkg openrails/billing, type CreateDiscountCodeParams struct, Code string `json:"code"`
+pkg openrails/billing, type CreateDiscountCodeParams struct, CustomerID *CustomerID `json:"customer_id,omitempty"`
+pkg openrails/billing, type CreateDiscountCodeParams struct, DiscountID DiscountID `json:"discount_id"`
+pkg openrails/billing, type CreateDiscountCodeParams struct, ExpiresAt *time.Time `json:"expires_at,omitempty"`
+pkg openrails/billing, type CreateDiscountCodeParams struct, MaxRedemptions *int `json:"max_redemptions,omitempty"`
+pkg openrails/billing, type CreateDiscountCodeParams struct, MaxRedemptionsPerCustomer *int `json:"max_redemptions_per_customer,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct
+pkg openrails/billing, type CreateDiscountParams struct, Amount *catalog.Decimal `json:"amount,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct, AppliesToPriceIDs []PriceID `json:"applies_to_price_ids,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct, AppliesToProductIDs []ProductID `json:"applies_to_product_ids,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct, Currency *catalog.Currency `json:"currency,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct, Duration DiscountDuration `json:"duration"`
+pkg openrails/billing, type CreateDiscountParams struct, DurationCycles *int `json:"duration_cycles,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct, FirstTimeOnly bool `json:"first_time_only,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct, Kind DiscountKind `json:"kind"`
+pkg openrails/billing, type CreateDiscountParams struct, MaxRedemptions *int `json:"max_redemptions,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct, MaxRedemptionsPerCustomer *int `json:"max_redemptions_per_customer,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct, MinSubtotal *catalog.Decimal `json:"min_subtotal,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct, MinSubtotalCurrency *catalog.Currency `json:"min_subtotal_currency,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct, Name string `json:"name"`
+pkg openrails/billing, type CreateDiscountParams struct, PercentBps *int `json:"percent_bps,omitempty"`
+pkg openrails/billing, type CreateDiscountParams struct, RedeemBy *time.Time `json:"redeem_by,omitempty"`
 pkg openrails/billing, type CreateEntitlementGrantBatchParams struct
 pkg openrails/billing, type CreateEntitlementGrantBatchParams struct, Items []CreateEntitlementGrantParams `json:"items"`
 pkg openrails/billing, type CreateEntitlementGrantBatchResult struct
@@ -1578,6 +1651,7 @@ pkg openrails/billing, type CreateMerchantParams struct, DisplayName string `jso
 pkg openrails/billing, type CreateMerchantParams struct, Name string `json:"name"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Attribution *Attribution `json:"attribution,omitempty"`
+pkg openrails/billing, type CreateMyCheckoutSessionParams struct, DiscountCode string `json:"discount_code,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, DraftID CheckoutSessionID `json:"draft_id,omitzero"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, ExpectedTotal *catalog.Decimal `json:"expected_total,omitempty"`
@@ -1927,6 +2001,65 @@ pkg openrails/billing, type DelinquencyHostEvent struct, OverdueInvoices int64 `
 pkg openrails/billing, type DelinquencyHostEvent struct, OverdueStartedAt *time.Time `json:"overdue_started_at,omitempty"`
 pkg openrails/billing, type DelinquencyHostEvent struct, ToState string `json:"to_state"`
 pkg openrails/billing, type DenyCode string
+pkg openrails/billing, type Discount struct
+pkg openrails/billing, type Discount struct, Amount *catalog.Decimal `json:"amount"`
+pkg openrails/billing, type Discount struct, AppliesToPriceIDs []PriceID `json:"applies_to_price_ids"`
+pkg openrails/billing, type Discount struct, AppliesToProductIDs []ProductID `json:"applies_to_product_ids"`
+pkg openrails/billing, type Discount struct, ArchivedAt *time.Time `json:"archived_at"`
+pkg openrails/billing, type Discount struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type Discount struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type Discount struct, Duration DiscountDuration `json:"duration"`
+pkg openrails/billing, type Discount struct, DurationCycles *int `json:"duration_cycles"`
+pkg openrails/billing, type Discount struct, FirstTimeOnly bool `json:"first_time_only"`
+pkg openrails/billing, type Discount struct, ID DiscountID `json:"id"`
+pkg openrails/billing, type Discount struct, Kind DiscountKind `json:"kind"`
+pkg openrails/billing, type Discount struct, MaxRedemptions *int `json:"max_redemptions"`
+pkg openrails/billing, type Discount struct, MaxRedemptionsPerCustomer *int `json:"max_redemptions_per_customer"`
+pkg openrails/billing, type Discount struct, MinSubtotal *catalog.Decimal `json:"min_subtotal"`
+pkg openrails/billing, type Discount struct, MinSubtotalCurrency *catalog.Currency `json:"min_subtotal_currency"`
+pkg openrails/billing, type Discount struct, Name string `json:"name"`
+pkg openrails/billing, type Discount struct, PercentBps *int `json:"percent_bps"`
+pkg openrails/billing, type Discount struct, RedeemBy *time.Time `json:"redeem_by"`
+pkg openrails/billing, type Discount struct, Status DiscountStatus `json:"status"`
+pkg openrails/billing, type Discount struct, TimesRedeemed int `json:"times_redeemed"`
+pkg openrails/billing, type Discount struct, UpdatedAt time.Time `json:"updated_at"`
+pkg openrails/billing, type DiscountCode struct
+pkg openrails/billing, type DiscountCode struct, Code string `json:"code"`
+pkg openrails/billing, type DiscountCode struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type DiscountCode struct, CustomerID *CustomerID `json:"customer_id"`
+pkg openrails/billing, type DiscountCode struct, DiscountID DiscountID `json:"discount_id"`
+pkg openrails/billing, type DiscountCode struct, ExpiresAt *time.Time `json:"expires_at"`
+pkg openrails/billing, type DiscountCode struct, ID DiscountCodeID `json:"id"`
+pkg openrails/billing, type DiscountCode struct, MaxRedemptions *int `json:"max_redemptions"`
+pkg openrails/billing, type DiscountCode struct, MaxRedemptionsPerCustomer *int `json:"max_redemptions_per_customer"`
+pkg openrails/billing, type DiscountCode struct, Status DiscountCodeStatus `json:"status"`
+pkg openrails/billing, type DiscountCode struct, TimesRedeemed int `json:"times_redeemed"`
+pkg openrails/billing, type DiscountCode struct, UpdatedAt time.Time `json:"updated_at"`
+pkg openrails/billing, type DiscountCodeID [16]byte
+pkg openrails/billing, type DiscountCodeListParams struct
+pkg openrails/billing, type DiscountCodeListParams struct, Code string `form:"code"`
+pkg openrails/billing, type DiscountCodeListParams struct, DiscountID DiscountID `form:"discount_id"`
+pkg openrails/billing, type DiscountCodeListParams struct, Status DiscountCodeStatus `form:"status"`
+pkg openrails/billing, type DiscountCodeListParams struct, embedded PageRequest
+pkg openrails/billing, type DiscountCodeStatus string
+pkg openrails/billing, type DiscountDuration string
+pkg openrails/billing, type DiscountID [16]byte
+pkg openrails/billing, type DiscountKind string
+pkg openrails/billing, type DiscountListParams struct
+pkg openrails/billing, type DiscountListParams struct, Status DiscountStatus `form:"status"`
+pkg openrails/billing, type DiscountListParams struct, embedded PageRequest
+pkg openrails/billing, type DiscountSnapshot struct
+pkg openrails/billing, type DiscountSnapshot struct, Amount *catalog.Decimal `json:"amount"`
+pkg openrails/billing, type DiscountSnapshot struct, Code *string `json:"code"`
+pkg openrails/billing, type DiscountSnapshot struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type DiscountSnapshot struct, DiscountCodeID *DiscountCodeID `json:"discount_code_id"`
+pkg openrails/billing, type DiscountSnapshot struct, DiscountID DiscountID `json:"discount_id"`
+pkg openrails/billing, type DiscountSnapshot struct, Duration DiscountDuration `json:"duration"`
+pkg openrails/billing, type DiscountSnapshot struct, DurationCycles *int `json:"duration_cycles"`
+pkg openrails/billing, type DiscountSnapshot struct, Kind DiscountKind `json:"kind"`
+pkg openrails/billing, type DiscountSnapshot struct, Name string `json:"name"`
+pkg openrails/billing, type DiscountSnapshot struct, PercentBps *int `json:"percent_bps"`
+pkg openrails/billing, type DiscountStatus string
 pkg openrails/billing, type DismissIncidentParams struct
 pkg openrails/billing, type DismissIncidentParams struct, Item string `json:"item,omitzero"`
 pkg openrails/billing, type DismissIncidentParams struct, Reason string `json:"reason"`
@@ -2356,6 +2489,8 @@ pkg openrails/billing, type Invoice struct, CreatedAt time.Time `json:"created_a
 pkg openrails/billing, type Invoice struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Invoice struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
 pkg openrails/billing, type Invoice struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type Invoice struct, Discount *DiscountSnapshot `json:"discount"`
+pkg openrails/billing, type Invoice struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
 pkg openrails/billing, type Invoice struct, Embedded bool `json:"embedded"`
 pkg openrails/billing, type Invoice struct, ID InvoiceID `json:"id"`
 pkg openrails/billing, type Invoice struct, Lines []InvoiceLine `json:"lines"`
@@ -2369,6 +2504,7 @@ pkg openrails/billing, type Invoice struct, Renewal *InvoiceRenewal `json:"renew
 pkg openrails/billing, type Invoice struct, SavedPaymentMethods bool `json:"saved_payment_methods"`
 pkg openrails/billing, type Invoice struct, Source *InvoiceSource `json:"source"`
 pkg openrails/billing, type Invoice struct, Status InvoiceStatus `json:"status"`
+pkg openrails/billing, type Invoice struct, Subtotal catalog.Decimal `json:"subtotal"`
 pkg openrails/billing, type Invoice struct, SuccessURL *string `json:"success_url"`
 pkg openrails/billing, type Invoice struct, Total catalog.Decimal `json:"total"`
 pkg openrails/billing, type Invoice struct, UncollectibleAt *time.Time `json:"uncollectible_at"`
@@ -2397,6 +2533,7 @@ pkg openrails/billing, type InvoiceLine struct, Amount catalog.Decimal `json:"am
 pkg openrails/billing, type InvoiceLine struct, BillingIntervalHours *int `json:"billing_interval_hours"`
 pkg openrails/billing, type InvoiceLine struct, BillingIntervalMonths *int `json:"billing_interval_months"`
 pkg openrails/billing, type InvoiceLine struct, Description string `json:"description"`
+pkg openrails/billing, type InvoiceLine struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
 pkg openrails/billing, type InvoiceLine struct, EntitlementGrantID *EntitlementGrantID `json:"entitlement_grant_id"`
 pkg openrails/billing, type InvoiceLine struct, ID InvoiceLineID `json:"id"`
 pkg openrails/billing, type InvoiceLine struct, Ownership *catalog.Ownership `json:"ownership"`
@@ -3300,8 +3437,11 @@ pkg openrails/billing, type PendingActionBlocker string
 pkg openrails/billing, type Permission string
 pkg openrails/billing, type Preview struct
 pkg openrails/billing, type Preview struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type Preview struct, Discount *DiscountSnapshot `json:"discount"`
+pkg openrails/billing, type Preview struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
 pkg openrails/billing, type Preview struct, Lines []PreviewLine `json:"lines"`
 pkg openrails/billing, type Preview struct, PaymentOptions []PaymentOption `json:"payment_options"`
+pkg openrails/billing, type Preview struct, Subtotal catalog.Decimal `json:"subtotal"`
 pkg openrails/billing, type Preview struct, Total catalog.Decimal `json:"total"`
 pkg openrails/billing, type PreviewLine struct
 pkg openrails/billing, type PreviewLine struct, AccessDurationHours *int `json:"access_duration_hours"`
@@ -3309,6 +3449,7 @@ pkg openrails/billing, type PreviewLine struct, Amount catalog.Decimal `json:"am
 pkg openrails/billing, type PreviewLine struct, BillingIntervalHours *int `json:"billing_interval_hours"`
 pkg openrails/billing, type PreviewLine struct, BillingIntervalMonths *int `json:"billing_interval_months"`
 pkg openrails/billing, type PreviewLine struct, Description string `json:"description"`
+pkg openrails/billing, type PreviewLine struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
 pkg openrails/billing, type PreviewLine struct, Ownership catalog.Ownership `json:"ownership"`
 pkg openrails/billing, type PreviewLine struct, PriceID PriceID `json:"price_id"`
 pkg openrails/billing, type PreviewLine struct, ProductID ProductID `json:"product_id"`
@@ -3316,12 +3457,14 @@ pkg openrails/billing, type PreviewLine struct, Quantity *int `json:"quantity"`
 pkg openrails/billing, type PreviewLine struct, Refusal *LineRefusal `json:"refusal"`
 pkg openrails/billing, type PreviewLine struct, UnitAmount catalog.Decimal `json:"unit_amount"`
 pkg openrails/billing, type PreviewMyCheckoutSessionParams struct
+pkg openrails/billing, type PreviewMyCheckoutSessionParams struct, DiscountCode string `json:"discount_code,omitempty"`
 pkg openrails/billing, type PreviewMyCheckoutSessionParams struct, Lines []LineParams `json:"lines"`
 pkg openrails/billing, type PreviewPSPRoutingParams struct
 pkg openrails/billing, type PreviewPSPRoutingParams struct, PSP string `json:"psp"`
 pkg openrails/billing, type PreviewPSPRoutingParams struct, PriceID PriceID `json:"price_id"`
 pkg openrails/billing, type PreviewParams struct
 pkg openrails/billing, type PreviewParams struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type PreviewParams struct, DiscountCode string `json:"discount_code,omitempty"`
 pkg openrails/billing, type PreviewParams struct, Lines []LineParams `json:"lines"`
 pkg openrails/billing, type Price struct
 pkg openrails/billing, type Price struct, Archived bool `json:"archived"`
@@ -3735,6 +3878,8 @@ pkg openrails/billing, type SetCardVaultParams struct, Kind CardVaultKind `json:
 pkg openrails/billing, type SetCardVaultParams struct, Settings map[string]any `json:"settings,omitempty"`
 pkg openrails/billing, type SetDefaultPaymentMethodParams struct
 pkg openrails/billing, type SetDefaultPaymentMethodParams struct, PaymentMethodID PaymentMethodID `json:"payment_method_id"`
+pkg openrails/billing, type SetDraftDiscountParams struct
+pkg openrails/billing, type SetDraftDiscountParams struct, DiscountCode string `json:"discount_code"`
 pkg openrails/billing, type SetDraftLineParams struct
 pkg openrails/billing, type SetDraftLineParams struct, Amount *catalog.Decimal `json:"amount,omitempty"`
 pkg openrails/billing, type SetDraftLineParams struct, Quantity *int `json:"quantity,omitempty"`
@@ -3884,6 +4029,25 @@ pkg openrails/billing, type SubscriptionChangePreview struct, NextChargeDate *ti
 pkg openrails/billing, type SubscriptionChangePreview struct, PriceID PriceID `json:"price_id"`
 pkg openrails/billing, type SubscriptionChangePreview struct, Quantity *int `json:"quantity"`
 pkg openrails/billing, type SubscriptionChangePreview struct, Rail Rail `json:"rail"`
+pkg openrails/billing, type SubscriptionDiscount struct
+pkg openrails/billing, type SubscriptionDiscount struct, Amount *catalog.Decimal `json:"amount"`
+pkg openrails/billing, type SubscriptionDiscount struct, AppliedAt time.Time `json:"applied_at"`
+pkg openrails/billing, type SubscriptionDiscount struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type SubscriptionDiscount struct, CyclesApplied int `json:"cycles_applied"`
+pkg openrails/billing, type SubscriptionDiscount struct, DiscountCodeID *DiscountCodeID `json:"discount_code_id"`
+pkg openrails/billing, type SubscriptionDiscount struct, DiscountID DiscountID `json:"discount_id"`
+pkg openrails/billing, type SubscriptionDiscount struct, Duration DiscountDuration `json:"duration"`
+pkg openrails/billing, type SubscriptionDiscount struct, DurationCycles *int `json:"duration_cycles"`
+pkg openrails/billing, type SubscriptionDiscount struct, ExhaustedAt *time.Time `json:"exhausted_at"`
+pkg openrails/billing, type SubscriptionDiscount struct, ID SubscriptionDiscountID `json:"id"`
+pkg openrails/billing, type SubscriptionDiscount struct, Kind DiscountKind `json:"kind"`
+pkg openrails/billing, type SubscriptionDiscount struct, Name string `json:"name"`
+pkg openrails/billing, type SubscriptionDiscount struct, PercentBps *int `json:"percent_bps"`
+pkg openrails/billing, type SubscriptionDiscount struct, RemovedAt *time.Time `json:"removed_at"`
+pkg openrails/billing, type SubscriptionDiscount struct, Status SubscriptionDiscountStatus `json:"status"`
+pkg openrails/billing, type SubscriptionDiscount struct, SubscriptionID SubscriptionID `json:"subscription_id"`
+pkg openrails/billing, type SubscriptionDiscountID [16]byte
+pkg openrails/billing, type SubscriptionDiscountStatus string
 pkg openrails/billing, type SubscriptionDunning struct
 pkg openrails/billing, type SubscriptionDunning struct, Amount *catalog.Decimal `json:"amount"`
 pkg openrails/billing, type SubscriptionDunning struct, Attempts int `json:"attempts"`
@@ -4066,6 +4230,17 @@ pkg openrails/billing, type UpdateCustomerParams struct, LowBalanceLines []LowBa
 pkg openrails/billing, type UpdateCustomerParams struct, Reason string `json:"reason,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, UsageBilling []UsageBillingAccountUpdate `json:"usage_billing,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, UsageSuspended *bool `json:"usage_suspended,omitempty"`
+pkg openrails/billing, type UpdateDiscountCodeParams struct
+pkg openrails/billing, type UpdateDiscountCodeParams struct, ExpiresAt *time.Time `json:"expires_at,omitempty"`
+pkg openrails/billing, type UpdateDiscountCodeParams struct, MaxRedemptions *int `json:"max_redemptions,omitempty"`
+pkg openrails/billing, type UpdateDiscountCodeParams struct, MaxRedemptionsPerCustomer *int `json:"max_redemptions_per_customer,omitempty"`
+pkg openrails/billing, type UpdateDiscountCodeParams struct, Status DiscountCodeStatus `json:"status,omitempty"`
+pkg openrails/billing, type UpdateDiscountParams struct
+pkg openrails/billing, type UpdateDiscountParams struct, MaxRedemptions *int `json:"max_redemptions,omitempty"`
+pkg openrails/billing, type UpdateDiscountParams struct, MaxRedemptionsPerCustomer *int `json:"max_redemptions_per_customer,omitempty"`
+pkg openrails/billing, type UpdateDiscountParams struct, Name *string `json:"name,omitempty"`
+pkg openrails/billing, type UpdateDiscountParams struct, RedeemBy *time.Time `json:"redeem_by,omitempty"`
+pkg openrails/billing, type UpdateDiscountParams struct, Status DiscountStatus `json:"status,omitempty"`
 pkg openrails/billing, type UpdateMerchantConfigurationParams struct
 pkg openrails/billing, type UpdateMerchantConfigurationParams struct, DisplayName *string `json:"display_name,omitempty"`
 pkg openrails/billing, type UpdateMerchantConfigurationParams struct, ExpectedRevision *int64 `json:"expected_revision"`

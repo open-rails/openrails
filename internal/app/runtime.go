@@ -51,6 +51,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/customersessions"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -197,6 +198,8 @@ type Runtime struct {
 	// CustomerSessions manages short-lived opaque browser customer sessions
 	// (csess_) stored as SHA-256 hashes in PostgreSQL.
 	CustomerSessions *customersessions.Service
+	// Discounts manages reusable discounts and customer-facing promo codes.
+	Discounts *discounts.Service
 	// CustodianTransports holds optional test HTTP transports for custodian
 	// adapters wired by the composition root.
 	CustodianTransports custodians.Transports

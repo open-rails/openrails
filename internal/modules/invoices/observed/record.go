@@ -248,6 +248,9 @@ func validate(b Bill) error {
 		if strings.TrimSpace(l.Description) == "" || l.Quantity != nil && (*l.Quantity < 1 || *l.Quantity > math.MaxInt32) || l.UnitAmount < 0 || l.Amount < 0 && l.Source != "provider_adjustment" {
 			return errors.New("invalid provider bill line")
 		}
+		if l.DiscountAmount < 0 || (l.Amount >= 0 && l.DiscountAmount > l.Amount) || (l.Amount < 0 && l.DiscountAmount != 0) {
+			return errors.New("invalid provider bill line discount")
+		}
 		// A catalog line names its product; an imported sale whose price its
 		// source never recorded names no price.
 		if l.Source == "" && l.ProductID == nil {
@@ -256,10 +259,11 @@ func validate(b Bill) error {
 		if l.Source != "" && (l.PriceID != nil || l.ProductID != nil || l.Ownership != "" || l.ClaimKey != "") {
 			return errors.New("provider adjustment must not pretend to be a catalog line")
 		}
-		if l.Amount > 0 && sum > math.MaxInt64-l.Amount || l.Amount < 0 && sum < math.MinInt64-l.Amount {
+		net := l.Amount - l.DiscountAmount
+		if net > 0 && sum > math.MaxInt64-net || net < 0 && sum < math.MinInt64-net {
 			return errors.New("provider bill total overflow")
 		}
-		sum += l.Amount
+		sum += net
 	}
 	if sum != b.Total {
 		return errors.New("provider bill lines do not match its frozen total")

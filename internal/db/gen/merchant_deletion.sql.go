@@ -66,6 +66,7 @@ WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.permission_group_id IS 
   AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.products x WHERE x.merchant_id = m.id)
   AND NOT EXISTS (SELECT 1 FROM billing.catalog_meters x WHERE x.merchant_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.discounts x WHERE x.merchant_id = m.id)
 ORDER BY m.created_at, m.id LIMIT $6::bigint
 `
 

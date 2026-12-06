@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -239,7 +240,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		}
 		for _, i := range taken {
 			line := invoice.Lines[i]
-			owned = append(owned, intents.OwnedLine{Position: line.Position, ProductID: models.DerefUUID(line.ProductID), Description: line.Description, Amount: line.Amount})
+			owned = append(owned, intents.OwnedLine{Position: line.Position, ProductID: models.DerefUUID(line.ProductID), Description: line.Description, Amount: line.Amount - line.DiscountAmount})
 		}
 	}
 	if invoice.Number == nil {
@@ -398,7 +399,7 @@ func linePaid(invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge) *su
 	if len(invoice.Lines) == 1 && charge.Amount > 0 && charge.Currency != "" {
 		return &subscriptions.Paid{Amount: charge.Amount, Currency: charge.Currency}
 	}
-	return &subscriptions.Paid{Amount: line.Amount, Currency: invoice.Currency}
+	return &subscriptions.Paid{Amount: line.Amount - line.DiscountAmount, Currency: invoice.Currency}
 }
 
 // adoptCard settles the card a customer paid a purchase with
@@ -493,6 +494,11 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 		}
 		if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: invoice.MerchantID, ID: line.ID, SubscriptionID: &sub.ID}); err != nil {
 			return err
+		}
+		if charge.Enrolled == nil && invoice.DiscountID != nil && line.DiscountAmount > 0 && terms.CollectionPolicy == models.CollectionPolicyEngine {
+			if err := discounts.AttachSubscriptionDiscount(ctx, q, invoice.MerchantID, sub.ID, invoice.BillingInvoice, now); err != nil {
+				return err
+			}
 		}
 		if charge.Enrolled != nil {
 			owner := string(terms.CollectionPolicy)

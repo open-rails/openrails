@@ -49,6 +49,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/customersessions"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -626,6 +627,7 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 	rt.MetricsService = metricsService
 	rt.DashboardService = dashboardService
 	rt.CustomerSessions = customersessions.NewService(rt.Log, database, clock)
+	rt.Discounts = discounts.NewService(database, clock)
 	return nil
 }
 

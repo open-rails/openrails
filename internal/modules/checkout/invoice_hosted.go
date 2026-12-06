@@ -52,6 +52,7 @@ type payable struct {
 	id, customer              uuid.UUID
 	currency, publicID, items string
 	total                     int64
+	discountAmount            int64
 	recurring                 bool
 	invoice                   *invoices.Invoice
 	session                   *Session
@@ -59,7 +60,7 @@ type payable struct {
 
 func invoicePayable(invoice *invoices.Invoice) payable {
 	return payable{
-		id: invoice.ID, customer: invoice.CustomerID, currency: invoice.Currency, total: invoice.Total,
+		id: invoice.ID, customer: invoice.CustomerID, currency: invoice.Currency, total: invoice.Total, discountAmount: invoice.DiscountAmount,
 		publicID: billing.InvoiceID(invoice.ID).String(), items: invoice.Items(), invoice: invoice, recurring: invoice.HasRecurring(),
 	}
 }
@@ -72,7 +73,7 @@ func checkoutPayable(session *Session) payable {
 		recurring = recurring || line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil
 	}
 	return payable{
-		id: session.ID, customer: session.CustomerID, currency: models.DerefStr(session.Currency), total: models.DerefInt64(session.Total),
+		id: session.ID, customer: session.CustomerID, currency: models.DerefStr(session.Currency), total: models.DerefInt64(session.Total), discountAmount: models.DerefInt64(session.DiscountAmount),
 		publicID: billing.CheckoutSessionID(session.ID).String(), items: strings.Join(items, ", "), session: session, recurring: recurring,
 	}
 }
@@ -133,6 +134,7 @@ func (s *Collector) payHosted(ctx context.Context, in InvoicePayInput, target pa
 	if err != nil {
 		return InvoiceCharge{}, err
 	}
+	options = FilterDiscountedOptions(options, target.discountAmount > 0, in.Prices)
 	option, err := HostedOption(options, in.Hosted.PSPID)
 	if err != nil {
 		return InvoiceCharge{}, err

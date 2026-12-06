@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -166,7 +167,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 			}
 			if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{MerchantID: mid.UUID(), ID: uuidutil.NewV7(), InvoiceID: id, CustomerID: in.CustomerID,
 				Position: int32(i), PriceID: l.Price.ID, ProductID: l.Product.ID, Description: l.Product.DisplayName, Quantity: quantity,
-				UnitAmount: l.UnitAmount, Amount: l.Amount, Ownership: string(l.Ownership), ClaimKey: claim,
+				UnitAmount: l.UnitAmount, Amount: l.Amount, DiscountAmount: l.DiscountAmount, Ownership: string(l.Ownership), ClaimKey: claim,
 				BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, ProviderAccessDefault: l.Price.ProviderAccessDefault,
 				CreditGrant: credit, Now: now}); err != nil {
 				return err
@@ -414,6 +415,9 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 		now := s.now()
 		if n, err := q.VoidInvoice(ctx, gen.VoidInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Now: now}); err != nil || n != 1 {
 			return errors.Join(err, ErrNotVoidable)
+		}
+		if err := discounts.ReleaseForInvoice(ctx, q, invoice.MerchantID, invoice.ID, discounts.ReleaseInvoiceVoided, now); err != nil {
+			return err
 		}
 		if invoice.AwaitsCustomer() {
 			awaiting = invoice.OperationID

@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -41,15 +42,21 @@ type RenewalTerms struct {
 	ProductID             uuid.UUID                   `json:"product_id"`
 	ProductName           string                      `json:"product_name"`
 	// Quantity is the seats of a per-seat price, nil otherwise; Amount is the
-	// unit price times Quantity.
-	Quantity                *int       `json:"quantity,omitempty"`
-	Amount                  int64      `json:"amount,string"`
-	Currency                string     `json:"currency"`
-	PeriodStart             time.Time  `json:"period_start"`
-	PeriodEnd               time.Time  `json:"period_end"`
-	RecurringIntervalMonths *int       `json:"recurring_interval_months,omitempty"`
-	CalendarAnchor          *time.Time `json:"calendar_anchor,omitempty"`
-	CalendarAccessDefault   bool       `json:"calendar_access_default,omitempty"`
+	// net total to bill (Subtotal - DiscountAmount).
+	Quantity                *int                     `json:"quantity,omitempty"`
+	Subtotal                int64                    `json:"subtotal,omitempty,string"`
+	DiscountAmount          int64                    `json:"discount_amount,omitempty,string"`
+	Amount                  int64                    `json:"amount,string"`
+	SubscriptionDiscountID  *uuid.UUID               `json:"subscription_discount_id,omitempty"`
+	DiscountID              *uuid.UUID               `json:"discount_id,omitempty"`
+	DiscountCodeID          *uuid.UUID               `json:"discount_code_id,omitempty"`
+	DiscountSnapshot        *models.DiscountSnapshot `json:"discount_snapshot,omitempty"`
+	Currency                string                   `json:"currency"`
+	PeriodStart             time.Time                `json:"period_start"`
+	PeriodEnd               time.Time                `json:"period_end"`
+	RecurringIntervalMonths *int                     `json:"recurring_interval_months,omitempty"`
+	CalendarAnchor          *time.Time               `json:"calendar_anchor,omitempty"`
+	CalendarAccessDefault   bool                     `json:"calendar_access_default,omitempty"`
 	// ScheduledChangeAt names the pending change this renewal applies: when
 	// it was scheduled.
 	ScheduledChangeAt *time.Time `json:"scheduled_change_at,omitempty"`
@@ -67,8 +74,16 @@ type RenewalQuote struct {
 	Attempt         int
 }
 
-// UnitAmount is the price of one seat.
-func (t RenewalTerms) UnitAmount() int64 { return t.Amount / int64(SeatCount(t.Quantity)) }
+// GrossAmount is the pre-discount renewal subtotal.
+func (t RenewalTerms) GrossAmount() int64 {
+	if t.Subtotal > 0 {
+		return t.Subtotal
+	}
+	return t.Amount + t.DiscountAmount
+}
+
+// UnitAmount is the pre-discount price of one seat.
+func (t RenewalTerms) UnitAmount() int64 { return t.GrossAmount() / int64(SeatCount(t.Quantity)) }
 
 func (t RenewalTerms) Validate() error {
 	if err := t.CreditGrant.Validate(); err != nil {
@@ -94,13 +109,14 @@ func (t RenewalTerms) Validate() error {
 	if err := validateAccessChoice(t.AccessDurationHours, t.ProviderAccessDefault); err != nil {
 		return err
 	}
-	if t.PSPID == uuid.Nil || t.SubscriptionID == uuid.Nil || t.CustomerID == uuid.Nil || t.FromPriceID == uuid.Nil || t.FromProductID == uuid.Nil || t.PriceID == uuid.Nil || t.ProductID == uuid.Nil || t.Amount <= 0 || t.PeriodStart.IsZero() || !t.PeriodEnd.After(t.PeriodStart) {
+	gross := t.GrossAmount()
+	if t.PSPID == uuid.Nil || t.SubscriptionID == uuid.Nil || t.CustomerID == uuid.Nil || t.FromPriceID == uuid.Nil || t.FromProductID == uuid.Nil || t.PriceID == uuid.Nil || t.ProductID == uuid.Nil || gross <= 0 || t.DiscountAmount < 0 || t.DiscountAmount > gross || t.Amount != gross-t.DiscountAmount || t.PeriodStart.IsZero() || !t.PeriodEnd.After(t.PeriodStart) {
 		return errors.New("renewal terms are incomplete")
 	}
 	if t.Currency != strings.ToUpper(strings.TrimSpace(t.Currency)) {
 		return errors.New("renewal currency must be canonical")
 	}
-	if t.Quantity != nil && *t.Quantity < 1 || t.Amount%int64(SeatCount(t.Quantity)) != 0 {
+	if t.Quantity != nil && *t.Quantity < 1 || gross%int64(SeatCount(t.Quantity)) != 0 {
 		return errors.New("renewal seats contradict its amount")
 	}
 	if t.Rail == models.RailSolana {
@@ -177,7 +193,13 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 	if terms.Amount, err = SeatAmount(price.Amount, terms.Quantity); err != nil {
 		return terms, err
 	}
+	terms.Subtotal = terms.Amount
 	terms.ProductID, terms.Currency = price.ProductID, price.Currency
+	if engine && sub.Rail != models.RailSolana {
+		if err := applySubscriptionRenewalDiscount(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, &terms); err != nil {
+			return terms, fmt.Errorf("prepare renewal discount: %w", err)
+		}
+	}
 	terms.AccessDurationHours, terms.ProviderAccessDefault = price.AccessDurationHours, price.ProviderAccessDefault
 	if months := price.BillingIntervalMonths; engine && months != nil {
 		// Its cadence keeps its anchor; another starts its calendar here.
@@ -384,7 +406,8 @@ func lockedRenewalSubscription(ctx context.Context, d *db.DB, params *RenewMembe
 		return nil, errors.New("accepted renewal provider binding changed")
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		if _, known := custodians.Of(params.PaymentCustodian); params.PreviousPeriodEnd == nil || !known || sub.RailSubscriptionID != "" {
+		zeroRenewal := params.Prepared != nil && params.Prepared.Amount == 0 && params.AmountProvided && params.Amount == 0 && params.TransactionID == ""
+		if _, known := custodians.Of(params.PaymentCustodian); params.PreviousPeriodEnd == nil || (!known && !zeroRenewal) || sub.RailSubscriptionID != "" {
 			return nil, errors.New("engine renewal lacks accepted boundary or custody")
 		}
 	} else if params.PreviousPeriodEnd != nil || params.PaymentCustodian != "" {
@@ -409,4 +432,40 @@ func renewalPaymentPSPID(params *RenewMembershipParams, sub *models.Subscription
 		return params.PaymentPSPID
 	}
 	return sub.PspID
+}
+
+// applySubscriptionRenewalDiscount loads any active repeating/forever discount
+// attached to sub and applies its frozen terms to terms.
+func applySubscriptionRenewalDiscount(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, terms *RenewalTerms) error {
+	sd, err := q.GetActiveSubscriptionDiscount(ctx, gen.GetActiveSubscriptionDiscountParams{
+		MerchantID:     merchantID,
+		SubscriptionID: subscriptionID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	discountAmt, applied, err := discounts.ComputeRenewalDiscount(terms.Subtotal, terms.Currency, sd)
+	if err != nil || !applied {
+		return err
+	}
+	var code *string
+	if sd.DiscountCodeID != nil {
+		if codeRow, err := q.GetDiscountCode(ctx, gen.GetDiscountCodeParams{MerchantID: merchantID, ID: *sd.DiscountCodeID}); err == nil {
+			c := codeRow.Code
+			code = &c
+		}
+	}
+	snap := discounts.SnapshotFromSubscriptionDiscount(sd, code)
+	id := sd.ID
+	discountID := sd.DiscountID
+	terms.DiscountAmount = discountAmt
+	terms.Amount = terms.Subtotal - discountAmt
+	terms.SubscriptionDiscountID = &id
+	terms.DiscountID = &discountID
+	terms.DiscountCodeID = sd.DiscountCodeID
+	terms.DiscountSnapshot = &snap
+	return nil
 }

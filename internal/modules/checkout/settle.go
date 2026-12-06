@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -166,6 +167,9 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 				if _, err := q.ExpireOwnedCheckoutSession(ctx, gen.ExpireOwnedCheckoutSessionParams{MerchantID: row.MerchantID, ID: row.ID, Now: now}); err != nil {
 					return "", err
 				}
+				if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, discounts.ReleasePaymentAbandoned, now); err != nil {
+					return "", err
+				}
 				if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, now); err != nil {
 					return "", err
 				}
@@ -178,8 +182,22 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	if err != nil {
 		return "", err
 	}
+	var discountSnap []byte
+	if row.DiscountID != nil {
+		snap, err := discounts.SnapshotForIDs(ctx, q, row.MerchantID, row.DiscountID, row.DiscountCodeID)
+		if err != nil {
+			return "", err
+		}
+		if snap != nil {
+			discountSnap, err = json.Marshal(snap)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
 	n, err := q.CreateCheckoutInvoice(ctx, gen.CreateCheckoutInvoiceParams{
-		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id, Number: number, Now: now,
+		MerchantID: row.MerchantID, CheckoutSessionID: row.ID, InvoiceID: id,
+		DiscountSnapshot: discountSnap, Number: number, Now: now,
 	})
 	if err != nil {
 		return "", err
@@ -214,6 +232,23 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 	}
 	if outcome != invoices.OutcomePaid {
 		return "", fmt.Errorf("checkout %s settlement returned %q", row.ID, outcome)
+	}
+	if row.DiscountID != nil {
+		var subID *uuid.UUID
+		invLines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: row.MerchantID, InvoiceIds: []uuid.UUID{id}})
+		if err != nil {
+			return "", err
+		}
+		for _, il := range invLines {
+			if il.SubscriptionID != nil {
+				idCopy := *il.SubscriptionID
+				subID = &idCopy
+				break
+			}
+		}
+		if err := discounts.RedeemForCheckout(ctx, q, row, id, subID, now); err != nil {
+			return "", err
+		}
 	}
 	if err := recordAttemptReceipt(ctx, q, row, charge, now); err != nil {
 		return "", err

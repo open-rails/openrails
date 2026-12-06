@@ -62,6 +62,9 @@ WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
   )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
+  )
 `
 
 // The inventory counts only lines whose checkout will be deleted.
@@ -288,6 +291,17 @@ func (q *Queries) CountMerchantRowsReceivables(ctx context.Context, merchantID u
 	return count, err
 }
 
+const countMerchantRowsSubscriptionDiscounts = `-- name: CountMerchantRowsSubscriptionDiscounts :one
+SELECT count(*) FROM billing.subscription_discounts WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsSubscriptionDiscounts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsSubscriptionDiscounts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsSubscriptions = `-- name: CountMerchantRowsSubscriptions :one
 SELECT count(*) FROM billing.subscriptions WHERE merchant_id = $1
 `
@@ -377,6 +391,9 @@ WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
   )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
+  )
 `
 
 func (q *Queries) PurgeMerchantRowsCheckoutSessionLines(ctx context.Context, merchantID uuid.UUID) (int64, error) {
@@ -392,6 +409,9 @@ DELETE FROM billing.checkout_sessions s
 WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.discount_redemptions dr WHERE dr.merchant_id = s.merchant_id AND dr.checkout_session_id = s.id
   )
 `
 
@@ -582,6 +602,15 @@ func (q *Queries) PurgeMerchantRowsReceivables(ctx context.Context, merchantID u
 	return err
 }
 
+const purgeMerchantRowsSubscriptionDiscounts = `-- name: PurgeMerchantRowsSubscriptionDiscounts :exec
+DELETE FROM billing.subscription_discounts WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsSubscriptionDiscounts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsSubscriptionDiscounts, merchantID)
+	return err
+}
+
 const purgeMerchantRowsSubscriptions = `-- name: PurgeMerchantRowsSubscriptions :exec
 DELETE FROM billing.subscriptions WHERE merchant_id = $1
 `
@@ -613,6 +642,7 @@ const scrubMerchantCheckoutSessions = `-- name: ScrubMerchantCheckoutSessions :e
 UPDATE billing.checkout_sessions
 SET payment_method_id = NULL, last_payment_error = NULL,
     idempotency_key = NULL, request_digest = NULL, lines_digest = NULL,
+    draft_discount_code = NULL,
     pay_url_secret_hash = NULL, success_url = NULL, cancel_url = NULL,
     saved_payment_methods = NULL, embedded = NULL,
     customer_type = NULL, purchase_number = NULL, opened_at = NULL, submitted_at = NULL,
