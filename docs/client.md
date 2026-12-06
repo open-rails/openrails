@@ -259,13 +259,13 @@ A merchant's configuration is its display name, settings, notification operators
 | `Get` | read name, settings and `revision`; never credentials |
 | `Update` | merge settings (Vault only); `ExpectedRevision` refuses a concurrent edit (`409 revision_mismatch`) |
 | `Import` | land a legacy book declared as facts at one `AsOf`, keyed by source ids; a re-post reports `skipped` ([imports](#imports-and-archives)) |
-| `GetControls` | read the operator controls live: `writes` (`readonly`, `limited`, `full`), `rebills_held`, `destructive_armed` and the last change |
+| `GetControls` | read the operator controls live: `writes` (`readonly`, `limited`, `full`), `destructive_armed` and the last change |
 | `UpdateControls` | change them at once, with a `Reason` recorded in the history; the next operation runs under them |
 | `GetPendingActions` | list concrete staged/held actions (`billing.actions`, plus held webhooks and customer notices while `readonly`), with blockers and totals |
 | `ApprovePendingActions` | approve named waiting system actions with a `Reason` (records pre-approval under `readonly`, wakes immediately under `limited`, and optionally confirms single-action destructive admission) |
 | `DiscardPendingActions` | permanently discard named unsubmitted staged actions, held webhooks, or held customer notices under any write posture including `readonly` |
 
-A new merchant is `readonly`, rebills held and destructive actions disarmed until its controls change ([standalone.md](standalone.md#merchant-controls)). `UpdateControls` takes the host in process, or the person `embedded.ActingFor` names; over HTTP a person's credential (`403 person_required` for an API key), so a hosted product lets its merchants toggle them with their own sign-in. PSPs, custodians and the configuration history are the console's and the `openrails` CLI's ([HTTP-only](#http-only-operations)).
+A new merchant is `readonly` and destructive actions disarmed until its controls change ([standalone.md](standalone.md#merchant-controls)). `UpdateControls` takes the host in process, or the person `embedded.ActingFor` names; over HTTP a person's credential (`403 person_required` for an API key), so a hosted product lets its merchants toggle them with their own sign-in. PSPs, custodians and the configuration history are the console's and the `openrails` CLI's ([HTTP-only](#http-only-operations)).
 
 ## Invoices and checkout
 
@@ -787,7 +787,7 @@ OpenRails tells customers about their receipts, payment problems, cancellation c
 
 A **PSP import** (`/v1/psp-imports`) needs only the PSP's credentials: the provider is the source of truth, what it states is adopted and what needs a person is an incident, ended subscriptions land canceled at the provider's own dates, and nothing is canceled at the provider. It reads at most ten years of history: an older `history_since` is refused, and without one it starts at the provider's earliest record or ten years back, whichever is later. A **billing import** (`Merchant.Import`) is for a book only your legacy system has: hand over facts (who, which price, the provider's subscription id, paid-through evidence, ends, vault references), never classifications; OpenRails derives status and access, an evidence-starved subscription lands `unverified` with access kept, and missed periods are never back-billed. `POST /v1/billing-import/preview` reports what an import would do, writing nothing.
 
-An **archive** is one merchant's portable copy, ledger and access included and the event log excluded: `openrails billing export` and `openrails billing import`. Every writer must be stopped first; the source stays readonly afterwards and the import lands readonly, rebills held, until an operator turns them on ([standalone.md](standalone.md#backup-and-restore)).
+An **archive** is one merchant's portable copy, ledger and access included and the event log excluded: `openrails billing export` and `openrails billing import`. Every writer must be stopped first; the source stays readonly afterwards and the import lands readonly until an operator turns writes on ([standalone.md](standalone.md#backup-and-restore)).
 
 ### Incidents and actions
 

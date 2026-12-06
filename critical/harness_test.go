@@ -51,9 +51,9 @@ type world struct {
 	cfg    embedded.Config
 	deps   embedded.Deps
 	// posture is the declared merchants' write posture once the engine is
-	// up, with rebills released and destructive actions disarmed: readonly
-	// unless a scenario sets full (fullWrites) or limited. Empty (asCreated)
-	// leaves them as OpenRails creates a merchant.
+	// up, with destructive actions disarmed: readonly unless a scenario sets
+	// full (fullWrites) or limited. Empty (asCreated) leaves them as OpenRails
+	// creates a merchant.
 	posture string
 	// limits changes the destructive-action limits of every engine the world
 	// starts, so a scenario trips or clears a hold in a few actions.
@@ -167,12 +167,11 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 		}
 	}
 	if w.posture != "" {
-		// The fixture's merchants bill at once: rebills released, writes at
-		// the world's posture. Scenarios build their catalogs through the
-		// catalog routes, as the dashboard; one that applies a document makes
-		// its catalog come from a file.
+		// The fixture's merchants bill at once: writes at the world's posture.
+		// Scenarios build their catalogs through the catalog routes, as the
+		// dashboard; one that applies a document makes its catalog come from a
+		// file.
 		for _, id := range declaredMerchants(w) {
-			setControl(t, w, "rebills_held", false, id)
 			setControl(t, w, "catalog_source", "dashboard", id)
 		}
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
@@ -296,14 +295,14 @@ func setWritePosture(t *testing.T, w *world, mode string, merchants ...billing.M
 	setControl(t, w, "writes", mode, merchants...)
 }
 
-// setControl stores one of the merchants' controls (writes, rebills_held,
+// setControl stores one of the merchants' controls (writes,
 // destructive_armed or catalog_source) as fixture setup, outside the history
-// an operator's change records. What it lifts (writes above readonly, rebills released,
+// an operator's change records. What it lifts (writes above readonly,
 // destructive actions armed) is released, as an operator's change releases
 // it.
 func setControl(t *testing.T, w *world, column string, value any, merchants ...billing.MerchantID) {
 	t.Helper()
-	require.Contains(t, []string{"writes", "rebills_held", "destructive_armed", "catalog_source"}, column)
+	require.Contains(t, []string{"writes", "destructive_armed", "catalog_source"}, column)
 	table := pgx.Identifier{w.schema, "merchants"}.Sanitize()
 	for _, id := range merchants {
 		tag, err := w.pool.Exec(t.Context(), "UPDATE "+table+" SET "+column+" = $2 WHERE id = $1", id.UUID(), value)
@@ -316,8 +315,6 @@ func setControl(t *testing.T, w *world, column string, value any, merchants ...b
 		lifted = []string{incidents.ControlReadonly}
 	case column == "writes" && value == "full":
 		lifted = []string{incidents.ControlReadonly, incidents.ControlLimited}
-	case column == "rebills_held" && value == false:
-		lifted = []string{incidents.ControlRebills}
 	case column == "destructive_armed" && value == true:
 		lifted = []string{incidents.ControlDisarmed}
 	default:

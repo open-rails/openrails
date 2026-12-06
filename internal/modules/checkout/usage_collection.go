@@ -100,8 +100,7 @@ func (s *Collector) CanCollectUsage(ctx context.Context, q *gen.Queries, merchan
 
 // CollectDueUsageInvoice stages the scheduled collection of a usage invoice whose
 // next charge is due: one invoice_collection action, which its own job charges
-// once controls permit (parking on hold.controls while readonly, limited, or
-// rebills_held).
+// once controls permit (parking on hold.controls while readonly or limited).
 func (s *Collector) CollectDueUsageInvoice(ctx context.Context, customer billing.CustomerID, invoiceID uuid.UUID) error {
 	if s == nil || s.deps == nil || s.deps.db == nil {
 		return fmt.Errorf("money service not initialized")

@@ -1042,7 +1042,7 @@ type BillingMandate struct {
 	UpdatedAt  time.Time
 }
 
-// The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its rebills held, its destructive actions disarmed and its catalog from a file until an operator changes them; each change is in merchant_config_changes.
+// The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its destructive actions disarmed and its catalog from a file until an operator changes them; each change is in merchant_config_changes.
 type BillingMerchant struct {
 	ID uuid.UUID
 	// Public name, unique among live merchants; a renamed merchant answers only at its new name.
@@ -1056,10 +1056,8 @@ type BillingMerchant struct {
 	// When a deleted merchant's permission group was deleted; a deleted merchant with its group and no time here has that deletion pending, and cannot be restored once it is set.
 	PermissionGroupDeletedAt *time.Time
 	CatalogRevision          int64
-	// Provider writes: limited holds what the system initiates; readonly sends nothing.
+	// Provider writes: full runs all provider writes; limited runs customer- and staff-initiated writes while holding automated renewals, retries, and scheduled collections; readonly sends nothing.
 	Writes string
-	// While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.
-	RebillsHeld bool
 	// Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.
 	DestructiveArmed bool
 	// The catalog's one writer: file (catalog documents apply, the dashboard's catalog writes are refused) or dashboard (the reverse).

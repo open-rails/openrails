@@ -21,13 +21,11 @@ var merchantRoutes = []Route{
 			"merchant configuration held in Vault: a configuration read from a file is read-only.",
 		Request: billing.UpdateMerchantConfigurationParams{}, Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Errors: codes("event_store_required", "invalid_param", "merchant_unit_unsupported", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.UpdateMerchantConfiguration)},
 
-	// The operator controls: provider writes, the rebill brake and destructive
-	// arming. They live in the database, so they change wherever the
-	// configuration is read from.
+	// The operator controls: provider writes and destructive arming. They live
+	// in the database, so they change wherever the configuration is read from.
 	{Method: GET, Path: "/v1/controls", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetMerchantControls",
-		Doc: "GetMerchantControls reads the merchant's operator controls: its provider writes, whether the charges " +
-			"OpenRails initiates are held, whether its destructive actions are armed, and the last change. A new " +
-			"merchant is readonly, rebills held and disarmed.",
+		Doc: "GetMerchantControls reads the merchant's operator controls: its provider writes, whether its destructive " +
+			"actions are armed, and the last change. A new merchant is readonly and disarmed.",
 		Responses: []Reply{{200, ops.MerchantControls{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.GetMerchantControls)},
 	{Method: PATCH, Path: "/v1/controls", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdateMerchantControls", Person: true,
 		Doc: "UpdateMerchantControls changes the merchant's operator controls and records the change, with its reason, " +

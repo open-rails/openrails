@@ -71,10 +71,9 @@ func (tx *deliverTestTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.R
 	case strings.Contains(sql, "-- name: GetMerchantControls :one"):
 		return scanRow(func(dest ...any) error {
 			*dest[0].(*string) = "full"
-			*dest[1].(*bool) = false
-			*dest[2].(*bool) = true
-			*dest[7].(*bool) = true
-			*dest[8].(*string) = ""
+			*dest[1].(*bool) = true
+			*dest[6].(*bool) = true
+			*dest[7].(*string) = ""
 			return nil
 		})
 	case strings.Contains(sql, "-- name: GetCatalogSource :one"):

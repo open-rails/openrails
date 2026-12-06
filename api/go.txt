@@ -227,7 +227,6 @@ pkg openrails/billing, const BillingModePrepaid BillingMode = "prepaid"
 pkg openrails/billing, const BlockerDestructiveDisarmed PendingActionBlocker = "destructive_disarmed"
 pkg openrails/billing, const BlockerLimited PendingActionBlocker = "writes_limited"
 pkg openrails/billing, const BlockerReadonly PendingActionBlocker = "writes_readonly"
-pkg openrails/billing, const BlockerRebillsHeld PendingActionBlocker = "rebills_held"
 pkg openrails/billing, const CancelTypeAbandoned CancelType = "abandoned"
 pkg openrails/billing, const CancelTypeChargeback CancelType = "chargeback"
 pkg openrails/billing, const CancelTypeExpired CancelType = "expired"
@@ -3734,7 +3733,6 @@ pkg openrails/billing, type PendingActionCategory string
 pkg openrails/billing, type PendingActionControls struct
 pkg openrails/billing, type PendingActionControls struct, BookArmed bool `json:"book_armed"`
 pkg openrails/billing, type PendingActionControls struct, DestructiveArmed bool `json:"destructive_armed"`
-pkg openrails/billing, type PendingActionControls struct, RebillsHeld bool `json:"rebills_held"`
 pkg openrails/billing, type PendingActionControls struct, Writes string `json:"writes"`
 pkg openrails/billing, type PendingActionItem struct
 pkg openrails/billing, type PendingActionItem struct, Amount *catalog.Decimal `json:"amount"`
@@ -5240,7 +5238,6 @@ pkg openrails/billing/ops, type MerchantControls struct, ChangedBy *string `json
 pkg openrails/billing/ops, type MerchantControls struct, DestructiveArmed bool `json:"destructive_armed"`
 pkg openrails/billing/ops, type MerchantControls struct, FirstPullCompletedAt *time.Time `json:"first_pull_completed_at"`
 pkg openrails/billing/ops, type MerchantControls struct, Reason *string `json:"reason"`
-pkg openrails/billing/ops, type MerchantControls struct, RebillsHeld bool `json:"rebills_held"`
 pkg openrails/billing/ops, type MerchantControls struct, Writes ProviderWrites `json:"writes"`
 pkg openrails/billing/ops, type ProviderWrites string
 pkg openrails/billing/ops, type SetDashboardParams struct
@@ -5249,7 +5246,6 @@ pkg openrails/billing/ops, type UpdateMerchantControlsParams struct
 pkg openrails/billing/ops, type UpdateMerchantControlsParams struct, CatalogSource catalog.Field[billing.CatalogSource] `json:"catalog_source,omitzero"`
 pkg openrails/billing/ops, type UpdateMerchantControlsParams struct, DestructiveArmed catalog.Field[bool] `json:"destructive_armed,omitzero"`
 pkg openrails/billing/ops, type UpdateMerchantControlsParams struct, Reason string `json:"reason"`
-pkg openrails/billing/ops, type UpdateMerchantControlsParams struct, RebillsHeld catalog.Field[bool] `json:"rebills_held,omitzero"`
 pkg openrails/billing/ops, type UpdateMerchantControlsParams struct, Writes catalog.Field[ProviderWrites] `json:"writes,omitzero"`
 pkg openrails/catalog, const AccessForever untyped string = "forever"
 pkg openrails/catalog, const AggregationCount Aggregation = "count"

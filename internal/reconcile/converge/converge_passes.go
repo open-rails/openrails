@@ -836,10 +836,10 @@ const heldRenewals = "renewals"
 
 // heldRenewalsFinding reports engine renewals with no outcome past their
 // allowance: collection is stopped. Members keep access by default, so the
-// backlog is the operator's signal. Renewals the merchant's held rebills or
-// writes hold are that cause's (its finding, its release); any other stop
-// (a halted fleet, a breaker) raises this, which resolves once collection
-// resumes and the renewals are attempted.
+// backlog is the operator's signal. Renewals the merchant's writes hold are
+// that cause's (its finding, its release); any other stop (a halted fleet, a
+// breaker) raises this, which resolves once collection resumes and the
+// renewals are attempted.
 func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now time.Time) (*ConvergeFinding, error) {
 	q := p.e.DB.Gen(ctx)
 	h, err := q.SummarizeHeldEngineRenewals(ctx, gen.SummarizeHeldEngineRenewalsParams{MerchantID: scope.Merchant.UUID(), Now: now})
@@ -852,14 +852,12 @@ func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now t
 		switch p := c.Posture(); {
 		case p.ReadOnly():
 			control = incidents.ControlReadonly
-		case c.RebillsHeld:
-			control = incidents.ControlRebills
 		case p.Limited():
 			control = incidents.ControlLimited
 		}
 	}
 	// Renewals a control no longer holds leave its hold.
-	for _, c := range []string{incidents.ControlReadonly, incidents.ControlRebills} {
+	for _, c := range []string{incidents.ControlReadonly, incidents.ControlLimited} {
 		if c == control {
 			continue
 		}
@@ -879,7 +877,7 @@ func (p *healthPass) heldRenewalsFinding(ctx context.Context, scope Scope, now t
 		Kind: KindRenewalHeld, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
 		SubjectKey: "engine", Provider: "self",
 		Evidence: map[string]any{"count": h.Held, "oldest_paid_through": h.OldestDueAt.UTC(), "oldest_held_seconds": int64(age.Seconds())},
-		RecommendedAction: fmt.Sprintf("%d engine renewals have had no outcome past their allowance (oldest due %s): collection is stopped. Members keep access until they are attempted. Resume collection (fleet, the merchant's rebills, breaker, its writes).",
+		RecommendedAction: fmt.Sprintf("%d engine renewals have had no outcome past their allowance (oldest due %s): collection is stopped. Members keep access until they are attempted. Resume collection (fleet, breaker, the merchant's writes).",
 			h.Held, h.OldestDueAt.UTC().Format(time.RFC3339)),
 	}, nil
 }

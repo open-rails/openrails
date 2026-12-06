@@ -31,6 +31,7 @@ var RemovedMerchantKeys = map[string]string{
 	"currencies":                            "renamed pricing_units",
 	"custodians":                            "renamed card_vaults",
 	"psps.*.custodian":                      "renamed card_vault",
+	"rebills_held":                          "rebills_held was retired; set provider writes to limited (openrails merchant writes limited) to hold automated renewals and retries while allowing customer checkouts and cancellations, or full to run them",
 }
 
 // failedUsageRemoved is why failed usage's grace and cutoff windows refuse a

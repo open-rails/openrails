@@ -85,9 +85,6 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingAction)
 	if blocked, reason := intents.GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, intents.ActingOrigin(in)); blocked {
 		return intents.Parked(reason)
 	}
-	if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, in); held {
-		return out
-	}
 	client, err := h.railClient(ctx, in)
 	if err != nil {
 		return intents.ParkedOn(err.Error(), err)

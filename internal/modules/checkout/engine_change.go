@@ -244,7 +244,7 @@ func (s *Collector) addEngineSeats(ctx context.Context, req *SubscriptionChangeR
 
 // enqueueEngineChange runs an accepted engine charge as the durable operation
 // the request's Idempotency-Key names. Only the customer, present, charges a
-// change now, so a hold on the merchant's rebills never holds it.
+// change now, so limited writes never hold it.
 func (s *Collector) enqueueEngineChange(ctx context.Context, req *SubscriptionChangeRequest, user *CustomerIdentity, sub *models.Subscription, terms subscriptions.InitialMembershipTerms) (*TierChangeResponse, error) {
 	if req.Staff {
 		return nil, errStaffImmediateCharge

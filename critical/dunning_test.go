@@ -480,9 +480,9 @@ func TestDunning(t *testing.T) {
 		retry, err = runner.VerifyByID(ctx, retry.ID)
 		require.NoError(t, err)
 		require.Equal(t, intents.StatusFailedRetryable, retry.Status, "an unsubmitted retry may run again")
-		// The merchant holds its rebills. The stalled run's failed read lands
+		// The merchant lowers writes to limited. The stalled run's failed read lands
 		// after its claim lapsed: it is kept beside the retry, not applied.
-		setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
+		setControl(t, a.world, "writes", "limited", a.alpha.MerchantID())
 		unstall.Do(func() { close(release) })
 		eventually(t, func() bool {
 			row, err := runner.Store.Get(ctx, retry.ID)
@@ -494,13 +494,13 @@ func TestDunning(t *testing.T) {
 			driveOperations(t, fleet)
 			row, err := runner.Store.Get(ctx, retry.ID)
 			return err == nil && row.BlockedBy != nil
-		}, 20*time.Second, 50*time.Millisecond, "the held rebills block the retry")
+		}, 20*time.Second, 50*time.Millisecond, "limited writes block the retry")
 		retry, err = runner.Store.Get(ctx, retry.ID)
 		require.NoError(t, err)
 		require.Equal(t, intents.StatusPending, retry.Status)
-		rebills := incidentByID(t, a.alpha, billing.IncidentID(*retry.BlockedBy))
-		require.Equal(t, incidents.HoldControls, rebills.Type)
-		require.Equal(t, incidents.ControlRebills, rebills.Subject)
+		limited := incidentByID(t, a.alpha, billing.IncidentID(*retry.BlockedBy))
+		require.Equal(t, incidents.HoldControls, limited.Type)
+		require.Equal(t, incidents.ControlLimited, limited.Subject)
 		require.EqualValues(t, 1, retry.Attempts, "tried once before the hold")
 		require.NotEmpty(t, fencedOutcomes(t, retry))
 		require.True(t, retry.ExpiresAt.After(a.clock.Now()), "inside its window")
@@ -509,7 +509,7 @@ func TestDunning(t *testing.T) {
 		eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
 		mutations, charges := len(p.core.Calls()), len(p.charges())
 		a.clock.advanceTo(retry.ExpiresAt.Add(time.Hour))
-		setControl(t, a.world, "rebills_held", false, a.alpha.MerchantID())
+		setControl(t, a.world, "writes", "full", a.alpha.MerchantID())
 		eventually(t, func() bool {
 			driveOperations(t, fleet)
 			return intents.OperationTerminal(retryStatus(a, retry.ID))

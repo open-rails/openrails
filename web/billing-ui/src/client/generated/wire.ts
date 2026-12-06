@@ -1749,7 +1749,6 @@ export type MerchantConfigurationState = {
 
 export type MerchantControls = {
   writes: "full" | "limited" | "readonly"
-  rebills_held: boolean
   destructive_armed: boolean
   catalog_source: "dashboard" | "file"
   book_armed: boolean
@@ -2339,7 +2338,6 @@ export type PaymentState = {
 
 export type PendingActionControls = {
   writes: string
-  rebills_held: boolean
   destructive_armed: boolean
   book_armed: boolean
 }
@@ -2367,7 +2365,7 @@ export type PendingActionItem = {
   approved_at: string | null
   approved_by: string | null
   blocked_by: string | null
-  blockers: ("destructive_disarmed" | "rebills_held" | "writes_limited" | "writes_readonly")[]
+  blockers: ("destructive_disarmed" | "writes_limited" | "writes_readonly")[]
   can_approve: boolean
   can_discard: boolean
   requires_destructive_confirm: boolean
@@ -3466,7 +3464,6 @@ export type UpdateMerchantConfigurationParams = {
 
 export type UpdateMerchantControlsParams = {
   writes?: "full" | "limited" | "readonly" | null
-  rebills_held?: boolean | null
   destructive_armed?: boolean | null
   catalog_source?: "dashboard" | "file" | null
   reason?: string

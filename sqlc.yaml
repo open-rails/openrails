@@ -23,6 +23,7 @@ sql:
       - "internal/migrate/postgres/0018_usage_corrections.up.sql"
       - "internal/migrate/postgres/0019_usage_rating.up.sql"
       - "internal/migrate/postgres/0020_subscription_items.up.sql"
+      - "internal/migrate/postgres/0021_retire_rebills_held.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

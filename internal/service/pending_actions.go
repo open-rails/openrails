@@ -135,7 +135,6 @@ func (s *Service) ListPendingActions(ctx context.Context, params billing.Pending
 		At: now,
 		Controls: billing.PendingActionControls{
 			Writes:           current.Writes.String(),
-			RebillsHeld:      current.RebillsHeld,
 			DestructiveArmed: current.DestructiveArmed,
 			BookArmed:        current.BookArmed,
 		},
@@ -660,8 +659,6 @@ func pendingActionBlockers(ctx context.Context, in gen.BillingAction, c controls
 			out = append(out, billing.BlockerReadonly)
 		case incidents.ControlLimited:
 			out = append(out, billing.BlockerLimited)
-		case incidents.ControlRebills:
-			out = append(out, billing.BlockerRebillsHeld)
 		case incidents.ControlDisarmed:
 			out = append(out, billing.BlockerDestructiveDisarmed)
 		}

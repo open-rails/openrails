@@ -20,7 +20,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   (KV v2, check-and-set).
 - **PSP and custodian identities**: `billing.psps` and `billing.custodians` rows;
   their settings and credentials are their documents.
-- **Controls**: columns of the merchant's `billing.merchants` row, its operator controls (`internal/controls`): `writes` (`full`, `limited`, `readonly`), `rebills_held` and `destructive_armed`, a new merchant's readonly, rebills held and disarmed. Each change is a `controls` entry of `merchant_config_changes`, which is where its actor and reason live; reads show the latest.
+- **Controls**: columns of the merchant's `billing.merchants` row, its operator controls (`internal/controls`): `writes` (`full`, `limited`, `readonly`) and `destructive_armed`, a new merchant's readonly and disarmed. Each change is a `controls` entry of `merchant_config_changes`, which is where its actor and reason live; reads show the latest.
 
 ## How it works
 
@@ -47,8 +47,8 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   a live or pending subscription, subscription access still paid for, an open
   invoice or an unfinished provider operation (`MerchantLiveBilling`, checked and
   deleted in one transaction under the merchant's row lock). Wind it down first; to
-  stop its charges at once, hold its rebills, which leaves its customers able to
-  cancel. There is no bulk wind-down yet: each subscription is canceled.
+  stop its automated charges at once, set its writes to `limited`, which leaves its
+  customers able to cancel. There is no bulk wind-down yet: each subscription is canceled.
 - **Unused merchants.** `Service.ListUnused` lists live merchants that never used
   OpenRails (`ListUnusedMerchants`); `Service.DeleteUnused` refuses one that is used,
   another group or a reserved name, deletes it and then its group;
@@ -151,7 +151,7 @@ answers `503`, so the provider retries.
 - HTTP (`RouteGroups.MerchantConfig`): `/v1/configuration`,
   `/v1/psps`, `/v1/card-vaults`,
   `/v1/billing-archive`. No route creates or deletes a merchant.
-- CLI: `openrails merchants`, `merchant controls|writes|rebills|destructive|purge`, `book`, `billing
+- CLI: `openrails merchants`, `merchant controls|writes|destructive|purge`, `book`, `billing
   export|import|prepare-target`, `get-merchant-config`, `apply-merchant-config`,
   `push-merchant-config`, `dump-merchant-config`.
 - Configuration: `vault.kv_mount`, `vault.scope_prefix`, `card_vault.kv_mount`, `naming`.

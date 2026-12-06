@@ -198,7 +198,7 @@ func (s *Service) softDeleteIdle(ctx context.Context, id billing.MerchantID) (ge
 			}
 			if len(running) > 0 {
 				slices.Sort(running)
-				return fmt.Errorf("%w: merchant %s still bills or serves its customers (%s): cancel, settle or let them run out first; to stop its charges now, hold its rebills, which leaves its customers able to cancel", billing.ErrConflict, id, strings.Join(running, ", "))
+				return fmt.Errorf("%w: merchant %s still bills or serves its customers (%s): cancel, settle or let them run out first; to stop its automated charges now, set its writes to limited, which leaves its customers able to cancel", billing.ErrConflict, id, strings.Join(running, ", "))
 			}
 		}
 		row, err = q.SoftDeletePlatformMerchant(ctx, id.UUID())

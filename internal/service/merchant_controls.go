@@ -8,7 +8,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -44,19 +43,12 @@ func (s *Service) UpdateMerchantControls(ctx context.Context, params ops.UpdateM
 		}
 		change.Writes = &mode
 	}
-	for _, f := range []struct {
-		field catalog.Field[bool]
-		to    **bool
-		name  string
-	}{{params.RebillsHeld, &change.RebillsHeld, "rebills_held"}, {params.DestructiveArmed, &change.DestructiveArmed, "destructive_armed"}} {
-		if !f.field.Set {
-			continue
+	if params.DestructiveArmed.Set {
+		if params.DestructiveArmed.Null {
+			return nil, apperr.Invalidf("destructive_armed is true or false").WithParam("destructive_armed")
 		}
-		if f.field.Null {
-			return nil, apperr.Invalidf("%s is true or false", f.name).WithParam(f.name)
-		}
-		value := f.field.Value
-		*f.to = &value
+		value := params.DestructiveArmed.Value
+		change.DestructiveArmed = &value
 	}
 	if params.CatalogSource.Set {
 		source := params.CatalogSource.Value
@@ -66,7 +58,7 @@ func (s *Service) UpdateMerchantControls(ctx context.Context, params ops.UpdateM
 		change.CatalogSource = &source
 	}
 	if change == (controls.Change{}) {
-		return nil, apperr.Invalidf("name writes, rebills_held, destructive_armed or catalog_source")
+		return nil, apperr.Invalidf("name writes, destructive_armed or catalog_source")
 	}
 	mid, err := s.controlsMerchant(ctx)
 	if err != nil {
@@ -92,7 +84,7 @@ func (s *Service) controlsMerchant(ctx context.Context) (billing.MerchantID, err
 
 func merchantControlsView(c controls.Controls) *ops.MerchantControls {
 	out := &ops.MerchantControls{
-		Writes: ops.ProviderWrites(c.Writes.String()), RebillsHeld: c.RebillsHeld, DestructiveArmed: c.DestructiveArmed,
+		Writes: ops.ProviderWrites(c.Writes.String()), DestructiveArmed: c.DestructiveArmed,
 		CatalogSource: c.CatalogSource, BookArmed: c.BookArmed, FirstPullCompletedAt: c.FirstPullCompletedAt,
 	}
 	if c.ChangedBy != "" {

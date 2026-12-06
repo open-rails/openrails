@@ -24,7 +24,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: ApproveProviderIntents :many
 -- A person approves the named waiting system operations, saying why: each
 -- runs as that person's request from now. One held, or blocked on the merchant's limited
--- writes or held rebills (which hold only the system's), is due again at once.
+-- writes (which hold only the system's), is due again at once.
 -- One that is running, approved before, or not the system's is left.
 UPDATE billing.actions
 SET approved_at = sqlc.arg(now)::timestamptz,
@@ -33,7 +33,7 @@ SET approved_at = sqlc.arg(now)::timestamptz,
     next_attempt_at = CASE WHEN last_failure_reason IS NOT NULL AND status IN ('pending', 'unknown_needs_verify')
                            THEN LEAST(next_attempt_at, sqlc.arg(now)::timestamptz) ELSE next_attempt_at END,
     blocked_by = CASE WHEN blocked_by IN (SELECT h.id FROM billing.incidents h WHERE h.merchant_id = sqlc.arg(merchant_id)::uuid
-                          AND h.type = 'hold.controls' AND h.subject IN ('limited', 'rebills')) THEN NULL ELSE blocked_by END,
+                          AND h.type = 'hold.controls' AND h.subject = 'limited') THEN NULL ELSE blocked_by END,
     updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = ANY(sqlc.arg(ids)::uuid[])
@@ -57,7 +57,7 @@ SET approved_at = COALESCE(approved_at, sqlc.arg(now)::timestamptz),
             SELECT h.id FROM billing.incidents h
             WHERE h.merchant_id = sqlc.arg(merchant_id)::uuid
               AND h.type = 'hold.controls'
-              AND (h.subject IN ('limited', 'rebills')
+              AND (h.subject = 'limited'
                    OR (sqlc.arg(clear_disarmed)::boolean AND h.subject = 'disarmed'))
         ) THEN NULL
         ELSE blocked_by

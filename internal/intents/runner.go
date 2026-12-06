@@ -23,8 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/abuse"
-	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -75,10 +73,9 @@ type Runner struct {
 	Store    *Store
 	Registry *Registry
 	// Controls are the merchants' controls every intent's gates read: its
-	// writes for its acting origin, its rebills for a charge OpenRails
-	// initiates, its destructive arming for a destructive write. Unreadable
-	// controls (or none wired) hold every intent: a runner that cannot tell
-	// them must not attempt a provider write.
+	// writes for its acting origin and its destructive arming for a
+	// destructive write. Unreadable controls (or none wired) hold every
+	// intent: a runner that cannot tell them must not attempt a provider write.
 	Controls controls.View
 	Clock    clockwork.Clock
 	Lease    time.Duration
@@ -253,18 +250,11 @@ func (r *Runner) gates(ctx context.Context, intent gen.BillingAction, c controls
 
 // MerchantHolds are the merchant's controls c that hold in (holds.Controls):
 // its writes (readonly holds every provider write; below full a system one no
-// person approved), its rebills (held, a charge OpenRails initiates) and its
-// destructive arming (disarmed, a destructive write convergence or an
-// operator queued; a customer's own cancel or card removal, or the stop a
-// chargeback requires, never waits on it).
+// person approved) and its destructive arming (disarmed, a destructive write
+// convergence or an operator queued; a customer's own cancel or card removal,
+// or the stop a chargeback requires, never waits on it).
 func MerchantHolds(ctx context.Context, in gen.BillingAction, c controls.Controls) []holds.Hold {
 	return holds.Controls(c, Work(ctx, in))
-}
-
-// RebillTypes are the charges OpenRails initiates, which the merchant's
-// held rebills hold when no person asked for them.
-func RebillTypes() []string {
-	return []string{subscriptions.TypeManualRebill, subscriptions.TypeSubscriptionCollection, TypeInvoiceCollection, solanasubs.PullType}
 }
 
 // WaitsOnArming reports an intent the merchant's destructive arming holds: a

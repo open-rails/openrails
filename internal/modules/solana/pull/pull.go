@@ -17,7 +17,6 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -218,12 +217,8 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingAction) intents
 		}
 	}
 
-	// Nothing signed is pending. A renewal pull waits while the merchant's
-	// rebills are held; otherwise freeze what this attempt pulls from the
+	// Nothing signed is pending. Freeze what this attempt pulls from the
 	// subscription as it stands now.
-	if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
-		return out
-	}
 	// Only the cranker holding the plan owner's key signs its pulls: a plan
 	// whose owner no listed cranker holds waits, signing nothing, until one
 	// does.

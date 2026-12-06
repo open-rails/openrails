@@ -500,17 +500,16 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		merchants := pgx.Identifier{target.schema, "merchants"}.Sanitize()
 		var writes string
-		var rebillsHeld, destructiveArmed bool
+		var destructiveArmed bool
 		readControls := func() error {
-			return target.pool.QueryRow(t.Context(), "SELECT writes, rebills_held, destructive_armed FROM "+merchants+" WHERE id=$1", merchant).
-				Scan(&writes, &rebillsHeld, &destructiveArmed)
+			return target.pool.QueryRow(t.Context(), "SELECT writes, destructive_armed FROM "+merchants+" WHERE id=$1", merchant).
+				Scan(&writes, &destructiveArmed)
 		}
 		require.NoError(t, readControls())
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err, "the same destination emptied takes the restore")
 		require.NoError(t, readControls())
 		require.Equal(t, "readonly", writes)
-		require.True(t, rebillsHeld)
 		require.False(t, destructiveArmed)
 	})
 	t.Run("OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm", func(t *testing.T) {
@@ -1111,8 +1110,6 @@ func TestBillingArchiveMoves(t *testing.T) {
 		// Raising the writes releases the pull: the workers stopped, it runs
 		// once they start.
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
-		// A restored merchant's rebills are held as a new one's: they wait for their own release.
-		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		require.NoError(t, fleet.Start(t.Context()))
 		eventually(t, func() bool {
 			current, err := client.Subscriptions().Get(t.Context(), sub.ID)
@@ -1186,7 +1183,6 @@ func TestBillingArchiveMoves(t *testing.T) {
 		fleet = quietFleet(t, target)
 		require.NoError(t, fleet.Stop(t.Context()))
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
-		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		sends = s.wire.sends()
 		target.clock.advanceTo(renewedAt.Add(168*time.Hour + pullMargin))
 		nextAt := target.clock.Now()

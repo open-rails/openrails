@@ -213,9 +213,6 @@ func (h *SubscriptionCollectionHandler) submissionHeld(ctx context.Context, in g
 	if blocked, reason := intents.GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, intents.ActingOrigin(in)); blocked {
 		return intents.Parked(reason), true
 	}
-	if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, in); held {
-		return out, true
-	}
 	if h.Resolver == nil {
 		return intents.Parked("engine collection resolver is unavailable"), true
 	}

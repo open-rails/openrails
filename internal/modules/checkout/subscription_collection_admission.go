@@ -206,7 +206,7 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 			// Reuse an existing open renewal invoice if already opened (e.g. a
 			// dunning retry or customer self-service retry). Otherwise defer
 			// invoices.OpenRenewal + StartRenewalCollection until Execute fences
-			// submission so staging under ReadOnly/RebillsHeld creates zero live
+			// submission so staging under ReadOnly/Limited creates zero live
 			// numbered invoices and discarding leaves zero orphaned invoices.
 			var invoiceID uuid.UUID
 			var invoiceIDPtr *uuid.UUID
@@ -367,8 +367,8 @@ type collectionQuote struct {
 
 // quoteCollection freezes one collection of sub, locked in d's transaction,
 // admitted at admittedAt, and writes nothing: the upgrade that owns it, its
-// due period, its attempt ordinal, the card and the terms. Stage-first: held
-// rebills do not block staging here; the action parks on hold.controls/rebills.
+// due period, its attempt ordinal, the card and the terms. Stage-first: limited
+// or readonly writes do not block staging here; the action parks on hold.controls.
 func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.Subscription, admittedAt time.Time, customer uuid.UUID, requestedMethod *uuid.UUID) (collectionQuote, error) {
 	var quote collectionQuote
 	mid, err := merchant.Require(ctx)

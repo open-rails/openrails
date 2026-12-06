@@ -8,8 +8,7 @@ import (
 
 // PendingActionBlocker is one of the merchant's controls that holds a
 // staged action: the cause it waits on (readonly as writes_readonly, limited
-// as writes_limited, rebills_held, destructive_disarmed), as its controls
-// stand now.
+// as writes_limited, destructive_disarmed), as its controls stand now.
 type PendingActionBlocker string
 
 const (
@@ -18,9 +17,6 @@ const (
 	// BlockerLimited: writes are limited, and the action is the system's,
 	// not a person's request or pre-approved.
 	BlockerLimited PendingActionBlocker = "writes_limited"
-	// BlockerRebillsHeld: rebills are held, and the action is a charge
-	// OpenRails initiates.
-	BlockerRebillsHeld PendingActionBlocker = "rebills_held"
 	// BlockerDestructiveDisarmed: destructive actions are disarmed, and the
 	// action is destructive (a provider schedule's stop, a card's delete,
 	// a local subscription end, a reconcile retraction).
@@ -83,7 +79,6 @@ type PendingActionsParams struct {
 // regardless of merchant controls.
 type PendingActionControls struct {
 	Writes           string `json:"writes"`
-	RebillsHeld      bool   `json:"rebills_held"`
 	DestructiveArmed bool   `json:"destructive_armed"`
 	BookArmed        bool   `json:"book_armed"`
 }

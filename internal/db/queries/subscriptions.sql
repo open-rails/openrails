@@ -346,9 +346,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(c
 -- past_due rows whose grace ended with no retry scheduled (provider-billed,
 -- any rail: the provider never said renewed or canceled; or a case network
 -- advice deferred to its next renewal, or a held engine case whose merchant
--- is now armed), and engine
--- collections due. A merchant whose rebills are held has no retry or engine
--- collection due. A row the pass left unchanged is due again at the next pass. Ids only, in id
+-- is now armed), and engine collections due. A row the pass left unchanged is due again at the next pass. Ids only, in id
 -- order after a cursor, so a pass reaches every merchant; due rows run per merchant.
 -- name: ListDueDunningMerchants :many
 -- CROSS-MERCHANT: the merchants with due dunning work (ListDueDunningSubscriptions),

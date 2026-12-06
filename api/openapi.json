@@ -16980,7 +16980,7 @@
           "merchant_config"
         ],
         "operationId": "GetMerchantControls",
-        "description": "GetMerchantControls reads the merchant's operator controls: its provider writes, whether the charges OpenRails initiates are held, whether its destructive actions are armed, and the last change. A new merchant is readonly, rebills held and disarmed.",
+        "description": "GetMerchantControls reads the merchant's operator controls: its provider writes, whether its destructive actions are armed, and the last change. A new merchant is readonly and disarmed.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -28941,9 +28941,6 @@
               "readonly"
             ]
           },
-          "rebills_held": {
-            "type": "boolean"
-          },
           "destructive_armed": {
             "type": "boolean"
           },
@@ -29002,7 +28999,6 @@
         },
         "required": [
           "writes",
-          "rebills_held",
           "destructive_armed",
           "catalog_source",
           "book_armed",
@@ -32136,9 +32132,6 @@
           "writes": {
             "type": "string"
           },
-          "rebills_held": {
-            "type": "boolean"
-          },
           "destructive_armed": {
             "type": "boolean"
           },
@@ -32148,7 +32141,6 @@
         },
         "required": [
           "writes",
-          "rebills_held",
           "destructive_armed",
           "book_armed"
         ]
@@ -32342,7 +32334,6 @@
               "type": "string",
               "enum": [
                 "destructive_disarmed",
-                "rebills_held",
                 "writes_limited",
                 "writes_readonly"
               ]
@@ -37551,16 +37542,6 @@
                   "limited",
                   "readonly"
                 ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "rebills_held": {
-            "oneOf": [
-              {
-                "type": "boolean"
               },
               {
                 "type": "null"

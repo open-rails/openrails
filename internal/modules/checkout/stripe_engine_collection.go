@@ -255,9 +255,6 @@ func (h *SubscriptionCollectionHandler) resendLostStripeSubmission(ctx context.C
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, in); held {
-		return out
-	}
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.resendSubmission(in, attempt))
 	if err != nil {
 		return h.closeChangedResend(ctx, in, p, attempt, err)

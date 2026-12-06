@@ -11,7 +11,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -155,11 +154,6 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		return outcome
 	}
 	submitted := intents.EvidenceString(intent, collectionEvidenceSubmittedAt) != ""
-	if !submitted {
-		if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
-			return out
-		}
-	}
 	if submitted {
 		// Verify this action still owns the invoice before replaying or verifying.
 		var owned bool
@@ -181,9 +175,6 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		// Resumed after a possible submission. Stripe replays its idempotent
 		// sequence; NMI-family rails may only read.
 		if p.Rail == string(models.RailStripe) {
-			if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
-				return out
-			}
 			return h.replayStripe(ctx, intent, p)
 		}
 		return h.Verify(ctx, intent)
@@ -392,9 +383,6 @@ func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.Billin
 		}
 		if blocked, reason := intents.GateExecution(ctx, h.Config, intent.MerchantID, intents.ActingOrigin(intent)); blocked {
 			return intents.Ambiguous("stripe replay deferred: " + reason)
-		}
-		if out, held := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); held {
-			return intents.Ambiguous("stripe replay deferred: " + out.Reason)
 		}
 		// The executor replays through the provider-enforced idempotency key.
 		return intents.Retryable("stripe collection replay through provider idempotency key")

@@ -136,8 +136,8 @@ func (g Merchant) Update(ctx context.Context, params billing.UpdateMerchantConfi
 }
 
 // GetControls reads the merchant's operator controls, never from a cache:
-// its provider writes, whether its rebills are held, whether its
-// destructive actions are armed, and the last change.
+// its provider writes, whether its destructive actions are armed, and the
+// last change.
 func (g Merchant) GetControls(ctx context.Context) (*ops.MerchantControls, error) {
 	return call[*ops.MerchantControls](ctx, g.c, "GET /v1/controls", nil, "", nil)
 }
