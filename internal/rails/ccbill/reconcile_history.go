@@ -22,55 +22,89 @@ const historyDay = 24 * time.Hour
 // pace, reads in one run.
 const historyRunDays = 31
 
+// historyStore abstracts StepHistory's persistence calls so the history loop
+// can be tested directly without requiring a live Postgres instance.
+type historyStore interface {
+	refreshWatermark(ctx context.Context) (time.Time, bool, error)
+	historyMark(ctx context.Context, domain string) (time.Time, bool, error)
+	setHistoryMark(ctx context.Context, domain string, at time.Time) error
+	historyFloor(ctx context.Context) (*time.Time, error)
+	applyHistory(ctx context.Context, rows []ccbillint.DataLinkExportRow, now time.Time) error
+}
+
+type dbHistoryStore struct {
+	database   *db.DB
+	merchantID uuid.UUID
+	psp        uuid.UUID
+}
+
+func (s dbHistoryStore) refreshWatermark(ctx context.Context) (time.Time, bool, error) {
+	at, err := s.database.Gen(ctx).GetPSPRefreshWatermark(ctx, gen.GetPSPRefreshWatermarkParams{MerchantID: s.merchantID, PspID: s.psp})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	return at.UTC(), err == nil, err
+}
+
+func (s dbHistoryStore) historyMark(ctx context.Context, domain string) (time.Time, bool, error) {
+	at, err := s.database.Gen(ctx).GetPSPHistoryMark(ctx, gen.GetPSPHistoryMarkParams{MerchantID: s.merchantID, PspID: s.psp, EventDomain: domain})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	return at.UTC(), err == nil, err
+}
+
+func (s dbHistoryStore) setHistoryMark(ctx context.Context, domain string, at time.Time) error {
+	return s.database.Gen(ctx).UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{MerchantID: s.merchantID, PspID: s.psp, EventDomain: domain, WatermarkAt: at})
+}
+
+func (s dbHistoryStore) historyFloor(ctx context.Context) (*time.Time, error) {
+	return historyFloor(ctx, s.database.Gen(ctx), s.merchantID, s.psp)
+}
+
+func (s dbHistoryStore) applyHistory(ctx context.Context, rows []ccbillint.DataLinkExportRow, now time.Time) error {
+	return ApplyHistory(ctx, s.database, s.merchantID, s.psp, rows, now)
+}
+
 // StepHistory reads the PSP's next days of DataLink history back from its
 // cursor and applies them. It answers when to read again: zero once the
 // history is read back to what waits, or nothing waits.
 func StepHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUID, dl *ccbillint.DataLinkClient, now time.Time) (time.Duration, error) {
-	q := database.Gen(ctx)
+	return stepHistory(ctx, dbHistoryStore{database: database, merchantID: merchantID, psp: psp}, dl, now)
+}
+
+func stepHistory(ctx context.Context, store historyStore, dl *ccbillint.DataLinkClient, now time.Time) (time.Duration, error) {
 	now = now.UTC().Truncate(time.Second)
 	if dl.Paced() {
-		at, err := q.GetPSPRefreshWatermark(ctx, gen.GetPSPRefreshWatermarkParams{MerchantID: merchantID, PspID: psp})
+		at, ok, err := store.refreshWatermark(ctx)
 		switch {
-		case err == nil && now.Sub(at) > historyDay:
-			return ccbillint.DataLinkInterval, nil // current state first
-		case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
 			return 0, err
+		case ok && now.Sub(at) > historyDay:
+			return ccbillint.DataLinkInterval, nil // current state first
 		}
-	}
-	mark := func(domain string) (time.Time, bool, error) {
-		at, err := q.GetPSPHistoryMark(ctx, gen.GetPSPHistoryMarkParams{MerchantID: merchantID, PspID: psp, EventDomain: domain})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return time.Time{}, false, nil
-		}
-		return at.UTC(), err == nil, err
-	}
-	setMark := func(domain string, at time.Time) error {
-		return q.UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{MerchantID: merchantID, PspID: psp, EventDomain: domain, WatermarkAt: at})
 	}
 	for read := 0; ; read++ {
-		floor, err := historyFloor(ctx, q, merchantID, psp)
+		floor, err := store.historyFloor(ctx)
 		if err != nil || floor == nil {
 			return 0, err
 		}
-		cursor, started, err := mark(reconcile.HistoryCursor)
+		cursor, started, err := store.historyMark(ctx, reconcile.HistoryCursor)
 		if err != nil {
 			return 0, err
 		}
 		if !started {
 			// The read begins now: DataLink's history is answered to here.
 			cursor = now
-			if err := setMark(reconcile.HistoryRows, now); err != nil {
+			if err := store.setHistoryMark(ctx, reconcile.HistoryRows, now); err != nil {
 				return 0, err
 			}
 		}
-		answered, _, err := mark(reconcile.HistoryRows)
+		answered, _, err := store.historyMark(ctx, reconcile.HistoryRows)
 		if err != nil {
 			return 0, err
 		}
-		end := answered.Add(-reconcile.HistoryQuiet) // where DataLink's history ends
-		if floor.Before(end) {
-			*floor = end
-		}
+		*floor = effectiveHistoryFloor(*floor, answered)
 		if !cursor.After(*floor) {
 			return 0, nil
 		}
@@ -88,15 +122,15 @@ func StepHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUID
 		if err != nil {
 			return 0, fmt.Errorf("ccbill history [%s, %s): %w", from.Format(time.RFC3339), cursor.Format(time.RFC3339), err)
 		}
-		if err := ApplyHistory(ctx, database, merchantID, psp, rows, now); err != nil {
+		if err := store.applyHistory(ctx, rows, now); err != nil {
 			return 0, err
 		}
 		if len(rows) > 0 {
-			if err := setMark(reconcile.HistoryRows, from); err != nil {
+			if err := store.setHistoryMark(ctx, reconcile.HistoryRows, from); err != nil {
 				return 0, err
 			}
 		}
-		if err := setMark(reconcile.HistoryCursor, from); err != nil {
+		if err := store.setHistoryMark(ctx, reconcile.HistoryCursor, from); err != nil {
 			return 0, err
 		}
 		if dl.Paced() {
@@ -105,17 +139,30 @@ func StepHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUID
 	}
 }
 
+// effectiveHistoryFloor combines the waiting floor, quiet-history bound, and
+// reconcile.HistoryFloor so StepHistory never walks earlier than HistoryFloor.
+func effectiveHistoryFloor(floor, answered time.Time) time.Time {
+	end := answered.Add(-reconcile.HistoryQuiet) // where DataLink's history ends
+	if floor.Before(end) {
+		floor = end
+	}
+	if floor.Before(reconcile.HistoryFloor) {
+		floor = reconcile.HistoryFloor
+	}
+	return floor
+}
+
 // historyFloor is how far back the PSP's history is read while something
 // waits: a day before the earliest known start still waiting for its price,
-// or, while a start is unknown, no bound but the end of DataLink's history
-// (the zero time). Nil when nothing waits.
+// or, while a start is unknown, bounded by reconcile.HistoryFloor. Nil when
+// nothing waits.
 func historyFloor(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID) (*time.Time, error) {
 	unknownStart, err := q.CCBillHistoryWaitsForStart(ctx, gen.CCBillHistoryWaitsForStartParams{MerchantID: merchantID, PspID: psp})
 	if err != nil {
 		return nil, err
 	}
 	if unknownStart {
-		return &time.Time{}, nil
+		return boundedHistoryFloor(true, nil), nil
 	}
 	earliest, err := q.CCBillHistoryFloor(ctx, gen.CCBillHistoryFloorParams{MerchantID: merchantID, PspID: psp})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -124,6 +171,22 @@ func historyFloor(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID
 	if err != nil {
 		return nil, err
 	}
+	return boundedHistoryFloor(false, earliest), nil
+}
+
+// boundedHistoryFloor computes the earliest timestamp CCBill history should
+// walk back to, capped at reconcile.HistoryFloor.
+func boundedHistoryFloor(unknownStart bool, earliest *time.Time) *time.Time {
+	if unknownStart {
+		floor := reconcile.HistoryFloor
+		return &floor
+	}
+	if earliest == nil || earliest.IsZero() {
+		return nil
+	}
 	floor := earliest.UTC().Add(-historyDay).Truncate(time.Second)
-	return &floor, nil
+	if floor.Before(reconcile.HistoryFloor) {
+		floor = reconcile.HistoryFloor
+	}
+	return &floor
 }

@@ -539,11 +539,11 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		// The job ended (a shutdown): no read failed, and its rows stay due.
 		return nil, err
 	}
-	for _, err := range append([]error{unread, chargeErr}, readErrs(reads)...) {
-		if _, ok := BackoffUntil(err); ok {
-			// Nothing of the batch is settled or deferred: its rows stay due.
-			return nil, err
-		}
+	if err := batchBackoffError(append([]error{unread, chargeErr}, readErrs(reads)...), func(err error) {
+		recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+	}); err != nil {
+		// Nothing of the batch is settled or deferred: its rows stay due.
+		return nil, err
 	}
 	if unread != nil {
 		return nil, v.unreadBatch(ctx, mid, psp, due, now, mode, unread)
@@ -625,6 +625,9 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		}
 		for id, err := range undecided {
 			if _, ok := BackoffUntil(err); ok {
+				if isCredentialsRefused(err) {
+					recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+				}
 				return nil, err
 			}
 			delete(settled, id)
@@ -950,4 +953,20 @@ func BackoffUntil(err error) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return b.BackoffUntil(), true
+}
+
+// batchBackoffError returns the first error in errs carrying a provider backoff.
+// When that backoff is also a credentials refusal (e.g. CCBill auth-lockout
+// circuit breaker), onCredentialsRefused runs first so the PSP transitions to
+// credentials_refused and fires unavailability alerts while rows remain due.
+func batchBackoffError(errs []error, onCredentialsRefused func(error)) error {
+	for _, err := range errs {
+		if _, ok := BackoffUntil(err); ok {
+			if isCredentialsRefused(err) && onCredentialsRefused != nil {
+				onCredentialsRefused(err)
+			}
+			return err
+		}
+	}
+	return nil
 }

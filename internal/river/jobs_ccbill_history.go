@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 	"github.com/riverqueue/river"
 
@@ -52,7 +53,14 @@ func (w *CCBillHistoryWorker) Work(ctx context.Context, job *river.Job[reconcile
 		})
 		return err
 	})
+	return ccbillHistoryOutcome(mid, psp, wait, err, w.Clock.Now())
+}
+
+func ccbillHistoryOutcome(mid, psp uuid.UUID, wait time.Duration, err error, now time.Time) error {
 	if err != nil {
+		if until, ok := reconcile.BackoffUntil(err); ok {
+			return river.JobSnooze(max(until.Sub(now), time.Second))
+		}
 		return fmt.Errorf("ccbill history: merchant %s psp %s: %w", mid, psp, err)
 	}
 	if wait > 0 {

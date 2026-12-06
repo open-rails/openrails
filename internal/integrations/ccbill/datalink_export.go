@@ -1,6 +1,7 @@
 package ccbill
 
 import (
+	"bufio"
 	"context"
 	"encoding/csv"
 	"fmt"
@@ -198,28 +199,24 @@ func (c *DataLinkClient) FetchTransactionExport(ctx context.Context, start, end 
 		formData.Set("transactionTypes", strings.Join(names, ","))
 		formData.Set("startTime", window[0].In(dataLinkLocation).Format(dataLinkTimeFormat))
 		formData.Set("endTime", window[1].In(dataLinkLocation).Format(dataLinkTimeFormat))
-		content, err := c.fetchDataLink(ctx, formData)
-		if err != nil {
+		if err := c.streamDataLink(ctx, formData, func(br *bufio.Reader) error {
+			parsed, err := parseDataLinkExportCSVReader(br)
+			if err != nil {
+				return err
+			}
+			rows = append(rows, parsed...)
+			return nil
+		}); err != nil {
 			return nil, err
 		}
-		parsed, err := parseDataLinkExportCSV(content)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, parsed...)
 	}
 	return rows, nil
 }
 
-// parseDataLinkExportCSV decodes a transaction-export response body. An empty
-// body (no events in the window) yields zero rows.
-func parseDataLinkExportCSV(content string) ([]DataLinkExportRow, error) {
-	content = strings.TrimSpace(content)
-	if content == "" {
-		return nil, nil
-	}
-
-	reader := csv.NewReader(strings.NewReader(content))
+// parseDataLinkExportCSVReader decodes a transaction-export CSV stream. An
+// empty stream (no events in the window) yields zero rows.
+func parseDataLinkExportCSVReader(r io.Reader) ([]DataLinkExportRow, error) {
+	reader := csv.NewReader(r)
 	reader.FieldsPerRecord = -1
 
 	var rows []DataLinkExportRow
@@ -231,7 +228,7 @@ func parseDataLinkExportCSV(content string) ([]DataLinkExportRow, error) {
 		if err != nil {
 			return nil, fmt.Errorf("reading datalink export CSV: %w", err)
 		}
-		if len(record) == 0 {
+		if len(record) == 0 || (len(record) == 1 && strings.TrimSpace(record[0]) == "") {
 			continue
 		}
 		rows = append(rows, DataLinkExportRow{

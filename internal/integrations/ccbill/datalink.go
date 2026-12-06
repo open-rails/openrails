@@ -1,6 +1,8 @@
 package ccbill
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/csv"
 	"fmt"
@@ -32,11 +34,18 @@ type DataLinkClient struct {
 	Pacing     Pacing
 	HTTPClient *http.Client
 	Log        *slog.Logger
+
+	// Optional per-client test seams; zero values use package defaults.
+	smsTimeout       time.Duration
+	smsMinSpacing    time.Duration
+	maxResponseBytes int64
 }
 
-const defaultDataLinkBaseURL = "https://datalink.ccbill.com"
-
-const maxDataLinkResponseBytes = 25 << 20
+const (
+	defaultDataLinkBaseURL       = "https://datalink.ccbill.com"
+	maxDataLinkResponseBytes     = 256 << 20
+	maxDataLinkErrorSnippetBytes = 64 << 10
+)
 
 type CCBillRecord struct {
 	SubscriptionID string     `json:"subscription_id"`
@@ -60,42 +69,102 @@ func NewDataLinkClient(logger *slog.Logger, cfg *config.CCBillConfig) *DataLinkC
 		Password:     cfg.DataLinkPassword,
 		DevMode:      cfg.Sandbox,
 		HTTPClient: &http.Client{
-			Timeout: 15 * time.Minute,
+			Timeout:       15 * time.Minute,
+			CheckRedirect: noRedirect,
 		},
 		Log: logger,
 	}
+}
+
+func (c *DataLinkClient) log() *slog.Logger {
+	if c.Log != nil {
+		return c.Log
+	}
+	return slog.New(slog.DiscardHandler)
+}
+
+func (c *DataLinkClient) dataLinkMaxBytes() int64 {
+	if c.maxResponseBytes > 0 {
+		return c.maxResponseBytes
+	}
+	return maxDataLinkResponseBytes
 }
 
 func (c *DataLinkClient) FetchActiveMembers(ctx context.Context) ([]CCBillRecord, error) {
 	formData := url.Values{}
 	formData.Set("transactionTypes", "ACTIVEMEMBERS")
 
-	content, err := c.fetchDataLink(ctx, formData)
+	var records []CCBillRecord
+	err := c.streamDataLink(ctx, formData, func(br *bufio.Reader) error {
+		const wantPrefix = `"ACTIVEMEMBERS"`
+		prefix, peekErr := br.Peek(len(wantPrefix))
+		if peekErr != nil && peekErr != io.EOF {
+			return fmt.Errorf("reading response body: %w", peekErr)
+		}
+		if string(prefix) != wantPrefix {
+			c.log().ErrorContext(ctx, "Invalid response format from CCBill", "prefix_length", len(prefix))
+			return fmt.Errorf("invalid response format from CCBill: expected ACTIVEMEMBERS data")
+		}
+		var err error
+		records, err = c.processCSVReader(ctx, br)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(content) == "" {
-		return nil, nil // no active members
-	}
-
-	if !strings.HasPrefix(content, `"ACTIVEMEMBERS"`) {
-		c.Log.ErrorContext(ctx, "Invalid response format from CCBill", "response_length", len(content))
-		return nil, fmt.Errorf("invalid response format from CCBill: expected ACTIVEMEMBERS data")
-	}
-
-	return c.ProcessCSVData(ctx, content)
+	return records, nil
 }
 
-// fetchDataLink POSTs a DataLink request to /data/main.cgi with the shared
-// auth/test-mode form fields merged in, retries transient failures, and
-// returns the raw response body after rejecting error payloads. extra carries
-// the report-specific fields (transactionTypes, startTime, endTime, ...).
+// boundedReader wraps an io.Reader with a strict byte ceiling, surfacing a
+// descriptive error as soon as the stream exceeds limit bytes.
+type boundedReader struct {
+	r     io.Reader
+	limit int64
+	read  int64
+	over  bool
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if b.over {
+		return 0, b.limitErr()
+	}
+	rem := b.limit - b.read
+	if rem == 0 {
+		var probe [1]byte
+		n, err := b.r.Read(probe[:])
+		if n > 0 {
+			b.over = true
+			return 0, b.limitErr()
+		}
+		return 0, err
+	}
+	if int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	n, err := b.r.Read(p)
+	b.read += int64(n)
+	return n, err
+}
+
+func (b *boundedReader) limitErr() error {
+	return fmt.Errorf("ccbill datalink response exceeded %d bytes", b.limit)
+}
+
+// streamDataLink POSTs a DataLink request to /data/main.cgi with the shared
+// auth/test-mode form fields merged in, retries transient failures, rejects
+// error payloads, and streams the bounded response body directly to parse
+// without buffering large CSV exports into memory. extra carries the
+// report-specific fields (transactionTypes, startTime, endTime, ...).
 //
 // A live account's request first takes the account's hourly slot, or fails
 // with a PacedError naming when it opens, and is sent once: a retry would be
 // another request. CCBill refusing one for coming within the hour is a
 // PacedError too.
-func (c *DataLinkClient) fetchDataLink(ctx context.Context, extra url.Values) (string, error) {
+func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, parse func(*bufio.Reader) error) error {
+	if until, wait, locked := c.authLockout(ctx); locked {
+		return &AuthLockoutError{Until: until, Wait: wait}
+	}
+
 	apiURL := fmt.Sprintf("%s/data/main.cgi", c.BaseURL)
 
 	formData := url.Values{}
@@ -121,13 +190,14 @@ func (c *DataLinkClient) fetchDataLink(ctx context.Context, extra url.Values) (s
 	slot := c.now().Add(DataLinkInterval)
 	if c.Paced() {
 		if slot, err = c.claimSlot(ctx); err != nil {
-			return "", err
+			return err
 		}
 		maxRetries = 1
 	}
 
+	client := c.noRedirectHTTPClient()
 	for tries := 1; tries <= maxRetries; tries++ {
-		c.Log.DebugContext(ctx, "Requesting data from CCBill DataLink API (POST)", "try", tries, "endpoint", apiURL)
+		c.log().DebugContext(ctx, "Requesting data from CCBill DataLink API (POST)", "try", tries, "endpoint", apiURL)
 		// A request's first failure warns; its retries are debug.
 		retryLevel := slog.LevelDebug
 		if tries == 1 {
@@ -137,21 +207,21 @@ func (c *DataLinkClient) fetchDataLink(ctx context.Context, extra url.Values) (s
 		var req *http.Request
 		req, err = http.NewRequestWithContext(ctx, "POST", apiURL, strings.NewReader(formData.Encode()))
 		if err != nil {
-			return "", fmt.Errorf("creating request: %w", err)
+			return fmt.Errorf("creating request: %w", err)
 		}
 
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("User-Agent", "OpenRails/1.0")
 
-		resp, err = c.HTTPClient.Do(req)
+		resp, err = client.Do(req)
 		if err != nil {
-			c.Log.Log(ctx, retryLevel, "Request failed", "try", tries, logx.Err(err))
+			c.log().Log(ctx, retryLevel, "Request failed", "try", tries, logx.Err(err))
 
 			if tries == maxRetries {
-				return "", fmt.Errorf("failed after %d retries: %w: %w", maxRetries, transient.ErrUnavailable, err)
+				return fmt.Errorf("failed after %d retries: %w: %w", maxRetries, transient.ErrUnavailable, err)
 			}
 			if err := sleepWithContext(ctx, time.Duration(tries)*time.Second); err != nil {
-				return "", err
+				return err
 			}
 			continue
 		}
@@ -162,54 +232,93 @@ func (c *DataLinkClient) fetchDataLink(ctx context.Context, extra url.Values) (s
 
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			resp.Body.Close()
-			return "", fmt.Errorf("%w: status %d", ErrDataLinkAuth, resp.StatusCode)
+			authErr := fmt.Errorf("%w: status %d", ErrDataLinkAuth, resp.StatusCode)
+			return c.recordAndWrapAuthFailure(ctx, authErr, false)
 		}
 
-		c.Log.Log(ctx, retryLevel, "Non-200 response from CCBill", "status_code", resp.StatusCode, "try", tries)
+		c.log().Log(ctx, retryLevel, "Non-200 response from CCBill", "status_code", resp.StatusCode, "try", tries)
 
 		if tries == maxRetries {
 			resp.Body.Close()
 			if transient.Status(resp.StatusCode) {
-				return "", fmt.Errorf("failed after %d retries, last status: %d: %w", maxRetries, resp.StatusCode, transient.ErrUnavailable)
+				return fmt.Errorf("failed after %d retries, last status: %d: %w", maxRetries, resp.StatusCode, transient.ErrUnavailable)
 			}
-			return "", fmt.Errorf("failed after %d retries, last status: %d", maxRetries, resp.StatusCode)
+			return fmt.Errorf("failed after %d retries, last status: %d", maxRetries, resp.StatusCode)
 		}
 		resp.Body.Close()
 		if err := sleepWithContext(ctx, time.Duration(tries)*time.Second); err != nil {
-			return "", err
+			return err
 		}
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDataLinkResponseBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("reading response body: %w", err)
-	}
-	if len(body) > maxDataLinkResponseBytes {
-		return "", fmt.Errorf("ccbill datalink response exceeded %d bytes", maxDataLinkResponseBytes)
-	}
+	bounded := &boundedReader{r: resp.Body, limit: c.dataLinkMaxBytes()}
+	br := bufio.NewReaderSize(bounded, 32*1024)
 
-	content := string(body)
+	first, peekErr := br.Peek(1)
+	if len(first) == 0 {
+		if peekErr == io.EOF {
+			return nil // empty response
+		}
+		if bounded.over {
+			return bounded.limitErr()
+		}
+		return fmt.Errorf("reading response body: %w", peekErr)
+	}
 
 	// CCBill errors arrive as plain text; CSV data starts with a quote.
-	if lower := strings.ToLower(content); !strings.HasPrefix(content, `"`) {
+	if first[0] != '"' {
+		snippet, err := io.ReadAll(io.LimitReader(br, maxDataLinkErrorSnippetBytes))
+		if err != nil {
+			if bounded.over {
+				return bounded.limitErr()
+			}
+			return fmt.Errorf("reading response body: %w", err)
+		}
+		if bounded.over {
+			return bounded.limitErr()
+		}
+		lower := strings.ToLower(string(snippet))
+		trimmedLower := strings.TrimSpace(lower)
 		if strings.Contains(lower, "within the last 60 minutes") {
-			return "", &PacedError{Until: slot, Wait: slot.Sub(c.now())}
+			return &PacedError{Until: slot, Wait: slot.Sub(c.now())}
 		}
-		if strings.Contains(lower, "authentication failed") || strings.Contains(lower, "access denied") {
-			return "", fmt.Errorf("%w: it answered an authentication error", ErrDataLinkAuth)
+		if strings.Contains(lower, "authentication failed") ||
+			strings.Contains(lower, "access denied") ||
+			strings.Contains(lower, "invalid username") {
+			authErr := fmt.Errorf("%w: it answered an authentication error", ErrDataLinkAuth)
+			return c.recordAndWrapAuthFailure(ctx, authErr, false)
 		}
-		if strings.HasPrefix(lower, "error") || strings.HasPrefix(lower, "invalid") {
-			c.Log.ErrorContext(ctx, "Error response from CCBill", "response_length", len(content))
-			return "", fmt.Errorf("ccbill api returned an error payload")
+		if strings.HasPrefix(trimmedLower, "error") || strings.HasPrefix(trimmedLower, "invalid") {
+			c.log().ErrorContext(ctx, "Error response from CCBill", "response_length", len(snippet))
+			return fmt.Errorf("ccbill api returned an error payload")
 		}
+		if trimmedLower == "" {
+			if rest, err := br.Peek(1); len(rest) == 0 && err == io.EOF {
+				return nil // whitespace-only empty response
+			}
+		}
+		br = bufio.NewReaderSize(io.MultiReader(bytes.NewReader(snippet), br), 32*1024)
 	}
 
-	return content, nil
+	if err := parse(br); err != nil {
+		if bounded.over {
+			return bounded.limitErr()
+		}
+		return err
+	}
+	if bounded.over {
+		return bounded.limitErr()
+	}
+	return nil
 }
 
 func (c *DataLinkClient) ProcessCSVData(ctx context.Context, csvData string) ([]CCBillRecord, error) {
-	reader := csv.NewReader(strings.NewReader(csvData))
+	return c.processCSVReader(ctx, strings.NewReader(csvData))
+}
+
+func (c *DataLinkClient) processCSVReader(ctx context.Context, r io.Reader) ([]CCBillRecord, error) {
+	reader := csv.NewReader(r)
 	reader.Comma = ','
 	reader.Comment = 0
 	reader.FieldsPerRecord = -1
@@ -246,9 +355,9 @@ func (c *DataLinkClient) ProcessCSVData(ctx context.Context, csvData string) ([]
 		records = append(records, ccbillRecord)
 	}
 
-	c.Log.DebugContext(ctx, "Completed CSV processing", "total_records", recordNumber, "parsed_records", len(records), "skipped_records", skippedRecords)
+	c.log().DebugContext(ctx, "Completed CSV processing", "total_records", recordNumber, "parsed_records", len(records), "skipped_records", skippedRecords)
 	if skippedRecords > 0 {
-		c.Log.WarnContext(ctx, "CSV records skipped", "skipped_records", skippedRecords, "total_records", recordNumber, "first_record_number", firstSkipped, "first_reason", skipReason)
+		c.log().WarnContext(ctx, "CSV records skipped", "skipped_records", skippedRecords, "total_records", recordNumber, "first_record_number", firstSkipped, "first_reason", skipReason)
 		return nil, fmt.Errorf("ccbill datalink response contained %d skipped records", skippedRecords)
 	}
 

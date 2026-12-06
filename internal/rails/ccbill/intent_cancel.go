@@ -46,16 +46,18 @@ type CCBillCancelAdapter struct {
 	Rails railresolve.Source
 	// DataLinkBaseURL overrides the DataLink endpoint (test seam).
 	DataLinkBaseURL string
-	Clock           clockwork.Clock
-	Log             *slog.Logger
+	// Pacing shares DataLink lockout/slot state across replicas.
+	Pacing ccbillint.Pacing
+	Clock  clockwork.Clock
+	Log    *slog.Logger
 }
 
-func NewCCBillCancelAdapter(d *db.DB, rails railresolve.Source, clock clockwork.Clock, dataLinkBaseURL string) *CCBillCancelAdapter {
+func NewCCBillCancelAdapter(d *db.DB, rails railresolve.Source, clock clockwork.Clock, dataLinkBaseURL string, pacing ccbillint.Pacing) *CCBillCancelAdapter {
 	var log *slog.Logger
 	if d != nil {
 		log = d.Log
 	}
-	return &CCBillCancelAdapter{DB: d, Rails: rails, DataLinkBaseURL: dataLinkBaseURL, Clock: clock, Log: log}
+	return &CCBillCancelAdapter{DB: d, Rails: rails, DataLinkBaseURL: dataLinkBaseURL, Pacing: pacing, Clock: clock, Log: log}
 }
 
 var _ intents.ProviderCancelAdapter = (*CCBillCancelAdapter)(nil)
@@ -80,7 +82,7 @@ func (h *CCBillCancelAdapter) CheckRelevance(ctx context.Context, intent gen.Bil
 }
 
 func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
-	client, err := dataLinkForMerchant(ctx, h.Log, controls.View{DB: h.DB}.Posture(ctx, intent.MerchantID).ReadOnly(), h.Rails, h.DataLinkBaseURL)
+	client, err := dataLinkForMerchant(ctx, h.Log, controls.View{DB: h.DB}.Posture(ctx, intent.MerchantID).ReadOnly(), h.Rails, h.DataLinkBaseURL, h.Pacing)
 	if err != nil {
 		return intents.ParkedBeforeEffect("ccbill rail not armable (fail closed): " + err.Error())
 	}
@@ -149,7 +151,7 @@ func (h *CCBillCancelAdapter) stopped(ctx context.Context, intent gen.BillingAct
 // cancel (whenever it happened) is done; still-rebilling means it definitely
 // has not happened and the executor may retry.
 func (h *CCBillCancelAdapter) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
-	client, cerr := dataLinkForMerchant(ctx, h.Log, true, h.Rails, h.DataLinkBaseURL)
+	client, cerr := dataLinkForMerchant(ctx, h.Log, true, h.Rails, h.DataLinkBaseURL, h.Pacing)
 	if cerr != nil {
 		return intents.Ambiguous("ccbill rail not armable; cannot verify: " + cerr.Error())
 	}
