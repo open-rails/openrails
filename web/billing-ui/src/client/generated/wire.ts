@@ -1473,6 +1473,30 @@ export type Meter = {
   updated_at: string
 }
 
+export type MeterQueryResult = {
+  meter_key: string
+  event_type: string
+  aggregation: "count" | "latest" | "max" | "min" | "sum" | "unique_count"
+  unit: string
+  from: string
+  to: string
+  timezone: string
+  interval?: "day" | "hour" | "month" | "week"
+  group_by: string[]
+  data: MeterQueryRow[]
+  has_more: boolean
+  next_cursor: string | null
+}
+
+export type MeterQueryRow = {
+  window_start?: string
+  window_end?: string
+  customer_id?: string
+  dimensions: Record<string, string> | null
+  value: string
+  event_count: number
+}
+
 export type MeteredPrice = {
   meter: string
   filter?: Record<string, string[]>
@@ -2260,6 +2284,19 @@ export type PublicMerchant = {
 export type Quantity = {
   min: number
   max: number
+}
+
+export type QueryMeterParams = {
+  customer_id?: string
+  customer_key?: string
+  from?: string
+  to?: string
+  interval?: "day" | "hour" | "month" | "week"
+  timezone?: string
+  group_by?: string[]
+  filter?: Record<string, string[]>
+  limit?: number
+  cursor?: string
 }
 
 export type QueryMetricsBatchParams = {

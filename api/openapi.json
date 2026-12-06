@@ -8637,6 +8637,81 @@
         ]
       }
     },
+    "/v1/meters/{key}/query": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "QueryMeter",
+        "description": "QueryMeter aggregates a meter's deduplicated raw usage events over [From, To), grouped by any subset of the meter's declared dimensions (plus optional customer_id), filtered by declared dimensions or customer, and optionally bucketed by Interval on Timezone's calendar. Reads reach back as far as the deployment keeps raw usage events (billing.CodeUsageEventsExpired); more than billing.MaxUsageBuckets buckets is refused (billing.CodeTooManyBuckets).",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryMeterParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeterQueryResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:usage:read",
+          "root": "root:usage:read"
+        },
+        "x-openrails-event-store": true,
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "resource_not_found",
+          "too_many_buckets",
+          "usage_events_expired"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request",
+          "event_store"
+        ]
+      }
+    },
     "/v1/usage/events": {
       "post": {
         "tags": [
@@ -23327,6 +23402,130 @@
           "updated_at"
         ]
       },
+      "MeterQueryResult": {
+        "type": "object",
+        "properties": {
+          "meter_key": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "aggregation": {
+            "type": "string",
+            "enum": [
+              "count",
+              "latest",
+              "max",
+              "min",
+              "sum",
+              "unique_count"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "interval": {
+            "type": "string",
+            "enum": [
+              "day",
+              "hour",
+              "month",
+              "week"
+            ]
+          },
+          "group_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeterQueryRow"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "meter_key",
+          "event_type",
+          "aggregation",
+          "unit",
+          "from",
+          "to",
+          "timezone",
+          "group_by",
+          "data",
+          "has_more",
+          "next_cursor"
+        ]
+      },
+      "MeterQueryRow": {
+        "type": "object",
+        "properties": {
+          "window_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "window_end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "dimensions": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "event_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dimensions",
+          "value",
+          "event_count"
+        ]
+      },
       "MeteredPrice": {
         "type": "object",
         "properties": {
@@ -27587,6 +27786,58 @@
           "min",
           "max"
         ]
+      },
+      "QueryMeterParams": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "customer_key": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "interval": {
+            "type": "string",
+            "enum": [
+              "day",
+              "hour",
+              "month",
+              "week"
+            ]
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "group_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filter": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "cursor": {
+            "type": "string"
+          }
+        }
       },
       "QueryMetricsBatchParams": {
         "type": "object",

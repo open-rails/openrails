@@ -252,6 +252,17 @@ func (s *Store) RequireEventsKept(now, from time.Time) error {
 	return nil
 }
 
+// RequireMeterEventsKept refuses a meter dimension query whose window starts
+// before raw usage event retention: 400 usage_events_expired.
+func (s *Store) RequireMeterEventsKept(now, from time.Time) error {
+	if kept := now.UTC().Add(-s.EventsKept()); from.Before(kept) {
+		return apperr.New(http.StatusBadRequest, billing.CodeUsageEventsExpired,
+			fmt.Sprintf("meter queries read raw usage events, kept %d days: from must be %s or later",
+				s.eventsKept, kept.Format(time.RFC3339))).WithParam("from")
+	}
+	return nil
+}
+
 // DormantUsage is the config.invalid subject a merchant's dormant usage
 // catalog opens on a deployment without an event store: meters and limits
 // that serve nothing until one is attached, or a document without them
