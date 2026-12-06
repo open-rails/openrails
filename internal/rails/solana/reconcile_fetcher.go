@@ -3,6 +3,7 @@ package solana
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -120,15 +121,22 @@ type Fetcher struct {
 	// MerchantWallet is the PSP's account_id (the receiving wallet) the
 	// wallet scan walks. reconcile.FetchParams.AccountID overrides.
 	MerchantWallet string
-	// SignatureLimit bounds the per-subscription signature listing (default 50).
+	// SignatureLimit is the per-page size for per-subscription signature
+	// listings (default 100, RPC max 1000).
 	SignatureLimit int
+	// SignatureCap bounds total signatures walked per subscription PDA in a
+	// single fetch before flagging truncation (default 1000).
+	SignatureCap int
 	// mintDecimalsCache memoizes on-chain mint decimals for this fetcher's
 	// lifetime; mint decimals are immutable.
 	mintDecimalsCache map[string]int
 	// WalletScanPageSize / WalletScanCap bound the wallet signature walk
-	// (defaults 200 / 1000 signatures per window).
+	// (defaults 1000 per page / 10000 signatures per window).
 	WalletScanPageSize int
 	WalletScanCap      int
+	// WalletScanTxCap bounds total GetTransaction calls made by the merchant
+	// wallet scan per window (default 500) even under memo spam.
+	WalletScanTxCap int
 	// Now returns the current time; overridable in tests (nil uses time.Now).
 	Now func() time.Time
 	Log *slog.Logger
@@ -138,6 +146,13 @@ type Fetcher struct {
 // subscription source.
 func NewFetcher(logger *slog.Logger, rpc *solanaint.RPCClient, source SubscriptionSource) *Fetcher {
 	return &Fetcher{RPC: rpc, Source: source, Log: logger}
+}
+
+func (f *Fetcher) log() *slog.Logger {
+	if f != nil && f.Log != nil {
+		return f.Log
+	}
+	return slog.New(slog.DiscardHandler)
 }
 
 func (f *Fetcher) Name() string { return string(reconcile.ProviderSolana) }
@@ -152,25 +167,48 @@ func (f *Fetcher) Capabilities() reconcile.Capabilities {
 	}
 }
 
-func (f *Fetcher) signatureLimit() int {
+const (
+	solanaMaxSignaturesPage   = 1000
+	defaultSignaturePageSize  = 100
+	defaultSignatureCap       = 1000
+	defaultWalletScanPageSize = 1000
+	defaultWalletScanCap      = 10_000
+	defaultWalletScanTxCap    = 500
+)
+
+func (f *Fetcher) signaturePageSize() int {
 	if f.SignatureLimit > 0 {
-		return f.SignatureLimit
+		return min(f.SignatureLimit, solanaMaxSignaturesPage)
 	}
-	return 50
+	return defaultSignaturePageSize
+}
+
+func (f *Fetcher) signatureCap() int {
+	if f.SignatureCap > 0 {
+		return f.SignatureCap
+	}
+	return max(defaultSignatureCap, f.signaturePageSize())
 }
 
 func (f *Fetcher) walletScanPageSize() int {
 	if f.WalletScanPageSize > 0 {
-		return f.WalletScanPageSize
+		return min(f.WalletScanPageSize, solanaMaxSignaturesPage)
 	}
-	return 200
+	return defaultWalletScanPageSize
 }
 
 func (f *Fetcher) walletScanCap() int {
 	if f.WalletScanCap > 0 {
 		return f.WalletScanCap
 	}
-	return 1000
+	return defaultWalletScanCap
+}
+
+func (f *Fetcher) walletScanTxCap() int {
+	if f.WalletScanTxCap > 0 {
+		return f.WalletScanTxCap
+	}
+	return defaultWalletScanTxCap
 }
 
 func (f *Fetcher) dueWindowLead() time.Duration {
@@ -188,6 +226,10 @@ func (f *Fetcher) now() time.Time {
 }
 
 func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*reconcile.RemoteSnapshot, error) {
+	// Mark all reconciliation RPC reads as bulk so they use dedicated pacing
+	// and never cool live checkout/renewal endpoints on HTTP 429.
+	ctx = solanaint.Bulk(ctx)
+
 	now := f.now()
 	if !params.ObservedAt.IsZero() {
 		now = params.ObservedAt.UTC()
@@ -221,7 +263,9 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 	}
 
 	known := make(map[string]struct{}, len(refs))
-	emittedSigs := map[string]struct{}{}
+	var dueRefs []SubscriptionRef
+	var duePDAs []solanago.PublicKey
+	var duePlanPDAs []string
 	for _, ref := range refs {
 		// Marked known before the due-window skip: a ref not read this tick is
 		// still locally-known, so the discovery lane must not re-surface it as
@@ -238,20 +282,45 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 				continue // outside the due window this tick
 			}
 		}
-
-		sub, err := f.fetchSubscription(ctx, ref, planCache, now)
+		subPDA, err := solanago.PublicKeyFromBase58(ref.SubscriptionPDA)
 		if err != nil {
+			return nil, fmt.Errorf("solana: invalid subscription PDA %q: %w", ref.SubscriptionPDA, err)
+		}
+		dueRefs = append(dueRefs, ref)
+		duePDAs = append(duePDAs, subPDA)
+		if p := strings.TrimSpace(ref.PlanPDA); p != "" {
+			duePlanPDAs = append(duePlanPDAs, p)
+		}
+	}
+
+	emittedSigs := map[string]struct{}{}
+	anyTruncated := false
+	if len(dueRefs) > 0 {
+		// Batch-read all due subscription PDAs (chunked at 100 per RPC call)
+		// instead of 1-by-1 getAccountInfo loops.
+		subDatas, err := f.RPC.GetMultipleAccounts(ctx, duePDAs)
+		if err != nil {
+			return nil, fmt.Errorf("solana: read subscription accounts (%d): %w", len(duePDAs), err)
+		}
+		if err := f.prefetchPlans(ctx, duePlanPDAs, planCache); err != nil {
 			return nil, err
 		}
-		snap.Subscriptions = append(snap.Subscriptions, sub)
 
-		txns, err := f.fetchSignatures(ctx, ref, params)
-		if err != nil {
-			return nil, err
-		}
-		snap.Transactions = append(snap.Transactions, txns...)
-		for i := range txns {
-			emittedSigs[txns[i].TransactionID] = struct{}{}
+		for i, ref := range dueRefs {
+			sub := f.buildSubscriptionFromData(ctx, ref, subDatas[i], planCache, now)
+			snap.Subscriptions = append(snap.Subscriptions, sub)
+
+			txns, truncated, err := f.fetchSignatures(ctx, ref, params)
+			if err != nil {
+				return nil, err
+			}
+			if truncated {
+				anyTruncated = true
+			}
+			snap.Transactions = append(snap.Transactions, txns...)
+			for j := range txns {
+				emittedSigs[txns[j].TransactionID] = struct{}{}
+			}
 		}
 	}
 
@@ -265,11 +334,24 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 			}
 			snap.Subscriptions = append(snap.Subscriptions, discovered...)
 		}
-		txns, err := f.scanMerchantWallet(ctx, params, emittedSigs)
+		txns, truncated, err := f.scanMerchantWallet(ctx, params, emittedSigs)
 		if err != nil {
 			return nil, err
 		}
+		if truncated {
+			anyTruncated = true
+		}
 		snap.Transactions = append(snap.Transactions, txns...)
+	}
+
+	snap.Coverage.TransactionsPaginatedComplete = !anyTruncated
+	if !params.Since.IsZero() {
+		since := params.Since.UTC()
+		snap.Coverage.TransactionWindowSince = &since
+	}
+	if !params.Until.IsZero() {
+		until := params.Until.UTC()
+		snap.Coverage.TransactionWindowUntil = &until
 	}
 
 	return snap, nil
@@ -279,17 +361,7 @@ func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*rec
 // time.Duration (100 years; a corrupt value must not overflow the math).
 const maxSanePeriodHours = 24 * 366 * 100
 
-func (f *Fetcher) fetchSubscription(ctx context.Context, ref SubscriptionRef, planCache map[string]*subscriptions.PlanAccount, now time.Time) (reconcile.RemoteSubscription, error) {
-	subPDA, err := solanago.PublicKeyFromBase58(ref.SubscriptionPDA)
-	if err != nil {
-		return reconcile.RemoteSubscription{}, fmt.Errorf("solana: invalid subscription PDA %q: %w", ref.SubscriptionPDA, err)
-	}
-
-	data, err := f.RPC.GetAccountData(ctx, subPDA)
-	if err != nil {
-		return reconcile.RemoteSubscription{}, fmt.Errorf("solana: read subscription account %s: %w", ref.SubscriptionPDA, err)
-	}
-
+func (f *Fetcher) buildSubscriptionFromData(ctx context.Context, ref SubscriptionRef, data []byte, planCache map[string]*subscriptions.PlanAccount, now time.Time) reconcile.RemoteSubscription {
 	raw := map[string]any{
 		"source":              "solana_subscription_account",
 		"subscription_pda":    ref.SubscriptionPDA,
@@ -310,7 +382,7 @@ func (f *Fetcher) fetchSubscription(ctx context.Context, ref SubscriptionRef, pl
 		sub.Status = reconcile.SubscriptionStatusCanceled
 		sub.RawStatus = "account_closed"
 		sub.Raw = reconcile.RawJSON(raw)
-		return sub, nil
+		return sub
 	}
 
 	dec, decErr := subscriptions.DecodeSubscriptionAccount(data)
@@ -326,7 +398,7 @@ func (f *Fetcher) fetchSubscription(ctx context.Context, ref SubscriptionRef, pl
 	f.applyPlanAndFiat(ctx, &sub, dec, ref.PlanPDA, raw, planCache, now)
 
 	sub.Raw = reconcile.RawJSON(raw)
-	return sub, nil
+	return sub
 }
 
 // applyDecodedSubscription maps a decoded SubscriptionDelegation account onto
@@ -410,6 +482,60 @@ func (f *Fetcher) applyPlanAndFiat(ctx context.Context, sub *reconcile.RemoteSub
 	}
 }
 
+// prefetchPlans batch-reads uncached plan PDAs via getMultipleAccounts so
+// per-subscription normalization avoids N individual getAccountInfo calls.
+// Transient RPC failures are non-fatal (matching planFor's resilience), while
+// caller context cancellation is propagated immediately.
+func (f *Fetcher) prefetchPlans(ctx context.Context, planPDAs []string, cache map[string]*subscriptions.PlanAccount) error {
+	var toFetch []string
+	var pks []solanago.PublicKey
+	seen := make(map[string]struct{}, len(planPDAs))
+	for _, p := range planPDAs {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if _, cached := cache[p]; cached {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		pk, err := solanago.PublicKeyFromBase58(p)
+		if err != nil {
+			cache[p] = nil
+			continue
+		}
+		toFetch = append(toFetch, p)
+		pks = append(pks, pk)
+	}
+	if len(pks) == 0 {
+		return nil
+	}
+	datas, err := f.RPC.GetMultipleAccounts(ctx, pks)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("solana: prefetch plans (%d): %w", len(pks), ctx.Err())
+		}
+		f.log().DebugContext(ctx, "solana reconcile: plan batch prefetch failed; falling back to on-demand reads", logx.Err(err), "count", len(pks))
+		return nil
+	}
+	for i, p := range toFetch {
+		if len(datas[i]) == 0 {
+			cache[p] = nil
+			continue
+		}
+		plan, decErr := subscriptions.DecodePlanAccount(datas[i])
+		if decErr != nil {
+			cache[p] = nil
+			continue
+		}
+		cache[p] = plan
+	}
+	return nil
+}
+
 // planFor decodes the plan account once per PDA, caching results (nil entries
 // cache misses/undecodable accounts so they are not refetched).
 func (f *Fetcher) planFor(ctx context.Context, planPDA string, cache map[string]*subscriptions.PlanAccount) (*subscriptions.PlanAccount, error) {
@@ -442,10 +568,11 @@ func (f *Fetcher) planFor(ctx context.Context, planPDA string, cache map[string]
 	return plan, nil
 }
 
-// enumeratePlanSubscriptions lists (getProgramAccounts) every subscription
-// account under our plans and normalizes the ones the local mirror does not
-// know, marked discovered_not_local in Raw. They surface as PS-1 findings for
-// operator triage and are never auto-materialized (makePS1 blocks them).
+// enumeratePlanSubscriptions lists (getProgramAccounts with dataSlice={0,0})
+// every subscription pubkey under our plans, filters out locally-known PDAs,
+// and batch-reads only the unknown ones via getMultipleAccounts. Discovered
+// accounts are marked discovered_not_local in Raw for operator triage and are
+// never auto-materialized.
 func (f *Fetcher) enumeratePlanSubscriptions(ctx context.Context, known map[string]struct{}, planCache map[string]*subscriptions.PlanAccount, now time.Time) ([]reconcile.RemoteSubscription, error) {
 	plans, err := f.Plans(ctx)
 	if err != nil {
@@ -472,31 +599,51 @@ func (f *Fetcher) enumeratePlanSubscriptions(ctx context.Context, known map[stri
 		if err != nil {
 			// A corrupt catalog link must not kill the scan; the other plans
 			// still enumerate.
-			f.Log.WarnContext(ctx, "solana reconcile: skipping undecodable plan PDA in enumeration", logx.Err(err), "plan_pda", planPDA)
+			f.log().WarnContext(ctx, "solana reconcile: skipping undecodable plan PDA in enumeration", logx.Err(err), "plan_pda", planPDA)
 			continue
 		}
-		accounts, err := f.RPC.GetProgramAccounts(ctx, subscriptions.ProgramID, []solanaint.ProgramAccountFilter{
+		keys, err := f.RPC.GetProgramAccountKeys(ctx, subscriptions.ProgramID, []solanaint.ProgramAccountFilter{
 			{Offset: 0, Bytes: []byte{subscriptions.SubscriptionAccountDiscriminator}},
 			{Offset: subscriptions.SubscriptionAccountDelegateeOffset, Bytes: pk.Bytes()},
 		})
 		if err != nil {
 			return nil, fmt.Errorf("solana: enumerate subscriptions for plan %s: %w", planPDA, err)
 		}
-		for _, acc := range accounts {
-			pda := acc.Address.String()
-			if _, ok := known[pda]; ok {
+		var unknownKeys []solanago.PublicKey
+		for _, key := range keys {
+			if _, ok := known[key.String()]; ok {
 				continue // locally-known: lane 1 already normalized it
 			}
+			unknownKeys = append(unknownKeys, key)
+		}
+		if len(unknownKeys) == 0 {
+			continue
+		}
+		// Ensure plan account is prefetched before normalizing unknown subs.
+		if err := f.prefetchPlans(ctx, []string{planPDA}, planCache); err != nil {
+			return nil, err
+		}
+
+		datas, err := f.RPC.GetMultipleAccounts(ctx, unknownKeys)
+		if err != nil {
+			return nil, fmt.Errorf("solana: read discovered subscriptions for plan %s (%d): %w", planPDA, len(unknownKeys), err)
+		}
+		for i, key := range unknownKeys {
+			data := datas[i]
+			if len(data) == 0 {
+				continue // closed between key listing and batched account read
+			}
+			pda := key.String()
 			raw := map[string]any{
 				"source":               "solana_program_scan",
 				"discovered_not_local": true,
 				"subscription_pda":     pda,
 				"plan_pda":             planPDA,
-				"account_exists":       len(acc.Data) > 0,
-				"account_data_base64":  base64.StdEncoding.EncodeToString(acc.Data),
+				"account_exists":       true,
+				"account_data_base64":  base64.StdEncoding.EncodeToString(data),
 			}
 			sub := reconcile.RemoteSubscription{RailSubscriptionID: pda, PlanID: planPDA}
-			dec, decErr := subscriptions.DecodeSubscriptionAccount(acc.Data)
+			dec, decErr := subscriptions.DecodeSubscriptionAccount(data)
 			if decErr != nil {
 				raw["subscription_decode_error"] = decErr.Error()
 				sub.Status = reconcile.SubscriptionStatusActive
@@ -512,10 +659,57 @@ func (f *Fetcher) enumeratePlanSubscriptions(ctx context.Context, known map[stri
 	return out, nil
 }
 
-func (f *Fetcher) fetchSignatures(ctx context.Context, ref SubscriptionRef, params reconcile.FetchParams) ([]reconcile.RemoteTransaction, error) {
-	sigs, err := f.RPC.GetSignaturesForAddressPage(ctx, ref.SubscriptionPDA, "", f.signatureLimit())
-	if err != nil {
-		return nil, fmt.Errorf("solana: signatures for %s: %w", ref.SubscriptionPDA, err)
+func (f *Fetcher) fetchSignatures(ctx context.Context, ref SubscriptionRef, params reconcile.FetchParams) ([]reconcile.RemoteTransaction, bool, error) {
+	var sigs []solanaint.SignatureInfo
+	before := ""
+	listed := 0
+	truncated := false
+	pageSize := f.signaturePageSize()
+	capLimit := f.signatureCap()
+
+pageLoop:
+	for {
+		limit := pageSize
+		if remaining := capLimit - listed; remaining < limit {
+			limit = remaining
+		}
+		if limit <= 0 {
+			truncated = true
+			break
+		}
+		page, err := f.RPC.GetSignaturesForAddressPage(ctx, ref.SubscriptionPDA, before, limit)
+		if err != nil {
+			return nil, false, fmt.Errorf("solana: signatures for %s: %w", ref.SubscriptionPDA, err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		listed += len(page)
+		for _, sig := range page {
+			if sig.BlockTime != nil {
+				// Date-window filtering is only possible when the node reported a
+				// block time. Listings are newest-first: stop once below Since.
+				if !params.Since.IsZero() && sig.BlockTime.Before(params.Since) {
+					break pageLoop
+				}
+				if !params.Until.IsZero() && sig.BlockTime.After(params.Until) {
+					continue
+				}
+			}
+			sigs = append(sigs, sig)
+		}
+		if len(page) < limit {
+			break // end of history
+		}
+		nextBefore := page[len(page)-1].Signature
+		if nextBefore == "" || nextBefore == before {
+			return nil, false, fmt.Errorf("solana: stalled signature pagination cursor for %s at %q", ref.SubscriptionPDA, before)
+		}
+		before = nextBefore
+	}
+	if truncated {
+		f.log().WarnContext(ctx, "solana reconcile: subscription signature scan hit safety cap; older signatures truncated",
+			"subscription_pda", ref.SubscriptionPDA, "cap", capLimit, "listed", listed, "since", params.Since, "cursor_before", before)
 	}
 
 	var out []reconcile.RemoteTransaction
@@ -527,14 +721,6 @@ func (f *Fetcher) fetchSignatures(ctx context.Context, ref SubscriptionRef, para
 		}
 		if sig.BlockTime != nil {
 			txn.OccurredAt = *sig.BlockTime
-			// Date-window filtering is only possible when the node reported a
-			// block time. Filter before the per-tx fetch to save RPC calls.
-			if !params.Since.IsZero() && txn.OccurredAt.Before(params.Since) {
-				continue
-			}
-			if !params.Until.IsZero() && txn.OccurredAt.After(params.Until) {
-				continue
-			}
 		}
 
 		raw := map[string]any{
@@ -547,7 +733,7 @@ func (f *Fetcher) fetchSignatures(ctx context.Context, ref SubscriptionRef, para
 		class, meta, cerr := f.classifySignature(ctx, sig.Signature)
 		if cerr != nil {
 			if ctx.Err() != nil {
-				return nil, fmt.Errorf("solana: classify %s: %w", sig.Signature, ctx.Err())
+				return nil, false, fmt.Errorf("solana: classify %s: %w", sig.Signature, ctx.Err())
 			}
 			// Resilient fallback: classification is best-effort, the window
 			// must survive an unfetchable/unparseable tx.
@@ -610,7 +796,7 @@ func (f *Fetcher) fetchSignatures(ctx context.Context, ref SubscriptionRef, para
 		txn.Raw = reconcile.RawJSON(raw)
 		out = append(out, txn)
 	}
-	return out, nil
+	return out, truncated, nil
 }
 
 // solanaTxClass is the subscriptions-program classification of one fetched
@@ -646,23 +832,27 @@ func (f *Fetcher) fetchParsedTx(ctx context.Context, signature string) (*solanag
 	return tx, meta, err
 }
 
+// errMalformedTxPayload distinguishes an unparseable or missing transaction
+// body (returned cleanly by RPC) from transient RPC/DB transport errors.
+var errMalformedTxPayload = errors.New("malformed transaction payload")
+
 // fetchParsedTxAt is fetchParsedTx with the transaction's block time, nil
 // when the chain gives none.
 func (f *Fetcher) fetchParsedTxAt(ctx context.Context, signature string) (*solanago.Transaction, *solrpc.TransactionMeta, *time.Time, error) {
 	sig, err := solanago.SignatureFromBase58(signature)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("invalid signature: %w", err)
+		return nil, nil, nil, fmt.Errorf("%w: invalid signature: %v", errMalformedTxPayload, err)
 	}
 	res, err := f.RPC.GetTransaction(ctx, sig)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("get transaction: %w", err)
 	}
 	if res == nil || res.Transaction == nil {
-		return nil, nil, nil, fmt.Errorf("empty transaction result")
+		return nil, nil, nil, fmt.Errorf("%w: empty transaction result", errMalformedTxPayload)
 	}
 	tx, err := res.Transaction.GetTransaction()
 	if err != nil || tx == nil {
-		return nil, nil, nil, fmt.Errorf("decode transaction: %w", err)
+		return nil, nil, nil, fmt.Errorf("%w: decode transaction: %v", errMalformedTxPayload, err)
 	}
 	var at *time.Time
 	if res.BlockTime != nil {
@@ -736,31 +926,40 @@ type walletScanCandidate struct {
 }
 
 // scanMerchantWallet walks the declared merchant wallet's signature history
-// inside the Since/Until window and normalizes only the transactions carrying
-// a recognized memo. Random deposits and foreign memos produce zero findings
-// by design.
-func (f *Fetcher) scanMerchantWallet(ctx context.Context, params reconcile.FetchParams, emitted map[string]struct{}) ([]reconcile.RemoteTransaction, error) {
+// inside the Since/Until window, pre-filtering on sig.Memo so GetTransaction is
+// only called for transactions carrying a recognized openrails purchase memo.
+// Random deposits and foreign memos produce zero GetTransaction calls and zero
+// findings by design. Returns (txns, truncated, err) where truncated=true when
+// either the signature-walk cap or GetTransaction cap was hit before reaching
+// params.Since.
+func (f *Fetcher) scanMerchantWallet(ctx context.Context, params reconcile.FetchParams, emitted map[string]struct{}) ([]reconcile.RemoteTransaction, bool, error) {
 	wallet := strings.TrimSpace(params.AccountID)
 	if wallet == "" {
 		wallet = strings.TrimSpace(f.MerchantWallet)
 	}
 	if wallet == "" {
-		return nil, nil // no declared wallet: the scan is disarmed
+		return nil, false, nil // no declared wallet: the scan is disarmed
 	}
 	walletPK, err := solanago.PublicKeyFromBase58(wallet)
 	if err != nil {
-		return nil, fmt.Errorf("solana: merchant wallet account_id %q is not a wallet address: %w", wallet, err)
+		return nil, false, fmt.Errorf("solana: merchant wallet account_id %q is not a wallet address: %w", wallet, err)
 	}
 
-	// Bounded newest-first pagination; stop at the window floor or the cap.
+	// Bounded newest-first pagination; stop at the window floor or either cap.
 	var sigs []solanaint.SignatureInfo
 	before := ""
+	var oldestBlockTime *time.Time
 	listed := 0
 	capHit := false
+	txCapHit := false
+	pageSize := f.walletScanPageSize()
+	scanCap := f.walletScanCap()
+	txCap := f.walletScanTxCap()
+
 pageLoop:
 	for {
-		limit := f.walletScanPageSize()
-		if remaining := f.walletScanCap() - listed; remaining < limit {
+		limit := pageSize
+		if remaining := scanCap - listed; remaining < limit {
 			limit = remaining
 		}
 		if limit <= 0 {
@@ -769,7 +968,7 @@ pageLoop:
 		}
 		page, err := f.RPC.GetSignaturesForAddressPage(ctx, wallet, before, limit)
 		if err != nil {
-			return nil, fmt.Errorf("solana: wallet signatures for %s: %w", wallet, err)
+			return nil, false, fmt.Errorf("solana: wallet signatures for %s: %w", wallet, err)
 		}
 		if len(page) == 0 {
 			break
@@ -778,6 +977,7 @@ pageLoop:
 		for _, sig := range page {
 			if sig.BlockTime != nil {
 				bt := *sig.BlockTime
+				oldestBlockTime = &bt
 				if !params.Since.IsZero() && bt.Before(params.Since) {
 					break pageLoop // listings are newest-first: everything below is out of window
 				}
@@ -787,30 +987,56 @@ pageLoop:
 			} else if !params.Since.IsZero() || !params.Until.IsZero() {
 				continue // no block time: cannot be proven in-window
 			}
+			if _, ok := emitted[sig.Signature]; ok {
+				continue // already normalized by the per-PDA lane
+			}
+			if !solanaint.HasPurchaseMemoHint(sig.Memo) {
+				continue // no openrails purchase memo: skip GetTransaction
+			}
+			if len(sigs) >= txCap {
+				txCapHit = true
+				break pageLoop
+			}
 			sigs = append(sigs, sig)
 		}
 		if len(page) < limit {
 			break // end of history
 		}
-		before = page[len(page)-1].Signature
+		nextBefore := page[len(page)-1].Signature
+		if nextBefore == "" || nextBefore == before {
+			return nil, false, fmt.Errorf("solana: stalled wallet pagination cursor for %s at %q", wallet, before)
+		}
+		before = nextBefore
 	}
-	if capHit {
-		f.Log.WarnContext(ctx, "solana reconcile: wallet scan hit the per-window signature cap; older window txs deferred to the next pass", "wallet", wallet, "cap", f.walletScanCap())
+	truncated := capHit || txCapHit
+	if truncated {
+		f.log().WarnContext(ctx, "solana reconcile: wallet scan hit safety cap before reaching window start; snapshot marked incomplete",
+			"wallet", wallet, "listed", listed, "sig_cap", scanCap, "sig_cap_hit", capHit,
+			"matched_memos", len(sigs), "tx_cap", txCap, "tx_cap_hit", txCapHit,
+			"since", params.Since, "cursor_before", before, "oldest_block_time", oldestBlockTime)
 	}
 
 	skipped := 0
 	var candidates []*walletScanCandidate
 	for _, sig := range sigs {
-		if _, ok := emitted[sig.Signature]; ok {
-			continue // already normalized by the per-PDA lane
-		}
 		c, drop, err := f.buildWalletCandidate(ctx, sig, wallet, walletPK)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, fmt.Errorf("solana: wallet scan %s: %w", sig.Signature, ctx.Err())
+				return nil, false, fmt.Errorf("solana: wallet scan %s: %w", sig.Signature, ctx.Err())
 			}
-			skipped++ // unfetchable/unparseable: without the tx there is no memo to recognize
-			continue
+			// Every signature in sigs passed HasPurchaseMemoHint: transient RPC
+			// or DB resolution errors must fail the window so the watermark does
+			// not advance past a missed OpenRails payment. Only genuinely
+			// unparseable/empty transaction payloads are skipped, and skipping
+			// one marks the snapshot incomplete (truncated = true).
+			if errors.Is(err, errMalformedTxPayload) {
+				skipped++
+				truncated = true
+				f.log().WarnContext(ctx, "solana reconcile: wallet scan skipped unparseable memo-matched transaction; snapshot marked incomplete",
+					"wallet", wallet, "signature", sig.Signature, logx.Err(err))
+				continue
+			}
+			return nil, false, fmt.Errorf("solana: wallet scan %s: %w", sig.Signature, err)
 		}
 		if drop {
 			continue
@@ -818,7 +1044,7 @@ pageLoop:
 		candidates = append(candidates, c)
 	}
 	if skipped > 0 {
-		f.Log.WarnContext(ctx, "solana reconcile: wallet scan skipped unfetchable/unparseable transactions", "wallet", wallet, "skipped", skipped)
+		f.log().WarnContext(ctx, "solana reconcile: wallet scan skipped unparseable memo-matched transactions; snapshot marked incomplete", "wallet", wallet, "skipped", skipped)
 	}
 
 	// Duplicate pass: one local-id on several SUCCESSFUL money-bearing
@@ -842,7 +1068,7 @@ pageLoop:
 		c.txn.Raw = reconcile.RawJSON(c.raw)
 		out = append(out, c.txn)
 	}
-	return out, nil
+	return out, truncated, nil
 }
 
 // buildWalletCandidate fetches, memo-gates, shape-classifies and verifies one

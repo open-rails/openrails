@@ -3,6 +3,8 @@ package solana
 import (
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	solanago "github.com/gagliardetto/solana-go"
 	memoprog "github.com/gagliardetto/solana-go/programs/memo"
@@ -41,6 +43,48 @@ func ParsePurchaseMemo(s string) (uuid.UUID, bool) {
 		return uuid.Nil, false
 	}
 	return id, true
+}
+
+// HasPurchaseMemoHint reports whether an RPC signature-listing memo string
+// (such as Solana's "[48] openrails:1:<uuid>" or semicolon-joined multi-memo
+// format) contains a valid OpenRails purchase memo prefix and UUID. Callers use
+// it as a pre-filter to skip GetTransaction for unrelated wallet traffic;
+// PurchaseMemoLocalIDs on the fetched transaction remains authoritative.
+func HasPurchaseMemoHint(rpcMemo string) bool {
+	if rpcMemo == "" {
+		return false
+	}
+	const wantLen = len(purchaseMemoPrefix) + 36
+	isBoundary := func(r rune) bool {
+		return r == ';' || unicode.IsSpace(r)
+	}
+	for offset := 0; offset < len(rpcMemo); {
+		idx := strings.Index(rpcMemo[offset:], purchaseMemoPrefix)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + wantLen
+		if end <= len(rpcMemo) {
+			beforeOK := start == 0
+			if !beforeOK {
+				r, _ := utf8.DecodeLastRuneInString(rpcMemo[:start])
+				beforeOK = isBoundary(r)
+			}
+			afterOK := end == len(rpcMemo)
+			if !afterOK {
+				r, _ := utf8.DecodeRuneInString(rpcMemo[end:])
+				afterOK = isBoundary(r)
+			}
+			if beforeOK && afterOK {
+				if _, ok := ParsePurchaseMemo(rpcMemo[start:end]); ok {
+					return true
+				}
+			}
+		}
+		offset = start + len(purchaseMemoPrefix)
+	}
+	return false
 }
 
 // NewMemoInstruction builds an SPL Memo instruction: program

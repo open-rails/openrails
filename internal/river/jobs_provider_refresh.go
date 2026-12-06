@@ -490,9 +490,7 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 				w.Log.WarnContext(ctx, "Provider Refresh: record webhook drift failed", logx.Err(derr), "provider", provider)
 			}
 		}
-		if err := w.recordWatermarkSuccess(ctx, mid, provider, pspID, until); err != nil {
-			out.WatermarkErrors++
-			w.Log.WarnContext(ctx, "Provider Refresh: advance watermark failed", logx.Err(err), "provider", provider)
+		if !w.advanceObservationWatermark(ctx, mid, provider, pspID, since, until, res.Summary.Providers[string(provider)], &out) {
 			return false
 		}
 		if qualifiedRecovery {
@@ -603,9 +601,7 @@ func (w *ProviderRefreshWorker) runPacedWindow(ctx context.Context, mid uuid.UUI
 	if !params.TransactionsOnly {
 		return out, 0
 	}
-	if err := w.recordWatermarkSuccess(ctx, mid, provider, binding.ID, params.Until); err != nil {
-		out.WatermarkErrors++
-		w.Log.WarnContext(ctx, "Provider Refresh: advance watermark failed", logx.Err(err), "provider", provider)
+	if !w.advanceObservationWatermark(ctx, mid, provider, binding.ID, params.Since, params.Until, res.Summary.Providers[string(provider)], &out) {
 		return out, 0
 	}
 	return out, interval
@@ -656,6 +652,39 @@ func (w *ProviderRefreshWorker) loadAppliedWatermark(ctx context.Context, mid, p
 	}
 
 	return floor.UTC(), nil
+}
+
+// windowPaginationTruncated reports whether a rail declared a bounded
+// transaction window in Coverage and stopped paginating before reaching the
+// window boundary (for example, Solana hitting SignatureCap, WalletScanCap, or
+// WalletScanTxCap). Rails that do not populate window coverage (such as CCBill
+// DataLink exports) leave both window bounds nil and are unaffected.
+func windowPaginationTruncated(rep *reconcile.ProviderReport) bool {
+	if rep == nil {
+		return false
+	}
+	cov := rep.Coverage
+	windowDeclared := cov.TransactionWindowSince != nil || cov.TransactionWindowUntil != nil
+	return windowDeclared && !cov.TransactionsPaginatedComplete
+}
+
+func (w *ProviderRefreshWorker) advanceObservationWatermark(ctx context.Context, mid uuid.UUID, provider reconcile.Provider, pspID uuid.UUID, since, until time.Time, rep *reconcile.ProviderReport, out *providerRefreshProviderResult) bool {
+	if windowPaginationTruncated(rep) {
+		out.ProviderErrors++
+		if w.Log != nil {
+			w.Log.WarnContext(ctx, "Provider Refresh: provider transaction window was truncated; watermark unchanged",
+				"provider", provider, "since", since, "until", until)
+		}
+		return false
+	}
+	if err := w.recordWatermarkSuccess(ctx, mid, provider, pspID, until); err != nil {
+		out.WatermarkErrors++
+		if w.Log != nil {
+			w.Log.WarnContext(ctx, "Provider Refresh: advance watermark failed", logx.Err(err), "provider", provider)
+		}
+		return false
+	}
+	return true
 }
 
 func (w *ProviderRefreshWorker) recordWatermarkSuccess(ctx context.Context, mid uuid.UUID, provider reconcile.Provider, pspID uuid.UUID, watermark time.Time) error {
