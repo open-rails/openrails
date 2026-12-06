@@ -50,19 +50,26 @@ func (m *Mock) directPost(form url.Values) string {
 
 // resolveCard is the vault and card a request names.
 func (m *Mock) resolveCard(form url.Values) (*Vault, *Card, string) {
-	// A custodian proxy sends a PAN straight to the gateway without creating
-	// an NMI customer vault. Keep the fixture's gateway receipt independent of
-	// OpenRails' saved-method rows and do not synthesize a vault for this path.
+	// A custodian proxy or direct-card sale sends a PAN straight to the gateway.
+	// Keep the fixture's gateway receipt independent of OpenRails' saved-method
+	// rows; a vault is created only when customer_vault=add_customer is requested.
 	if pan := form.Get("ccnumber"); pan != "" {
-		if known := m.numbers[pan]; known != nil {
+		number := strings.NewReplacer(" ", "", "-", "").Replace(pan)
+		if known := m.numbers[number]; known != nil {
 			card := *known
 			card.Exp = form.Get("ccexp")
 			return &Vault{Card: card}, &card, ""
 		}
-		if pan != "4242424242424242" {
-			return nil, nil, "Unsupported fixture card"
+		if issued, ok := m.issued[number]; ok {
+			card := issued
+			card.Last4 = number[len(number)-4:]
+			card.Exp = form.Get("ccexp")
+			return &Vault{Card: card}, &card, ""
 		}
-		card := Card{Brand: "visa", Last4: "4242", Exp: form.Get("ccexp")}
+		if !luhn(number) {
+			return nil, nil, "Invalid Credit Card Number REFID:3187654324"
+		}
+		card := Card{Brand: brandOf(number), Last4: number[len(number)-4:], Exp: form.Get("ccexp")}
 		return &Vault{Card: card}, &card, ""
 	}
 	v := m.vaults[form.Get("customer_vault_id")]
@@ -96,12 +103,18 @@ func (m *Mock) sale(form url.Values) string {
 		// approvals; the request does not repeat those saved terms.
 		amount, currency, scheduleID = s.Amount, "USD", s.ID
 	}
-	if code := charged.Decline; code != "" {
+	if code := charged.Decline; code != "" && code != "vault" {
 		d := &Sale{Book: book(form), TransactionID: m.txnID(), OrderID: order, OrderDescription: form.Get("order_description"), Vault: v.ID, BillingID: v.BillingID, Amount: amount, ScheduleID: scheduleID,
 			Currency: currency, Card: *charged, Declined: code, IssuerCode: m.issuers[charged.Last4], DeclineText: m.texts[charged.Last4], At: m.now()}
 		m.sales = append(m.sales, d)
+		vaultID := v.ID
+		if form.Get("ccnumber") != "" && form.Get("customer_vault") == "add_customer" && charged.VaultsDeclined {
+			created := &Vault{Book: book(form), ID: m.next("vault"), BillingID: m.next("bill"), Card: *charged, Created: m.now()}
+			m.vaults[created.ID] = created
+			vaultID = created.ID
+		}
 		return answer("response", "2", "responsetext", d.declineText(), "authcode", "", "transactionid", d.TransactionID, "avsresponse", charged.AVS, "cvvresponse", charged.CVV,
-			"orderid", order, "type", "sale", "response_code", code, "customer_vault_id", v.ID)
+			"orderid", order, "type", "sale", "response_code", code, "customer_vault_id", vaultID)
 	}
 	if m.duplicate > 0 {
 		m.duplicate--
@@ -109,6 +122,15 @@ func (m *Mock) sale(form url.Values) string {
 	}
 	if !m.unsupportedDuplicateCheck && (m.duplicateOf(*charged, form.Get("amount")) || m.withinDupSeconds(*charged, form)) {
 		return rejected("Duplicate transaction REFID:3187654322")
+	}
+	if form.Get("ccnumber") != "" && form.Get("customer_vault") == "add_customer" {
+		if charged.Decline == "vault" {
+			m.refusedSaves++
+			return rejected("Card refused REFID:3187654326")
+		}
+		created := &Vault{Book: book(form), ID: m.next("vault"), BillingID: m.next("bill"), Card: *charged, Created: m.now()}
+		m.vaults[created.ID] = created
+		v = created
 	}
 	s := &Sale{Book: book(form), TransactionID: m.txnID(), OrderID: order, OrderDescription: form.Get("order_description"), Vault: v.ID, BillingID: form.Get("billing_id"), Amount: amount, ScheduleID: scheduleID,
 		Currency: currency, InitiatedBy: form.Get("initiated_by"), Indicator: form.Get("stored_credential_indicator"),

@@ -53,6 +53,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `database_busy` | 503 | `api_error` | No database connection is available; retry shortly. |
 | `default_payment_method_invalid` | 400 | `invalid_request_error` | The card cannot be the customer's default. |
 | `default_payment_method_required` | 400 | `invalid_request_error` | The customer has no default card. |
+| `direct_card_not_enabled` | 403 | `invalid_request_error` | Direct card pass-through is disabled; configure pci_compliance: saq_d on the deployment or tokenize the card in the browser. |
 | `discount_code_already_exists` | 409 | `invalid_request_error` | A promo code with that case-insensitive code already exists for this merchant. |
 | `discount_exhausted` | 409 | `invalid_request_error` | The discount or promo code has reached its redemption limit. |
 | `discount_expired` | 400 | `invalid_request_error` | The discount or promo code has expired. |

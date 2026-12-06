@@ -212,6 +212,7 @@ const (
 	CodeCaptchaRequired        ErrorCode = "captcha_required"
 	CodeCaptchaInvalid         ErrorCode = "captcha_invalid"
 	CodeCardRequiresHTTPS      ErrorCode = "card_requires_https"
+	CodeDirectCardNotEnabled   ErrorCode = "direct_card_not_enabled"
 )
 
 // Payment and payment-method codes.
@@ -372,6 +373,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeCaptchaRequired, 403, invalid, "The caller must solve a captcha and resend with its token."},
 	{CodeCaptchaInvalid, 403, invalid, "The captcha token was rejected."},
 	{CodeCardRequiresHTTPS, 400, invalid, "Card data is accepted only over HTTPS."},
+	{CodeDirectCardNotEnabled, 403, invalid, "Direct card pass-through is disabled; configure pci_compliance: saq_d on the deployment or tokenize the card in the browser."},
 
 	// Authentication.
 	{CodeCredentialExpired, 401, authn, "The credential has expired."},

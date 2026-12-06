@@ -172,3 +172,11 @@ admin_console:
 # public_url's, the console's or AuthKit's); the server serves
 # it by Host.
 # checkout_origin: https://pay.example.com
+
+# Deployment-level PCI compliance level:
+# - saq_a (default): keeps OpenRails out of raw-PAN scope; browsers tokenize
+#   directly with the gateway or custodian, and raw card input is refused with
+#   403 direct_card_not_enabled.
+# - saq_d: enables ephemeral direct-card pass-through on supported non-custodial
+#   card gateways (NMI). Raw PAN and CVV are never persisted or logged.
+pci_compliance: saq_a

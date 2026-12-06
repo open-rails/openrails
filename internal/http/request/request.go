@@ -612,12 +612,13 @@ func (r *Request) writeJSON(code int, body any) {
 // decodeBody is BindJSON's decoder, returning the refusal's cause.
 func (r *Request) decodeBody(data any) error {
 	raw, err := io.ReadAll(r.Request.Body)
+	// The body may carry a card; decoded values are copies, so the full
+	// backing buffer read from the wire is wiped once decoding is done
+	// (even if ReadAll returned a partial body with an error).
+	defer func() { clear(raw[:cap(raw)]) }()
 	if err != nil {
 		return err
 	}
-	// The body may carry a card; decoded values are copies, so the bytes read
-	// from the wire are wiped once decoding is done.
-	defer clear(raw)
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return io.EOF
 	}

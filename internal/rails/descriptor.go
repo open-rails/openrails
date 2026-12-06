@@ -158,8 +158,9 @@ type Descriptor struct {
 	// Existing and imported agreements keep working regardless.
 	NewSubscription NewSubscription
 
-	// ServerCardEntry: the gateway has a server-side vault call, so a PSP of
-	// this rail may declare card_entry: server.
+	// ServerCardEntry: the gateway has a server-side card submission path
+	// (vault and sale), so non-custodial PSPs on this rail support direct-card
+	// pass-through when deployment pci_compliance is saq_d.
 	ServerCardEntry bool
 
 	// Environments are the environments a PSP on the rail may declare. The
@@ -380,7 +381,7 @@ var descriptors = []Descriptor{
 		// webhook_signing_secret_previous verifies only until
 		// webhook_overlap_expires_at.
 		[]CredentialKey{{"security_key", true, true}, {"webhook_signing_secret", true, true}, {"webhook_signing_secret_previous", true, false}},
-		[]string{"tokenization_key", "tokenization_url", "card_entry", "webhook_overlap_expires_at", "dispute_ratio_limit"},
+		[]string{"tokenization_key", "tokenization_url", "webhook_overlap_expires_at", "dispute_ratio_limit"},
 		true,                                // OneOffSale (direct gateway sale)
 		NewSubscriptionEngine,               // saved vault card charged by OpenRails
 		true,                                // ServerCardEntry (Direct Post customer_vault=add_customer)

@@ -76,9 +76,9 @@ func decodeCollectedTerms(in gen.BillingAction) (collectedTerms, error) {
 		}
 		minor, err := moneyutil.NativeToRailMinorExact(p.Currency, p.Amount)
 		// A custodian's token reaches the gateway through its proxy: no vault.
-		token := p.Token != "" && !p.Instrument.Proxied()
+		newDirectOrToken := (p.Token != "" || p.DirectCard) && !p.Instrument.Proxied()
 		return collectedTerms{Rail: in.Rail, Currency: p.Currency, AmountMinor: minor, Instrument: p.Instrument, ProviderCustomerRef: p.Instrument.RailCustomerRef,
-			OrderReference: payments.NMISaleOrderReference(in.ID, p.E2ERunID), NewVault: token && !p.PurchaseScoped, NoVault: token && p.PurchaseScoped}, err
+			OrderReference: payments.NMISaleOrderReference(in.ID, p.E2ERunID), NewVault: newDirectOrToken && !p.PurchaseScoped, NoVault: newDirectOrToken && p.PurchaseScoped}, err
 
 	case TypeInvoiceCollection:
 		p, err := DecodeInvoiceCollectionPayload(in)

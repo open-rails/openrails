@@ -1,7 +1,7 @@
 // Package cardguard is the one card-number detector behind OpenRails' PAN
 // firewall (SAQ A): a card number in any request field is refused, never
 // stored or forwarded. Only typed phone fields admit E.164 numbers. Card,
-// the typed `card` field of a PSP whose card_entry is server, admits card numbers.
+// the typed `card` field when deployment pci_compliance is saq_d, admits card numbers.
 package cardguard
 
 const (

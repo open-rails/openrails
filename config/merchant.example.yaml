@@ -31,8 +31,6 @@ psps:
     tokenization_key: ""
     # TokenizationURL overrides the Collect.js script URL.
     tokenization_url: ""
-    # CardEntry is browser (the default) or server, where the payment page posts the card to OpenRails, which vaults it.
-    card_entry: ""
     # DisputeRatioLimit is the acquirer's limit on chargebacks over settled sales in a month, as a percentage ("0.9%"): monitored like a card network's program.
     dispute_ratio_limit: ""
     # Its credentials.

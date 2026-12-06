@@ -502,6 +502,7 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 	priceMigrationService := subscriptions.NewPriceMigrationService(database, priceService, subscriptionRepo, merchantconfig.NewStore(database), nil, clock)
 
 	railPMService := payments.NewRailPaymentMethodService(database, clock)
+	railPMService.DirectCard = config.DirectCardEnabled(cfg)
 	invoicesService := invoices.New(database, subscriptionLifecycleService, clock)
 	idempotencyService, err := idempotency.NewStore(database.Log, database, leaseDB, checkout.IdempotencyTTL, checkout.IdempotencyLease)
 	if err != nil {

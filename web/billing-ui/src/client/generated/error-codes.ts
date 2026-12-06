@@ -48,6 +48,7 @@ export type OpenRailsErrorCode =
   | "database_busy"
   | "default_payment_method_invalid"
   | "default_payment_method_required"
+  | "direct_card_not_enabled"
   | "discount_code_already_exists"
   | "discount_exhausted"
   | "discount_expired"
@@ -258,6 +259,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   database_busy: { status: 503, type: "api_error", meaning: "No database connection is available; retry shortly." },
   default_payment_method_invalid: { status: 400, type: "invalid_request_error", meaning: "The card cannot be the customer's default." },
   default_payment_method_required: { status: 400, type: "invalid_request_error", meaning: "The customer has no default card." },
+  direct_card_not_enabled: { status: 403, type: "invalid_request_error", meaning: "Direct card pass-through is disabled; configure pci_compliance: saq_d on the deployment or tokenize the card in the browser." },
   discount_code_already_exists: { status: 409, type: "invalid_request_error", meaning: "A promo code with that case-insensitive code already exists for this merchant." },
   discount_exhausted: { status: 409, type: "invalid_request_error", meaning: "The discount or promo code has reached its redemption limit." },
   discount_expired: { status: 400, type: "invalid_request_error", meaning: "The discount or promo code has expired." },

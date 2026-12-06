@@ -140,10 +140,10 @@ type CardDetails struct {
 
 // CreatePaymentMethodParams saves a card with the PSP PSPID in one call: the
 // single-use token of the PSP's own card fields (an NMI Collect.js token, a
-// Stripe pm_ from Elements), or, for a PSP whose card_entry is server, the
-// card itself (Card). OpenRails reads the saved card's display facts from the
-// provider. When the bank asks for 3-D Secure the method answers
-// requires_action with a next_action; POST
+// Stripe pm_ from Elements), or, when deployment pci_compliance is saq_d on a
+// supported non-custodial PSP, the card itself (Card). OpenRails reads the
+// saved card's display facts from the provider. When the bank asks for 3-D
+// Secure the method answers requires_action with a next_action; POST
 // /v1/me/payment-methods/{id}/confirm finishes it. For HyperSwitch custody,
 // omit Token and Card and supply Idempotency-Key: the pending method returns
 // a capture next_action for vendor-owned fields. Confirm with the vendor

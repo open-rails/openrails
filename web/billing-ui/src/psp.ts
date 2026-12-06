@@ -12,6 +12,8 @@ export const pspConfigSchema = z.object({
   display_name: z.string(),
   /** `tokenize | card | elements | redirect | wallet` */
   flow: z.string(),
+  /** True when deployment pci_compliance is saq_d and this PSP supports direct-card pass-through. */
+  direct_card: z.boolean().optional(),
   config: z.record(z.string(), z.string()).nullish(),
   /**
    * New purchases and new cards use this PSP under the merchant's routing.
@@ -73,7 +75,7 @@ export function cardSetupDriver(psp: PspConfig): CardSetupDriver | null {
       ? "platform"
       : null
   if (psp.card_vault !== psp.rail) return null
-  // The PSP takes cards on OpenRails itself (card_entry: server).
+  // The deployment accepts direct-card pass-through on this PSP (pci_compliance: saq_d).
   if (psp.flow === "card" && psp.rail === "nmi") return "card"
   if (
     psp.flow === "tokenize" &&
@@ -86,8 +88,9 @@ export function cardSetupDriver(psp: PspConfig): CardSetupDriver | null {
 }
 
 /**
- * Whether a card can be saved with this PSP in the page. A `card_entry: server`
- * PSP takes raw card numbers, so it counts only with `serverCardEntry`.
+ * Whether a card can be saved with this PSP in the page. A direct-card
+ * (`flow: "card"`) PSP takes raw card numbers, so it counts only with
+ * `serverCardEntry`.
  */
 export const canSavePaymentMethod = (
   psp: PspConfig,

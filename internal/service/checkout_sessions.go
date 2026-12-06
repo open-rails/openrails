@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -70,11 +71,17 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 
 // CreateMyCheckoutSession prepares the caller's purchase.
 func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActor, p billing.CreateMyCheckoutSessionParams, key string) (*billing.CheckoutSession, bool, bool, error) {
+	if p.Payment != nil {
+		defer p.Payment.Card.Zero()
+	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, false, false, err
 	}
 	defer release()
+	if p.Payment != nil && p.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.Config)) {
+		return nil, false, false, payments.ErrDirectCardNotEnabled
+	}
 	if err := s.invoiceCustomerAllowed(ctx, actor.Customer); err != nil {
 		return nil, false, false, err
 	}
@@ -197,6 +204,11 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		option, err := checkout.NewCardOption(options, pay.card.PSPID)
 		if err != nil {
 			return err
+		}
+		if pay.card.Card != nil {
+			if err := s.rt.Collector.CheckDirectCardOption(*option); err != nil {
+				return err
+			}
 		}
 		_, err = s.rt.Collector.NewCardBilling(ctx, *option, pay.card.Billing)
 		return err
@@ -347,6 +359,16 @@ func checkoutRequestDigest(p any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	switch v := p.(type) {
+	case billing.CreateMyCheckoutSessionParams:
+		if v.Payment != nil {
+			raw = append(raw, cardDisplayDigestSuffix(v.Payment.Card)...)
+		}
+	case *billing.CreateMyCheckoutSessionParams:
+		if v != nil && v.Payment != nil {
+			raw = append(raw, cardDisplayDigestSuffix(v.Payment.Card)...)
+		}
+	}
 	sum := sha256.Sum256(raw)
 	return sum[:], nil
 }
@@ -430,11 +452,15 @@ func (s *Service) ExpireCheckoutSession(ctx context.Context, id billing.Checkout
 }
 
 func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID, p billing.PayParams, key string) (*billing.CheckoutSession, bool, error) {
+	defer p.Payment.Card.Zero()
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, false, err
 	}
 	defer release()
+	if p.Payment.Card != nil && (s.rt == nil || !config.DirectCardEnabled(s.rt.Config)) {
+		return nil, false, payments.ErrDirectCardNotEnabled
+	}
 	session, err := s.rt.Checkouts.Get(ctx, id, actor.Customer.UUID())
 	if err != nil {
 		return nil, false, err

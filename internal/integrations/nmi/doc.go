@@ -43,10 +43,10 @@
 // NMI's duplicate check on: it is the only fence against a stalled replica.
 // An empty search never proves non-execution.
 //
-// Server card entry (settings.card_entry: server) vaults the card with
-// customer_vault=add_customer and keeps only brand, last four and expiry; it
-// puts the receiving servers in SAQ D scope and is refused on other rails and
-// on custodian-held cards. Webhooks verify HMAC-SHA256 over "<nonce>.<body>"
+// Direct-card pass-through (deployment pci_compliance: saq_d) vaults or charges
+// the card directly with customer_vault=add_customer and keeps only brand, last
+// four and expiry; it puts the receiving servers in SAQ D scope and is refused
+// on other rails and on custodian-held cards. Webhooks verify HMAC-SHA256 over "<nonce>.<body>"
 // from Webhook-Signature "t=<nonce>,s=<hex>". The nonce is not a time, so no
 // replay window applies: a replay or retry carries its event_id, which is
 // applied once while its record is kept (90 days); a transaction event dated

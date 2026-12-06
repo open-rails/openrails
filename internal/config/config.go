@@ -535,7 +535,10 @@ func Validate(cfg *billing.Config) error {
 	if err := ValidateDatabase(cfg.Database); err != nil {
 		return fmt.Errorf("database config validation failed: %w", err)
 	}
-	return ValidateClickHouse(cfg.ClickHouse)
+	if err := ValidateClickHouse(cfg.ClickHouse); err != nil {
+		return err
+	}
+	return ValidatePCICompliance(cfg.PCICompliance)
 }
 
 // ValidateClickHouse refuses a database name that is not a plain identifier,

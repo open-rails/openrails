@@ -13,6 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
@@ -114,11 +116,28 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	if in.Rail == string(models.RailStripe) {
 		return h.executeStripeSale(ctx, in, p)
 	}
+	var directCard *cardguard.Card
+	if p.DirectCard {
+		directCard = cardguard.CardFrom(ctx)
+		defer directCard.Zero()
+		if !config.DirectCardEnabled(h.Collector.deps.config) {
+			return h.complete(ctx, in, nil, intents.TerminalWithEvidence(payments.ErrDirectCardNotEnabled.Error(), map[string]any{"not_executed": true}))
+		}
+		if directCard == nil {
+			return h.complete(ctx, in, nil, intents.TerminalWithEvidence("the request that carried the card ended before it was sent; enter the card again", map[string]any{"not_executed": true, "reenter_card": true}))
+		}
+	}
 	checkoutRail, target, err := h.cardCheckout(in)
 	if err != nil {
+		if p.DirectCard {
+			return h.complete(ctx, in, nil, intents.TerminalWithEvidence("accepted NMI account cannot be armed; enter the card again", map[string]any{"not_executed": true, "reenter_card": true}))
+		}
 		return intents.Parked("accepted NMI account cannot be armed")
 	}
 	if err := checkoutRail.CheckWritable(ctx, target); err != nil {
+		if p.DirectCard {
+			return h.complete(ctx, in, nil, intents.TerminalWithEvidence("accepted NMI account is not writable; enter the card again", map[string]any{"not_executed": true, "reenter_card": true}))
+		}
 		if errors.Is(err, rails.ErrProviderReadOnly) {
 			return intents.Parked("nmi client is read-only")
 		}
@@ -214,6 +233,13 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 			saleParams.SaveCard = true
 			saleParams.Billing = newCardVault(p.Billing)
 		}
+	} else if p.DirectCard {
+		// Direct-card pass-through (SAQ D): ephemeral card from request context.
+		saleParams.Card = directCard
+		if p.SavesCard() {
+			saleParams.SaveCard = true
+			saleParams.Billing = newCardVault(p.Billing)
+		}
 	}
 	response, callErr := checkoutRail.SubmitCardSale(ctx, target, saleParams)
 	if callErr != nil {
@@ -235,7 +261,7 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 			if errors.Is(callErr, rails.ErrSaleRefused) {
 				evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.Code}
 				reason = "provider refused the sale request"
-				if p.Token == "" && checkoutRail.VaultGone(ctx, target, refusal, p.Instrument.RailCustomerRef) {
+				if !p.NewCard && checkoutRail.VaultGone(ctx, target, refusal, p.Instrument.RailCustomerRef) {
 					raw, _ := json.Marshal(map[string]any{"operation_id": in.ID, "payment_method_id": p.PaymentMethodID, "psp_id": in.PspID})
 					action := fmt.Sprintf("NMI answers the saved card %s missing under this PSP's current key, so the customer's payment with it was refused; check the PSP credentials, then ask the customer to add a new card. This closes when a payment with the card succeeds", p.PaymentMethodID)
 					if _, err := incidents.Raise(ctx, h.database().Gen(ctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.CardMissing, PSP: in.PspID,
@@ -244,12 +270,26 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 					}
 				}
 			}
-			// A new card is known only to NMI: its report names the card tried.
-			if p.Token != "" && refusal.TransactionID != "" {
+			// A new card's display metadata comes from p.Card (for direct-card
+			// sales) or NMI's transaction report (for token sales).
+			if p.Card != nil {
+				if p.Card.Brand != "" {
+					evidence["card_brand"] = p.Card.Brand
+				}
+				if p.Card.Last4 != "" {
+					evidence["card_last4"] = p.Card.Last4
+				}
+			}
+			if (p.Token != "" || p.DirectCard) && refusal.TransactionID != "" && (evidence["card_brand"] == nil || evidence["card_last4"] == nil) {
 				if brand, last4, err := checkoutRail.ReadTransactionCard(ctx, target, refusal.TransactionID); err != nil {
 					h.Log.WarnContext(ctx, "read the declined new card", logx.Err(err), "transaction_id", refusal.TransactionID)
 				} else {
-					evidence["card_brand"], evidence["card_last4"] = brand, last4
+					if brand != "" {
+						evidence["card_brand"] = brand
+					}
+					if last4 != "" {
+						evidence["card_last4"] = last4
+					}
 				}
 			}
 			// A declined card is no stored credential: drop a vault the
@@ -365,6 +405,9 @@ func (h *CardSaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingAct
 	// An NMI sale's submission time starts its receipt observation delay. It
 	// is written before the fence, so a fenced sale always carries it.
 	store := intents.NewStore(h.database())
+	if err := store.RequireClaim(ctx, in.ID); err != nil {
+		return intents.Ambiguous(err.Error()), false
+	}
 	if in.Rail != string(models.RailStripe) {
 		if _, err := store.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", h.Collector.now().Format(time.RFC3339Nano)); err != nil {
 			return intents.Ambiguous("cannot retain sale submission time: " + err.Error()), false
@@ -418,10 +461,15 @@ func (h *CardSaleIntentHandler) Verify(ctx context.Context, in gen.BillingAction
 	if evidence["declined"] == true || evidence["not_executed"] == true || evidence["request_refused"] == true || evidence["released_unconfirmed"] == true {
 		return h.complete(ctx, current, nil, intents.TerminalWithEvidence("sale refused", evidence))
 	}
-	if _, err := payments.DecodeNMISalePayload(current); err != nil {
+	p, err := payments.DecodeNMISalePayload(current)
+	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	if evidence["sale_submitted"] != true {
+		if p.DirectCard {
+			// The raw card exists only in the originating request; never retry without it.
+			return h.complete(ctx, current, nil, intents.TerminalWithEvidence("the request that carried the card ended before it was sent; enter the card again", map[string]any{"not_executed": true, "reenter_card": true}))
+		}
 		// A crashed claim is not a submitted payment. Re-enter the executor
 		// through its write gates; verification itself never sends money.
 		return intents.Retryable("accepted sale has not been submitted")
@@ -674,7 +722,7 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.OperationUnsettled, SaleUnresolved, in.ID.String()); err != nil {
 			return err
 		}
-		if success && p.Token == "" {
+		if success && !p.NewCard {
 			if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.CardMissing, SaleVaultMissing, p.PaymentMethodID.String()); err != nil {
 				return err
 			}

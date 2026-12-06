@@ -309,6 +309,7 @@ pkg openrails/billing, const CodeDashboardInvalid ErrorCode = "dashboard_invalid
 pkg openrails/billing, const CodeDatabaseBusy ErrorCode = "database_busy"
 pkg openrails/billing, const CodeDefaultPaymentMethodInvalid ErrorCode = "default_payment_method_invalid"
 pkg openrails/billing, const CodeDefaultPaymentMethodRequired ErrorCode = "default_payment_method_required"
+pkg openrails/billing, const CodeDirectCardNotEnabled ErrorCode = "direct_card_not_enabled"
 pkg openrails/billing, const CodeDiscountCodeAlreadyExists ErrorCode = "discount_code_already_exists"
 pkg openrails/billing, const CodeDiscountExhausted ErrorCode = "discount_exhausted"
 pkg openrails/billing, const CodeDiscountExpired ErrorCode = "discount_expired"
@@ -829,6 +830,8 @@ pkg openrails/billing, const NotificationRetryPaymentMethodRequired Notification
 pkg openrails/billing, const NotificationRetryScheduled NotificationRetryStatus = "scheduled"
 pkg openrails/billing, const NotificationRetryStopped NotificationRetryStatus = "stopped"
 pkg openrails/billing, const NotificationRetryUnknown NotificationRetryStatus = "unknown"
+pkg openrails/billing, const PCIComplianceSAQA PCICompliance = "saq_a"
+pkg openrails/billing, const PCIComplianceSAQD PCICompliance = "saq_d"
 pkg openrails/billing, const PSPCatchingUp PSPStaleCause = "catching_up"
 pkg openrails/billing, const PSPCredentialsRefused PSPStaleCause = "credentials_refused"
 pkg openrails/billing, const PSPImportApplied PSPImportStatus = "applied"
@@ -1732,6 +1735,7 @@ pkg openrails/billing, type Config struct, ClickHouse ClickHouseConfig `yaml:"-"
 pkg openrails/billing, type Config struct, Database DatabaseConfig `yaml:"database"`
 pkg openrails/billing, type Config struct, HyperSwitch HyperSwitchConfig `yaml:"hyperswitch"`
 pkg openrails/billing, type Config struct, Merchants []MerchantDeclaration `yaml:"-"`
+pkg openrails/billing, type Config struct, PCICompliance PCICompliance `yaml:"pci_compliance"`
 pkg openrails/billing, type Config struct, PublicURL string `yaml:"public_url"`
 pkg openrails/billing, type Config struct, RateLimits RateLimitsConfig `yaml:"rate_limits"`
 pkg openrails/billing, type Config struct, ReadCache ReadCache `yaml:"-"`
@@ -3302,6 +3306,7 @@ pkg openrails/billing, type NotificationsSecrets struct, SigningSecret string `y
 pkg openrails/billing, type OutboxItem struct
 pkg openrails/billing, type OutboxItem struct, Event UsageEvent `json:"event"`
 pkg openrails/billing, type OutboxItem struct, SessionID GateSessionID `json:"session_id"`
+pkg openrails/billing, type PCICompliance string
 pkg openrails/billing, type PSP struct
 pkg openrails/billing, type PSP struct, Archived bool `json:"archived"`
 pkg openrails/billing, type PSP struct, Armed bool `json:"armed"`
@@ -3351,7 +3356,6 @@ pkg openrails/billing, type PSPCredential struct, Configured bool `json:"configu
 pkg openrails/billing, type PSPCredential struct, Required bool `json:"required"`
 pkg openrails/billing, type PSPCredential struct, ValidatedAt *time.Time `json:"validated_at"`
 pkg openrails/billing, type PSPFields struct
-pkg openrails/billing, type PSPFields struct, CardEntry string `json:"card_entry,omitempty"`
 pkg openrails/billing, type PSPFields struct, CardVault string `json:"card_vault,omitempty"`
 pkg openrails/billing, type PSPFields struct, PublishableKey string `json:"publishable_key,omitempty"`
 pkg openrails/billing, type PSPFields struct, TokenizationKey string `json:"tokenization_key,omitempty"`
@@ -3466,6 +3470,7 @@ pkg openrails/billing, type PSPListParams struct, embedded PageRequest
 pkg openrails/billing, type PSPPaymentConfig struct
 pkg openrails/billing, type PSPPaymentConfig struct, CardVault string `json:"card_vault"`
 pkg openrails/billing, type PSPPaymentConfig struct, Config map[string]string `json:"config,omitempty"`
+pkg openrails/billing, type PSPPaymentConfig struct, DirectCard bool `json:"direct_card,omitempty"`
 pkg openrails/billing, type PSPPaymentConfig struct, DisplayName string `json:"display_name"`
 pkg openrails/billing, type PSPPaymentConfig struct, Flow string `json:"flow"`
 pkg openrails/billing, type PSPPaymentConfig struct, Key string `json:"key"`
@@ -3693,6 +3698,7 @@ pkg openrails/billing, type PaymentOption struct, Requires []string `json:"requi
 pkg openrails/billing, type PaymentOption struct, SavedPaymentMethodIDs []PaymentMethodID `json:"saved_payment_method_ids,omitempty"`
 pkg openrails/billing, type PaymentParams struct
 pkg openrails/billing, type PaymentParams struct, BillingDetails *BillingDetails `json:"billing_details,omitempty"`
+pkg openrails/billing, type PaymentParams struct, Card *Card `json:"card,omitempty"`
 pkg openrails/billing, type PaymentParams struct, PSPID *PSPID `json:"psp_id,omitempty"`
 pkg openrails/billing, type PaymentParams struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
 pkg openrails/billing, type PaymentParams struct, ReturnURL string `json:"return_url,omitempty"`
@@ -5581,7 +5587,6 @@ pkg openrails/embedded, type Deps struct, Vault *api.Client
 pkg openrails/embedded, type Engine struct
 pkg openrails/embedded, type NMIPSP struct
 pkg openrails/embedded, type NMIPSP struct, Archived bool `psp:"archived"`
-pkg openrails/embedded, type NMIPSP struct, CardEntry string `psp:"card_entry"`
 pkg openrails/embedded, type NMIPSP struct, CardVault string `psp:"card_vault"`
 pkg openrails/embedded, type NMIPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
 pkg openrails/embedded, type NMIPSP struct, Environment billing.Environment `psp:"environment"`

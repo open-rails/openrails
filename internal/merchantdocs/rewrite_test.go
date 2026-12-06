@@ -60,3 +60,12 @@ func TestRewriteRetiredDomainNounKeys(t *testing.T) {
 	_, _, err = RewritePSPDocument([]byte(`{"rail":"nmi","custodian":"platform","card_vault":"owned"}`))
 	require.ErrorContains(t, err, "both custodian and card_vault")
 }
+
+func TestDocumentWalkerRefusesRemovedCardEntry(t *testing.T) {
+	set := &Set{Ignored: map[string]string{}}
+	var psp PSP
+	err := set.decode("psps/nmi", documentWalker, []byte(`{"rail":"nmi","gateway_id":"gw-1","card_entry":"server"}`), &psp)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "card_entry")
+	require.ErrorContains(t, err, "pci_compliance: saq_d")
+}

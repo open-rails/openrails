@@ -32,6 +32,7 @@ var RemovedMerchantKeys = map[string]string{
 	"custodians":                            "renamed card_vaults",
 	"psps.*.custodian":                      "renamed card_vault",
 	"rebills_held":                          "rebills_held was retired; set provider writes to limited (openrails merchant writes limited) to hold automated renewals and retries while allowing customer checkouts and cancellations, or full to run them",
+	"psps.*.card_entry":                     "removed: direct card pass-through is configured at the deployment level via pci_compliance: saq_d (no per-PSP toggle)",
 }
 
 // failedUsageRemoved is why failed usage's grace and cutoff windows refuse a
