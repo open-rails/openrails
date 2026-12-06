@@ -43,6 +43,7 @@ import {
   currencyScale,
   formatDate,
   formatNativeAmount,
+  formatScaledAmount,
   railLabel,
 } from "#orba/lib/format"
 import { taxDisplay } from "../customers/invoice-profile-model"
@@ -53,6 +54,11 @@ import {
   usagePaymentAmount,
   usageResultMessage,
 } from "./model"
+import {
+  IssueCreditNoteDialog,
+  creditNoteReasonLabel,
+  useMerchantUnitScales,
+} from "./issue-credit-note-dialog"
 
 const historyColumns: ColumnDef<Payment, unknown>[] = [
   {
@@ -102,25 +108,51 @@ export function InvoiceDetailPage() {
     )
   return <InvoiceDetail key={invoice.id} invoice={invoice} />
 }
+const FINALIZED_CREDITABLE_STATUSES = new Set([
+  "open",
+  "paid",
+  "uncollectible",
+])
+
 export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
-  const { invoiceQueries } = useAdminServices()
+  const { invoiceQueries, adminQueries } = useAdminServices()
+  const { text } = useAdminUI()
+  const canUpdate = useAdminUpdates()
+  const unitScales = useMerchantUnitScales()
+  const [creditNoteOpen, setCreditNoteOpen] = useState(false)
 
   const paging = useCursorPages(invoice.id, 25)
   const history = useQuery(
     invoiceQueries.payments(invoice.id, paging.size, paging.cursor)
   )
+  const creditNotes = useQuery(
+    adminQueries.creditNotes({ invoice_id: invoice.id }, 25)
+  )
+  const canIssueCreditNote =
+    canUpdate && FINALIZED_CREDITABLE_STATUSES.has(invoice.status)
   const failure = invoice.payment.last_payment_error
   return (
     <div className="flex flex-col gap-5">
       <Link to="/invoices" className="text-sm underline">
         <AdminMessage id={"← Invoices"} />
       </Link>
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          {invoice.number != null ? `#${invoice.number}` : invoice.id}
-        </h1>
-        <StatusBadge status={invoice.status} />
-        {invoice.usage?.delinquent && <StatusBadge status="delinquent" />}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight">
+            {invoice.number != null ? `#${invoice.number}` : invoice.id}
+          </h1>
+          <StatusBadge status={invoice.status} />
+          {invoice.usage?.delinquent && <StatusBadge status="delinquent" />}
+        </div>
+        {canIssueCreditNote && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setCreditNoteOpen(true)}
+          >
+            <AdminMessage id="Issue credit note" />
+          </Button>
+        )}
       </div>
       <p className="text-sm">
         <AdminMessage id={"Customer"} />{" "}
@@ -303,6 +335,81 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
           )}
         </CardContent>
       </Card>
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+          <CardTitle>
+            <AdminMessage id="Credit notes" />
+          </CardTitle>
+          <Link
+            className="text-xs underline"
+            to={`/invoices/credit-notes?invoice_id=${encodeURIComponent(invoice.id)}`}
+          >
+            <AdminMessage id="View in credit notes" />
+          </Link>
+        </CardHeader>
+        <CardContent>
+          {creditNotes.error ? (
+            <p role="alert" className="text-sm text-destructive">
+              {errorText(creditNotes.error).text}
+            </p>
+          ) : creditNotes.isPending ? (
+            <p className="text-sm text-muted-foreground">
+              <AdminMessage id="Loading…" />
+            </p>
+          ) : !creditNotes.data?.data.length ? (
+            <p className="text-sm text-muted-foreground">
+              <AdminMessage id="No credit notes issued for this invoice." />
+            </p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs text-muted-foreground">
+                  <th className="pb-2">
+                    <AdminMessage id="Number" />
+                  </th>
+                  <th className="pb-2">
+                    <AdminMessage id="Reason" />
+                  </th>
+                  <th className="pb-2">
+                    <AdminMessage id="Issued" />
+                  </th>
+                  <th className="pb-2 text-right">
+                    <AdminMessage id="Total" />
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {creditNotes.data.data.map((cn) => (
+                  <tr key={cn.id} className="border-t">
+                    <td className="py-2 font-mono text-xs font-medium">
+                      <Link
+                        className="underline"
+                        to={`/invoices/credit-notes?invoice_id=${encodeURIComponent(invoice.id)}`}
+                      >
+                        {cn.number}
+                      </Link>
+                    </td>
+                    <td className="py-2">
+                      {text(creditNoteReasonLabel(cn.reason))}
+                    </td>
+                    <td className="py-2">{formatDate(cn.issued_at)}</td>
+                    <td className="py-2 text-right tabular-nums">
+                      {formatScaledAmount(cn.total, cn.currency, unitScales)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
+      {canIssueCreditNote && (
+        <IssueCreditNoteDialog
+          open={creditNoteOpen}
+          onOpenChange={setCreditNoteOpen}
+          invoice={invoice}
+        />
+      )}
     </div>
   )
 }

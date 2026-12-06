@@ -86,6 +86,10 @@ const billing: Entry[] = [
     path: "/invoices",
     icon: CreditCardIcon,
     grant: support,
+    items: [
+      { title: "Invoices", path: "/invoices" },
+      { title: "Credit notes", path: "/invoices/credit-notes" },
+    ],
   },
   {
     title: "Catalog",
@@ -94,6 +98,7 @@ const billing: Entry[] = [
     grant: catalog,
     items: [
       { title: "Products and prices", path: "/catalog" },
+      { title: "Discounts", path: "/catalog/discounts" },
       { title: "Metering", path: "/catalog/metering", grant: metering },
     ],
   },
@@ -154,6 +159,15 @@ export function billingNav(
       title: "Settings",
       href: href("/settings"),
       icon: Settings01Icon,
+      ...(allowed(config)
+        ? {
+            items: [
+              { title: "General", href: href("/settings") },
+              { title: "Tax", href: href("/settings/tax") },
+              { title: "Webhooks", href: href("/settings/webhooks") },
+            ],
+          }
+        : {}),
     },
   }
 }

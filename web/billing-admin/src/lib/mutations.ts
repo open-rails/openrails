@@ -5,16 +5,26 @@ import { ApiError, collectCursorPages } from "#orba/lib/api/client"
 
 import type {
   ApprovePendingActionsParams,
+  CreateCreditNoteParams,
+  CreateDiscountCodeParams,
+  CreateDiscountParams,
   CreatePSPParams,
   CreatePriceParams,
+  CreateTaxRateParams,
+  CreateWebhookEndpointParams,
   DiscardPendingActionsParams,
   DismissIncidentParams,
   IncidentActionParams,
   ResolveIncidentParams,
+  RotateWebhookSecretParams,
+  UpdateDiscountCodeParams,
+  UpdateDiscountParams,
   UpdateMerchantConfigurationParams,
   UpdateMerchantControlsParams,
   UpdatePSPParams,
   UpdateProductParams,
+  UpdateTaxRateParams,
+  UpdateWebhookEndpointParams,
 } from "@openrails/billing-ui/wire"
 
 import {
@@ -127,6 +137,19 @@ export function createMutations(
     updatePrice,
     updateProduct,
     putDashboard,
+    createDiscount,
+    updateDiscount,
+    createDiscountCode,
+    updateDiscountCode,
+    createCreditNote,
+    createTaxRate,
+    updateTaxRate,
+    createWebhookEndpoint,
+    updateWebhookEndpoint,
+    deleteWebhookEndpoint,
+    rotateWebhookSecret,
+    testWebhookEndpoint,
+    replayWebhookDelivery,
   } = api
 
   const { adminQueries, merchantQueryKeys } = queries
@@ -774,6 +797,232 @@ export function createMutations(
             firstPaidAt: summary?.first_paid_at ?? null,
           }
         },
+      })
+    },
+    createDiscount: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.discounts(), "create"],
+        mutationFn: ({
+          body,
+          idempotencyKey,
+        }: {
+          body: CreateDiscountParams
+          idempotencyKey?: string
+        }) => createDiscount(body, idempotencyKey),
+        onSuccess: invalidateTreeOnSuccess(queryClient, keys.discounts()),
+      })
+    },
+    updateDiscount: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.discounts(), "update"],
+        mutationFn: ({
+          id,
+          body,
+        }: {
+          id: string
+          body: UpdateDiscountParams
+        }) => updateDiscount(id, body),
+        onSuccess: invalidateTreeOnSuccess(queryClient, keys.discounts()),
+      })
+    },
+    createDiscountCode: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.discountCodes(), "create"],
+        mutationFn: ({
+          body,
+          idempotencyKey,
+        }: {
+          body: CreateDiscountCodeParams
+          idempotencyKey?: string
+        }) => createDiscountCode(body, idempotencyKey),
+        onSuccess: invalidateTreeOnSuccess(queryClient, keys.discountCodes()),
+      })
+    },
+    updateDiscountCode: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.discountCodes(), "update"],
+        mutationFn: ({
+          id,
+          body,
+        }: {
+          id: string
+          body: UpdateDiscountCodeParams
+        }) => updateDiscountCode(id, body),
+        onSuccess: invalidateTreeOnSuccess(queryClient, keys.discountCodes()),
+      })
+    },
+    createCreditNote: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.creditNotes(), "create"],
+        retry: false,
+        mutationFn: ({
+          body,
+          idempotencyKey,
+        }: {
+          body: CreateCreditNoteParams
+          idempotencyKey: string
+        }) => createCreditNote(body, idempotencyKey),
+        onSuccess: async (creditNote) => {
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: keys.creditNotes() }),
+            queryClient.invalidateQueries({ queryKey: keys.invoices() }),
+            queryClient.invalidateQueries({
+              queryKey: keys.customer(creditNote.customer_id),
+            }),
+            queryClient.invalidateQueries({ queryKey: keys.payments() }),
+          ])
+        },
+      })
+    },
+    createTaxRate: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.taxRates(), "create"],
+        mutationFn: ({
+          body,
+          idempotencyKey,
+        }: {
+          body: CreateTaxRateParams
+          idempotencyKey?: string
+        }) => createTaxRate(body, idempotencyKey),
+        onSuccess: invalidateTreeOnSuccess(queryClient, keys.taxRates()),
+      })
+    },
+    updateTaxRate: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.taxRates(), "update"],
+        mutationFn: ({
+          id,
+          body,
+        }: {
+          id: string
+          body: UpdateTaxRateParams
+        }) => updateTaxRate(id, body),
+        onSuccess: invalidateTreeOnSuccess(queryClient, keys.taxRates()),
+      })
+    },
+    createWebhookEndpoint: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      const merchant = selectedMerchant()
+      return mutationOptions({
+        mutationKey: [...keys.webhookEndpoints(), "create"],
+        retry: false,
+        gcTime: 0,
+        mutationFn: (body: CreateWebhookEndpointParams) => {
+          if (selectedMerchant() !== merchant)
+            throw new Error("Merchant changed; reopen this form before saving")
+          return createWebhookEndpoint(body)
+        },
+        onSuccess: invalidateTreeOnSuccess(
+          queryClient,
+          keys.webhookEndpoints()
+        ),
+        onError: readOnlyNow(queryClient),
+      })
+    },
+    updateWebhookEndpoint: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      const merchant = selectedMerchant()
+      return mutationOptions({
+        mutationKey: [...keys.webhookEndpoints(), "update"],
+        retry: false,
+        mutationFn: ({
+          id,
+          body,
+        }: {
+          id: string
+          body: UpdateWebhookEndpointParams
+        }) => {
+          if (selectedMerchant() !== merchant)
+            throw new Error("Merchant changed; reopen this form before saving")
+          return updateWebhookEndpoint(id, body)
+        },
+        onSuccess: invalidateTreeOnSuccess(
+          queryClient,
+          keys.webhookEndpoints()
+        ),
+        onError: readOnlyNow(queryClient),
+      })
+    },
+    deleteWebhookEndpoint: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      const merchant = selectedMerchant()
+      return mutationOptions({
+        mutationKey: [...keys.webhookEndpoints(), "delete"],
+        retry: false,
+        mutationFn: (id: string) => {
+          if (selectedMerchant() !== merchant)
+            throw new Error("Merchant changed; reopen this form before saving")
+          return deleteWebhookEndpoint(id)
+        },
+        onSuccess: invalidateTreeOnSuccess(
+          queryClient,
+          keys.webhookEndpoints()
+        ),
+        onError: readOnlyNow(queryClient),
+      })
+    },
+    rotateWebhookSecret: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      const merchant = selectedMerchant()
+      return mutationOptions({
+        mutationKey: [...keys.webhookEndpoints(), "rotate-secret"],
+        retry: false,
+        gcTime: 0,
+        mutationFn: ({
+          id,
+          body,
+        }: {
+          id: string
+          body?: RotateWebhookSecretParams
+        }) => {
+          if (selectedMerchant() !== merchant)
+            throw new Error("Merchant changed; reopen this form before saving")
+          return rotateWebhookSecret(id, body)
+        },
+        onSuccess: invalidateTreeOnSuccess(
+          queryClient,
+          keys.webhookEndpoints()
+        ),
+        onError: readOnlyNow(queryClient),
+      })
+    },
+    testWebhookEndpoint: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.webhookEndpoints(), "test"],
+        retry: false,
+        mutationFn: (id: string) => testWebhookEndpoint(id),
+        onSuccess: (_delivery, id) =>
+          queryClient.invalidateQueries({
+            queryKey: [...keys.webhookEndpoints(), id, "deliveries"],
+          }),
+        onError: readOnlyNow(queryClient),
+      })
+    },
+    replayWebhookDelivery: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.webhookEndpoints(), "replay"],
+        retry: false,
+        mutationFn: ({
+          endpointId,
+          deliveryId,
+        }: {
+          endpointId: string
+          deliveryId: string
+        }) => replayWebhookDelivery(endpointId, deliveryId),
+        onSuccess: (_delivery, { endpointId }) =>
+          queryClient.invalidateQueries({
+            queryKey: [...keys.webhookEndpoints(), endpointId, "deliveries"],
+          }),
+        onError: readOnlyNow(queryClient),
       })
     },
   }

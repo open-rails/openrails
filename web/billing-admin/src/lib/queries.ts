@@ -13,6 +13,16 @@ import {
   type PaymentFilters,
   type SubscriptionFilters,
 } from "#orba/lib/api/endpoints"
+import type {
+  DiscountCodeFilters,
+  DiscountFilters,
+} from "#orba/lib/api/discount-endpoints"
+import type { CreditNoteFilters } from "#orba/lib/api/credit-note-endpoints"
+import type { TaxRateFilters } from "#orba/lib/api/tax-rate-endpoints"
+import type {
+  WebhookDeliveryFilters,
+  WebhookEndpointFilters,
+} from "#orba/lib/api/webhook-endpoints"
 import {
   type MetricsPage,
   type QueryMetricsParams,
@@ -55,9 +65,15 @@ const buildQueryKeys = (root: () => MerchantRoot) => ({
   attempts: () => [...root(), "payment-attempts"] as const,
   cycles: () => [...root(), "renewals"] as const,
   catalog: () => [...root(), "catalog"] as const,
+  discounts: () => [...root(), "catalog", "discounts"] as const,
+  discountCodes: () => [...root(), "catalog", "discount-codes"] as const,
   usageMeters: () => [...root(), "catalog", "meters"] as const,
   usageMeter: (key: string) => [...root(), "catalog", "meters", key] as const,
+  creditNotes: () => [...root(), "credit-notes"] as const,
+  invoices: () => [...root(), "invoices"] as const,
   settings: () => [...root(), "settings"] as const,
+  taxRates: () => [...root(), "settings", "tax-rates"] as const,
+  webhookEndpoints: () => [...root(), "settings", "webhook-endpoints"] as const,
   ops: () => [...root(), "ops"] as const,
   dashboard: () => [...root(), "dashboard"] as const,
   notifications: () => [...root(), "notifications"] as const,
@@ -117,6 +133,14 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     metricsBatch,
     listDisputePrograms,
     getRevenueReport,
+    listDiscounts,
+    getDiscount,
+    listDiscountCodes,
+    listCreditNotes,
+    getCreditNote,
+    listTaxRates,
+    listWebhookEndpoints,
+    listWebhookDeliveries,
   } = api
   // A page's metrics reads asked together go in one batch.
   const metricsBatcher = createMetricsBatcher((params, answer) =>
@@ -709,6 +733,126 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
           ),
         enabled,
         retry: false,
+      }),
+    discounts: (
+      filters: DiscountFilters,
+      limit: number,
+      cursor?: string
+    ) =>
+      queryOptions({
+        queryKey: [...queryKeys.discounts(), "list", filters, limit, cursor],
+        queryFn: ({ signal }) =>
+          listDiscounts(filters, { limit, cursor: cursor || undefined }, signal),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load discounts" },
+      }),
+    discount: (id: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.discounts(), id],
+        queryFn: ({ signal }) => getDiscount(id, signal),
+        enabled: Boolean(id),
+        meta: { errorAction: "Load discount" },
+      }),
+    discountCodes: (
+      filters: DiscountCodeFilters,
+      limit: number,
+      cursor?: string
+    ) =>
+      queryOptions({
+        queryKey: [
+          ...queryKeys.discountCodes(),
+          "list",
+          filters,
+          limit,
+          cursor,
+        ],
+        queryFn: ({ signal }) =>
+          listDiscountCodes(
+            filters,
+            { limit, cursor: cursor || undefined },
+            signal
+          ),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load promo codes" },
+      }),
+    creditNotes: (
+      filters: CreditNoteFilters,
+      limit: number,
+      cursor?: string
+    ) =>
+      queryOptions({
+        queryKey: [...queryKeys.creditNotes(), "list", filters, limit, cursor],
+        queryFn: ({ signal }) =>
+          listCreditNotes(
+            filters,
+            { limit, cursor: cursor || undefined },
+            signal
+          ),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load credit notes" },
+      }),
+    creditNote: (id: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.creditNotes(), id],
+        queryFn: ({ signal }) => getCreditNote(id, signal),
+        enabled: Boolean(id),
+        meta: { errorAction: "Load credit note" },
+      }),
+    taxRates: (filters: TaxRateFilters, limit: number, cursor?: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.taxRates(), "list", filters, limit, cursor],
+        queryFn: ({ signal }) =>
+          listTaxRates(filters, { limit, cursor: cursor || undefined }, signal),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load tax rates" },
+      }),
+    webhookEndpoints: (
+      filters: WebhookEndpointFilters,
+      limit: number,
+      cursor?: string
+    ) =>
+      queryOptions({
+        queryKey: [
+          ...queryKeys.webhookEndpoints(),
+          "list",
+          filters,
+          limit,
+          cursor,
+        ],
+        queryFn: ({ signal }) =>
+          listWebhookEndpoints(
+            filters,
+            { limit, cursor: cursor || undefined },
+            signal
+          ),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load webhook endpoints" },
+      }),
+    webhookDeliveries: (
+      endpointId: string,
+      filters: WebhookDeliveryFilters,
+      limit: number,
+      cursor?: string
+    ) =>
+      queryOptions({
+        queryKey: [
+          ...queryKeys.webhookEndpoints(),
+          endpointId,
+          "deliveries",
+          filters,
+          limit,
+          cursor,
+        ],
+        queryFn: ({ signal }) =>
+          listWebhookDeliveries(
+            endpointId,
+            filters,
+            { limit, cursor: cursor || undefined },
+            signal
+          ),
+        enabled: Boolean(endpointId),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load webhook deliveries" },
       }),
   }
   return { queryKeys, merchantQueryKeys, adminQueries }
