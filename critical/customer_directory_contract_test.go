@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
@@ -586,7 +587,7 @@ func TestCustomerDirectory(t *testing.T) {
 		// that configuration forgets nothing (another may still serve the old
 		// one and email from the copy): the change, recorded, queues the
 		// forget an hour later.
-		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
+		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *embedded.Config, _ *embedded.Deps) {
 			endpoint := httptest.NewServer(http.NotFoundHandler())
 			t.Cleanup(endpoint.Close)
 			m := cfgMerchant(*cfg, "alpha")

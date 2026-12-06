@@ -19,8 +19,8 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -161,7 +161,7 @@ func lapsedNMIBook(t *testing.T, members int) (*authorityWorld, *nmimock.Mock, b
 	// A refresh pass verifies unverified rows only for a merchant whose
 	// provider writes are not held, so the next whole read can happen.
 	setWritePosture(t, a.world, "full", a.alpha.MerchantID())
-	a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+	a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 	require.NoError(t, err)
 	a.alpha, err = declaredMerchant(a.engine, "alpha")
 	require.NoError(t, err)

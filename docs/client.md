@@ -8,18 +8,18 @@ Import `github.com/open-rails/openrails` and its types from `github.com/open-rai
 
 | Handle | From | Is |
 |---|---|---|
-| `*Engine` | `openrails.New` | the embedded engine: workers, routes, every declared merchant ([embedded.md](embedded.md)) |
+| `*embedded.Engine` | `embedded.New` | the embedded engine: workers, routes, every declared merchant ([embedded.md](embedded.md)) |
 | `*Client` | `Engine.Merchant(id)`, `Remote.Merchant(id)` | one merchant's operations, in process or over HTTP |
 | `*Remote` | `openrails.NewRemote(url, opts)` | the HTTP transport for one or more merchants, each with its credential |
 | `*Gate`, `*Ticket` | `openrails.NewGate` | admission against allowances ([the Gate](#allowances-and-the-gate)) |
 
-The groups are `Catalog`, `Entitlements`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `Payments`, `UsageSessions` and `Merchant`, each from the `*Client` method of the same name; `Events` is the event log's reader. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Entitlements()`, a sell page `shop.Catalog()`.
+The groups are `Catalog`, `Entitlements`, `Customers`, `Subscriptions`, `Checkouts`, `Invoices`, `Payments`, `UsageSessions`, `Usage`, `Merchant`, and `WebhookEndpoints`, each from the `*Client` method of the same name; `Events` is the event log's reader. `openrails.Version()` and `openrails.BuildInfo()` report the running build's version and commit metadata. A group holds only its handle, so it costs nothing to make, and it is the capability to pass on: a content gate takes `shop.Entitlements()`, a sell page `shop.Catalog()`.
 
 - `Engine.Merchant(id)` reads the merchant directory on each call: a merchant provisioned while running is served at once, a deleted one is `403 merchant_unresolved`. `Engine.DeclaredMerchant(slug)` returns the id of a merchant `Config.Merchants` declares.
 - `NewRemote(url, RemoteOptions{Credentials: …})` takes the service origin without `/v1` and one `RemoteCredential` per merchant id. Every request sends `OpenRails-Expected-Merchant`, so a credential bound to another merchant is refused (`412 merchant_mismatch`) before the operation, and every answer must name the merchant (`BoundMerchantError` otherwise). `Remote.Ready(ctx)` checks reachability; any operation proves the credential. `Remote.Close` stops its background work. A remote handle never follows a redirect and never retries.
 - `MerchantID()` is the merchant the handle acts on.
-- `ActingFor(invoker)` returns an in-process handle whose calls act for a signed-in person: the destructive-action breaker and the admin operation limits count them exactly as on their own HTTP call. A call that names no one is the host's own work. On a remote handle it is an error: there the credential names the caller.
-- `WithTx(tx)` returns an in-process handle whose `UsageSessions.Start` and `UsageSessions.Stop` join `tx`, a transaction from your pool on the engine's database, so a usage session starts or stops in the commit that records your work ([embedded.md](embedded.md#transactions)). OpenRails binds the merchant to `tx` and never commits or rolls it back; every other call on it is refused.
+- `embedded.ActingFor(client, invoker)` returns an in-process handle whose calls act for a signed-in person: the destructive-action breaker and the admin operation limits count them exactly as on their own HTTP call. A call that names no one is the host's own work. On a remote handle it is an error: there the credential names the caller.
+- `embedded.WithTx(client, tx)` returns an in-process handle whose `UsageSessions.Start` and `UsageSessions.Stop` join `tx`, a transaction from your pool on the engine's database, so a usage session starts or stops in the commit that records your work ([embedded.md](embedded.md#transactions)). OpenRails binds the merchant to `tx` and never commits or rolls it back; every other call on it is refused.
 - `Uncached()` returns a handle that skips the read caches ([caching](#caching)).
 - `RemoteOptions.Logger` is the handle's `*slog.Logger`, under the same rule as `Deps.Logger`: nil is `slog.Default()`, read once. `RemoteOptions.Timeout` bounds each request; `HTTPClient` replaces the transport. In-process calls run as long as their context allows, and nothing else of the context reaches the engine.
 
@@ -28,7 +28,7 @@ remote, err := openrails.NewRemote(apiURL, openrails.RemoteOptions{ // the API U
 	Credentials: map[billing.MerchantID]openrails.RemoteCredential{merchant: {APIKey: apiKey}},
 	Timeout:     10 * time.Second,
 	EntitlementCheckCache: openrails.EntitlementCheckCacheOptions{
-		Redis: rdb, // optional: replicas share answers; nil keeps them in memory
+		Store: store, // optional: replicas share answers; nil keeps them in memory
 	},
 })
 if err != nil {
@@ -262,7 +262,7 @@ A merchant's configuration is its display name, settings, notification operators
 | `GetControls` | read the operator controls live: `writes` (`readonly`, `limited`, `full`), `rebills_held`, `destructive_armed` and the last change |
 | `UpdateControls` | change them at once, with a `Reason` recorded in the history; the next operation runs under them |
 
-A new merchant is `readonly`, rebills held and destructive actions disarmed until its controls change ([standalone.md](standalone.md#merchant-controls)). `UpdateControls` takes the host in process, or the person `Client.ActingFor` names; over HTTP a person's credential (`403 person_required` for an API key), so a hosted product lets its merchants toggle them with their own sign-in. PSPs, custodians and the configuration history are the console's and the `openrails` CLI's ([HTTP-only](#http-only-operations)).
+A new merchant is `readonly`, rebills held and destructive actions disarmed until its controls change ([standalone.md](standalone.md#merchant-controls)). `UpdateControls` takes the host in process, or the person `embedded.ActingFor` names; over HTTP a person's credential (`403 person_required` for an API key), so a hosted product lets its merchants toggle them with their own sign-in. PSPs, custodians and the configuration history are the console's and the `openrails` CLI's ([HTTP-only](#http-only-operations)).
 
 ## Invoices and checkout
 
@@ -559,7 +559,7 @@ if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Properties: billing.
 | `Flush` | sync now and wait for settlement |
 | `Close` | send pending usage and close the usage stream, clearing its usage holds |
 
-`NewGate(client, GateDeps{…})` starts one; a handle made with `Client.ActingFor` or `Client.WithTx` is refused. Without the event store, every `Admit` but a strict one answers `409 event_store_required`.
+`NewGate(client, GateDeps{…})` starts one; a handle made with `embedded.ActingFor` or `embedded.WithTx` is refused. Without the event store, every `Admit` but a strict one answers `409 event_store_required`.
 
 ### Ticket
 
@@ -597,8 +597,8 @@ A **running charge** bills a rate per hour from start to stop: a rented machine,
 
 | Method | Use it to |
 |---|---|
-| `Start` | start billing by the hour; on a `Client.WithTx` handle, in your transaction |
-| `Stop` | record its stop instant; the accrual posts with the day's usage; on a `Client.WithTx` handle, in your transaction |
+| `Start` | start billing by the hour; on an `embedded.WithTx` handle, in your transaction |
+| `Stop` | record its stop instant; the accrual posts with the day's usage; on an `embedded.WithTx` handle, in your transaction |
 | `Get` | what one has charged so far |
 | `List` | usage sessions, newest first; `Depleted` finds those to stop |
 
@@ -753,7 +753,7 @@ Every destructive action, whoever asks, spends one unit per item against one bre
 
 ## Errors
 
-An unsuccessful call is a `*billing.StatusError` in both paths: the HTTP `Status`, `RetryAfter` and the envelope's `ErrorDetails` (`Type`, `Code`, `Message`, `Param`, `Metadata`, `RequestID`, and on a decline the `Invoice` left open). In process an operation refuses exactly as its route answers over HTTP, by the same mapping; a failure that is not a refusal is `500 internal_error`, logged with its request id. Every code is registered once with its status and type (`billing.ErrorCodes()`, [error-codes.md](api/error-codes.md)). Classify by `errors.Is` and the code, never the message.
+An unsuccessful call is a `*billing.StatusError` in both paths: the HTTP `Status`, `RetryAfter` and the envelope's `ErrorDetails` (`Type`, `Code`, `Message`, `Param`, `Metadata`, `RequestID`, and on a decline the `Invoice` left open). In process an operation refuses exactly as its route answers over HTTP, by the same mapping; a failure that is not a refusal is `500 internal_error`, logged with its request id. Every code is registered once with its status and type (`billing.ErrorCodes()`, [error-codes.md](api/error-codes.md)). Classify by `errors.Is` and the code, never the message: `openrails.IsNotFound`, `openrails.IsInsufficientCredits`, `openrails.ErrorCode`, and `openrails.IsCode` are top-level shortcuts over `billing`.
 
 ```go guide:errors
 var status *billing.StatusError
@@ -794,7 +794,7 @@ A handle serves catalog and configuration reads from memory and refreshes them i
 
 A handle's own write, and any change the embedded engine commits, drops the cache at once; another replica's shows within its refresh interval. Override with `Config.ReadCache` or `RemoteOptions.ReadCache` (a zero `ReadPolicy` reads live), or read through `Uncached()`.
 
-**Entitlement checks.** A remote handle with an API key caches `Entitlements.Check` answers for allowed keys only, never a denial: a check is answered from the cache only when every key is allowed there, so a newly bought key shows at once. A revocation or seat change can take up to `MaxAge` (2 minutes, `DefaultEntitlementCheckMaxAge`), and an allowed answer also expires at its next scheduled change, such as a rental's end. An `Uncached()` check always asks and drops the keys it finds denied. `EntitlementCheckCacheOptions.Redis`, your own client, shares entries between replicas with the same endpoint, merchant, credential and `MaxAge`; `Disabled` turns the cache off. Prefix, tenure and historical checks always ask.
+**Entitlement checks.** A remote handle with an API key caches `Entitlements.Check` answers for allowed keys only, never a denial: a check is answered from the cache only when every key is allowed there, so a newly bought key shows at once. A revocation or seat change can take up to `MaxAge` (2 minutes, `DefaultEntitlementCheckMaxAge`), and an allowed answer also expires at its next scheduled change, such as a rental's end. An `Uncached()` check always asks and drops the keys it finds denied. `EntitlementCheckCacheOptions.Store` (`openrails.EntitlementCheckStore`, or `embedded.RedisEntitlementStore` for `go-redis`) shares entries between replicas with the same endpoint, merchant, credential and `MaxAge`; `Disabled` turns the cache off. Prefix, tenure and historical checks always ask.
 
 ## Without the Go client
 

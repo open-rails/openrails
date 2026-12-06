@@ -24,8 +24,8 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/engine"
@@ -73,12 +73,12 @@ type AdminConsole struct {
 // from DefaultConfig.
 type Config struct {
 	// Engine is the engine's configuration, as any host passes to
-	// openrails.New; its keys sit at the file's top level. The server's
+	// embedded.New; its keys sit at the file's top level. The server's
 	// merchants are provisioned at run time, each with its AuthKit group, and
 	// manage their catalogs through the API or openrails catalog apply: a
 	// declared merchant's Issuer is refused. Its CheckoutOrigin is served by
 	// Host, and must also be apart from AuthKit's issuer and public URLs.
-	Engine openrails.Config `yaml:",inline"`
+	Engine embedded.Config `yaml:",inline"`
 
 	// AuthKit adjusts the AuthKit configuration the server derives, before
 	// the product's invariants are applied: the merchant roles, the API key
@@ -118,11 +118,11 @@ type Config struct {
 	MetricsPort int `yaml:"metrics_port"`
 }
 
-// DefaultConfig is every setting's default: the engine's (openrails.
+// DefaultConfig is every setting's default: the engine's (embedded.
 // DefaultConfig) and the server's own.
 func DefaultConfig() Config {
 	return Config{
-		Engine: openrails.DefaultConfig(),
+		Engine: embedded.DefaultConfig(),
 		Naming: billing.NamingConfig{Enabled: new(true)},
 		Host:   "127.0.0.1",
 		Port:   3053,
@@ -130,7 +130,7 @@ func DefaultConfig() Config {
 }
 
 // WithDefaults is c with every setting left zero at DefaultConfig's, the
-// engine's by openrails.Config's WithDefaults.
+// engine's by embedded.Config's WithDefaults.
 func (c Config) WithDefaults() Config {
 	d := DefaultConfig()
 	c.Engine = c.Engine.WithDefaults()
@@ -168,10 +168,10 @@ const (
 
 // Deps is everything a standalone server reaches outside its process.
 type Deps struct {
-	// Engine is what openrails.New takes. AuthKit's tables live in the same
+	// Engine is what embedded.New takes. AuthKit's tables live in the same
 	// database. Nil CheckoutAssets serves the payment page build embedded in
 	// this module, when the binary was built with one.
-	Engine openrails.Deps
+	Engine embedded.Deps
 	// Auth is what the server's AuthKit reaches: its email and SMS senders,
 	// its signing key source and the rest of authkit.Deps. Nil Postgres is a
 	// pool of its own on the engine's database, nil Redis the engine's, nil
@@ -184,7 +184,7 @@ type Deps struct {
 	// request before automatic customer admission. The original identity and
 	// resolved merchant/customer are preserved. Nil keeps the normal behavior;
 	// staff, AuthKit, host-mapped routes and immutable pay URLs do not call it.
-	CustomerAdmissionPolicy func(context.Context, auth.Verified, openrails.CustomerBinding) error
+	CustomerAdmissionPolicy func(context.Context, auth.Verified, embedded.CustomerBinding) error
 	// HasVaultedPaymentMethod answers whether a user has a payment method on
 	// file, unlocking merchant creation beyond MerchantCreation.FreeAllowance.
 	HasVaultedPaymentMethod func(ctx context.Context, userID string) (bool, error)
@@ -196,7 +196,7 @@ type Deps struct {
 // Server is a standalone OpenRails server.
 type Server struct {
 	cfg     Config
-	engine  *openrails.Engine
+	engine  *embedded.Engine
 	graph   *app.App
 	pool    *pgxpool.Pool
 	cp      *controlplane.ControlPlane
@@ -261,7 +261,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	deps.Engine.Logger = logger
 	s := &Server{cfg: cfg, log: logger}
 	deps.Engine.UserInfo, deps.Engine.Contacts = customerDirectory{s}, customerContacts{s}
-	eng, err := openrails.New(ctx, cfg.Engine, deps.Engine)
+	eng, err := embedded.New(ctx, cfg.Engine, deps.Engine)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +327,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	var admission func(context.Context, auth.Verified, config.CustomerBinding) error
 	if policy := deps.CustomerAdmissionPolicy; policy != nil {
 		admission = func(ctx context.Context, v auth.Verified, b config.CustomerBinding) error {
-			return policy(ctx, v, openrails.CustomerBinding(b))
+			return policy(ctx, v, embedded.CustomerBinding(b))
 		}
 	}
 	if s.surface, err = operator.StandaloneServer(s.graph, s.cp, operator.Surface{
@@ -345,7 +345,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 
 // Engine is the engine, as on any host: Engine().Merchant(id) is the handle
 // of any live merchant, with every merchant-scoped operation.
-func (s *Server) Engine() *openrails.Engine { return s.engine }
+func (s *Server) Engine() *embedded.Engine { return s.engine }
 
 // AuthKit is the server's own AuthKit client.
 func (s *Server) AuthKit() *authkit.Client { return s.cp.Core() }
@@ -357,15 +357,15 @@ func (s *Server) Handler() http.Handler { return s.surface.Handler() }
 
 // Routes is the standalone surface without the summary and health routes,
 // for a host's own root router (the adapters' MountRoutes).
-func (s *Server) Routes() ([]openrails.Route, error) {
+func (s *Server) Routes() ([]embedded.Route, error) {
 	table := s.surface.HTTPRoutes()
 	if err := embedhttp.ValidateRouteTable(table); err != nil {
 		return nil, err
 	}
 	bundle := router.FromTable(table)
-	out := make([]openrails.Route, len(bundle))
+	out := make([]embedded.Route, len(bundle))
 	for i, r := range bundle {
-		out[i] = openrails.Route{Method: r.Method, Path: r.Path, Handler: r.Handler}
+		out[i] = embedded.Route{Method: r.Method, Path: r.Path, Handler: r.Handler}
 	}
 	return out, nil
 }

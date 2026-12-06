@@ -16,8 +16,8 @@ import (
 	"time"
 
 	solanago "github.com/gagliardetto/solana-go"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/stretchr/testify/require"
 )
@@ -152,9 +152,9 @@ func newEndpointWorld(t *testing.T) (*solanaWorld, *endpointFront) {
 		w.posture = "full"
 		// The buyer's request limit is not under test.
 		w.cfg.RateLimits.Purchase = &billing.RateLimit{}
-		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: front.server.URL}
+		w.deps.ProviderEndpoints = embedded.ProviderEndpoints{SolanaRPCURL: front.server.URL}
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs = billing.PSPs{"solana": openrails.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: front.server.URL + merchantEndpoint}.PSPConfig()}
+		m.PSPs = billing.PSPs{"solana": embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: front.server.URL + merchantEndpoint}.PSPConfig()}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	s.server.Client().Timeout = 30 * time.Second

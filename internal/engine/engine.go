@@ -1,4 +1,4 @@
-// Package engine is the in-process OpenRails engine behind openrails.New. It
+// Package engine is the in-process OpenRails engine behind embedded.New. It
 // builds the application graph from Config and Deps and owns its lifecycle,
 // HTTP routes and River composition.
 //
@@ -75,12 +75,12 @@ type Engine struct {
 	Log       *slog.Logger
 }
 
-// Of returns the engine behind an openrails.Engine or one of its handles, nil
-// for a remote handle. The root package sets it; operator tooling inside the
+// Of returns the engine behind an embedded.Engine or one of its handles, nil
+// for a remote handle. Package embedded sets it; operator tooling inside the
 // module uses it.
 var Of func(client any) *Engine
 
-// Graph returns the application graph behind an openrails.Engine or one of
+// Graph returns the application graph behind an embedded.Engine or one of
 // its handles.
 func Graph(client any) *app.App {
 	if Of == nil {

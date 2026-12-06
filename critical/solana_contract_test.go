@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/assert"
@@ -269,12 +270,12 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 		s.timers = &timerSeam{businessClock: w.clock}
 		w.deps.Clock = s.timers
 		w.posture = "full"
-		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
+		w.deps.ProviderEndpoints = embedded.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
 		if option.fx != nil {
 			w.deps.FXTransport = option.fx
 		}
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs = billing.PSPs{"solana": openrails.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}
+		m.PSPs = billing.PSPs{"solana": embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}
 		if option.dunning != nil {
 			m.MerchantSettings.DunningPolicy = option.dunning
 		}

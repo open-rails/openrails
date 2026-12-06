@@ -14,8 +14,8 @@ import (
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/keys"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
 	"github.com/open-rails/openrails/server"
@@ -90,7 +90,7 @@ func serveCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	srv, err := server.New(ctx, server.Config{
-		Engine: openrails.Config{Database: billing.DatabaseConfig{Schema: spec.Schema}, ClickHouse: billing.ClickHouseConfig{Database: spec.CHDatabase},
+		Engine: embedded.Config{Database: billing.DatabaseConfig{Schema: spec.Schema}, ClickHouse: billing.ClickHouseConfig{Database: spec.CHDatabase},
 			PublicURL: url, RateLimits: billing.RateLimitsConfig{}},
 		AuthKit: func(c *authkit.Config) {
 			c.AuthorizationServer = authkit.AuthorizationServerConfig{Resources: []authkit.ResourceServerConfig{{ID: url, Scopes: []string{billing.ScopeSelf}}},
@@ -100,7 +100,7 @@ func serveCmd(ctx context.Context, args []string) error {
 		AdminConsole: server.AdminConsole{Disabled: true},
 		Port:         port,
 	}, server.Deps{
-		Engine: openrails.Deps{Postgres: pool, Redis: rdb, ClickHouse: ch, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)},
+		Engine: embedded.Deps{Postgres: pool, Redis: rdb, ClickHouse: ch, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)},
 		Auth:   authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}}},
 	})
 	if err != nil {
@@ -141,7 +141,7 @@ func serveCmd(ctx context.Context, args []string) error {
 
 // declare puts a provisioned merchant's declaration in place as the server's
 // manifest does at boot: without Vault, the file is its configuration.
-func declare(ctx context.Context, eng *openrails.Engine, id billing.MerchantID, doc billing.MerchantDocument) error {
+func declare(ctx context.Context, eng *embedded.Engine, id billing.MerchantID, doc billing.MerchantDocument) error {
 	g := engine.Graph(eng)
 	_, refused, err := merchantbootstrap.ProvisionMerchant(ctx, merchantbootstrap.ProvisionMerchantParams{
 		MerchantID: id, Config: g.Config, Database: g.Runtime.DB, Merchants: g.Runtime.Merchants, Slug: doc.Slug, Merchant: doc,

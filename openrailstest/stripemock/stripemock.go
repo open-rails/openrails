@@ -7,13 +7,13 @@
 //
 //	stripe := stripemock.New(stripemock.Options{Clock: clock.Now})
 //	defer stripe.Close()
-//	engine, err := openrails.New(ctx, openrails.Config{
+//	engine, err := embedded.New(ctx, embedded.Config{
 //		Merchants: []billing.MerchantDeclaration{{MerchantDocument: billing.MerchantDocument{
 //			Slug: "shop", DisplayName: "Shop", PSPs: billing.PSPs{
-//				"stripe": openrails.StripePSP{Environment: billing.EnvironmentTest, AccountID: "acct_test", SecretKey: "sk_test_x", WebhookSigningSecret: "whsec_test"}.PSPConfig(),
+//				"stripe": embedded.StripePSP{Environment: billing.EnvironmentTest, AccountID: "acct_test", SecretKey: "sk_test_x", WebhookSigningSecret: "whsec_test"}.PSPConfig(),
 //			},
 //		}}},
-//	}, openrails.Deps{Postgres: pool, Clock: clock, ProviderEndpoints: openrails.ProviderEndpoints{StripeAPIURL: stripe.URL()}})
+//	}, embedded.Deps{Postgres: pool, Clock: clock, ProviderEndpoints: embedded.ProviderEndpoints{StripeAPIURL: stripe.URL()}})
 //	id, err := engine.DeclaredMerchant("shop")
 //	shop, err := engine.Merchant(id)
 //	// … openrailshttp.Mount(mux, engine, routes); srv := httptest.NewServer(mux)

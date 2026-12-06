@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -104,7 +104,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		psp.Archived = true
 		m.PSPs["stripe"] = psp
 		setCfgMerchant(&a.cfg, "alpha", m)
-		a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+		a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)
 		a.alpha, err = declaredMerchant(a.engine, "alpha")
 		require.NoError(t, err)

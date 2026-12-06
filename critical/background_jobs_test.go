@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
@@ -414,10 +415,10 @@ func declareCCBill(w *world, dataLink string) { declareCCBillAccount(w, "945280"
 // accnum-0001, with DataLink at dataLink when set.
 func declareCCBillAccount(w *world, accnum, dataLink string) {
 	m := cfgMerchant(w.cfg, "alpha")
-	psp := openrails.CCBillPSP{ClientAccnum: accnum, ClientSubacc: "0001", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}
+	psp := embedded.CCBillPSP{ClientAccnum: accnum, ClientSubacc: "0001", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}
 	if dataLink != "" {
 		psp.DatalinkUsername, psp.DatalinkPassword = "critical-datalink", "critical-datalink-password"
-		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillDataLinkURL: dataLink}
+		w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillDataLinkURL: dataLink}
 	}
 	m.PSPs = billing.PSPs{"ccbill": psp.PSPConfig()}
 	setCfgMerchant(&w.cfg, "alpha", m)

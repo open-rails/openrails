@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
@@ -68,7 +68,7 @@ func TestCancellationCustody(t *testing.T) {
 				map[string]any{"reason": "Cut access immediately", "revoke_access": true})
 			require.Equal(t, http.StatusOK, status, string(raw))
 			p.core.Reveal()
-			rt := embedded.Graph(a.engine).Runtime
+			rt := internalengine.Graph(a.engine).Runtime
 			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
@@ -259,7 +259,7 @@ func TestCancellationCustody(t *testing.T) {
 					return nil
 				})
 				defer remove()
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				verified := make(chan error, 1)
 				go func() {
 					verified <- rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -351,7 +351,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				status, raw := a.request(t, http.MethodPost, path+sub.ID.String()+"/cancel", token, body)
 				require.Equal(t, http.StatusOK, status, string(raw))
 				canceled := subscriptionState(t, a, sub.ID, "canceled")
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 				// A later billing pass cannot admit another collection while this
 				// canceled subscription's accepted charge awaits verification.
@@ -455,7 +455,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 					require.True(t, replacement.CancelAtPeriodEnd)
 				}
 				p.core.Reveal()
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 				for range 2 {
 					require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -513,7 +513,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			session := readCheckout(t, raw)
 			require.Equal(t, billing.CheckoutSessionOpen, session.Status)
 			p.core.Reveal()
-			rt := embedded.Graph(a.engine).Runtime
+			rt := internalengine.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 				var err error
 				row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
@@ -580,7 +580,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				})
 				t.Cleanup(remove)
 				p.core.Reveal()
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					var err error
 					row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
@@ -634,7 +634,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 				require.Equal(t, http.StatusOK, status, string(raw))
 				p.core.QueryUnavailable(false)
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					var err error
 					if declined {

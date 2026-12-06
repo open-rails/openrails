@@ -129,11 +129,11 @@ func (detached) Value(any) any { return nil }
 // Send makes one route call through a root-package handle over HTTP: a
 // remote handle's own, an in-process one's through the engine's in-memory
 // mount. Operator tooling and the critical suite reach the routes the Go
-// client has no operation for with it. The root package sets it.
+// client has no operation for with it. Package embedded sets it.
 var Send func(ctx context.Context, handle any, route string, args []string, idempotencyKey string, in, out any) error
 
 // Stream is Send for a body that is not one JSON value: consume reads a
-// 2xx response; any other is its refusal. The root package sets it.
+// 2xx response; any other is its refusal. Package embedded sets it.
 var Stream func(ctx context.Context, handle any, method, path string, body io.Reader, header http.Header, consume func(*http.Response) error) error
 
 const billingArchivePath = "/v1/billing-archive"

@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/destructive"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -510,7 +510,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Zero(t, canceled.PriceMigration.Pushed)
 		require.NotNil(t, canceled.PriceMigration.CanceledAt)
 		releaseID := subscriptionOperation(t, s.world, intents.TypePriceMigrationRelease, s.sub.ID)
-		runner := embedded.Graph(s.engine).Runtime.IntentRunner()
+		runner := internalengine.Graph(s.engine).Runtime.IntentRunner()
 		mctx := merchant.WithID(t.Context(), s.alpha.MerchantID())
 		eventually(t, func() bool {
 			wakeOperations(t, fleet)

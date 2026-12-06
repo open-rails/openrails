@@ -18,7 +18,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -645,7 +645,7 @@ func TestMRRRisk(t *testing.T) {
 
 		// Verification settles it charged: healthy.
 		p.core.QueryUnavailable(false)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			var err error
 			row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)

@@ -17,8 +17,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
@@ -87,7 +87,7 @@ func (s *stripeAccounts) count(secret, path string) int {
 }
 
 func stripePSP(account, secret string, archived bool) billing.PSPConfig {
-	return openrails.StripePSP{AccountID: account, Environment: billing.EnvironmentTest, SecretKey: secret,
+	return embedded.StripePSP{AccountID: account, Environment: billing.EnvironmentTest, SecretKey: secret,
 		WebhookSigningSecret: "whsec_" + account, PublishableKey: "pk_test_" + account, Archived: archived}.PSPConfig()
 }
 
@@ -164,7 +164,7 @@ func drainingStripeMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *
 	m.PSPs = billing.PSPs{"old": stripePSP("acct_old", "sk_test_old", true), "new": stripePSP("acct_new", "sk_test_new", false)}
 	setCfgMerchant(&a.cfg, "alpha", m)
 	var err error
-	a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+	a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 	require.NoError(t, err)
 	a.alpha, err = declaredMerchant(a.engine, "alpha")
 	require.NoError(t, err)
@@ -280,7 +280,7 @@ func TestVerificationBinding(t *testing.T) {
 		m := cfgMerchant(a.cfg, "alpha")
 		m.PSPs = billing.PSPs{"old": nmiPSP("old", true), "new": nmiPSP("new", false)}
 		setCfgMerchant(&a.cfg, "alpha", m)
-		a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+		a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)
 		a.alpha, err = declaredMerchant(a.engine, "alpha")
 		require.NoError(t, err)
@@ -431,7 +431,7 @@ type nmiAccounts struct {
 }
 
 func nmiPSP(name string, archived bool) billing.PSPConfig {
-	return openrails.NMIPSP{GatewayID: name + "-gateway", Environment: billing.EnvironmentTest, SecurityKey: "nmi-" + name + "-key",
+	return embedded.NMIPSP{GatewayID: name + "-gateway", Environment: billing.EnvironmentTest, SecurityKey: "nmi-" + name + "-key",
 		WebhookSigningSecret: "nmi-" + name + "-webhook", TokenizationKey: "nmi-" + name + "-collect", Archived: archived}.PSPConfig()
 }
 

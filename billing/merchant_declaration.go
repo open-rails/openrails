@@ -2,7 +2,7 @@ package billing
 
 // MerchantDocument is a merchant's configuration as a file or a manifest
 // entry holds it: its slug and the configuration beside it.
-// openrails.ParseMerchantDocument reads one.
+// embedded.ParseMerchantDocument reads one.
 type MerchantDocument struct {
 	// Slug is the merchant's name. A manifest entry's is its key, and the
 	// field is ignored there with a warning.

@@ -225,7 +225,7 @@ func Open(ctx context.Context, conn driver.Conn, database string, opts Options) 
 	return s, nil
 }
 
-// Migrate creates or upgrades database on conn: openrails.MigrateClickHouse.
+// Migrate creates or upgrades database on conn: embedded.MigrateClickHouse.
 func Migrate(ctx context.Context, conn driver.Conn, database string, opts Options) error {
 	opts.Validate = false
 	_, err := Open(ctx, conn, database, opts)
@@ -545,7 +545,7 @@ func (s *Store) keepEvents(ctx context.Context, logger *slog.Logger) error {
 }
 
 func required(err error) error {
-	return fmt.Errorf("%w; run openrails.MigrateClickHouse before application startup: %w", billing.ErrMigrationsRequired, err)
+	return fmt.Errorf("%w; run embedded.MigrateClickHouse before application startup: %w", billing.ErrMigrationsRequired, err)
 }
 
 func (s *Store) identity(ctx context.Context) (uuid.UUID, error) {

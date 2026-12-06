@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -143,7 +143,7 @@ func TestMerchantHost(t *testing.T) {
 	})
 	t.Run("OR-J32-S09/a-merchant-still-billing-its-customers-is-not-deleted", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t, 7*24)
-		directory := embedded.Graph(a.engine).Runtime.Merchants
+		directory := internalengine.Graph(a.engine).Runtime.Merchants
 		id := a.alpha.MerchantID()
 		// Deleted, every route would refuse it and its customers could no
 		// longer cancel: a live subscription refuses the deletion.

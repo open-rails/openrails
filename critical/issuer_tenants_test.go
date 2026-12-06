@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/stretchr/testify/require"
 )
 
@@ -77,7 +78,7 @@ func TestIssuerTenants(t *testing.T) {
 			{"one issuer spelled two ways", nil, []string{two}, "https://ACCOUNTS.critical.invalid/", "names no tenants"},
 		} {
 			cfg := tenantConfig(w, refused.alphaIssuer, refused.alpha, issuer, refused.beta)
-			engine, err := openrails.New(t.Context(), cfg, w.deps)
+			engine, err := embedded.New(t.Context(), cfg, w.deps)
 			require.Nil(t, engine, refused.name)
 			require.ErrorContains(t, err, refused.wantContains, refused.name)
 		}
@@ -85,7 +86,7 @@ func TestIssuerTenants(t *testing.T) {
 		cfg := tenantConfig(w, issuer, []string{one}, issuer, []string{two})
 		require.NoError(t, w.engine.Close(t.Context()))
 		var err error
-		w.engine, err = openrails.New(t.Context(), cfg, w.deps)
+		w.engine, err = embedded.New(t.Context(), cfg, w.deps)
 		require.NoError(t, err)
 		for _, slug := range []string{"alpha", "beta"} {
 			_, err := declaredMerchant(w.engine, slug)
@@ -96,7 +97,7 @@ func TestIssuerTenants(t *testing.T) {
 
 // tenantConfig is w's configuration with alpha and beta, their units kept,
 // signing in at these issuers' tenants.
-func tenantConfig(w *world, alphaIssuer string, alphaTenants []string, betaIssuer string, betaTenants []string) openrails.Config {
+func tenantConfig(w *world, alphaIssuer string, alphaTenants []string, betaIssuer string, betaTenants []string) embedded.Config {
 	cfg := w.cfg
 	cfg.Merchants = nil
 	for _, m := range []struct {

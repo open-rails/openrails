@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -623,7 +624,7 @@ func TestClientModes(t *testing.T) {
 		charge, err := w.alpha.UsageSessions().Get(ctx, "in-tx")
 		require.NoError(t, err)
 		require.Equal(t, "in-tx", charge.Reference)
-		_, err = w.alpha.WithTx(nil)
+		_, err = embedded.WithTx(w.alpha, nil)
 		require.Error(t, err)
 	})
 

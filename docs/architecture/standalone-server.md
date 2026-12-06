@@ -1,6 +1,6 @@
 # Standalone server
 
-The `server/` module (`github.com/open-rails/openrails/server`): the `openrails` binary and the library hosted products build on. It composes the engine (`openrails.New`) with its own AuthKit and a multi-merchant control plane, loads configuration, provisions the merchants a manifest declares, serves every route on one port, and ships as an image and a Helm chart. It adds no billing logic. Guides: [standalone](../standalone.md), its [configuration](../standalone.md#configuration-reference) and [Kubernetes](../standalone.md#kubernetes-and-helm) sections, and the [server package](../../server/doc.go).
+The `server/` module (`github.com/open-rails/openrails/server`): the `openrails` binary and the library hosted products build on. It composes the engine (`embedded.New`) with its own AuthKit and a multi-merchant control plane, loads configuration, provisions the merchants a manifest declares, serves every route on one port, and ships as an image and a Helm chart. It adds no billing logic. Guides: [standalone](../standalone.md), its [configuration](../standalone.md#configuration-reference) and [Kubernetes](../standalone.md#kubernetes-and-helm) sections, and the [server package](../../server/doc.go).
 
 ## Concepts
 
@@ -27,7 +27,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 1. Fills unset settings (`Config.WithDefaults`), and refuses a declared merchant's
    `Issuer` (a credential's merchant is its group) and a host `Engine.UserInfo`.
 2. Installs `customerDirectory` as the engine's `UserInfo`
-   ([customer directory](customer-directory.md)) and calls `openrails.New`, which
+   ([customer directory](customer-directory.md)) and calls `embedded.New`, which
    migrates.
 3. Builds AuthKit, single-tenant (it creates or adopts its one account directory).
    `controlplane.AuthKit` derives its configuration in three steps: facts from the
@@ -46,7 +46,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 
 ### Configuration
 
-`hostconfig.Load` (`server/internal/hostconfig`) layers `server.DefaultConfig()` (the engine's `billing.DefaultConfig()` with the server's own), `config.yaml` (`--config`, `OPENRAILS_CONFIG`), a logged `.env`, files under `VAULT_SECRETS_PATH` and the environment (`DATABASE_URL` is `database.url`). It decodes the one tree twice, into `server.Config` (the engine's keys inline) and the binary's own keys (connections and `logger`); a key neither reads is ignored and named in `Config.Ignored`, which the binary logs at WARN (`WarnIgnored`), unless it nearly spells a key under `GuardedSections` (`auth`, `admin_console`, `captcha`), which refuses boot, every `auth` key and `AUTH_*` variable but `auth.keys.path` included (a key of the binary's own, which `hostdeps.AuthKeys` watches). An environment variable outside the known sections is not OpenRails' and is never read. An application the operator declares, in the merchant manifest (`DeclareRemoteApplications`) or the bootstrap manifest, may read its keys on a private network; one registered at run time may not. Every command loads the same way. `server.New` takes `server.Config` as decoded and passes its `Engine` to `openrails.New`.
+`hostconfig.Load` (`server/internal/hostconfig`) layers `server.DefaultConfig()` (the engine's `billing.DefaultConfig()` with the server's own), `config.yaml` (`--config`, `OPENRAILS_CONFIG`), a logged `.env`, files under `VAULT_SECRETS_PATH` and the environment (`DATABASE_URL` is `database.url`). It decodes the one tree twice, into `server.Config` (the engine's keys inline) and the binary's own keys (connections and `logger`); a key neither reads is ignored and named in `Config.Ignored`, which the binary logs at WARN (`WarnIgnored`), unless it nearly spells a key under `GuardedSections` (`auth`, `admin_console`, `captcha`), which refuses boot, every `auth` key and `AUTH_*` variable but `auth.keys.path` included (a key of the binary's own, which `hostdeps.AuthKeys` watches). An environment variable outside the known sections is not OpenRails' and is never read. An application the operator declares, in the merchant manifest (`DeclareRemoteApplications`) or the bootstrap manifest, may read its keys on a private network; one registered at run time may not. Every command loads the same way. `server.New` takes `server.Config` as decoded and passes its `Engine` to `embedded.New`.
 
 ### Boot merchants
 

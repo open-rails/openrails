@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
@@ -63,7 +64,7 @@ func newEntitlementClient(t *testing.T, a *authorityWorld, merchant billing.Merc
 // newCachedEntitlementClient caches for age; zero disables the cache.
 func newCachedEntitlementClient(t *testing.T, a *authorityWorld, merchant billing.MerchantID, key string, age time.Duration, store redis.UniversalClient) (*openrails.Client, *entitlementWire) {
 	t.Helper()
-	return newEntitlementClient(t, a, merchant, key, openrails.EntitlementCheckCacheOptions{MaxAge: age, Disabled: age == 0, Redis: store})
+	return newEntitlementClient(t, a, merchant, key, openrails.EntitlementCheckCacheOptions{MaxAge: age, Disabled: age == 0, Store: embedded.RedisEntitlementStore(store)})
 }
 
 func TestRemoteEntitlementCache(t *testing.T) {
@@ -285,7 +286,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		// Zero options are the default cache, in process and over Redis. A
 		// Redis call can rarely miss its budget and ask OpenRails instead.
 		local, localWire := newEntitlementClient(t, a, a.alpha.MerchantID(), a.alphaKey.Secret, openrails.EntitlementCheckCacheOptions{})
-		shared, sharedWire := newEntitlementClient(t, a, a.alpha.MerchantID(), a.alphaKey.Secret, openrails.EntitlementCheckCacheOptions{Redis: criticalRedis(t)})
+		shared, sharedWire := newEntitlementClient(t, a, a.alpha.MerchantID(), a.alphaKey.Secret, openrails.EntitlementCheckCacheOptions{Store: embedded.RedisEntitlementStore(criticalRedis(t))})
 		for _, client := range []*openrails.Client{local, shared} {
 			require.Equal(t, map[string]bool{"library:read": true, "purchase:owned": false}, verdict(client, both))
 		}

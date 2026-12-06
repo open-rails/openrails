@@ -1,10 +1,12 @@
-package openrails
+package embedded
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	vaultapi "github.com/hashicorp/vault/api"
@@ -16,6 +18,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
@@ -194,6 +197,38 @@ func (c *NotificationChannel) Channel(merchant billing.MerchantID) *Notification
 		return nil
 	}
 	return c
+}
+
+// Notifications is merchant's NotificationChannel: publisher is the inbox's
+// producer bound to that merchant, and a customer's ID is its inbox user ID
+// when it is one of the host's own users or comes from one of issuers,
+// compared exactly. Other merchants publish nothing through it.
+func Notifications(publisher notify.Publisher, merchant billing.MerchantID, issuers ...string) *NotificationChannel {
+	return &NotificationChannel{Merchant: merchant, Publisher: publisher, Issuers: slices.Clone(issuers)}
+}
+
+// RedisEntitlementStore adapts a go-redis client to
+// openrails.EntitlementCheckStore for sharing remote entitlement check cache
+// entries across replicas. Supply trusted Redis 6.2+ with synchronized node
+// clocks, short client I/O timeouts, and ContextTimeoutEnabled. OpenRails does
+// not close client. Returns nil when client is nil.
+func RedisEntitlementStore(client redis.UniversalClient) openrails.EntitlementCheckStore {
+	if client == nil {
+		return nil
+	}
+	return redisEntitlementStore{client: client}
+}
+
+type redisEntitlementStore struct {
+	client redis.UniversalClient
+}
+
+func (s redisEntitlementStore) Eval(ctx context.Context, script string, keys []string, args ...any) (any, error) {
+	return s.client.Eval(ctx, script, keys, args...).Result()
+}
+
+func (s redisEntitlementStore) EvalSha(ctx context.Context, sha1 string, keys []string, args ...any) (any, error) {
+	return s.client.EvalSha(ctx, sha1, keys, args...).Result()
 }
 
 // hostNotices are the host's channels as the engine reads them.

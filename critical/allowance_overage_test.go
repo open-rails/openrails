@@ -13,7 +13,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 )
@@ -134,7 +134,7 @@ const incidentStoreBehind = "usage.store_behind_postings"
 // an explicit close does.
 func billNow(t *testing.T, w *world, customer billing.CustomerID, currency string) {
 	t.Helper()
-	_, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), currency, w.clock.Now())
+	_, err := internalengine.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), currency, w.clock.Now())
 	require.NoError(t, err)
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -811,7 +812,7 @@ products:
 		// balance and posting wait for it; another balance reads as before.
 		without := w.deps
 		without.ClickHouse = nil
-		degraded, err := openrails.New(ctx, w.cfg, without)
+		degraded, err := embedded.New(ctx, w.cfg, without)
 		require.NoError(t, err)
 		client, err := declaredMerchant(degraded, "alpha")
 		require.NoError(t, err)
@@ -845,7 +846,7 @@ products:
 		w.engine = nil
 
 		// Back with its store, the usage posts once.
-		restored, err := openrails.New(ctx, w.cfg, w.deps)
+		restored, err := embedded.New(ctx, w.cfg, w.deps)
 		require.NoError(t, err)
 		w.engine = restored
 		client, err = declaredMerchant(restored, "alpha")
@@ -870,7 +871,7 @@ products:
 		})
 		out, err := hostCLICommand(t, w, attach, "usage", "attach").CombinedOutput()
 		require.NoError(t, err, string(out))
-		engine, err := openrails.New(ctx, emptied, w.deps)
+		engine, err := embedded.New(ctx, emptied, w.deps)
 		require.NoError(t, err)
 		w.engine = engine
 		client, err = declaredMerchant(engine, "alpha")

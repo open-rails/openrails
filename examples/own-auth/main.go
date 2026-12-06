@@ -21,9 +21,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/open-rails/openrails"
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 )
 
 //go:embed schema.sql
@@ -32,8 +32,8 @@ var schema string
 // shop is the host: its auth, the billing engine and the routes it serves.
 type shop struct {
 	auth      shopAuth
-	bill      *openrails.Engine
-	routes    openrails.Routes
+	bill      *embedded.Engine
+	routes    embedded.Routes
 	merchants map[string]billing.MerchantID // by slug
 	handler   http.Handler
 }
@@ -44,13 +44,13 @@ func newShop(ctx context.Context, db *pgxpool.Pool) (*shop, error) {
 	}
 	// Two merchants on one engine and no Issuer: each request acts at the
 	// merchant its session's BoundScope names.
-	bill, err := openrails.New(ctx, openrails.Config{
+	bill, err := embedded.New(ctx, embedded.Config{
 		Database: billing.DatabaseConfig{Schema: "billing"},
 		Merchants: []billing.MerchantDeclaration{
 			{MerchantDocument: billing.MerchantDocument{Slug: "acme", DisplayName: "Acme"}},
 			{MerchantDocument: billing.MerchantDocument{Slug: "globex", DisplayName: "Globex"}},
 		},
-	}, openrails.Deps{Postgres: db, UserInfo: directory{db}})
+	}, embedded.Deps{Postgres: db, UserInfo: directory{db}})
 	if err != nil {
 		return nil, err
 	}
@@ -70,10 +70,10 @@ func newShop(ctx context.Context, db *pgxpool.Pool) (*shop, error) {
 	}
 
 	mux := http.NewServeMux()
-	s.routes = openrails.Routes{
+	s.routes = embedded.Routes{
 		Auth:        s.auth, // says who a request is and what they hold; OpenRails decides what to admit
 		Prefix:      "/billing",
-		RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true},
+		RouteGroups: embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true},
 	}
 	if err := openrailshttp.Mount(mux, bill, s.routes); err != nil {
 		return fail(err)

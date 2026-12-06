@@ -24,7 +24,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
@@ -188,7 +188,7 @@ func countedSync(t *testing.T, w *world, counter *statementCounter, params billi
 	require.NoError(t, err)
 	var out billing.SyncUsageResult
 	header := http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {id}}
-	require.NoError(t, embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(body), header, func(resp *http.Response) error {
+	require.NoError(t, internalengine.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(body), header, func(resp *http.Response) error {
 		return json.NewDecoder(resp.Body).Decode(&out)
 	}))
 	counter.mu.Lock()

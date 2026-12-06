@@ -10,8 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -23,7 +23,7 @@ func newNMIAccounts(t *testing.T, configure func(*world), more ...string) *claim
 	a, p := newNMIWorld(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
 		for _, key := range more {
-			m.PSPs[key] = openrails.NMIPSP{GatewayID: "critical-gateway-" + key, Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key-" + key,
+			m.PSPs[key] = embedded.NMIPSP{GatewayID: "critical-gateway-" + key, Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key-" + key,
 				WebhookSigningSecret: "critical-nmi-webhook-" + key, TokenizationKey: "critical-collect-key-" + key}.PSPConfig()
 		}
 		setCfgMerchant(&w.cfg, "alpha", m)

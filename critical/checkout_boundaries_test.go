@@ -22,7 +22,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -451,7 +451,7 @@ func nmiCheckoutOperation(t *testing.T, a *authorityWorld, invoice billing.Invoi
 
 func nmiCheckoutOperationFor(t *testing.T, a *authorityWorld, payableID uuid.UUID, verify bool) gen.BillingProviderIntent {
 	t.Helper()
-	rt := embedded.Graph(a.engine).Runtime
+	rt := internalengine.Graph(a.engine).Runtime
 	var row gen.BillingProviderIntent
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -479,7 +479,7 @@ func runVaultDiscards(t *testing.T, a *authorityWorld) {
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	require.NoError(t, err)
 	require.NotEmpty(t, ids, "a decline cleanup is queued")
-	rt := embedded.Graph(a.engine).Runtime
+	rt := internalengine.Graph(a.engine).Runtime
 	for _, id := range ids {
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			_, err := rt.IntentRunner().ExecuteDueByID(ctx, id)
@@ -552,7 +552,7 @@ func testNMISaleBoundaries(t *testing.T) {
 			row := nmiCheckoutOperation(t, a, invoice, false)
 			a.clock.Advance(intents.LostSubmissionSettle)
 			if resolve {
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					var err error
 					row, err = rt.IntentRunner().Resolve(ctx, row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Confirmed gateway refusal"})
@@ -777,7 +777,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		a.clock.Advance(23 * time.Hour)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperation(t, a, first, true).Status)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, expiring.ID.UUID(), true).Status)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		a.clock.Advance(time.Hour)
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error { return rt.Checkouts.ExpireDue(ctx, a.clock.Now(), 100) }))
@@ -827,7 +827,7 @@ func testNMISaleBoundaries(t *testing.T) {
 		p.core.HideSales(1)
 		invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false)
 		row := nmiCheckoutOperation(t, a, invoice, false)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		resolve := func(resolution intents.Resolution) error {
 			return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 				resolved, err := rt.IntentRunner().Resolve(ctx, row.ID, resolution)
@@ -958,7 +958,7 @@ func testNMISaleBoundaries(t *testing.T) {
 			}
 			status, raw = a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+methods.Items[0].ID.String(), a.aliceToken, billing.UpdatePaymentMethodParams{Reusable: ptr(false)})
 			require.Equal(t, http.StatusOK, status, string(raw))
-			rt := embedded.Graph(a.engine).Runtime
+			rt := internalengine.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
 				d := rt.DB.NewWithPgxTx(tx)
 				if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: a.alpha.MerchantID().UUID(), ID: customer.UUID()}); err != nil {

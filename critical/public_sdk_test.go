@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/service"
@@ -78,9 +79,9 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 			vault = nmimock.New(nmimock.Options{Clock: w.clock.Now})
 			t.Cleanup(vault.Close)
 			w.posture = "full"
-			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{NMIGatewayURL: vault.URL()}
+			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{NMIGatewayURL: vault.URL()}
 			merchant := cfgMerchant(w.cfg, "alpha")
-			merchant.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "sdk-vault", SecurityKey: "critical-sdk-vault", TokenizationKey: "critical-sdk-tokenization"}.PSPConfig()}
+			merchant.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "sdk-vault", SecurityKey: "critical-sdk-vault", TokenizationKey: "critical-sdk-tokenization"}.PSPConfig()}
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		})
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), cards.alpha, "ListPSPs", billing.PSPListParams{})

@@ -160,6 +160,9 @@ func (x *goIndex) resolve(pkg, ref string) *goType {
 	if t := x.types["openrails"][n]; t != nil { // an internal type the root aliases
 		return t
 	}
+	if t := x.types["embedded"][n]; t != nil {
+		return t
+	}
 	if c := x.byName[n]; len(c) == 1 {
 		return c[0]
 	}

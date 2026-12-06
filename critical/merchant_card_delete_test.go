@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -458,7 +458,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 					a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&vaultID))
 				return method, vaultID
 			}
-			rt := embedded.Graph(a.engine).Runtime
+			rt := internalengine.Graph(a.engine).Runtime
 			resolve := func(reference billing.ProviderOperationID, resolution intents.Resolution) error {
 				resolution.Actor, resolution.Reason = "support", "NMI's dashboard shows the card deleted under the merchant's current key"
 				return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {

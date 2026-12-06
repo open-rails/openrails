@@ -13,9 +13,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/http/routes"
 )
@@ -188,7 +188,7 @@ func realIndex(ctx context.Context, root string) (*Index, error) {
 				return nil
 			}
 			// A documented merchant file names no field OpenRails ignores.
-			_, ignored, err := openrails.ParseMerchantDocument(raw)
+			_, ignored, err := embedded.ParseMerchantDocument(raw)
 			if err == nil && len(ignored) > 0 {
 				err = fmt.Errorf("%s", ignored[0])
 			}

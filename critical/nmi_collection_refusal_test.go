@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -138,7 +138,7 @@ func subscriptionCollections(t *testing.T, a *authorityWorld, id billing.Subscri
 func executeEngineRenewal(t *testing.T, a *authorityWorld, sub *billing.Subscription) gen.BillingProviderIntent {
 	t.Helper()
 	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
-	rt := embedded.Graph(a.engine).Runtime
+	rt := internalengine.Graph(a.engine).Runtime
 	var row gen.BillingProviderIntent
 	require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 		var err error
@@ -244,7 +244,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.NoError(t, err)
 				p.core.SetDecline("4242", "")
 				p.core.ClearIntercepts()
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					var err error
 					row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
@@ -284,7 +284,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			})
 			require.NotNil(t, current.Dunning.NextRetryAt)
 			a.clock.advanceTo(*current.Dunning.NextRetryAt)
-			rt := embedded.Graph(a.engine).Runtime
+			rt := internalengine.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 				var err error
 				row, err = rt.Collector.AdmitDueSubscriptionCollection(ctx, sub.ID.UUID(), a.clock.Now())
@@ -354,7 +354,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			row := executeEngineRenewal(t, a, sub)
 			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 			a.clock.Advance(intents.LostSubmissionSettle)
-			rt := embedded.Graph(a.engine).Runtime
+			rt := internalengine.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 				var err error
 				row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
@@ -423,7 +423,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			p.core.ClearIntercepts()
 			p.core.LoseSales(1)
 			a.clock.Advance(intents.MerchantRefusalBackoff.Base)
-			rt := embedded.Graph(a.engine).Runtime
+			rt := internalengine.Graph(a.engine).Runtime
 			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
@@ -521,7 +521,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"type":"notFound","error_code":"E_NOT_FOUND","message":"not found"}`))}, nil
 		})
 		row := executeEngineRenewal(t, a, sub)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
 		var incidentID billing.IncidentID
 		for run := 0; run < 3; run++ {
@@ -643,7 +643,7 @@ func TestNMIEngineRenewalResolution(t *testing.T) {
 					_, marked := intents.DuplicateRefusedAt(row)
 					require.Equal(t, code != "duplicate-lost-report", marked)
 				}
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				a.clock.Advance(25 * time.Hour)
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					if strings.HasPrefix(code, "duplicate-") {
@@ -681,7 +681,7 @@ func TestNMIEngineRenewalResolution(t *testing.T) {
 		p.core.HideSales(1)
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		a.clock.Advance(6 * time.Minute)
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -744,7 +744,7 @@ func TestNMIEngineRenewalResolution(t *testing.T) {
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				accepted, err := subscriptions.DecodeSubscriptionCollectionPayload(row)
 				require.NoError(t, err)
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 				resolution := intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Checked empty NMI order and attest release"}
 				p.core.QueryUnavailable(true)
@@ -839,7 +839,7 @@ func TestNMIEngineRenewalResolution(t *testing.T) {
 				row := executeEngineRenewal(t, a, sub)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				p.core.QueryUnavailable(false)
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 					p.core.EditSale(p.core.LastDecline().TransactionID, func(s *nmimock.Sale) { s.Condition = "pending" })
 					_, err := rt.IntentRunner().Resolve(ctx, row.ID, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Unsettled order"})
@@ -875,7 +875,7 @@ func TestNMIEngineRenewalResolution(t *testing.T) {
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 		before := row.ResultEvidence
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			for _, resolution := range []intents.Resolution{
 				{ProviderReference: "pi_unknown", Actor: "operator", Reason: "Checked receipt"},
@@ -907,7 +907,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		require.NoError(t, err)
 		_, err = lock.Exec(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id=$1 FOR UPDATE", sub.ID.UUID())
 		require.NoError(t, err)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		done := make(chan error, 1)
 		go func() {
 			done <- rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -943,7 +943,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		p.core.SetDecline("4242", "")
 		p.core.LoseSales(1)
 		a.clock.advanceTo(*current.Dunning.NextRetryAt)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 			var err error
@@ -993,7 +993,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		_, err := a.pool.Exec(t.Context(), "CREATE FUNCTION "+pgx.Identifier{a.schema, "refuse_grace"}.Sanitize()+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.result_evidence ? 'unresolved_renewal_grace_at' THEN RAISE EXCEPTION 'critical grace write fault'; END IF; RETURN NEW; END $$; CREATE TRIGGER refuse_grace BEFORE UPDATE ON "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" FOR EACH ROW EXECUTE FUNCTION "+pgx.Identifier{a.schema, "refuse_grace"}.Sanitize()+"()")
 		require.NoError(t, err)
 		a.clock.Advance(intents.LostSubmissionSettle)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 			var err error
 			row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
@@ -1034,7 +1034,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 							setCfgMerchant(&w.cfg, "alpha", m)
 						}
 					})
-					rt := embedded.Graph(a.engine).Runtime
+					rt := internalengine.Graph(a.engine).Runtime
 					ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 					var row gen.BillingProviderIntent
 					if late {
@@ -1128,7 +1128,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 				} else {
 					a.clock.Advance(6 * time.Minute)
 				}
-				rt := embedded.Graph(a.engine).Runtime
+				rt := internalengine.Graph(a.engine).Runtime
 				ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 				require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 					var err error

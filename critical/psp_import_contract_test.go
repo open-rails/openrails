@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -54,17 +55,17 @@ type importWorld struct {
 }
 
 func importNMIPSP(gateway, securityKey string, archived bool) billing.PSPConfig {
-	return openrails.NMIPSP{GatewayID: gateway, Environment: billing.EnvironmentTest, SecurityKey: securityKey, WebhookSigningSecret: "critical-import-webhook",
+	return embedded.NMIPSP{GatewayID: gateway, Environment: billing.EnvironmentTest, SecurityKey: securityKey, WebhookSigningSecret: "critical-import-webhook",
 		TokenizationKey: "critical-import-collect", Archived: archived}.PSPConfig()
 }
 
 func importStripePSP(secretKey string) billing.PSPConfig {
-	return openrails.StripePSP{AccountID: "acct_import", Environment: billing.EnvironmentTest, SecretKey: secretKey, WebhookSigningSecret: "whsec_import",
+	return embedded.StripePSP{AccountID: "acct_import", Environment: billing.EnvironmentTest, SecretKey: secretKey, WebhookSigningSecret: "whsec_import",
 		PublishableKey: "pk_test_import"}.PSPConfig()
 }
 
 func importCCBillPSP(subacc, password string) billing.PSPConfig {
-	return openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subacc, Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt",
+	return embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subacc, Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt",
 		DatalinkUsername: "critical-datalink", DatalinkPassword: password}.PSPConfig()
 }
 
@@ -95,7 +96,7 @@ func bootImportWorldDeclaring(t *testing.T, declare bool, configure func(*world)
 	iw.authorityWorld = newAuthorityWorld(t, func(w *world) {
 		w.posture = "full"
 		declared := billing.PSPs{}
-		sandbox := openrails.ProviderEndpoints{}
+		sandbox := embedded.ProviderEndpoints{}
 		for _, key := range psps {
 			switch key {
 			case "nmi":
@@ -119,7 +120,7 @@ func bootImportWorldDeclaring(t *testing.T, declare bool, configure func(*world)
 				declared[key] = importCCBillPSP("0001", "critical-datalink-password")
 			case "solana":
 				sandbox.SolanaRPCURL = deadRPC
-				declared[key] = openrails.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: solanago.NewWallet().PublicKey().String(), RPCURL: deadRPC}.PSPConfig()
+				declared[key] = embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: solanago.NewWallet().PublicKey().String(), RPCURL: deadRPC}.PSPConfig()
 				continue
 			}
 		}
@@ -181,7 +182,7 @@ func (iw *importWorld) restart(t *testing.T, change func(billing.PSPs)) {
 		change(cfgMerchant(iw.cfg, "alpha").PSPs)
 	}
 	var err error
-	iw.engine, err = openrails.New(t.Context(), iw.cfg, iw.deps)
+	iw.engine, err = embedded.New(t.Context(), iw.cfg, iw.deps)
 	require.NoError(t, err)
 	iw.applyAllowances()
 	iw.alpha, err = declaredMerchant(iw.engine, "alpha")
@@ -766,7 +767,7 @@ func TestPSPImport(t *testing.T) {
 		iw.clock.Advance(time.Minute)
 		iw.start(t)
 		// Loading the PSPs, here or in another process, pulls none of them.
-		replica, err := openrails.New(t.Context(), iw.cfg, iw.deps)
+		replica, err := embedded.New(t.Context(), iw.cfg, iw.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, replica.Close(context.Background())) })
 		iw.noImports(t)

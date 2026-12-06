@@ -95,9 +95,9 @@ func NewGate(c *Client, deps GateDeps) (*Gate, error) {
 	switch {
 	case c == nil:
 		return nil, fmt.Errorf("openrails: NewGate needs a merchant handle")
-	case c.invoker != nil:
+	case c.transport != nil && c.transport.HasInvoker():
 		return nil, fmt.Errorf("openrails: NewGate needs the merchant's own handle, not one made with ActingFor")
-	case c.tx != nil:
+	case c.transport != nil && c.transport.InTx():
 		return nil, fmt.Errorf("openrails: NewGate needs the merchant's own handle, not one made with WithTx")
 	}
 	return &Gate{inner: internalgate.New(gateBackend{c: c}, deps.Outbox)}, nil

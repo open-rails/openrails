@@ -24,7 +24,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	btcust "github.com/open-rails/openrails/internal/custodians/basistheory"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -319,7 +319,7 @@ func TestReadonlyGates(t *testing.T) {
 
 		// Below the route, the cranker itself signs nothing for a readonly
 		// merchant, nor for work naming no merchant.
-		crankers := embedded.Graph(s.engine).Runtime.SolanaCrankers
+		crankers := internalengine.Graph(s.engine).Runtime.SolanaCrankers
 		require.NotNil(t, crankers)
 		signer, err := crankers.Owner(t.Context(), s.cranker.PublicKey())
 		require.NoError(t, err)

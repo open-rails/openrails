@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
 )
@@ -35,7 +35,7 @@ func TestCardGuard(t *testing.T) {
 		})
 		// Windows are minute-aligned: count them on the world's clock, which
 		// stands still.
-		embedded.Graph(a.engine).Runtime.AbuseState.SetClock(a.clock.Now)
+		internalengine.Graph(a.engine).Runtime.AbuseState.SetClock(a.clock.Now)
 		buy := func(from string) (int, []byte) {
 			return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{},
 				map[string]string{"Idempotency-Key": uuid.NewString(), "X-Forwarded-For": from})

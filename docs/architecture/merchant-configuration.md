@@ -26,7 +26,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
 
 ### Registration and lifecycle
 
-- **Embedded.** `openrails.New` provisions each declaration (`upsertMerchantConfig`
+- **Embedded.** `embedded.New` provisions each declaration (`upsertMerchantConfig`
   → `merchantbootstrap.ProvisionMerchant`): found by slug, else registered without a
   group (`db.RegisterUnboundMerchant`); one a control plane's group owns is
   refused. `config.ValidateIssuers` first refuses declared issuers that do not

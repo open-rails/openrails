@@ -8,13 +8,13 @@
 //
 //	gateway := nmimock.New(nmimock.Options{Clock: clock.Now})
 //	defer gateway.Close()
-//	engine, err := openrails.New(ctx, openrails.Config{
+//	engine, err := embedded.New(ctx, embedded.Config{
 //		Merchants: []billing.MerchantDeclaration{{MerchantDocument: billing.MerchantDocument{
 //			Slug: "shop", DisplayName: "Shop", PSPs: billing.PSPs{
-//				"nmi": openrails.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "test", SecurityKey: "test", WebhookSigningSecret: "test", TokenizationKey: "test"}.PSPConfig(),
+//				"nmi": embedded.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "test", SecurityKey: "test", WebhookSigningSecret: "test", TokenizationKey: "test"}.PSPConfig(),
 //			},
 //		}}},
-//	}, openrails.Deps{Postgres: pool, Clock: clock, ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: gateway.URL()}})
+//	}, embedded.Deps{Postgres: pool, Clock: clock, ProviderEndpoints: embedded.ProviderEndpoints{NMIGatewayURL: gateway.URL()}})
 //	id, err := engine.DeclaredMerchant("shop")
 //	shop, err := engine.Merchant(id)
 //

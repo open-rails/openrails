@@ -5,42 +5,91 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"net/http"
 	"net/url"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	auth "github.com/open-rails/authkit/auth"
-
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/clientcache"
-	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/sdktransport"
 )
 
+func init() {
+	sdktransport.NewInProcessClient = func(merchant billing.MerchantID, transport sdktransport.Transport, reads any) any {
+		var rc *clientcache.Reads
+		if reads != nil {
+			rc = reads.(*clientcache.Reads)
+		}
+		return &Client{
+			transport:  transport,
+			merchantID: merchant,
+			reads:      rc,
+		}
+	}
+	sdktransport.TransportOf = func(handle any) sdktransport.Transport {
+		c, ok := handle.(*Client)
+		if !ok || c == nil {
+			return nil
+		}
+		return c.transport
+	}
+	sdktransport.WithTransport = func(handle any, transport sdktransport.Transport) (any, error) {
+		c, ok := handle.(*Client)
+		if !ok || c == nil {
+			return nil, errNoHandle
+		}
+		d := c.derive()
+		d.transport = transport
+		return d, nil
+	}
+	sdktransport.NewInProcessHTTPClient = func(merchant billing.MerchantID, baseURL string, transport http.RoundTripper) any {
+		return &Client{
+			baseURL:    baseURL,
+			client:     &http.Client{Transport: transport},
+			merchantID: merchant,
+			token:      inprocessToken,
+		}
+	}
+	sdktransport.SendHTTP = func(ctx context.Context, handle any, route string, args []string, key string, in, out any) error {
+		c, ok := handle.(*Client)
+		if !ok || c == nil {
+			return errNoHandle
+		}
+		return c.remote(ctx, route, args, key, in, out)
+	}
+	sdktransport.StreamHTTP = func(ctx context.Context, handle any, method, path string, body io.Reader, header http.Header, consume func(*http.Response) error) error {
+		c, ok := handle.(*Client)
+		if !ok || c == nil {
+			return errNoHandle
+		}
+		return c.withHTTPResponse(ctx, method, path, body, header, func(resp *http.Response) error {
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return consume(resp)
+			}
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			if err != nil {
+				return fmt.Errorf("%w: read refusal: %w", billing.ErrUnreachable, err)
+			}
+			return statusErrorFromBody(resp.StatusCode, resp.Header, raw)
+		})
+	}
+}
+
+func inprocessToken(context.Context) (string, error) { return "inprocess", nil }
+
 // Client is a handle on one merchant: its operations, grouped by task
-// (Catalog, Access, Customers, Subscriptions, Checkouts, Invoices, Payments,
-// Charges, Merchant, Events). Engine.Merchant makes one that calls
-// OpenRails' services in this process; Remote.Merchant one that calls a
-// server over HTTP. Each operation runs its route's checks in both. A handle
-// is cheap, safe for concurrent use and owns no lifecycle.
+// (Catalog, Entitlements, Customers, Subscriptions, Checkouts, Invoices,
+// Payments, UsageSessions, Usage, Merchant, WebhookEndpoints, Events).
+// embedded.Engine.Merchant makes one that calls OpenRails' services in this
+// process; Remote.Merchant one that calls a server over HTTP. Each operation
+// runs its route's checks in both. A handle is cheap, safe for concurrent use
+// and owns no lifecycle.
 type Client struct {
 	// transport dispatches in-process SDK operations without HTTP/JSON; nil
 	// for a remote or in-process-HTTP handle.
 	transport sdktransport.Transport
-	// engine is the in-process engine behind an Engine's handle; nil for a
-	// remote one.
-	engine *engine.Engine
-	// invoker is the person an in-process handle's calls act for (ActingFor);
-	// nil is the host's own work.
-	invoker *auth.Invoker
-	// tx is the host transaction a WithTx handle's writes join.
-	tx pgx.Tx
-	// inprocess marks HTTP over an in-process transport (the operator
-	// tooling's and the critical suite's way to routes with no operation):
-	// its merchant travels as a context value and it sends no credential.
-	inprocess bool
 
 	baseURL string
 	client  *http.Client
@@ -59,7 +108,7 @@ type Client struct {
 	uncached bool
 }
 
-var errNoHandle = errors.New("openrails: a Client comes from Engine.Merchant or Remote.Merchant")
+var errNoHandle = errors.New("openrails: a Client comes from embedded.Engine.Merchant or openrails.Remote.Merchant")
 
 // CallOption configures a single SDK operation call.
 type CallOption func(*callOptions)
@@ -96,27 +145,6 @@ func (c *Client) derive() *Client {
 // MerchantID is the handle's merchant.
 func (c *Client) MerchantID() billing.MerchantID { return c.merchantID }
 
-// ActingFor is the in-process handle whose calls act for invoker, the person
-// signed in at the host, by issuer and subject as the host's identity
-// provider verified them. Each call is then theirs, as their own HTTP call
-// would be: their destructive-action limits and holds apply. A handle naming
-// no one is the host's own work: audited, never counted or held. An issuer
-// beginning "openrails:" or an empty name is refused at the call
-// (host_principal_invalid). A remote handle refuses: its credential names
-// its caller.
-func (c *Client) ActingFor(invoker auth.Invoker) (*Client, error) {
-	switch {
-	case c == nil:
-		return nil, errNoHandle
-	case c.engine == nil:
-		return nil, fmt.Errorf("openrails: ActingFor is for an in-process handle; a remote handle's credential names its caller")
-	}
-	d := c.derive()
-	d.invoker = &invoker
-	d.transport = c.engine.NewSDKTransport(c.merchantID, d.invoker, d.tx)
-	return d, nil
-}
-
 // Uncached is the handle reading everything from OpenRails: no catalog or
 // configuration read and no entitlement check is answered from memory. Its
 // entitlement checks still refresh the cache: an answer replaces allowed
@@ -129,27 +157,6 @@ func (c *Client) Uncached() *Client {
 	d := c.derive()
 	d.uncached = true
 	return d
-}
-
-// WithTx is the in-process handle whose running-charge writes
-// (Charges().Start and Stop) join tx, a transaction from the host's pool on
-// the engine's database, so a charge starts or stops in the commit that
-// records the host's work. OpenRails binds the handle's merchant to tx and
-// never commits or rolls it back; after an error the host rolls back. Every
-// other call on it is refused. A remote handle refuses.
-func (c *Client) WithTx(tx pgx.Tx) (*Client, error) {
-	switch {
-	case c == nil:
-		return nil, errNoHandle
-	case c.engine == nil:
-		return nil, fmt.Errorf("openrails: WithTx is for an in-process handle")
-	case tx == nil:
-		return nil, invalidErr("a transaction is required")
-	}
-	d := c.derive()
-	d.tx = tx
-	d.transport = c.engine.NewSDKTransport(c.merchantID, d.invoker, d.tx)
-	return d, nil
 }
 
 // call runs one operation: in process, through c.transport; remote, the route
@@ -208,6 +215,13 @@ func (c *Client) products(ctx context.Context, params billing.ProductListParams)
 	}
 	return clientcache.Products(ctx, c.reads, c.merchantID, params, c.uncached, checkOpen, func(ctx context.Context, q url.Values) (billing.ListPage[billing.Product], error) {
 		return call[billing.ListPage[billing.Product]](ctx, c, sdktransport.RouteProducts, nil, "", q)
+	})
+}
+
+// paged pages a list route for *params.
+func paged[P, T any](ctx context.Context, c *Client, route string, params *P, cursor *string) iter.Seq2[T, error] {
+	return pages(cursor, func() (billing.ListPage[T], error) {
+		return call[billing.ListPage[T]](ctx, c, route, nil, "", *params)
 	})
 }
 

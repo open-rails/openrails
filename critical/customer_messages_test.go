@@ -29,7 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/eventlog"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -883,7 +883,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 	t.Run("OR-J39-S02/a-billing-restore-queues-customers-no-message", func(t *testing.T) {
 		source := newWorld(t, func(w *world) { w.posture = "full" })
 		merchantID := source.alpha.MerchantID()
-		database := embedded.Graph(source.engine).Runtime.DB
+		database := internalengine.Graph(source.engine).Runtime.DB
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), merchantID), func(ctx context.Context, tx pgx.Tx) error {
 			return subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &models.NotificationEvent{
 				ID: uuid.New(), CustomerID: uuid.New(), EventType: receiptEvent,
@@ -1048,7 +1048,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 			}
 			all := messageArgs(t, a.world)
 			require.Len(t, all, 11)
-			service := embedded.Graph(a.engine).Runtime.Messages
+			service := internalengine.Graph(a.engine).Runtime.Messages
 			for _, args := range all[:10] {
 				require.NoError(t, service.Deliver(t.Context(), args))
 			}
@@ -1104,7 +1104,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 	t.Run("OR-J39-S27/a-fact-recorded-twice-queues-one-send-job-keyed-on-the-fact", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		alice := customerOf(a.alice)
-		database := embedded.Graph(a.engine).Runtime.DB
+		database := internalengine.Graph(a.engine).Runtime.DB
 		fact := models.NotificationEvent{ID: uuid.New(), CustomerID: alice.UUID(), EventType: receiptEvent}
 		for range 2 {
 			again := fact
@@ -1123,7 +1123,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		})
 		erased, alice := keptCustomer(t, a, "erased-facts"), customerOf(a.alice)
 		paidExternally(t, a, erased, messageSale(t, a), "erased-facts")
-		database := embedded.Graph(a.engine).Runtime.DB
+		database := internalengine.Graph(a.engine).Runtime.DB
 		// Append a trailing notification fact for erased so the stream head is
 		// guaranteed to be an internal ntf_ row owned by erased when we capture
 		// the reader's cursor.
@@ -1166,7 +1166,7 @@ func TestCustomerMessageDelivery(t *testing.T) {
 		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "a replay of an erased fact publishes nothing")
 		// The erased fact's job, queued before the erasure, sends nothing.
 		require.Len(t, messageArgs(t, a.world), jobsBeforeReplay, "and queues no notice")
-		service := embedded.Graph(a.engine).Runtime.Messages
+		service := internalengine.Graph(a.engine).Runtime.Messages
 		require.NoError(t, service.Deliver(t.Context(), notice.Args{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(factID)}))
 		require.Empty(t, mail.to("erased-facts@directory.invalid"))
 	})
@@ -1321,7 +1321,7 @@ func messageJob(t *testing.T, a *authorityWorld) (notice.Args, *messages.Service
 	t.Helper()
 	all := messageArgs(t, a.world)
 	require.Len(t, all, 1)
-	return all[0], embedded.Graph(a.engine).Runtime.Messages
+	return all[0], internalengine.Graph(a.engine).Runtime.Messages
 }
 
 // agedFact moves alpha's fact eventID's recording back by d. A notice's age

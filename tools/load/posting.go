@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/engine"
 )
 
@@ -67,7 +68,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		return r
 	}
 	clock := clockwork.NewFakeClockAt(time.Now().UTC().Truncate(time.Second))
-	eng, err := openrails.New(ctx, embeddedConfig(schema, schema, []string{"post"}), openrails.Deps{Postgres: e.pool, ClickHouse: e.ch, Clock: clock, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
+	eng, err := embedded.New(ctx, embeddedConfig(schema, schema, []string{"post"}), embedded.Deps{Postgres: e.pool, ClickHouse: e.ch, Clock: clock, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
 	if err != nil {
 		r.fail("engine: %v", err)
 		return r

@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -116,7 +116,7 @@ func (s *creditShop) usage(t *testing.T, amount int64, request string) {
 	// The host's stream id is minted on the world's clock, which may run past
 	// the replay horizon ahead of the wall.
 	spendOn(t, s.a.alpha, streamMintedAt(w.clock.Now()), s.customer, request, amount)
-	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), walletUnit, w.clock.Now())
+	invoice, err := internalengine.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), walletUnit, w.clock.Now())
 	require.NoError(t, err)
 	require.NotNil(t, invoice)
 	require.Equal(t, amount, invoice.Total)
@@ -130,7 +130,7 @@ func (s *creditShop) owe(t *testing.T, amount int64, request string) {
 	priceMeter(t, s.a.alpha, "usd-compute", "usd-compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelDynamic})
 	settleUsage(t, s.a.alpha, streamMintedAt(w.clock.Now()), billing.UsageEvent{CustomerID: s.customer, Invoker: s.customer.String(),
 		Currency: "USD", EventType: "usd-compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(decUSD(amount)), Source: "critical", ID: request})
-	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
+	invoice, err := internalengine.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
 	require.NoError(t, err)
 	require.NotNil(t, invoice)
 	require.Equal(t, amount, invoice.Total)
@@ -227,7 +227,7 @@ func giftSettlesOverdraft(t *testing.T) {
 	s := newPostingShop(t)
 	a, w := s.a, s.a.world
 	spendOn(t, a.alpha, streamMintedAt(w.clock.Now()), s.customer, "beyond-the-wallet", 3_000_000)
-	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), walletUnit, w.clock.Now())
+	invoice, err := internalengine.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), walletUnit, w.clock.Now())
 	require.NoError(t, err)
 	require.NotNil(t, invoice)
 	require.EqualValues(t, 3_000_000, invoice.Total, "billed in full")

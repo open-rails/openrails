@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails"
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/stretchr/testify/require"
 )
 
@@ -143,7 +144,7 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 func (a *authorityWorld) serve(t *testing.T) {
 	t.Helper()
 	mux := http.NewServeMux()
-	require.NoError(t, openrailshttp.Mount(mux, a.engine, openrails.Routes{Auth: a.auth.Authenticator(), RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}}))
+	require.NoError(t, openrailshttp.Mount(mux, a.engine, embedded.Routes{Auth: a.auth.Authenticator(), RouteGroups: embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}}))
 	a.server = httptest.NewServer(mux)
 	a.server.Client().Timeout = 5 * time.Second
 	t.Cleanup(a.server.Close)
@@ -168,7 +169,7 @@ func (a *authorityWorld) restart(t *testing.T) {
 	t.Helper()
 	require.NoError(t, a.engine.Close(context.Background()))
 	var err error
-	a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
+	a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)
 	require.NoError(t, err)
 	a.applyAllowances()
 	a.alpha, err = declaredMerchant(a.engine, "alpha")

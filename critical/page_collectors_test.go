@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -32,7 +33,7 @@ func pagedNMIAccount(t *testing.T) (*authorityWorld, *nmiJournal, *providerLedge
 		t.Cleanup(transport.CloseIdleConnections)
 		w.deps.StripeTransport = loopbackWire{target: target, wire: transport}
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs["stripe"] = openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()
+		m.PSPs["stripe"] = embedded.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})

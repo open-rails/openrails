@@ -10,7 +10,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -34,7 +34,7 @@ func TestRefundSendFence(t *testing.T) {
 
 		// NMI now reads the test account as live: when writes open, the
 		// posture gate holds the refund instead.
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		psp := charge.PSPID.UUID()
 		client, ok, err := rt.NMIArmer().ResolveNMIClient(ctx, a.alpha.MerchantID().UUID(), &psp)

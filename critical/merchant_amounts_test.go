@@ -9,8 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -30,7 +30,7 @@ func TestMerchantAmounts(t *testing.T) {
 // form is refused naming the written amount, and so are a separate currency
 // and an entry's amounts in two currencies.
 func merchantDocumentAmounts(t *testing.T) {
-	m, _, err := openrails.ParseMerchantDocument([]byte(`slug: shop
+	m, _, err := embedded.ParseMerchantDocument([]byte(`slug: shop
 display_name: Shop
 usage_billing:
   billing_day: 1
@@ -50,7 +50,7 @@ balance_notices:
 		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{currency: USD, credit_limit: 20 USD}]}\n":               `usage_billing.currencies[0] takes its currency from its amounts`,
 		"slug: shop\ndisplay_name: Shop\nusage_billing: {billing_day: 1, currencies: [{credit_limit: 20 USD, collection_threshold: 5 EUR}]}\n": `collection_threshold "5 EUR" is in EUR, but its credit_limit is in USD`,
 	} {
-		_, _, err := openrails.ParseMerchantDocument([]byte(document))
+		_, _, err := embedded.ParseMerchantDocument([]byte(document))
 		require.ErrorContains(t, err, refusal, document)
 	}
 }

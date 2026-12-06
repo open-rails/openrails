@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
@@ -552,7 +553,7 @@ func TestDestructiveBreaker(t *testing.T) {
 				require.Contains(t, string(raw), `"code":"`+string(c.code)+`"`, c.who)
 			}
 			// Nor by the host naming the person who tripped it.
-			self, err := a.alpha.ActingFor(trigger)
+			self, err := embedded.ActingFor(a.alpha, trigger)
 			require.NoError(t, err)
 			_, err = invoke[*billing.Incident](t.Context(), self, "ResolveIncident", trip.ID, reason)
 			requireCode(t, err, billing.CodePermissionRequired)
@@ -734,7 +735,7 @@ func TestDestructiveBreaker(t *testing.T) {
 
 		// A reviewer at beta resets it while it holds; the deployment's windows
 		// restarted, alpha's refused revoke fits.
-		reviewer, err := w.beta.ActingFor(holdReviewer)
+		reviewer, err := embedded.ActingFor(w.beta, holdReviewer)
 		require.NoError(t, err)
 		resolved, err := invoke[*billing.Incident](t.Context(), reviewer, "ResolveIncident", trip.ID, billing.ResolveIncidentParams{Reason: "reviewed the deployment's revocations"})
 		require.NoError(t, err)

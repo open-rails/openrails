@@ -18,7 +18,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
@@ -64,7 +64,7 @@ func collectionsOf(t *testing.T, w *world, column string, payable uuid.UUID) []c
 // its outcome, an execution while it waits to retry.
 func runToEnd(t *testing.T, w *world, id uuid.UUID, want string) {
 	t.Helper()
-	runner := embedded.Graph(w.engine).Runtime.IntentRunner()
+	runner := internalengine.Graph(w.engine).Runtime.IntentRunner()
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		var status string

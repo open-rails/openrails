@@ -18,11 +18,12 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
@@ -131,7 +132,7 @@ func liveDataLink(dl *ccbill.DataLinkClient) { dl.DevMode = false }
 // paced pass, run as their workers run them.
 func liveCCBillRefresh(t *testing.T, w *world) (uuid.UUID, func() error, func() error) {
 	t.Helper()
-	rt := embedded.Graph(w.engine).Runtime
+	rt := internalengine.Graph(w.engine).Runtime
 	// The refresh verifies unverified rows through the Verifier, as its
 	// worker is wired.
 	verifier := worldVerifier(w)
@@ -417,7 +418,7 @@ func TestProviderTime(t *testing.T) {
 		a.clock.Advance(36 * time.Hour)
 		p.core.Settle(sales[0].TransactionID)
 		a.clock.Advance(60 * time.Hour)
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 		refresh := &riverjobs.ProviderRefreshWorker{Rails: rt.Rails, DB: rt.DB, Config: rt.Config, Clock: a.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
 			Batch: 24 * time.Hour, Overlap: time.Hour, Log: slog.Default()}
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
@@ -598,7 +599,7 @@ func TestProviderTime(t *testing.T) {
 		// No fleet runs: the pull's job is run here, as a live account's.
 		imp, err := invoke[*billing.PSPImport](t.Context(), iw.api, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "ccbill"}, HistorySince: &since})
 		require.NoError(t, err)
-		im := embedded.Graph(iw.engine).Runtime.PSPImporter()
+		im := internalengine.Graph(iw.engine).Runtime.PSPImporter()
 		im.WireClient = liveDataLink
 		pull := &riverjobs.PSPImportWorker{Importer: func() *pspimport.Importer { return im }}
 		job := &river.Job[pspimport.JobArgs]{JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: pspimport.JobAttempts},
@@ -747,7 +748,7 @@ func TestProviderTime(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
 		a, _ := newPSPWorld(t, func(w *world) {
-			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
+			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
 		})
 		dataLink.SetClock(a.clock.Now)
 		create := func(client *openrails.Client, subacc string) error {
@@ -773,7 +774,7 @@ func TestProviderTime(t *testing.T) {
 		dataLink.RequireCredentials("critical-datalink", "critical-datalink-password", false)
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
 		a, _ := newPSPWorld(t, func(w *world) {
-			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
+			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
 		})
 		create := func(client *openrails.Client, subacc, username, password string) error {
 			_, err := invoke[*billing.PSP](t.Context(), client, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
@@ -804,7 +805,7 @@ func TestProviderTime(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		dataLink.RequireCredentials("critical-datalink", "critical-datalink-password", false)
 		a, _ := newPSPWorld(t, func(w *world) {
-			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
+			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
 		})
 		create := func(password string) error {
 			_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
@@ -840,7 +841,7 @@ func TestProviderTime(t *testing.T) {
 				// Alpha's account as a live merchant holds it: no live PSP is
 				// declared beside a fake DataLink, so its document and row are
 				// written here.
-				source, ok := embedded.Graph(a.engine).Runtime.MerchantConfig.Source().(*merchantdocs.VaultSource)
+				source, ok := internalengine.Graph(a.engine).Runtime.MerchantConfig.Source().(*merchantdocs.VaultSource)
 				require.True(t, ok)
 				set, err := source.Load(t.Context(), a.alpha.MerchantID())
 				require.NoError(t, err)
@@ -857,7 +858,7 @@ func TestProviderTime(t *testing.T) {
 				t.Cleanup(dataLink.Close)
 				account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
 				a, _ := newPSPWorld(t, func(w *world) {
-					w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
+					w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
 				})
 				dataLink.SetClock(a.clock.Now)
 				create := func(client *openrails.Client, subacc string) (*billing.PSP, error) {

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -15,10 +16,27 @@ import (
 
 func TestSDKDispatchCoversAllOperationsRoutes(t *testing.T) {
 	fset := token.NewFileSet()
-	opsPath := filepath.Join("..", "..", "operations.go")
-	file, err := parser.ParseFile(fset, opsPath, nil, 0)
+	rootDir := filepath.Join("..", "..")
+	entries, err := os.ReadDir(rootDir)
 	if err != nil {
-		t.Fatalf("parse %s: %v", opsPath, err)
+		t.Fatalf("read %s: %v", rootDir, err)
+	}
+	var files []*ast.File
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(rootDir, name), nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		if file.Name.Name == "openrails" {
+			files = append(files, file)
+		}
+	}
+	if len(files) == 0 {
+		t.Fatalf("package openrails not found in %s", rootDir)
 	}
 
 	knownConsts := map[string]string{
@@ -37,27 +55,29 @@ func TestSDKDispatchCoversAllOperationsRoutes(t *testing.T) {
 		sdktransport.RouteConfiguration: true,
 	}
 
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.BasicLit:
-			if node.Kind == token.STRING {
-				s, err := strconv.Unquote(node.Value)
-				if err == nil && isRouteLiteral(s) {
-					used[s] = true
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.BasicLit:
+				if node.Kind == token.STRING {
+					s, err := strconv.Unquote(node.Value)
+					if err == nil && isRouteLiteral(s) {
+						used[s] = true
+					}
+				}
+			case *ast.SelectorExpr:
+				if id, ok := node.X.(*ast.Ident); ok && id.Name == "sdktransport" {
+					if route, ok := knownConsts[node.Sel.Name]; ok {
+						used[route] = true
+					}
 				}
 			}
-		case *ast.SelectorExpr:
-			if id, ok := node.X.(*ast.Ident); ok && id.Name == "sdktransport" {
-				if route, ok := knownConsts[node.Sel.Name]; ok {
-					used[route] = true
-				}
-			}
-		}
-		return true
-	})
+			return true
+		})
+	}
 
 	if len(used) == 0 {
-		t.Fatal("found no routes in operations.go")
+		t.Fatal("found no routes in root package openrails")
 	}
 
 	registered := map[string]bool{}
@@ -80,10 +100,10 @@ func TestSDKDispatchCoversAllOperationsRoutes(t *testing.T) {
 	slices.Sort(extra)
 
 	if len(missing) > 0 {
-		t.Fatalf("routes in operations.go missing from sdkDispatchTable: %v", missing)
+		t.Fatalf("routes in root package openrails missing from sdkDispatchTable: %v", missing)
 	}
 	if len(extra) > 0 {
-		t.Fatalf("routes in sdkDispatchTable unused by operations.go: %v", extra)
+		t.Fatalf("routes in sdkDispatchTable unused by root package openrails: %v", extra)
 	}
 }
 

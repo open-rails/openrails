@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -688,7 +689,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		cfg.Merchants = slices.Clone(target.cfg.Merchants)
 		setCfgMerchant(&cfg, "restored-source", declaration)
 		target.cfg = cfg
-		target.engine, err = openrails.New(t.Context(), cfg, target.deps)
+		target.engine, err = embedded.New(t.Context(), cfg, target.deps)
 		require.NoError(t, err)
 		client, err = target.engine.Merchant(a.alpha.MerchantID())
 		require.NoError(t, err)

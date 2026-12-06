@@ -44,6 +44,7 @@ type Transport interface {
 	Do(ctx context.Context, req Request, outPtr any) error
 	CheckOpen() error
 	InTx() bool
+	HasInvoker() bool
 }
 
 // JoinsTx reports whether route is permitted on a WithTx handle.

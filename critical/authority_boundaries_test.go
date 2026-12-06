@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
@@ -207,7 +208,7 @@ func takesCredential(route httproutes.Route) bool {
 // customer's. It answers the routes it sent.
 func credentialSweep(t *testing.T, a *authorityWorld) map[string]bool {
 	t.Helper()
-	routes, err := a.engine.Routes(openrails.Routes{Auth: a.auth.Authenticator(), RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}})
+	routes, err := a.engine.Routes(embedded.Routes{Auth: a.auth.Authenticator(), RouteGroups: embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}})
 	require.NoError(t, err)
 	mounted := map[string]bool{}
 	for _, route := range routes {

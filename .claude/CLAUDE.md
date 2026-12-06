@@ -58,16 +58,8 @@ through `host-four`; these are placeholders, not customer or repository names.
 - A removed or changed snapshot line is a break. Don't make one without the owner.
 
 ## Public surface
-- The root package is the interface: `openrails.New` (in process) returns the `*Engine`
-  (workers, routes, every declared merchant), and `engine.Merchant(id)` the `*Client` bound
-  to one merchant; over HTTP, `openrails.NewRemote` (a credential per merchant id) and
-  `Remote.Merchant(id)` return the same `*Client`. Methods use the verbs of the closed
-  list in `tools/internal/apisurface/lint.go`, `ctx` first, request structs, typed IDs
-  (`billing.CustomerID`, `billing.PSPID`, …), typed enums and `catalog.Currency`. A positional `string` is only a host-chosen `key`, `reference`,
-  `requestID(s)` or `idempotencyKey`. Types live in `billing`; the catalog document in `catalog`. Everything
-  else is `internal/`. `Config` is plain data; anything that reaches outside the process
-  is in `Deps`.
-- Settings are one type: `openrails.Config` is `billing.Config` (the API's one alias),
+- The root package (`openrails`) is the thin HTTP client + `Gate`, with zero server/DB/runtime imports: `openrails.NewRemote` (a credential per merchant id) and `Remote.Merchant(id)` return a `*Client`. The full in-process engine lives in `embedded` (`github.com/open-rails/openrails/embedded`): `embedded.New` returns the `*embedded.Engine` (workers, routes, every declared merchant), and `engine.Merchant(id)` returns the same `*openrails.Client`; `embedded.WithTx` and `embedded.ActingFor` derive transaction-bound and person-attributed handles. Methods use the verbs of the closed list in `tools/internal/apisurface/lint.go`, `ctx` first, request structs, typed IDs (`billing.CustomerID`, `billing.PSPID`, …), typed enums and `catalog.Currency`. A positional `string` is only a host-chosen `key`, `reference`, `requestID(s)` or `idempotencyKey`. Types live in `billing`; the catalog document in `catalog`. Everything else is `internal/`. `embedded.Config` is plain data; anything that reaches outside the process is in `embedded.Deps`.
+- Settings are one type: `embedded.Config` is `billing.Config` (the API's one alias),
   which internal packages use directly; its `yaml` tags are the standalone file's keys.
   `billing.DefaultConfig()` is the one defaults table (`New` fills zero fields from it);
   an optional section is a value, on once set. The binary's file decodes one tree into
@@ -338,4 +330,4 @@ through `host-four`; these are placeholders, not customer or repository names.
   `task check:vet` (`go -C tools run ./lint`: go vet and OpenRails' analyzers, each module,
   every build tag) and `task check:unit` (each module's untagged tests).
 - CI also runs the shared injected-code scan, `open-rails/helpers`' `injection-scan.yml` pinned by commit; it has no local copy.
-- Static checks: `task check:guards`, `go -C tools run ./lint`, `sqlc vet` and `go -C tools run ./contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`, `testequal`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go -C tools run ./contracts lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails. `contracts docs` checks the documentation, `contracts released` that released migrations are unchanged, `contracts upgrade` that they upgrade in place to a fresh build, `contracts sqlc-db` makes the database `sqlc vet` prepares against and `contracts proof -ref REV` proves a migration squash. `go -C server test ./internal/hostconfig -run TestExamples -update` rewrites `.env.example` and `merchant.example.yaml`.
+- Static checks: `task check:guards`, `go -C tools run ./lint`, `sqlc vet` and `go -C tools run ./contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`, `testequal`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go -C tools run ./contracts lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails. `contracts docs` checks the documentation, `contracts released` that released migrations are unchanged, `contracts upgrade` that they upgrade in place to a fresh build, `contracts sqlc-db` makes the database `sqlc vet` prepares against and `contracts proof -ref REV` proves a migration squash. `go -C server test ./internal/hostconfig -run TestExamples -update` rewrites `.env.example` and `config/merchant.example.yaml`.

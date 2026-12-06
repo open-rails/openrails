@@ -131,7 +131,7 @@ func (c *Client) customerToken(ctx context.Context, params billing.CustomerToken
 
 func (c *Client) assertionKey() (*AssertionKey, error) {
 	switch {
-	case c == nil || c.transport != nil || c.inprocess:
+	case c == nil || c.transport != nil || c.baseURL == "http://openrails.invalid":
 		return nil, errInprocessCustomerToken
 	case c.assertion == nil:
 		return nil, errNoAssertionKey

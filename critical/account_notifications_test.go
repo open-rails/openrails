@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/billing/ops"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
@@ -77,12 +78,12 @@ type inboxChannels struct {
 	operators []string
 }
 
-func (c inboxChannels) Channel(merchant billing.MerchantID) *openrails.NotificationChannel {
+func (c inboxChannels) Channel(merchant billing.MerchantID) *embedded.NotificationChannel {
 	p, err := c.store.Publisher(uinotify.Producer{Origin: uinotify.OriginScope{System: "openrails", Scope: merchant.String()}, Visibility: uinotify.VisibilityTenant})
 	if err != nil {
 		return nil
 	}
-	return &openrails.NotificationChannel{Merchant: merchant, Publisher: p, Issuers: []string{authtest.Issuer}, Operators: c.operators}
+	return &embedded.NotificationChannel{Merchant: merchant, Publisher: p, Issuers: []string{authtest.Issuer}, Operators: c.operators}
 }
 
 // operatorInbox is the host's inbox in process with one operator, an inbox
@@ -1468,7 +1469,7 @@ func TestIncidentNotices(t *testing.T) {
 		a := newAuthorityWorld(t, withOperatorInbox(t, &box), func(w *world) {
 			p, err := box.store.Publisher(uinotify.Producer{Origin: uinotify.OriginScope{System: "openrails", Scope: "deployment"}, Visibility: uinotify.VisibilityTenant})
 			require.NoError(t, err)
-			w.deps.DeploymentNotifications = &openrails.DeploymentNotifications{Publisher: p, Operators: []string{deployment}}
+			w.deps.DeploymentNotifications = &embedded.DeploymentNotifications{Publisher: p, Operators: []string{deployment}}
 		})
 		startFleet(t, a.world)
 		database := incidentDB(t, a.world)

@@ -17,7 +17,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 )
@@ -225,7 +225,7 @@ func TestCustomerSessions(t *testing.T) {
 	t.Run("public-pricing-table-redaction-and-caching", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		ctx := t.Context()
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 
 		// Read alpha's slug from directory.
 		var alphaSlug string
@@ -356,7 +356,7 @@ func TestCustomerSessions(t *testing.T) {
 	t.Run("customer-cancel-reason-via-customer-session", func(t *testing.T) {
 		a, p := newNMIWorld(t)
 		ctx := t.Context()
-		rt := embedded.Graph(a.engine).Runtime
+		rt := internalengine.Graph(a.engine).Runtime
 
 		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
 		alice := customerOf(a.alice)

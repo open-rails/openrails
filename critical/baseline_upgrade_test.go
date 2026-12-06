@@ -16,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/open-rails/migratekit"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/migrate"
 	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
@@ -63,11 +63,11 @@ func TestBaselineUpgrade(t *testing.T) {
 
 		cfg := w.cfg
 		cfg.Database.Schema, cfg.ClickHouse.Database = old, old
-		engine, err := openrails.New(ctx, cfg, w.deps)
+		engine, err := embedded.New(ctx, cfg, w.deps)
 		require.NoError(t, err, "this build starts on what the baselines built, migrating both in place")
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
-		require.NoError(t, openrails.Migrate(ctx, w.pool, billing.DatabaseConfig{Schema: fresh}))
-		require.NoError(t, openrails.MigrateClickHouse(ctx, w.pool, conn, billing.ClickHouseConfig{Database: fresh, EventsKeptDays: cfg.ClickHouse.EventsKeptDays}))
+		require.NoError(t, embedded.Migrate(ctx, w.pool, billing.DatabaseConfig{Schema: fresh}))
+		require.NoError(t, embedded.MigrateClickHouse(ctx, w.pool, conn, billing.ClickHouseConfig{Database: fresh, EventsKeptDays: cfg.ClickHouse.EventsKeptDays}))
 
 		db := stdlib.OpenDBFromPool(w.pool)
 		t.Cleanup(func() { _ = db.Close() })

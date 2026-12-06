@@ -25,7 +25,7 @@ import (
 
 var analyzers = []*analysis.Analyzer{
 	adapterboundary, boundary, clock.analyzer(), connection.analyzer(), directive,
-	logging.analyzer(), logrus.analyzer(), pull.analyzer(), session, testequal, eventually,
+	logging.analyzer(), logrus.analyzer(), pull.analyzer(), session, testequal, thinclient, eventually,
 }
 
 func main() {

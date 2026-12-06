@@ -22,9 +22,9 @@ import (
 	vaultapi "github.com/hashicorp/vault/api"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/embedded"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/metrics"
@@ -37,13 +37,13 @@ import (
 
 // configurationState is the engine's openrails_configuration probe: what it
 // does not serve, with why.
-func configurationState(t *testing.T, engine *openrails.Engine) error {
+func configurationState(t *testing.T, engine *embedded.Engine) error {
 	t.Helper()
 	return configurationProbe(t, engine).Check(t.Context())
 }
 
 // configurationProbe is the engine's openrails_configuration probe.
-func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe {
+func configurationProbe(t *testing.T, engine *embedded.Engine) embedded.Probe {
 	t.Helper()
 	for _, p := range engine.Probes() {
 		if p.Name == "openrails_configuration" {
@@ -51,7 +51,7 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 		}
 	}
 	t.Fatal("no openrails_configuration probe")
-	return openrails.Probe{}
+	return embedded.Probe{}
 }
 
 func TestHostDeps(t *testing.T) {
@@ -153,7 +153,7 @@ func TestHostDeps(t *testing.T) {
 			t.Cleanup(func() { _ = client.Close() })
 			w.deps.Redis = client
 		})
-		abuse := embedded.Graph(a.engine).Runtime.AbuseState
+		abuse := internalengine.Graph(a.engine).Runtime.AbuseState
 		eventually(t, func() bool { return abuse.RedisErr() == nil }, 30*time.Second, 50*time.Millisecond, "the engine reaches Redis")
 		link.cut()
 		eventually(t, func() bool { return abuse.RedisErr() != nil }, 30*time.Second, 200*time.Millisecond, "the engine notices Redis is gone")
@@ -456,17 +456,17 @@ func TestHostDeps(t *testing.T) {
 		require.Equal(t, "Settings pool", got.DisplayName)
 		require.NoError(t, configurationState(t, w.engine))
 
-		_, err = openrails.New(t.Context(), w.cfg, openrails.Deps{Clock: w.clock})
+		_, err = embedded.New(t.Context(), w.cfg, embedded.Deps{Clock: w.clock})
 		require.ErrorContains(t, err, "Deps.Postgres is required")
 	})
 	t.Run("OR-J04-S82/provider-endpoints-are-loopback-fakes-never-beside-a-live-psp", func(t *testing.T) {
 		gateway := nmimock.New(nmimock.Options{})
 		t.Cleanup(gateway.Close)
 		nmi := func(environment billing.Environment) billing.PSPs {
-			return billing.PSPs{"nmi": openrails.NMIPSP{Environment: environment, GatewayID: "endpoints", SecurityKey: "critical-endpoints", TokenizationKey: "critical-endpoints-tokenization"}.PSPConfig()}
+			return billing.PSPs{"nmi": embedded.NMIPSP{Environment: environment, GatewayID: "endpoints", SecurityKey: "critical-endpoints", TokenizationKey: "critical-endpoints-tokenization"}.PSPConfig()}
 		}
 		w := newWorld(t, func(w *world) {
-			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{NMIGatewayURL: gateway.URL()}
+			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{NMIGatewayURL: gateway.URL()}
 			m := cfgMerchant(w.cfg, "alpha")
 			m.PSPs = nmi(billing.EnvironmentSandbox)
 			setCfgMerchant(&w.cfg, "alpha", m)
@@ -474,15 +474,15 @@ func TestHostDeps(t *testing.T) {
 		require.NoError(t, configurationState(t, w.engine), "a sandbox PSP serves beside a loopback fake")
 
 		for _, c := range []struct {
-			endpoints openrails.ProviderEndpoints
+			endpoints embedded.ProviderEndpoints
 			says      string
 		}{
-			{openrails.ProviderEndpoints{NMIGatewayURL: "http://localhost:9091"}, `NMIGatewayURL: provider endpoint refused: host "localhost" must be a loopback IP literal`},
-			{openrails.ProviderEndpoints{StripeAPIURL: "http://192.0.2.1:9092"}, `StripeAPIURL: provider endpoint refused: host "192.0.2.1" is not a loopback address`},
-			{openrails.ProviderEndpoints{CCBillDataLinkURL: "http://user:secret@127.0.0.1:9094"}, "CCBillDataLinkURL: provider endpoint refused:"},
-			{openrails.ProviderEndpoints{CCBillWebhookSources: []string{"0.0.0.0/0"}}, `CCBillWebhookSources: CIDR "0.0.0.0/0" matches every address`},
+			{embedded.ProviderEndpoints{NMIGatewayURL: "http://localhost:9091"}, `NMIGatewayURL: provider endpoint refused: host "localhost" must be a loopback IP literal`},
+			{embedded.ProviderEndpoints{StripeAPIURL: "http://192.0.2.1:9092"}, `StripeAPIURL: provider endpoint refused: host "192.0.2.1" is not a loopback address`},
+			{embedded.ProviderEndpoints{CCBillDataLinkURL: "http://user:secret@127.0.0.1:9094"}, "CCBillDataLinkURL: provider endpoint refused:"},
+			{embedded.ProviderEndpoints{CCBillWebhookSources: []string{"0.0.0.0/0"}}, `CCBillWebhookSources: CIDR "0.0.0.0/0" matches every address`},
 		} {
-			_, err := openrails.New(t.Context(), w.cfg, openrails.Deps{Postgres: w.pool, ProviderEndpoints: c.endpoints})
+			_, err := embedded.New(t.Context(), w.cfg, embedded.Deps{Postgres: w.pool, ProviderEndpoints: c.endpoints})
 			require.ErrorContains(t, err, "Deps.ProviderEndpoints: "+c.says)
 		}
 
@@ -491,7 +491,7 @@ func TestHostDeps(t *testing.T) {
 		m := cfgMerchant(live, "alpha")
 		m.PSPs = nmi(billing.EnvironmentLive)
 		setCfgMerchant(&live, "alpha", m)
-		_, err := openrails.New(t.Context(), live, openrails.Deps{Postgres: w.pool, ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: gateway.URL()}})
+		_, err := embedded.New(t.Context(), live, embedded.Deps{Postgres: w.pool, ProviderEndpoints: embedded.ProviderEndpoints{NMIGatewayURL: gateway.URL()}})
 		require.ErrorContains(t, err, "Deps.ProviderEndpoints.NMIGatewayURL is a test seam and is refused beside a live PSP (alpha/nmi)")
 	})
 	t.Run("OR-J04-S73/a-kv-mount-without-a-vault-client-is-refused-and-reported", func(t *testing.T) {
@@ -546,10 +546,10 @@ func TestHostDeps(t *testing.T) {
 			t.Cleanup(func() { login.Stop() })
 			return host
 		}
-		start := func(client *vaultapi.Client) *openrails.Engine {
+		start := func(client *vaultapi.Client) *embedded.Engine {
 			deps := w.deps
 			deps.Vault = client
-			engine, err := openrails.New(t.Context(), w.cfg, deps)
+			engine, err := embedded.New(t.Context(), w.cfg, deps)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 			return engine
@@ -572,7 +572,7 @@ func TestHostDeps(t *testing.T) {
 	t.Run("OR-J04-S101/an-embedded-merchant-document-ignores-stale-keys-and-refuses-a-near-miss", func(t *testing.T) {
 		document := func(extra string) []byte { return []byte("slug: alpha\ndisplay_name: Alpha Embedded\n" + extra) }
 		// A host's file from before the keys were retired, and a stale one.
-		merchant, ignored, err := openrails.ParseMerchantDocument(document("card_vault: platform\ncharge_psps: [stripe]\nmonthly_floor: \"5000000\"\n"))
+		merchant, ignored, err := embedded.ParseMerchantDocument(document("card_vault: platform\ncharge_psps: [stripe]\nmonthly_floor: \"5000000\"\n"))
 		require.NoError(t, err, "stale and retired keys never stop the host")
 		require.Len(t, ignored, 3)
 		all := strings.Join(ignored, "\n")
@@ -589,7 +589,7 @@ func TestHostDeps(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "Alpha Embedded", state.DisplayName)
 		// A typo of a PSP key refuses the document.
-		_, _, err = openrails.ParseMerchantDocument(document("psps:\n  main:\n    rail: stripe\n    environment: test\n    acount_id: acct_typo\n"))
+		_, _, err = embedded.ParseMerchantDocument(document("psps:\n  main:\n    rail: stripe\n    environment: test\n    acount_id: acct_typo\n"))
 		require.ErrorContains(t, err, `did you mean "account_id"`)
 	})
 	t.Run("OR-J04-S77/a-vault-merchant-document-with-an-unknown-key-loads-without-it", func(t *testing.T) {
@@ -606,7 +606,7 @@ func TestHostDeps(t *testing.T) {
 		vault.Put(t, "openrails/merchants/"+w.alpha.MerchantID().UUID().String()+"/merchant", map[string]any{"display_name": "Alpha", "monthly_floor": "5000000"})
 		// The next process to load it serves it without the key, and names it.
 		// The configuration loads after New returns.
-		engine, err := openrails.New(t.Context(), w.cfg, w.deps)
+		engine, err := embedded.New(t.Context(), w.cfg, w.deps)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 		probe := configurationProbe(t, engine)

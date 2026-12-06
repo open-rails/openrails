@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // runEmbedded is the embedded shape: each gate process runs its own engine
@@ -37,7 +38,7 @@ func (e *env) runEmbedded(ctx context.Context) *WorldResult {
 	if rdb != nil {
 		defer rdb.Close()
 	}
-	eng, err := openrails.New(ctx, embeddedConfig(schema, schema, slugs), openrails.Deps{Postgres: e.pool, Redis: rdb, ClickHouse: e.ch, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
+	eng, err := embedded.New(ctx, embeddedConfig(schema, schema, slugs), embedded.Deps{Postgres: e.pool, Redis: rdb, ClickHouse: e.ch, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
 	if err != nil {
 		w.fail("engine: %v", err)
 		return w

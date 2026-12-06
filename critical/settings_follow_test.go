@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -197,7 +198,7 @@ func TestSettingsFollow(t *testing.T) {
 
 		// The 20th falls inside the period that ends on the 25th: it ends on its
 		// scheduled date, and usage in it keeps its place in the bands.
-		a.restartWith(t, func(cfg *openrails.Config) {
+		a.restartWith(t, func(cfg *embedded.Config) {
 			m := cfgMerchant(*cfg, "alpha")
 			terms := *m.UsageBilling
 			terms.BillingDay = 20

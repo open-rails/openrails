@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -132,7 +132,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		w.clock.Advance(600 * time.Second)
 		// Replica one's clock runs two seconds ahead: its billing (an
 		// agreement's end) takes the charge through its own now.
-		money := embedded.Graph(w.engine).Runtime.LedgerService
+		money := internalengine.Graph(w.engine).Runtime.LedgerService
 		invoice, err := money.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), walletUnit, w.clock.Now().Add(2*time.Second))
 		require.NoError(t, err)
 		require.NotNil(t, invoice)
@@ -281,7 +281,7 @@ func TestConcurrentRepairs(t *testing.T) {
 			id := paid.SubscriptionID.UUID()
 			sub = &id
 		}
-		rt := embedded.Graph(m.a.engine).Runtime
+		rt := internalengine.Graph(m.a.engine).Runtime
 		changed, err := (&reconcile.PGLocalWriter{DB: rt.DB, Now: m.a.clock.Now}).RecordRefund(merchant.WithID(t.Context(), m.a.alpha.MerchantID()), reconcile.RecordRefundAction{
 			PspID: &psp, Rail: "stripe", TransactionID: "re_rdr_race", AmountCents: 1000, Currency: "USD", PurchasedAt: m.a.clock.Now(),
 			RefundedPaymentID: &original, SubscriptionID: sub, CustomerID: paid.CustomerID.UUID(),

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
@@ -42,7 +42,7 @@ func armAlternateStripe(t *testing.T, w *world) *providerLedger {
 	w.deps.StripeTransport = accountWire{primary: w.deps.StripeTransport, alternate: loopbackWire{target: target, wire: wire}}
 	declaration := cfgMerchant(w.cfg, "alpha")
 	declaration.PSPRouting = &[]billing.PSPRoutingRule{{Prefer: []string{"stripe", "alternate"}}}
-	declaration.PSPs["alternate"] = openrails.StripePSP{AccountID: "acct_other", Environment: billing.EnvironmentTest, SecretKey: "sk_test_alternate", WebhookSigningSecret: "whsec_alternate", PublishableKey: "pk_test_alternate"}.PSPConfig()
+	declaration.PSPs["alternate"] = embedded.StripePSP{AccountID: "acct_other", Environment: billing.EnvironmentTest, SecretKey: "sk_test_alternate", WebhookSigningSecret: "whsec_alternate", PublishableKey: "pk_test_alternate"}.PSPConfig()
 	setCfgMerchant(&w.cfg, "alpha", declaration)
 	return alternate
 }

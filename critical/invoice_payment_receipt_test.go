@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -134,11 +135,11 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 			require.NotContains(t, string(raw), private)
 		}
 		original := append([]byte(nil), raw...)
-		embedded, err := invoke[*billing.PaymentIntent](t.Context(), a.alpha, "GetInvoicePaymentIntent", invoice.ID, billing.GetPaymentIntentParams{IdempotencyKey: "accepted-payment"})
+		embeddedReceipt, err := invoke[*billing.PaymentIntent](t.Context(), a.alpha, "GetInvoicePaymentIntent", invoice.ID, billing.GetPaymentIntentParams{IdempotencyKey: "accepted-payment"})
 		require.NoError(t, err)
 		remote, err := invoke[*billing.PaymentIntent](t.Context(), a.alphaRemote, "GetInvoicePaymentIntent", invoice.ID, billing.GetPaymentIntentParams{IdempotencyKey: "accepted-payment"})
 		require.NoError(t, err)
-		require.Equal(t, embedded, remote, "embedded and remote merchant clients return the same receipt")
+		require.Equal(t, embeddedReceipt, remote, "embedded and remote merchant clients return the same receipt")
 		require.Equal(t, receipt.ID, remote.ID)
 		_, err = invoke[*billing.PaymentIntent](t.Context(), a.betaRemote, "GetInvoicePaymentIntent", invoice.ID, billing.GetPaymentIntentParams{IdempotencyKey: "accepted-payment"})
 		require.Error(t, err, "another merchant cannot read this receipt")
@@ -162,15 +163,15 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, status, string(raw), "the original payment key is required")
 		status, raw = a.request(t, http.MethodGet, path, a.aliceToken, nil, key)
 		require.Equal(t, http.StatusBadRequest, status, string(raw), "GET collection reads ?idempotency_key=, never the Idempotency-Key header")
-		routes, err := a.engine.CustomerRoutes(openrails.CustomerRoutes{Prefix: "/receipt-map", Auth: a.auth.Authenticator(), Resolve: func(r *http.Request, actor auth.Verified) (openrails.CustomerBinding, error) {
+		routes, err := a.engine.CustomerRoutes(embedded.CustomerRoutes{Prefix: "/receipt-map", Auth: a.auth.Authenticator(), Resolve: func(r *http.Request, actor auth.Verified) (embedded.CustomerBinding, error) {
 			who, err := a.auth.ResolveTenantActor(r.Context(), actor)
 			if err != nil {
-				return openrails.CustomerBinding{}, err
+				return embedded.CustomerBinding{}, err
 			}
 			if who.AccountID != a.alice.ID || who.TenantID != a.tenant {
-				return openrails.CustomerBinding{}, billing.ErrNotFound
+				return embedded.CustomerBinding{}, billing.ErrNotFound
 			}
-			return openrails.CustomerBinding{MerchantID: a.alpha.MerchantID(), CustomerID: customer}, nil
+			return embedded.CustomerBinding{MerchantID: a.alpha.MerchantID(), CustomerID: customer}, nil
 		}})
 		require.NoError(t, err)
 		mux := http.NewServeMux()

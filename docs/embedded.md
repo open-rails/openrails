@@ -1,6 +1,7 @@
 # Embedding OpenRails
 
-Embed OpenRails when your Go server should run billing in its own process. Your
+Embed OpenRails when your Go server should run billing in its own process
+(`github.com/open-rails/openrails/embedded`). Your
 app owns sign-in, the HTTP server and shutdown; OpenRails owns its schemas in
 your PostgreSQL (18 or newer), its River jobs and its routes. Your code calls
 the merchant's `*openrails.Client` with no network hop; the [client
@@ -17,7 +18,7 @@ raw, err := os.ReadFile("merchant.yaml")
 if err != nil {
 	return nil, nil, err
 }
-merchant, ignored, err := openrails.ParseMerchantDocument(raw)
+merchant, ignored, err := embedded.ParseMerchantDocument(raw)
 if err != nil {
 	return nil, nil, err // a field that looks like a typo refuses the file
 }
@@ -25,7 +26,7 @@ for _, field := range ignored {
 	log.Printf("merchant.yaml: ignoring a field OpenRails does not read: %s", field)
 }
 
-cfg := openrails.Config{
+cfg := embedded.Config{
 	Database: billing.DatabaseConfig{Schema: "billing"}, // the Postgres schema OpenRails' tables go in
 	Merchants: []billing.MerchantDeclaration{{
 		MerchantDocument: merchant,
@@ -35,7 +36,7 @@ cfg := openrails.Config{
 
 // Build the billing engine; it creates or upgrades its own tables. It has no logins
 // of its own: your auth guards its routes when you mount them.
-bill, err := openrails.New(ctx, cfg, openrails.Deps{
+bill, err := embedded.New(ctx, cfg, embedded.Deps{
 	Postgres: db,            // the same pool your app uses
 	UserInfo: ak.UserInfo(), // AuthKit's user lookup: each answer is the user's current email, name and username
 })
@@ -102,10 +103,10 @@ for _, p := range bill.Probes() { // optional parts: report them, never fail on 
 
 ## Config
 
-`openrails.Config` is `billing.Config`, plain data: build it in Go or decode it
+`embedded.Config` is `billing.Config`, plain data: build it in Go or decode it
 from your own YAML (its `yaml` tags are the standalone server's keys; durations
 are written `24h`). Libraries never read the environment. `New` gives a field
-left zero its value in `openrails.DefaultConfig()`, the one table of defaults;
+left zero its value in `embedded.DefaultConfig()`, the one table of defaults;
 an optional section is on once set.
 
 | Field | Meaning |
@@ -131,7 +132,7 @@ Every process on one billing database is a replica of one service and must agree
 
 ## Deps
 
-`openrails.Deps` is everything outside the process. OpenRails borrows each one
+`embedded.Deps` is everything outside the process. OpenRails borrows each one
 and closes none.
 
 | Field | Meaning |
@@ -231,7 +232,7 @@ The catalog has its own lifecycle: `New` never applies one ([catalog](client.md#
 
 `New` migrates through your pool, under an advisory lock, before it serves:
 one instance migrates, the rest wait. To migrate as a deploy step instead, run
-`openrails.Migrate(ctx, pool, cfg.Database)` (or `openrails migrate up`); `New`'s own migration is then a no-op under the same lock. With an event store, also run `openrails.MigrateClickHouse(ctx, pool, conn, cfg.ClickHouse)`, which takes its own advisory lock on `pool`.
+`embedded.Migrate(ctx, pool, cfg.Database)` (or `openrails migrate up`); `New`'s own migration is then a no-op under the same lock. With an event store, also run `embedded.MigrateClickHouse(ctx, pool, conn, cfg.ClickHouse)`, which takes its own advisory lock on `pool`.
 
 With `DatabaseConfig.SkipMigrations`, `New` applies nothing: it checks that every migration of the build is recorded with the build's content, in OpenRails', River's and the event store's ledgers, and is refused with `billing.ErrMigrationsRequired` until `Migrate` (and `MigrateClickHouse`) has run. `Migrate` migrates whatever the field says.
 
@@ -286,7 +287,7 @@ session, err := pgxpool.ParseConfig(os.Getenv("DATABASE_SESSION_URL")) // direct
 if err != nil {
 	return nil, err
 }
-bill, err := openrails.New(ctx, cfg, openrails.Deps{Postgres: pool, PostgresSession: session})
+bill, err := embedded.New(ctx, cfg, embedded.Deps{Postgres: pool, PostgresSession: session})
 ```
 
 `New` refuses a `PostgresSession` beside a pool whose `DefaultQueryExecMode` is not `cache_describe`, `exec` or `simple_protocol`. Nothing OpenRails runs through the pool outlives its transaction: the merchant and every other `openrails.*` setting is set locally in the transaction that uses it, and its locks on the pool are transaction locks. What needs a session dials one from `PostgresSession`: the listeners and short session locks above, and `New`'s migrations. OpenRails' River works through the pool and listens on a direct session. `Migrate` and `MigrateClickHouse` hold session locks: give them a direct pool.
@@ -297,10 +298,10 @@ Without `PostgresSession`, `Postgres` reaches PostgreSQL directly or through a s
 
 ```go guide:embedded-mount
 // Billing. Public, customer (/me) and webhook routes are always mounted.
-err = openrailsgin.Mount(r, bill, openrails.Routes{
+err = openrailsgin.Mount(r, bill, embedded.Routes{
 	Auth:        ak.Authenticator(), // says who a request is; OpenRails decides what to admit
 	Prefix:      "/billing",         // the API is served at /billing/v1/*
-	RouteGroups: openrails.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true},
+	RouteGroups: embedded.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true},
 })
 if err != nil {
 	return err
@@ -389,16 +390,18 @@ one merchant, declare your issuer; with several, mint sessions bound to the stor
 
 `Engine.Merchant(id)` returns the merchant's `*Client`; `Engine.DeclaredMerchant(slug)` gives a declared merchant's id. The handle acts as the host application at that merchant and holds every permission there: authorize your own request first. Each operation runs its route's checks (the merchant live, its rules, operation limits, the event store) and then calls OpenRails' service directly, with no JSON and no HTTP; its refusal is the `*billing.StatusError` the route would answer. It reads the directory on each call, so a merchant provisioned while running is served at once and a deleted one is `merchant_unresolved`.
 
-- `Client.ActingFor(invoker)` returns a handle whose calls act for a signed-in
+- `embedded.ActingFor(client, invoker)` returns a handle whose calls act for a signed-in
   person: the destructive-action breaker and the provider records name them.
 - `Client.Uncached()` returns a handle that reads catalog, configuration and
   entitlements live.
 - `NewGate(client, deps)` admits usage in process over the same handle
   ([the Gate](client.md#allowances-and-the-gate)).
+- `embedded.RedisEntitlementStore(client)` adapts a `go-redis` `redis.UniversalClient`
+  to `openrails.EntitlementCheckStore` for remote clients sharing entitlement checks.
 
 ### Transactions
 
-`Client.WithTx(tx)` returns a handle whose `UsageSessions.Start` and `UsageSessions.Stop` join `tx`, a transaction from your pool on the engine's database, so a crash leaves both your row and the billing change, or neither; every other call on it is refused:
+`embedded.WithTx(client, tx)` returns a handle whose `UsageSessions.Start` and `UsageSessions.Stop` join `tx`, a transaction from your pool on the engine's database, so a crash leaves both your row and the billing change, or neither; every other call on it is refused:
 
 ```go guide:embedded-tx
 shop, err := bill.Merchant(merchant)
@@ -410,7 +413,7 @@ if err != nil {
 	return err
 }
 defer func() { _ = tx.Rollback(ctx) }()
-inTx, err := shop.WithTx(tx) // Charges().Start and Stop join tx; nothing else runs on it
+inTx, err := embedded.WithTx(shop, tx) // UsageSessions().Start and Stop join tx; nothing else runs on it
 if err != nil {
 	return err
 }
@@ -441,7 +444,7 @@ OpenRails hands each customer notice to the merchant's one `notify.Publisher` (`
 
 OpenRails keeps a customer's contact (`billing.notifier_contacts`: your import's and, without `UserInfo`, the verified claims of its credential) only while its notices are emailed direct; a customer a publishing destination tells has none in OpenRails, and a merchant whose recorded `notifications` change starts publishing a customer's notices has its kept contacts forgotten an hour later, when every replica serves the change (an erasure's mark stays). Pass User Intelligence and OpenRails the same `ak.Contacts()`: each reads a customer's address from your AuthKit, a native user and one your merchant's application pushed over SCIM alike.
 
-`openrails.Notifications(publisher, merchantID, issuers...)` is one merchant's channel: `publisher` is the inbox's producer for that merchant (`inbox.Inbox.Publisher`, writing in its own transaction); a customer's ID is its inbox user ID when it is one of the host's own users or comes from a listed issuer. A customer it does not address, and no document endpoint takes, is emailed direct.
+`embedded.Notifications(publisher, merchantID, issuers...)` is one merchant's channel: `publisher` is the inbox's producer for that merchant (`inbox.Inbox.Publisher`, writing in its own transaction); a customer's ID is its inbox user ID when it is one of the host's own users or comes from a listed issuer. A customer it does not address, and no document endpoint takes, is emailed direct.
 
 A merchant several hosts share (one merchant and billing schema, each host an engine with its own issuer and inbox) names each host's receiver in its merchant document by issuer (`notifications.issuers`), not through `Deps.Notifications`: any host's process may run a notice's job, and the customer's issuer picks the same endpoint whichever does. Hosts that share one inbox store, whose shared accounts see the same notices, name its endpoint as the default; their own users (no issuer) all take it.
 

@@ -12,8 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 )
 
 // StorageResult is what the event store keeps per usage event. Usage is taken
@@ -88,7 +88,7 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 	}
 	clock := clockwork.NewFakeClockAt(from)
 	cfg := embeddedConfig(schema, schema, []string{"store"})
-	eng, err := openrails.New(ctx, cfg, openrails.Deps{Postgres: e.pool, ClickHouse: e.ch, Clock: clock, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
+	eng, err := embedded.New(ctx, cfg, embedded.Deps{Postgres: e.pool, ClickHouse: e.ch, Clock: clock, FXTransport: fxWire{}, Logger: quietLogger(os.Stderr)})
 	if err != nil {
 		w.fail("engine: %v", err)
 		return w

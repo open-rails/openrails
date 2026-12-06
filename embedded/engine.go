@@ -1,4 +1,4 @@
-package openrails
+package embedded
 
 import (
 	"context"
@@ -8,12 +8,25 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/authkit/auth"
+
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/clientcache"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/http/inprocess"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/sdktransport"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
+
+var errNoHandle = errors.New("openrails: a Client comes from embedded.Engine.Merchant or openrails.Remote.Merchant")
 
 func init() {
 	engine.Of = func(v any) *engine.Engine {
@@ -22,54 +35,86 @@ func init() {
 			if v != nil {
 				return v.engine
 			}
-		case *Client:
-			if v != nil {
-				return v.engine
+		case *openrails.Client:
+			if t, ok := sdktransport.TransportOf(v).(*engine.SDKTransport); ok && t != nil {
+				return t.Engine()
 			}
 		}
 		return nil
 	}
-	engine.NewClient = func(transport http.RoundTripper, merchant billing.MerchantID) any {
-		return &Client{inprocess: true, baseURL: engine.InprocessBaseURL, client: &http.Client{Transport: transport}, merchantID: merchant}
+	engine.NewClient = func(transport http.RoundTripper, mid billing.MerchantID) any {
+		return sdktransport.NewInProcessHTTPClient(
+			mid,
+			engine.InprocessBaseURL,
+			inprocessHTTPTransport{merchant: mid, next: transport},
+		)
 	}
 	engine.Send = func(ctx context.Context, handle any, route string, args []string, key string, in, out any) error {
 		c, err := httpHandle(handle)
 		if err != nil {
 			return err
 		}
-		return c.remote(ctx, route, args, key, in, out)
+		return sdktransport.SendHTTP(ctx, c, route, args, key, in, out)
 	}
 	engine.Stream = func(ctx context.Context, handle any, method, path string, body io.Reader, header http.Header, consume func(*http.Response) error) error {
 		c, err := httpHandle(handle)
 		if err != nil {
 			return err
 		}
-		return c.withHTTPResponse(ctx, method, path, body, header, func(resp *http.Response) error {
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				return consume(resp)
-			}
-			raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			if err != nil {
-				return fmt.Errorf("%w: read refusal: %w", billing.ErrUnreachable, err)
-			}
-			return statusErrorFromBody(resp.StatusCode, resp.Header, raw)
-		})
+		return sdktransport.StreamHTTP(ctx, c, method, path, body, header, consume)
 	}
 }
 
-// httpHandle is handle as an HTTP client: a remote handle itself, an
-// in-process one over the engine's in-memory mount.
-func httpHandle(handle any) (*Client, error) {
-	c, ok := handle.(*Client)
-	switch {
-	case !ok || c == nil:
-		return nil, errNoHandle
-	case c.engine == nil || c.inprocess:
-		return c, nil
+// inprocessHTTPTransport binds merchant and optional invoker as context values
+// on an in-process HTTP round trip, stripping remote-only headers so the
+// in-process handler recognizes host authority without leaking credentials.
+type inprocessHTTPTransport struct {
+	merchant billing.MerchantID
+	invoker  *auth.Invoker
+	next     http.RoundTripper
+}
+
+func (t inprocessHTTPTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	ctx := inprocess.WithMerchant(r.Context(), t.merchant)
+	if t.invoker != nil {
+		ctx = inprocess.WithInvoker(ctx, *t.invoker)
 	}
-	d := c.derive()
-	d.inprocess, d.baseURL, d.client = true, engine.InprocessBaseURL, &http.Client{Transport: c.engine.Transport()}
-	return d, nil
+	req := r.Clone(ctx)
+	req.Header.Del("Authorization")
+	req.Header.Del(merchant.ExpectedHeader)
+	resp, err := t.next.RoundTrip(req)
+	if err != nil || resp == nil {
+		return resp, err
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && len(resp.Header.Values(merchant.BoundHeader)) == 0 {
+		if resp.Header == nil {
+			resp.Header = make(http.Header)
+		}
+		resp.Header.Set(merchant.BoundHeader, t.merchant.String())
+	}
+	return resp, nil
+}
+
+// httpHandle is handle as an HTTP client: a remote or in-process-HTTP handle
+// itself, or an embedded direct-dispatch handle wrapped over the engine's
+// in-memory HTTP mount.
+func httpHandle(handle any) (*openrails.Client, error) {
+	c, ok := handle.(*openrails.Client)
+	if !ok || c == nil {
+		return nil, errNoHandle
+	}
+	if t, ok := sdktransport.TransportOf(c).(*engine.SDKTransport); ok && t != nil {
+		return sdktransport.NewInProcessHTTPClient(
+			t.Merchant(),
+			engine.InprocessBaseURL,
+			inprocessHTTPTransport{
+				merchant: t.Merchant(),
+				invoker:  t.Invoker(),
+				next:     t.Engine().Transport(),
+			},
+		).(*openrails.Client), nil
+	}
+	return c, nil
 }
 
 // Engine is OpenRails running in this process: the pool, the workers, the
@@ -115,7 +160,9 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Engine, error) {
 	e := &Engine{engine: inner}
 	var refused []clientcache.Refusal
 	if e.reads, refused, err = clientcache.New(clientcache.InProcess, cfg.ReadCache, 0, func(ctx context.Context, id billing.MerchantID, route string, q url.Values) ([]byte, error) {
-		return e.handle(id).fetchRead(ctx, route, q)
+		var out json.RawMessage
+		err := inner.NewSDKTransport(id, nil, nil).Do(ctx, sdktransport.Request{Route: route, In: q}, &out)
+		return out, err
 	}); err != nil {
 		return nil, errors.Join(err, inner.Close(ctx))
 	}
@@ -130,13 +177,8 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Engine, error) {
 	return e, nil
 }
 
-func (e *Engine) handle(id billing.MerchantID) *Client {
-	return &Client{
-		transport:  e.engine.NewSDKTransport(id, nil, nil),
-		engine:     e.engine,
-		merchantID: id,
-		reads:      e.reads,
-	}
+func (e *Engine) handle(id billing.MerchantID) *openrails.Client {
+	return sdktransport.NewInProcessClient(id, e.engine.NewSDKTransport(id, nil, nil), e.reads).(*openrails.Client)
 }
 
 // Merchant is the handle of merchant id, acting as the host itself, with no
@@ -147,11 +189,59 @@ func (e *Engine) handle(id billing.MerchantID) *Client {
 // served at once, and a call for an unknown, deleted or archived one fails
 // with billing.ErrMerchantUnresolved. The caller's context bounds each call;
 // nothing else of it reaches the engine.
-func (e *Engine) Merchant(id billing.MerchantID) (*Client, error) {
+func (e *Engine) Merchant(id billing.MerchantID) (*openrails.Client, error) {
 	if id.IsZero() {
-		return nil, invalidErr("merchant id is required")
+		return nil, sdktransport.InvalidErr("merchant id is required")
 	}
 	return e.handle(id), nil
+}
+
+// WithTx derives an in-process handle from c whose running-charge writes
+// (UsageSessions().Start and Stop) join tx, a transaction from the host's pool
+// on the engine's database, so a charge starts or stops in the commit that
+// records the host's work. OpenRails binds the handle's merchant to tx and
+// never commits or rolls it back; after an error the host rolls back. Every
+// other call on it is refused. A remote handle refuses.
+func WithTx(c *openrails.Client, tx pgx.Tx) (*openrails.Client, error) {
+	if c == nil {
+		return nil, errNoHandle
+	}
+	t, ok := sdktransport.TransportOf(c).(*engine.SDKTransport)
+	if !ok || t == nil {
+		return nil, fmt.Errorf("openrails: WithTx is for an in-process handle")
+	}
+	if tx == nil {
+		return nil, sdktransport.InvalidErr("a transaction is required")
+	}
+	derived, err := sdktransport.WithTransport(c, t.WithTx(tx))
+	if err != nil {
+		return nil, err
+	}
+	return derived.(*openrails.Client), nil
+}
+
+// ActingFor derives an in-process handle from c whose calls act for invoker,
+// the person signed in at the host, by issuer and subject as the host's
+// identity provider verified them. Each call is then theirs, as their own HTTP
+// call would be: their destructive-action limits and holds apply. A handle
+// naming no one is the host's own work: audited, never counted or held. An
+// issuer beginning "openrails:" or an empty name is refused at the call
+// (host_principal_invalid). A remote handle refuses: its credential names its
+// caller.
+func ActingFor(c *openrails.Client, invoker auth.Invoker) (*openrails.Client, error) {
+	if c == nil {
+		return nil, errNoHandle
+	}
+	t, ok := sdktransport.TransportOf(c).(*engine.SDKTransport)
+	if !ok || t == nil {
+		return nil, fmt.Errorf("openrails: ActingFor is for an in-process handle; a remote handle's credential names its caller")
+	}
+	inv := invoker
+	derived, err := sdktransport.WithTransport(c, t.WithInvoker(&inv))
+	if err != nil {
+		return nil, err
+	}
+	return derived.(*openrails.Client), nil
 }
 
 // DeclaredMerchant is the ID of the merchant Config.Merchants declares under
@@ -228,14 +318,6 @@ func (e *Engine) Probes() []Probe {
 	return out
 }
 
-// Route is one HTTP registration. Path is relative to the mount and uses
-// net/http whole-segment wildcards; Handler reads Request.PathValue.
-type Route struct {
-	Method  string
-	Path    string
-	Handler http.Handler
-}
-
 // Routes returns the HTTP surface selection selects, with paths for the
 // host's root router (adapters/http and adapters/gin mount them): the API
 // under selection.Prefix and the admin console at its own path. It fails
@@ -249,6 +331,25 @@ func (e *Engine) Routes(selection Routes) ([]Route, error) {
 	out := make([]Route, len(routes))
 	for i, r := range routes {
 		out[i] = Route{Method: r.Method, Path: r.Path, Handler: r.Handler}
+	}
+	return out, nil
+}
+
+// CustomerRoutes returns the customer operations under selection.Prefix. It is
+// available on embedded engines and Server.Engine. The host authorizes the
+// mapping; OpenRails preserves the original verified request and reuses its
+// customer handlers. No staff, provider or network-link route is included.
+func (e *Engine) CustomerRoutes(selection CustomerRoutes) ([]Route, error) {
+	if e == nil || e.engine == nil {
+		return nil, fmt.Errorf("openrails: an initialized Engine is required")
+	}
+	routes, err := e.engine.CustomerRoutes(engineCustomerRoutes(selection))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Route, len(routes))
+	for i, route := range routes {
+		out[i] = Route{Method: route.Method, Path: route.Path, Handler: route.Handler}
 	}
 	return out, nil
 }
@@ -274,18 +375,90 @@ func (e *Engine) PublicConfig(selection Routes) (*billing.PublicConfig, error) {
 // customerConfig. A refusal is the mount's, a *billing.StatusError.
 func (e *Engine) CustomerConfig(selection Routes, r *http.Request) (*billing.CustomerConfig, error) {
 	if r == nil {
-		return nil, invalidErr("the host's request is required")
+		return nil, sdktransport.InvalidErr("the host's request is required")
 	}
 	status, body, err := e.engine.CustomerConfig(engineRoutes(selection), r)
 	if err != nil {
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, statusErrorFromBody(status, http.Header{}, body)
+		return nil, sdktransport.StatusErrorFromBody(status, http.Header{}, body)
 	}
 	var doc billing.CustomerConfig
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return nil, err
 	}
 	return &doc, nil
+}
+
+// CheckoutPage is the payment page Config.CheckoutOrigin and
+// Deps.CheckoutAssets declare: its origin, canonical, and its handler. Serve
+// the handler only on the origin: openrailsgin.CheckoutOrigin does. Without
+// Deps.CheckoutAssets the handler is nil and invoices still get pay URLs, for
+// another host serving the checkout origin against the same billing
+// database. "" and nil when none is declared, or the origin was refused (it
+// must be its own, apart from PublicURL and every declared
+// Issuer; Ready reports why).
+//
+// A merchant or customer prepares a pay URL through its invoice or checkout
+// creation endpoint. The URL secret opens its named document on this origin.
+// Merchant checkout.embed_origins settings control framing.
+func (e *Engine) CheckoutPage() (origin string, handler http.Handler) {
+	return e.engine.CheckoutPage()
+}
+
+// ResolveCustomer reads the existing customer proved by the original verified
+// request. Authority is the same trusted provider's metadata, never client input.
+// It requires auth.CredentialChecker, performs no authentication or admission,
+// and grants no platform link or permission beyond returning the proven pair.
+func (e *Engine) ResolveCustomer(ctx context.Context, authority auth.Authenticator, verified auth.Verified) (CustomerProof, error) {
+	if e == nil || e.engine == nil {
+		return CustomerProof{}, fmt.Errorf("%w: an initialized Engine is required", billing.ErrUnreachable)
+	}
+	binding, err := e.engine.ResolveCustomer(ctx, authority, verified)
+	var refusal billingauth.GateError
+	if errors.As(err, &refusal) {
+		info, _ := billing.LookupErrorCode(refusal.Code)
+		err = errors.Join(&billing.StatusError{Status: refusal.Status, ErrorDetails: billing.ErrorDetails{Code: refusal.Code, Type: info.Type, Message: refusal.Message, Metadata: refusal.Metadata}}, refusal.Err)
+	}
+	return CustomerProof(binding), err
+}
+
+// BookStatus reports whether this database is the billing book's live copy.
+// A copy (a restore, a clone) writes nothing to providers until ArmBook.
+func (e *Engine) BookStatus(ctx context.Context) (billing.BookStatus, error) {
+	if err := e.checkOpen(); err != nil {
+		return billing.BookStatus{}, err
+	}
+	armed, err := controls.BookArmed(ctx, e.engine.App.Runtime.DB.GenDirectory())
+	if err != nil {
+		return billing.BookStatus{}, fmt.Errorf("read the billing book: %w", err)
+	}
+	return billing.BookStatus{Armed: armed}, nil
+}
+
+// ArmBook records this database as the billing book's one live copy, as
+// `openrails book arm` does: each merchant's provider writes then follow its
+// controls, and what the copy held runs. Arm a copy only once every other
+// copy using the same PSP accounts is stopped for good. params.By is required.
+func (e *Engine) ArmBook(ctx context.Context, params billing.ArmBookParams) error {
+	if err := e.checkOpen(); err != nil {
+		return err
+	}
+	by := strings.TrimSpace(params.By)
+	if by == "" {
+		return sdktransport.InvalidErr("by is required: who attests that every other copy of the book is stopped")
+	}
+	rt := e.engine.App.Runtime
+	if err := controls.ArmBook(ctx, rt.DB, by, timeutil.FirstClock(rt.Clock).Now()); err != nil {
+		return fmt.Errorf("arm the billing book: %w", err)
+	}
+	return nil
+}
+
+func (e *Engine) checkOpen() error {
+	if e == nil || e.engine == nil {
+		return fmt.Errorf("%w: an initialized Engine is required", billing.ErrUnreachable)
+	}
+	return e.engine.CheckOpen()
 }

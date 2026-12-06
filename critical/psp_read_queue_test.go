@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/riverqueue/river"
@@ -157,7 +157,7 @@ func TestPSPReadQueue(t *testing.T) {
 		// The listener is down (a restart) when the due pass asks NMI about
 		// the second member: its notification reaches no one. The same pass's
 		// retry scan wakes the sleeping job, which reads it.
-		embedded.Graph(a.engine).Runtime.Verifier.Close()
+		internalengine.Graph(a.engine).Runtime.Verifier.Close()
 		p.core.RenewSchedule(b.schedules[1], true)
 		require.NoError(t, p.persist(t.Context()))
 		a.clock.advanceTo(b.dues[1].Add(25 * time.Hour))

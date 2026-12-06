@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/authkit/auth/authtest"
 
-	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/config"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 )
@@ -22,7 +22,7 @@ import (
 // subject is a canonical UUID, as its customers are. With
 // RouteGroups.Programmatic, c.Application is required. A mount with no
 // group on gives no Permissions: c names its own, and their Scope.
-func CheckAuth(t testing.TB, routes openrails.Routes, c authtest.Cases) {
+func CheckAuth(t testing.TB, routes embedded.Routes, c authtest.Cases) {
 	t.Helper()
 	if routes.Auth == nil {
 		t.Fatal("openrailstest: CheckAuth needs Routes.Auth")
@@ -59,7 +59,7 @@ func CheckAuth(t testing.TB, routes openrails.Routes, c authtest.Cases) {
 
 // rootPermissions are the root: permissions of the routes g turns on, once
 // each.
-func rootPermissions(g openrails.RouteGroups) []string {
+func rootPermissions(g embedded.RouteGroups) []string {
 	var out []string
 	for _, r := range httproutes.Catalog() {
 		if !httproutes.Serves(config.RouteGroups(g), r) {

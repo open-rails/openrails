@@ -83,7 +83,7 @@ var (
 	schemeRe   = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 )
 
-var goPkgs = map[string]bool{"openrails": true, "billing": true, "ops": true, "catalog": true, "server": true, "openrailstest": true, "nmimock": true, "stripemock": true, "console": true}
+var goPkgs = map[string]bool{"openrails": true, "embedded": true, "billing": true, "ops": true, "catalog": true, "server": true, "openrailstest": true, "nmimock": true, "stripemock": true, "console": true}
 
 var riverTables = map[string]bool{"river_job": true, "river_leader": true, "river_queue": true, "river_client": true, "river_client_queue": true, "river_migration": true}
 
@@ -525,6 +525,8 @@ func checkIdent(idx *Index, file, text string, sc subject, bad func(class, forma
 	cands := x.byName[head]
 	if t := x.types["openrails"][head]; t != nil {
 		cands = []*goType{t}
+	} else if t := x.types["embedded"][head]; t != nil {
+		cands = []*goType{t}
 	}
 	if len(cands) == 0 {
 		bad(cIdent, "%s: %s is no type in api/go.txt", text, head)
@@ -576,7 +578,11 @@ func (x *goIndex) subjectOf(d *doc, s span) subject {
 			continue
 		}
 		level = h.Level
-		sc.typ = x.types["openrails"][strings.TrimPrefix(strings.Trim(h.Text, "`* "), "openrails.")]
+		headingName := strings.TrimPrefix(strings.TrimPrefix(strings.Trim(h.Text, "`* "), "openrails."), "embedded.")
+		sc.typ = x.types["openrails"][headingName]
+		if sc.typ == nil {
+			sc.typ = x.types["embedded"][headingName]
+		}
 	}
 	if sc.typ == nil {
 		sc.typ = x.types["openrails"][pageSubject[d.Path]]

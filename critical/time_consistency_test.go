@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
@@ -34,7 +34,7 @@ func TestTimeConsistency(t *testing.T) {
 			w.clock = newBusinessClock(t, at)
 			w.deps.Clock = w.clock
 		})
-		now := embedded.Graph(w.engine).Runtime.Clock.Now()
+		now := internalengine.Graph(w.engine).Runtime.Clock.Now()
 		require.Equal(t, at.UTC().Truncate(time.Microsecond), now, "the engine reads its clock in UTC at the microsecond") //openrails:testequal the zone is what it reads
 		customer := billing.CustomerID(uuid.New())
 		granted, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: decCredits(1000),

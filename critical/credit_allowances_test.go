@@ -21,7 +21,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	embedded "github.com/open-rails/openrails/internal/engine"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
@@ -142,7 +142,7 @@ func ownRead(t *testing.T, w *world, customer billing.CustomerID) {
 // ownReadIn is ownRead under ctx; with allowances, the customer's own read
 // of its allowances (GET /v1/me/allowances).
 func ownReadIn(ctx context.Context, w *world, customer billing.CustomerID, allowances bool) error {
-	g := embedded.Graph(w.engine)
+	g := internalengine.Graph(w.engine)
 	svc, err := service.New(g.Runtime.Log, g.Runtime)
 	if err != nil {
 		return err
@@ -693,7 +693,7 @@ func TestCreditAllowanceUse(t *testing.T) {
 				case 1:
 					err = ownReadIn(t.Context(), w, customer, true)
 				default:
-					_, err = embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), walletUnit, w.clock.Now())
+					_, err = internalengine.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), walletUnit, w.clock.Now())
 				}
 				errs <- err
 			}()
@@ -1436,7 +1436,7 @@ func TestCreditAllowanceLateUsage(t *testing.T) {
 		require.NoError(t, err)
 		billed := make(chan error, 1)
 		go func() {
-			_, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), walletUnit, w.clock.Now())
+			_, err := internalengine.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), walletUnit, w.clock.Now())
 			billed <- err
 		}()
 		eventually(t, func() bool {
@@ -1732,7 +1732,7 @@ func TestCreditAllowanceWalletReads(t *testing.T) {
 		failed := make(chan error, 1)
 		go func() {
 			var out billing.CreditBalance
-			err := embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(nil), http.Header{"X-Request-Id": {id}}, func(resp *http.Response) error {
+			err := internalengine.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(nil), http.Header{"X-Request-Id": {id}}, func(resp *http.Response) error {
 				return json.NewDecoder(resp.Body).Decode(&out)
 			})
 			if err != nil {
