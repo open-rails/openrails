@@ -28,6 +28,8 @@ var Periodics = []Periodic{
 	{Args: MerchantHealthArgs{}, Every: MerchantHealthInterval},
 	// The rules, for merchants whose signals moved.
 	{Args: SignalRulesArgs{}, Every: SignalRulesInterval},
+	// Fast deployment-level and short-window payment/portal outage detection.
+	{Args: FastSignalRulesArgs{}, Every: FastSignalRulesInterval},
 	// The causes work waits on: one that cleared by itself releases it.
 	{Args: HoldRecheckArgs{}, Every: HoldRecheckInterval},
 	// The replica set's incidents, as its members' disagreement stands.

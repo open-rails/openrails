@@ -139,6 +139,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.SignalRulesWorker{DB: r.DB, Clock: clock, Merchants: r.Merchants}); err != nil {
 		return fmt.Errorf("add signal rules worker: %w", err)
 	}
+	if err := addWorker(workers, &riverjobs.FastSignalRulesWorker{DB: r.DB, Clock: clock, Merchants: r.Merchants}); err != nil {
+		return fmt.Errorf("add fast signal rules worker: %w", err)
+	}
 	if err := addWorker(workers, &riverjobs.UsageRollupWorker{DB: r.DB}); err != nil {
 		return fmt.Errorf("add usage rollup worker: %w", err)
 	}

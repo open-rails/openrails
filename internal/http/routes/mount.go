@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/http/handlers"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
@@ -95,6 +96,8 @@ type Env struct {
 	lookupCustomerSession func(context.Context, []byte) (gen.GetCustomerSessionBySecretHashRow, error)
 	// clock overrides current time reading (test seam; defaults to Runtime.Clock).
 	clock func() time.Time
+	// opsPaymentHealth overrides the cross-merchant payment health query (test seam).
+	opsPaymentHealth handlers.OpsPaymentHealthReader
 	// payURL scopes customer routes to the invoice a pay URL's secret
 	// opened (the checkout origin).
 	payURL bool
@@ -211,6 +214,12 @@ func (e *Env) gates(route Route) []router.Middleware {
 		mw = append(mw, e.staffGates(route)...)
 		// The staff gate stays outermost; the actor-keyed operation limiter
 		// runs before any merchant DB connection is pinned.
+		if e.AdminLimiter != nil && route.Limit != "" {
+			mw = append(mw, e.AdminLimiter.AdminRateLimitMW(route.Limit))
+		}
+		mw = append(mw, conn...)
+	case AuthRoot:
+		mw = append(mw, e.rootGates(route)...)
 		if e.AdminLimiter != nil && route.Limit != "" {
 			mw = append(mw, e.AdminLimiter.AdminRateLimitMW(route.Limit))
 		}

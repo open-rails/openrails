@@ -219,7 +219,7 @@ func (m *model) operation(r routes.Route) *obj {
 		param.set("schema", schema)
 		params = append(params, param)
 	}
-	if r.Staff() || r.Auth == routes.AuthApplication || r.Auth == routes.AuthSignedIn {
+	if (r.Staff() && r.Auth != routes.AuthRoot) || r.Auth == routes.AuthApplication || r.Auth == routes.AuthSignedIn {
 		params = append(params, newObj("name", merchant.ExpectedHeader, "in", "header",
 			"description", "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
 			"schema", newObj("type", "string", "format", "uuid")))

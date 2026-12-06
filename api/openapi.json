@@ -18694,6 +18694,56 @@
         ]
       }
     },
+    "/v1/ops/payment-health": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "operationId": "GetDeploymentPaymentHealth",
+        "description": "GetDeploymentPaymentHealth returns a cross-merchant deployment rollup of payment rail health, client portal failures, checkout funnel by surface, and top degraded merchants over the trailing window. Requires root:metrics:read.",
+        "parameters": [
+          {
+            "name": "last",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentPaymentHealth"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "root",
+        "x-openrails-permission": {
+          "root": "root:metrics:read"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:root",
+          "request"
+        ]
+      }
+    },
     "/v1/dispute-programs": {
       "get": {
         "tags": [
@@ -25170,6 +25220,220 @@
         },
         "required": [
           "deleted"
+        ]
+      },
+      "DeploymentDegradedMerchant": {
+        "type": "object",
+        "properties": {
+          "merchant_id": {
+            "type": "string"
+          },
+          "merchant_slug": {
+            "type": "string"
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "errors": {
+            "type": "integer"
+          },
+          "error_rate": {
+            "type": "number"
+          },
+          "portal_failures": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "merchant_id",
+          "merchant_slug",
+          "attempts",
+          "errors",
+          "error_rate",
+          "portal_failures"
+        ]
+      },
+      "DeploymentPaymentHealth": {
+        "type": "object",
+        "properties": {
+          "window": {
+            "$ref": "#/components/schemas/DeploymentPaymentHealthWindow"
+          },
+          "rails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentRailHealth"
+            }
+          },
+          "portal_failures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentPortalFailureSummary"
+            }
+          },
+          "checkout_funnel": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentSurfaceFunnel"
+            }
+          },
+          "degraded_merchants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentDegradedMerchant"
+            }
+          }
+        },
+        "required": [
+          "window",
+          "rails",
+          "portal_failures",
+          "checkout_funnel",
+          "degraded_merchants"
+        ]
+      },
+      "DeploymentPaymentHealthWindow": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "last"
+        ]
+      },
+      "DeploymentPortalFailureSummary": {
+        "type": "object",
+        "properties": {
+          "driver": {
+            "type": "string",
+            "enum": [
+              "captcha",
+              "collect_js",
+              "iframe",
+              "page",
+              "platform",
+              "stripe_elements",
+              "stripe_wallets"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "captcha_failed",
+              "csp_blocked",
+              "elements_mount_failed",
+              "elements_mount_timeout",
+              "elements_script_failed",
+              "iframe_load_timeout",
+              "page_boot_failed",
+              "tokenization_failed"
+            ]
+          },
+          "failures": {
+            "type": "integer"
+          },
+          "affected_merchants": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "driver",
+          "reason",
+          "failures",
+          "affected_merchants"
+        ]
+      },
+      "DeploymentRailHealth": {
+        "type": "object",
+        "properties": {
+          "rail": {
+            "type": "string",
+            "enum": [
+              "ccbill",
+              "nmi",
+              "solana",
+              "stripe"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "approved": {
+            "type": "integer"
+          },
+          "declined": {
+            "type": "integer"
+          },
+          "refused": {
+            "type": "integer"
+          },
+          "errors": {
+            "type": "integer"
+          },
+          "error_rate": {
+            "type": "number"
+          },
+          "affected_merchants": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rail",
+          "attempts",
+          "approved",
+          "declined",
+          "refused",
+          "errors",
+          "error_rate",
+          "affected_merchants"
+        ]
+      },
+      "DeploymentSurfaceFunnel": {
+        "type": "object",
+        "properties": {
+          "surface": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "embedded",
+              "pay_url"
+            ]
+          },
+          "created": {
+            "type": "integer"
+          },
+          "opened": {
+            "type": "integer"
+          },
+          "submitted": {
+            "type": "integer"
+          },
+          "paid": {
+            "type": "integer"
+          },
+          "submission_rate": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "surface",
+          "created",
+          "opened",
+          "submitted",
+          "paid",
+          "submission_rate"
         ]
       },
       "DiscardPendingActionsParams": {
@@ -40028,6 +40292,21 @@
       "captcha_required",
       "database_busy",
       "internal_error",
+      "rate_limit_exceeded"
+    ],
+    "tier:root": [
+      "authentication_required",
+      "authentication_unavailable",
+      "authorization_unavailable",
+      "captcha_invalid",
+      "captcha_required",
+      "credential_expired",
+      "credential_revoked",
+      "database_busy",
+      "host_principal_invalid",
+      "internal_error",
+      "invalid_param",
+      "permission_required",
       "rate_limit_exceeded"
     ],
     "tier:signed_in": [

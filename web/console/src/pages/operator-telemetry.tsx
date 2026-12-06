@@ -1,9 +1,21 @@
 import { useEffect, useState } from "react"
+import { Link } from "react-router-dom"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import type { BillingAdminMerchant } from "@openrails/billing-admin"
 import type { BootstrapConfig } from "../config"
 
+type TelemetryTab = "deployment" | "merchant"
+type DeploymentHealthRange = "1h" | "24h" | "7d"
 type TelemetryRange = "24h" | "7d" | "30d"
+
+const DEPLOYMENT_RANGES: readonly {
+  value: DeploymentHealthRange
+  label: string
+}[] = [
+  { value: "1h", label: "1h" },
+  { value: "24h", label: "24h" },
+  { value: "7d", label: "7d" },
+]
 
 const RANGES: readonly { value: TelemetryRange; label: string }[] = [
   { value: "24h", label: "24h" },
@@ -62,6 +74,54 @@ interface TelemetryData {
   rangeTo?: string
 }
 
+interface DeploymentRailHealth {
+  rail: string
+  attempts: number
+  approved: number
+  declined: number
+  refused: number
+  errors: number
+  error_rate: number
+  affected_merchants: number
+}
+
+interface DeploymentPortalFailureSummary {
+  driver: string
+  reason: string
+  failures: number
+  affected_merchants: number
+}
+
+interface DeploymentSurfaceFunnel {
+  surface: string
+  created: number
+  opened: number
+  submitted: number
+  paid: number
+  submission_rate: number
+}
+
+interface DeploymentDegradedMerchant {
+  merchant_id: string
+  merchant_slug: string
+  attempts: number
+  errors: number
+  error_rate: number
+  portal_failures: number
+}
+
+interface DeploymentPaymentHealth {
+  window: {
+    from: string
+    to: string
+    last: string
+  }
+  rails: DeploymentRailHealth[]
+  portal_failures: DeploymentPortalFailureSummary[]
+  checkout_funnel: DeploymentSurfaceFunnel[]
+  degraded_merchants: DeploymentDegradedMerchant[]
+}
+
 class TelemetryError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -78,6 +138,11 @@ function asNumber(cell: MetricsCell | undefined): number | null {
 
 function formatCount(value: number | null): string {
   return value === null ? "—" : Math.round(value).toLocaleString()
+}
+
+function formatPercent(rate: number | null | undefined): string {
+  if (rate === null || rate === undefined || !Number.isFinite(rate)) return "—"
+  return `${(rate * 100).toFixed(1)}%`
 }
 
 function formatDuration(seconds: number | null): string {
@@ -105,8 +170,8 @@ function formatMoney(amount: string, currency: string): string {
   return currency ? `${amount} ${currency}` : amount
 }
 
-function formatRail(rail: string): string {
-  return rail ? rail.replaceAll("_", " ") : "—"
+function formatLabel(value: string): string {
+  return value ? value.replaceAll("_", " ") : "—"
 }
 
 function csvCell(value: string | number | null | undefined): string {
@@ -220,6 +285,28 @@ async function merchantFetch(
   return auth.authFetch(url, init)
 }
 
+async function fetchDeploymentPaymentHealth(
+  auth: AuthClient,
+  config: BootstrapConfig,
+  range: DeploymentHealthRange,
+  signal: AbortSignal
+): Promise<DeploymentPaymentHealth> {
+  const baseUrl = config.api_base_url.replace(/\/$/, "")
+  const url = `${baseUrl}/ops/payment-health?last=${encodeURIComponent(range)}`
+  const response = await auth.authFetch(url, { signal })
+  const payload = (await response.json().catch(() => null)) as
+    | (DeploymentPaymentHealth & { error?: { message?: string } })
+    | null
+  if (!response.ok) {
+    throw new TelemetryError(
+      response.status,
+      payload?.error?.message ??
+        `Deployment payment health failed with status ${response.status}.`
+    )
+  }
+  return payload as DeploymentPaymentHealth
+}
+
 async function queryMetrics(
   auth: AuthClient,
   config: BootstrapConfig,
@@ -227,12 +314,18 @@ async function queryMetrics(
   body: Record<string, unknown>,
   signal: AbortSignal
 ): Promise<MetricsResult> {
-  const response = await merchantFetch(auth, config, merchant, "/metrics/query", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  })
+  const response = await merchantFetch(
+    auth,
+    config,
+    merchant,
+    "/metrics/query",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    }
+  )
   const payload = (await response.json().catch(() => null)) as
     | (MetricsResult & { error?: { message?: string } })
     | null
@@ -282,7 +375,9 @@ function parseTotals(result: MetricsResult): OpsTotals {
   }
   return {
     verification_pressure: pick("verification_pressure"),
-    verification_pressure_age_seconds: pick("verification_pressure_age_seconds"),
+    verification_pressure_age_seconds: pick(
+      "verification_pressure_age_seconds"
+    ),
     webhook_silence_age_seconds: pick("webhook_silence_age_seconds"),
     webhook_rejects: pick("webhook_rejects"),
     webhook_drift_events: pick("webhook_drift_events"),
@@ -339,13 +434,439 @@ export interface OperatorTelemetryPageProps {
   auth: AuthClient
   config: BootstrapConfig
   merchant?: BillingAdminMerchant
+  onSelectMerchant?(id: string): void
 }
 
 export function OperatorTelemetryPage({
   auth,
   config,
   merchant,
+  onSelectMerchant,
 }: OperatorTelemetryPageProps) {
+  const [tab, setTab] = useState<TelemetryTab>("deployment")
+
+  return (
+    <section className="console-section telemetry-page">
+      <div className="telemetry-tabs" role="tablist" aria-label="Telemetry views">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "deployment"}
+          className="telemetry-tab"
+          onClick={() => setTab("deployment")}
+        >
+          Deployment payment health
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "merchant"}
+          className="telemetry-tab"
+          onClick={() => setTab("merchant")}
+        >
+          Merchant ops signals
+        </button>
+      </div>
+
+      {tab === "deployment" ? (
+        <DeploymentPaymentHealthPanel
+          auth={auth}
+          config={config}
+          onSelectMerchant={onSelectMerchant}
+        />
+      ) : (
+        <MerchantOpsSignalsPanel
+          auth={auth}
+          config={config}
+          merchant={merchant}
+        />
+      )}
+    </section>
+  )
+}
+
+function DeploymentPaymentHealthPanel({
+  auth,
+  config,
+  onSelectMerchant,
+}: {
+  auth: AuthClient
+  config: BootstrapConfig
+  onSelectMerchant?(id: string): void
+}) {
+  const [range, setRange] = useState<DeploymentHealthRange>("24h")
+  const [attempt, setAttempt] = useState(0)
+  const [state, setState] = useState<{
+    key: string
+    data?: DeploymentPaymentHealth
+    error?: Error
+  }>()
+
+  const requestKey = `${range}:${attempt}`
+
+  useEffect(() => {
+    const abort = new AbortController()
+    const { signal } = abort
+    void fetchDeploymentPaymentHealth(auth, config, range, signal)
+      .then((data) => {
+        if (signal.aborted) return
+        setState({ key: requestKey, data })
+      })
+      .catch((error: unknown) => {
+        if (signal.aborted) return
+        setState({
+          key: requestKey,
+          error: error instanceof Error ? error : new Error(String(error)),
+        })
+      })
+    return () => abort.abort()
+  }, [auth, config, range, attempt, requestKey])
+
+  const current = state?.key === requestKey ? state : undefined
+  const loading = !current
+  const data = current?.data
+  const error = current?.error
+  const forbidden = error instanceof TelemetryError && error.status === 403
+
+  const totalAttempts =
+    data?.rails.reduce((sum, row) => sum + row.attempts, 0) ?? 0
+  const totalErrors = data?.rails.reduce((sum, row) => sum + row.errors, 0) ?? 0
+  const overallErrorRate = totalAttempts > 0 ? totalErrors / totalAttempts : 0
+  const totalPortalFailures =
+    data?.portal_failures.reduce((sum, row) => sum + row.failures, 0) ?? 0
+
+  return (
+    <>
+      <div className="telemetry-header">
+        <div>
+          <h1>Deployment payment health</h1>
+          <p className="console-description">
+            Cross-merchant payment rail health, browser portal failures, and
+            checkout funnel rollup. Visible only to server operators with{" "}
+            <code>root:metrics:read</code>.
+          </p>
+        </div>
+        <div className="telemetry-controls">
+          <div className="telemetry-range" role="group" aria-label="Time range">
+            {DEPLOYMENT_RANGES.map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                className="telemetry-range-btn"
+                aria-pressed={range === item.value}
+                onClick={() => setRange(item.value)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="telemetry-btn"
+            onClick={() => setAttempt((n) => n + 1)}
+            disabled={loading}
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {loading && (
+        <p role="status" className="console-description">
+          Loading deployment payment health…
+        </p>
+      )}
+
+      {error && (
+        <div role="alert" className="telemetry-alert">
+          <p>
+            {forbidden
+              ? "Missing root:metrics:read permission for deployment payment health."
+              : "Could not load deployment payment health."}{" "}
+            {error.message}
+          </p>
+          <button
+            type="button"
+            className="telemetry-btn"
+            onClick={() => setAttempt((n) => n + 1)}
+          >
+            Try again
+          </button>
+        </div>
+      )}
+
+      {data && (
+        <>
+          <div className="telemetry-grid">
+            <div className="telemetry-card">
+              <span className="telemetry-card-label">
+                Payment attempts ({range})
+              </span>
+              <div className="telemetry-card-value">
+                {formatCount(totalAttempts)}
+              </div>
+              <span className="telemetry-card-hint">
+                Total attempts across all active merchants and rails
+              </span>
+            </div>
+
+            <div className="telemetry-card">
+              <span className="telemetry-card-label">
+                Processing errors ({range})
+              </span>
+              <div className="telemetry-card-value">
+                {formatCount(totalErrors)}
+              </div>
+              <span className="telemetry-card-hint">
+                {totalAttempts > 0
+                  ? `${formatPercent(overallErrorRate)} deployment error rate`
+                  : "No attempts recorded in this window"}
+              </span>
+            </div>
+
+            <div className="telemetry-card">
+              <span className="telemetry-card-label">
+                Portal failures ({range})
+              </span>
+              <div className="telemetry-card-value">
+                {formatCount(totalPortalFailures)}
+              </div>
+              <span className="telemetry-card-hint">
+                Client-side card entry, iframe, and script failures
+              </span>
+            </div>
+
+            <div className="telemetry-card">
+              <span className="telemetry-card-label">Degraded merchants</span>
+              <div className="telemetry-card-value">
+                {formatCount(data.degraded_merchants.length)}
+              </div>
+              <span className="telemetry-card-hint">
+                Top merchants with processing errors or portal failures
+              </span>
+            </div>
+          </div>
+
+          <div className="telemetry-panel">
+            <h2>Rail health</h2>
+            {data.rails.length === 0 ? (
+              <p className="console-description">
+                No payment attempts recorded across the deployment in this
+                window.
+              </p>
+            ) : (
+              <div className="telemetry-table-wrap">
+                <table className="telemetry-table">
+                  <thead>
+                    <tr>
+                      <th>Rail</th>
+                      <th className="telemetry-num">Attempts</th>
+                      <th className="telemetry-num">Approved</th>
+                      <th className="telemetry-num">Declined</th>
+                      <th className="telemetry-num">Refused</th>
+                      <th className="telemetry-num">Errors</th>
+                      <th className="telemetry-num">Error rate</th>
+                      <th className="telemetry-num">Affected merchants</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.rails.map((row) => (
+                      <tr key={row.rail}>
+                        <td>{formatLabel(row.rail)}</td>
+                        <td className="telemetry-num">
+                          {formatCount(row.attempts)}
+                        </td>
+                        <td className="telemetry-num">
+                          {formatCount(row.approved)}
+                        </td>
+                        <td className="telemetry-num">
+                          {formatCount(row.declined)}
+                        </td>
+                        <td className="telemetry-num">
+                          {formatCount(row.refused)}
+                        </td>
+                        <td className="telemetry-num">
+                          {formatCount(row.errors)}
+                        </td>
+                        <td className="telemetry-num">
+                          {formatPercent(row.error_rate)}
+                        </td>
+                        <td className="telemetry-num">
+                          {formatCount(row.affected_merchants)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="telemetry-panel">
+            <h2>Portal and card-entry failures</h2>
+            {data.portal_failures.length === 0 ? (
+              <p className="console-description">
+                No browser-side payment portal failures recorded in this window.
+              </p>
+            ) : (
+              <div className="telemetry-table-wrap">
+                <table className="telemetry-table">
+                  <thead>
+                    <tr>
+                      <th>Driver</th>
+                      <th>Reason</th>
+                      <th className="telemetry-num">Failures</th>
+                      <th className="telemetry-num">Affected merchants</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.portal_failures.map((row) => (
+                      <tr key={`${row.driver}|${row.reason}`}>
+                        <td>{formatLabel(row.driver)}</td>
+                        <td>{formatLabel(row.reason)}</td>
+                        <td className="telemetry-num">
+                          {formatCount(row.failures)}
+                        </td>
+                        <td className="telemetry-num">
+                          {formatCount(row.affected_merchants)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="telemetry-panel">
+            <h2>Checkout funnel by surface</h2>
+            {data.checkout_funnel.length === 0 ? (
+              <p className="console-description">
+                No checkout sessions created across the deployment in this
+                window.
+              </p>
+            ) : (
+              <div className="telemetry-table-wrap">
+                <table className="telemetry-table">
+                  <thead>
+                    <tr>
+                      <th>Surface</th>
+                      <th className="telemetry-num">Created</th>
+                      <th className="telemetry-num">Opened</th>
+                      <th className="telemetry-num">Submitted</th>
+                      <th className="telemetry-num">Paid</th>
+                      <th className="telemetry-num">Submission rate</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.checkout_funnel.map((row) => (
+                      <tr key={row.surface}>
+                        <td>{formatLabel(row.surface)}</td>
+                        <td className="telemetry-num">
+                          {formatCount(row.created)}
+                        </td>
+                        <td className="telemetry-num">
+                          {formatCount(row.opened)}
+                        </td>
+                        <td className="telemetry-num">
+                          {formatCount(row.submitted)}
+                        </td>
+                        <td className="telemetry-num">
+                          {formatCount(row.paid)}
+                        </td>
+                        <td className="telemetry-num">
+                          {formatPercent(row.submission_rate)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="telemetry-panel">
+            <h2>Top degraded merchants</h2>
+            {data.degraded_merchants.length === 0 ? (
+              <p className="console-description">
+                No merchants with payment errors or portal failures in this
+                window.
+              </p>
+            ) : (
+              <div className="telemetry-table-wrap">
+                <table className="telemetry-table">
+                  <thead>
+                    <tr>
+                      <th>Merchant</th>
+                      <th className="telemetry-num">Attempts</th>
+                      <th className="telemetry-num">Errors</th>
+                      <th className="telemetry-num">Error rate</th>
+                      <th className="telemetry-num">Portal failures</th>
+                      <th className="telemetry-num">Payment health</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.degraded_merchants.map((row) => {
+                      const healthPath = `/merchants/${row.merchant_id}/billing/payments/health?last=24h`
+                      return (
+                        <tr key={row.merchant_id}>
+                          <td>
+                            <Link
+                              to={healthPath}
+                              className="telemetry-link"
+                              onClick={() =>
+                                onSelectMerchant?.(row.merchant_id)
+                              }
+                            >
+                              {row.merchant_slug || row.merchant_id}
+                            </Link>
+                          </td>
+                          <td className="telemetry-num">
+                            {formatCount(row.attempts)}
+                          </td>
+                          <td className="telemetry-num">
+                            {formatCount(row.errors)}
+                          </td>
+                          <td className="telemetry-num">
+                            {formatPercent(row.error_rate)}
+                          </td>
+                          <td className="telemetry-num">
+                            {formatCount(row.portal_failures)}
+                          </td>
+                          <td className="telemetry-num">
+                            <Link
+                              to={healthPath}
+                              className="telemetry-link"
+                              onClick={() =>
+                                onSelectMerchant?.(row.merchant_id)
+                              }
+                            >
+                              Inspect →
+                            </Link>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </>
+  )
+}
+
+function MerchantOpsSignalsPanel({
+  auth,
+  config,
+  merchant,
+}: {
+  auth: AuthClient
+  config: BootstrapConfig
+  merchant?: BillingAdminMerchant
+}) {
   const [range, setRange] = useState<TelemetryRange>("7d")
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<{
@@ -421,13 +942,15 @@ export function OperatorTelemetryPage({
 
   if (!merchant) {
     return (
-      <section className="console-section">
-        <h1>Operator telemetry</h1>
-        <p className="console-description">
-          Choose a merchant from the sidebar to inspect its provider
-          verification and webhook health signals.
-        </p>
-      </section>
+      <div className="telemetry-header">
+        <div>
+          <h1>Merchant ops signals</h1>
+          <p className="console-description">
+            Choose a merchant from the sidebar to inspect its provider
+            verification and webhook health signals.
+          </p>
+        </div>
+      </div>
     )
   }
 
@@ -438,14 +961,14 @@ export function OperatorTelemetryPage({
   const forbidden = error instanceof TelemetryError && error.status === 403
 
   return (
-    <section className="console-section telemetry-page">
+    <>
       <div className="telemetry-header">
         <div>
-          <h1>Operator telemetry</h1>
+          <h1>Merchant ops signals</h1>
           <p className="console-description">
             Provider verification and webhook health signals for{" "}
-            <strong>{merchant.display_name || merchant.slug}</strong>. Visible only to
-            server operators with <code>root:metrics:read</code>.
+            <strong>{merchant.display_name || merchant.slug}</strong>. Visible
+            only to server operators with <code>root:metrics:read</code>.
           </p>
         </div>
         <div className="telemetry-controls">
@@ -604,7 +1127,7 @@ export function OperatorTelemetryPage({
                   <tbody>
                     {data.breakdown.map((row) => (
                       <tr key={`${row.rail}|${row.psp}`}>
-                        <td>{formatRail(row.rail)}</td>
+                        <td>{formatLabel(row.rail)}</td>
                         <td>{row.pspLabel}</td>
                         <td className="telemetry-num">
                           {formatCount(row.verification_pressure)}
@@ -632,6 +1155,6 @@ export function OperatorTelemetryPage({
           </div>
         </>
       )}
-    </section>
+    </>
   )
 }

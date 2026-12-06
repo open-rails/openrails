@@ -1127,6 +1127,56 @@ export type DeleteResult = {
   deleted: boolean
 }
 
+export type DeploymentDegradedMerchant = {
+  merchant_id: string
+  merchant_slug: string
+  attempts: number
+  errors: number
+  error_rate: number
+  portal_failures: number
+}
+
+export type DeploymentPaymentHealth = {
+  window: DeploymentPaymentHealthWindow
+  rails: DeploymentRailHealth[]
+  portal_failures: DeploymentPortalFailureSummary[]
+  checkout_funnel: DeploymentSurfaceFunnel[]
+  degraded_merchants: DeploymentDegradedMerchant[]
+}
+
+export type DeploymentPaymentHealthWindow = {
+  from: string
+  to: string
+  last: string
+}
+
+export type DeploymentPortalFailureSummary = {
+  driver: "captcha" | "collect_js" | "iframe" | "page" | "platform" | "stripe_elements" | "stripe_wallets"
+  reason: "captcha_failed" | "csp_blocked" | "elements_mount_failed" | "elements_mount_timeout" | "elements_script_failed" | "iframe_load_timeout" | "page_boot_failed" | "tokenization_failed"
+  failures: number
+  affected_merchants: number
+}
+
+export type DeploymentRailHealth = {
+  rail: "ccbill" | "nmi" | "solana" | "stripe"
+  attempts: number
+  approved: number
+  declined: number
+  refused: number
+  errors: number
+  error_rate: number
+  affected_merchants: number
+}
+
+export type DeploymentSurfaceFunnel = {
+  surface: "direct" | "embedded" | "pay_url"
+  created: number
+  opened: number
+  submitted: number
+  paid: number
+  submission_rate: number
+}
+
 export type DiscardPendingActionsParams = {
   ids?: string[]
   source?: "action" | "message" | "webhook"

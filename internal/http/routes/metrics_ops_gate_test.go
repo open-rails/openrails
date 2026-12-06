@@ -21,9 +21,11 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/modules/metrics"
+	"github.com/open-rails/openrails/internal/signals"
 )
 
 func TestMetricsOpsPermissionSeparation(t *testing.T) {
@@ -317,6 +319,96 @@ func TestMetricsOpsPermissionSeparation(t *testing.T) {
 			require.Equal(t, http.StatusOK, rec.Code, "%s: %s", name, rec.Body.String())
 			require.True(t, tx.savedDashboard, "%s should persist dashboard", name)
 		}
+	})
+
+	t.Run("GET /v1/ops/payment-health is root:metrics:read only and rejects merchant callers", func(t *testing.T) {
+		route := declared(t, "GET /v1/ops/payment-health")
+		require.Equal(t, AuthRoot, route.Auth)
+		require.Equal(t, Pair{Root: billing.RootMetricsRead}, route.Needs())
+		require.True(t, route.NoConn)
+
+		unboundOperator := callerKind{
+			ident: billingauth.Identity{
+				Issuer:      "https://auth.example",
+				Subject:     "user-root-unbound",
+				SubjectKind: billingauth.SubjectUser,
+				Invoker:     billingauth.Invoker{Issuer: "https://auth.example", ID: "user-root-unbound"},
+			},
+			// No BoundScope: simulates direct AuthKit root operator session (auth.authFetch).
+			perms: map[billingauth.Scope]map[string]bool{
+				rootScopeVal: {
+					string(billing.RootMetricsRead): true,
+				},
+			},
+		}
+
+		execRoot := func(t *testing.T, caller callerKind, query string) *httptest.ResponseRecorder {
+			t.Helper()
+			tx := &fakeMetricsTx{now: now}
+			database := db.NewWithPgxTx(slog.New(slog.DiscardHandler), tx)
+			rt := &app.Runtime{DB: database}
+			v := &metricsStubVerified{
+				ident:  caller.ident,
+				bound:  caller.bound,
+				perms:  caller.perms,
+				canErr: caller.canErr,
+			}
+			if caller.target != nil {
+				v.MerchantBinding = billingauth.BindsMerchant(*caller.target)
+			}
+			env := &Env{
+				Runtime: rt,
+				Options: Options{Auth: metricsStubAuth{root: rootScopeVal, v: v}},
+				live:    func(context.Context, billing.MerchantID) (bool, error) { return true, nil },
+				clock:   func() time.Time { return now },
+				opsPaymentHealth: func(ctx context.Context, at time.Time, last string) (billing.DeploymentPaymentHealth, error) {
+					return signals.DeploymentPaymentHealthWithQueries(ctx, gen.New(tx), at, last)
+				},
+			}
+			handler := env.Guarded(route)
+			mws := env.gates(route)
+			for i := len(mws) - 1; i >= 0; i-- {
+				handler = mws[i](handler)
+			}
+			rec := httptest.NewRecorder()
+			httpReq := httptest.NewRequest(route.Method, route.Path+query, nil)
+			r := httprequest.New(slog.New(slog.DiscardHandler), rec, httpReq, rt)
+			handler(r)
+			return rec
+		}
+
+		// Merchant caller holding merchant:metrics:read and merchant:config:manage must be refused 403.
+		rec := execRoot(t, merchantCaller, "?last=24h")
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), string(billing.CodePermissionRequired))
+
+		// Root caller holding root:config:manage without root:metrics:read must be refused 403.
+		rec = execRoot(t, rootConfigOnlyCaller, "?last=24h")
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), string(billing.CodePermissionRequired))
+
+		// Authorization outage fails closed 503.
+		rec = execRoot(t, authOutageCaller, "?last=24h")
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), string(billing.CodeAuthorizationUnavailable))
+
+		// Both unbound and merchant-bound root:metrics:read operators receive 200 with rollup.
+		for name, caller := range map[string]callerKind{"unbound operator": unboundOperator, "bound operator": operatorCaller} {
+			rec = execRoot(t, caller, "")
+			require.Equal(t, http.StatusOK, rec.Code, "%s: %s", name, rec.Body.String())
+			var got billing.DeploymentPaymentHealth
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			require.Equal(t, "24h", got.Window.Last)
+			require.NotNil(t, got.Rails)
+			require.NotNil(t, got.PortalFailures)
+			require.NotNil(t, got.CheckoutFunnel)
+			require.NotNil(t, got.DegradedMerchants)
+		}
+
+		// Invalid trailing window is refused 400 invalid_param.
+		rec = execRoot(t, unboundOperator, "?last=99d")
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), string(billing.CodeInvalidParam))
 	})
 }
 

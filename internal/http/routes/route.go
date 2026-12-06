@@ -82,6 +82,10 @@ const (
 	// scope, or its root: name in the root scope (Can). Admin changes do not
 	// require a recent sign-in.
 	AuthMerchant Tier = "merchant"
+	// AuthRoot: a person or an application holding the route's root:
+	// permission in the Authenticator's root scope (Can). Cross-merchant; no
+	// merchant binding is required or pinned.
+	AuthRoot Tier = "root"
 	// AuthSignedIn: a person or an application at the request's merchant; no
 	// permission.
 	AuthSignedIn Tier = "signed_in"
@@ -309,7 +313,7 @@ var permissionFree = []Tier{AuthPublic, AuthProvider, AuthCustomer, AuthSignedIn
 // its tier never checks.
 func (r Route) authority() error {
 	switch r.Auth {
-	case AuthPublic, AuthProvider, AuthCustomer, AuthSignedIn, AuthMerchant, AuthApplication:
+	case AuthPublic, AuthProvider, AuthCustomer, AuthSignedIn, AuthMerchant, AuthRoot, AuthApplication:
 	default:
 		return fmt.Errorf("unknown auth tier %q", r.Auth)
 	}
@@ -324,6 +328,10 @@ func (r Route) authority() error {
 	switch {
 	case programmatic && r.Permission == (Pair{}):
 		return fmt.Errorf("a programmatic route names its permission")
+	case r.Auth == AuthRoot && (r.Permission == (Pair{}) || r.Permission.Merchant != "" || r.Permission.Root == ""):
+		return fmt.Errorf("a root route names a root: permission alone")
+	case r.Auth == AuthRoot && !r.NoConn:
+		return fmt.Errorf("a root route pins no merchant database connection (NoConn)")
 	case !programmatic && !r.Staff() && r.Permission != (Pair{}):
 		return fmt.Errorf("only a staff or programmatic route names its own permission")
 	case r.Sensitive && r.Auth != AuthCustomer:
@@ -379,8 +387,8 @@ func (r Route) validate() error {
 	if (r.Group == App) != (r.Auth == AuthApplication) {
 		return fmt.Errorf("a programmatic route, and only one, takes an application")
 	}
-	if r.Person && r.Auth != AuthMerchant {
-		return fmt.Errorf("only a merchant route asks for a person")
+	if r.Person && r.Auth != AuthMerchant && r.Auth != AuthRoot {
+		return fmt.Errorf("only a merchant or root route asks for a person")
 	}
 	if err := r.authority(); err != nil {
 		return err
@@ -449,6 +457,12 @@ func TierErrors(tier Tier) []billing.ErrorCode {
 		own = append([]billing.ErrorCode{billing.CodeInvokerScopedPrincipal, billing.CodeCustomerIssuerMismatch}, authenticated...)
 	case AuthMerchant:
 		own = append(staff, authenticated...)
+	case AuthRoot:
+		own = append(slices.Clone(staff),
+			billing.CodeAuthenticationRequired, billing.CodeCredentialExpired, billing.CodeCredentialRevoked,
+			billing.CodePermissionRequired, billing.CodeAuthenticationUnavailable, billing.CodeAuthorizationUnavailable,
+			billing.CodeInvalidParam,
+		)
 	case AuthSignedIn:
 		own = append(slices.Clone(staff), authenticated...)
 	case AuthApplication:
