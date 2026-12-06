@@ -41,8 +41,9 @@ func (t *secretURLTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return base.RoundTrip(clone)
 }
 
-// rpcHTTPTimeout mirrors solana-go's own generous client timeout; per-call
-// deadlines come from the caller's context.
+// rpcHTTPTimeout is the transport-level ceiling; per-call deadlines are
+// enforced by RPCClient.withCallTimeout (defaultRPCCallTimeout) or a shorter
+// caller context.
 const rpcHTTPTimeout = 5 * time.Minute
 
 func newRPCHTTPTransport(policy httpx.Policy) *http.Transport {
@@ -50,7 +51,7 @@ func newRPCHTTPTransport(policy httpx.Policy) *http.Transport {
 		IdleConnTimeout:     rpcHTTPTimeout,
 		MaxConnsPerHost:     9,
 		MaxIdleConnsPerHost: 9,
-		DialContext:         policy.Dialer(rpcHTTPTimeout, 180*time.Second).DialContext,
+		DialContext:         policy.Dialer(defaultRPCCallTimeout, 180*time.Second).DialContext,
 		ForceAttemptHTTP2:   true,
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
