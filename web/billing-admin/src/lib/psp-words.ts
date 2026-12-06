@@ -28,7 +28,7 @@ export function pspAccount(psp: PSP): { text: string; full?: string } {
       }
     case "solana":
       return {
-        text: `Treasury ${short(psp.treasury ?? "")}`,
+        text: `Treasury wallet ${short(psp.treasury ?? "")}`,
         full: psp.treasury,
       }
   }

@@ -3478,6 +3478,7 @@ export type UpdatePSPImportParams = {
 
 export type UpdatePSPParams = {
   expected_revision?: number | null
+  treasury?: string
   tokenization_key?: string
   publishable_key?: string
   credentials?: Record<string, string> | null

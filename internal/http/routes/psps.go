@@ -49,9 +49,9 @@ var pspsRoutes = []Route{
 	// Settings change, credentials rotate and the PSP archives here. Archiving
 	// never calls the provider: a terminated account archives too.
 	{Method: PATCH, Path: "/v1/psps/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdatePSP", When: FeatureMerchantConfigManages,
-		Doc: "UpdatePSP changes a PSP's settings, rotates its credentials (checked with the provider first) or " +
-			"archives it. It needs merchant configuration held in Vault.",
-		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_last_active", "resource_not_found"), Handler: h(handlers.UpdatePSP)},
+		Doc: "UpdatePSP changes a PSP's settings, updates a Solana PSP's treasury wallet address, rotates its credentials " +
+			"(checked with the provider first) or archives it. It needs merchant configuration held in Vault.",
+		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_exists", "psp_last_active", "resource_not_found"), Handler: h(handlers.UpdatePSP)},
 	// Which PSP a purchase would get, and why. A projection of the
 	// PSP catalog, so it takes the same read.
 	{Method: POST, Path: "/v1/psps/routing-preview", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "PreviewPSPRouting",

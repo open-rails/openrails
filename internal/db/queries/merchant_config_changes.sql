@@ -48,3 +48,18 @@ LIMIT sqlc.arg(fetch_limit)::int;
 -- name: ConfigurationClock :one
 -- The database clock, which follow-ups of a change compare by.
 SELECT clock_timestamp()::timestamptz AS now;
+
+-- name: HasRecordedPSPTreasuryMove :one
+-- Reports whether an explicit non-reload configuration write recorded moving
+-- this Solana PSP key from before_treasury to after_treasury at revision.
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.merchant_config_changes
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND object_type = 'psp'
+      AND object_id = lower(sqlc.arg(psp_key)::text)
+      AND source <> 'reload'
+      AND changes->'revision' = to_jsonb(sqlc.arg(revision)::bigint)
+      AND changes->'fields'->'treasury'->>'before' = sqlc.arg(before_treasury)::text
+      AND changes->'fields'->'treasury'->>'after' = sqlc.arg(after_treasury)::text
+)::boolean AS recorded;

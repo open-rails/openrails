@@ -594,10 +594,10 @@ func (q *Queries) SetPSPWebhookEndpoint(ctx context.Context, arg SetPSPWebhookEn
 	return err
 }
 
-const supersedePSP = `-- name: SupersedePSP :exec
+const supersedePSP = `-- name: SupersedePSP :execrows
 UPDATE billing.psps
-SET superseded_at = COALESCE(superseded_at, now()), credential_fingerprint = NULL, updated_at = now()
-WHERE merchant_id = $1::uuid AND id = $2::uuid
+SET superseded_at = now(), credential_fingerprint = NULL, updated_at = now()
+WHERE merchant_id = $1::uuid AND id = $2::uuid AND superseded_at IS NULL
 `
 
 type SupersedePSPParams struct {
@@ -606,8 +606,12 @@ type SupersedePSPParams struct {
 }
 
 // The PSP's key now names another account: it drains and releases its
-// gateway account's fingerprint.
-func (q *Queries) SupersedePSP(ctx context.Context, arg SupersedePSPParams) error {
-	_, err := q.db.Exec(ctx, supersedePSP, arg.MerchantID, arg.ID)
-	return err
+// gateway account's fingerprint. Guarded by superseded_at IS NULL so concurrent
+// replicas reloading the same transition do not double-report the move.
+func (q *Queries) SupersedePSP(ctx context.Context, arg SupersedePSPParams) (int64, error) {
+	result, err := q.db.Exec(ctx, supersedePSP, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
