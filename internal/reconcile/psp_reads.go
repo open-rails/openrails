@@ -106,16 +106,50 @@ type PSPReader interface {
 	ChargeSchedules(ctx context.Context, charges []string) (map[string]string, error)
 }
 
+// StreamingBootstrapOptions configures optional inline roster-gap landing
+// during Phase 1 streaming bootstrap.
+type StreamingBootstrapOptions struct {
+	// LandGaps enables landing live provider subscriptions missing from
+	// OpenRails inline during the roster stream (disabled for archived PSPs
+	// and non-import runs).
+	LandGaps bool
+	// DeferTransactions skips inline per-subscription transaction and card
+	// reads during an initial import stale episode before hot-window history
+	// has landed. Must be false on already-live PSPs or manual bulk reads.
+	DeferTransactions bool
+}
+
+// StreamingBootstrapResult summarizes one StreamBootstrap call.
+type StreamingBootstrapResult struct {
+	// Handled is true when the full live roster was streamed to completion.
+	Handled bool
+	// RosterWalked is true when live roster gaps were already landed inline
+	// during this stream or on the warm cached roster serving this pass.
+	RosterWalked bool
+	// DeferredTransactions is true when Phase 1 streaming deferred transaction
+	// reads to bulk psp_history scans.
+	DeferredTransactions bool
+	// LandedGaps are live subscriptions materialized inline during streaming.
+	LandedGaps []uuid.UUID
+	// LandedGapCustomers are the distinct customers owning LandedGaps, queued
+	// for customer convergence after streaming.
+	LandedGapCustomers []uuid.UUID
+	// ConvergeGaps are live provider subscription refs that could not be
+	// landed inline and must be converged asynchronously.
+	ConvergeGaps []string
+}
+
 // A StreamingBootstrapReader pages a provider's live subscription roster
 // incrementally during a bootstrap run so matched preparatory reads settle
 // and commit page-by-page instead of waiting for the entire roster to buffer.
 type StreamingBootstrapReader interface {
 	// StreamBootstrap streams the provider's live subscription roster, calling
 	// onPage for each page with its provider subscription keys and a page-scoped
-	// PSPReader backed by that page's records. It returns handled=true when the
-	// full live roster was streamed to completion; handled=false with err=nil
-	// means the caller should proceed with normal batch reading.
-	StreamBootstrap(ctx context.Context, onPage func(railKeys []string, pageReader PSPReader) error) (handled bool, err error)
+	// PSPReader backed by that page's records. Handled=true means the full live
+	// roster was streamed to completion; Handled=false with err=nil means the
+	// caller should proceed with normal batch reading (e.g. warm cache or
+	// fallback).
+	StreamBootstrap(ctx context.Context, opts StreamingBootstrapOptions, onPage func(railKeys []string, pageReader PSPReader) error) (StreamingBootstrapResult, error)
 }
 
 // PSPRead is what a provider holds of one subscription.
@@ -135,7 +169,12 @@ type PSPRead struct {
 	// Billed is the card the provider bills it on, read for a subscription
 	// that names none.
 	Billed *PSPBilledCard
-	Err    error
+	// TransactionsDeferred reports that Phase 1 streaming verified the live
+	// schedule record while deferring transaction reads to bulk psp_history
+	// scans, so an unverified live subscription stays awaiting_provider rather
+	// than being marked unconfirmed.
+	TransactionsDeferred bool
+	Err                  error
 }
 
 // PSPBilledCard is the provider's card a subscription bills: its customer
@@ -352,10 +391,16 @@ func queuePSPReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, reason s
 	return psps, nil
 }
 
-// QueueImportReads queues a read of each of ids an import landed whose rail
-// provides a batch ReaderProvider capability (NMI), in d's transaction, and
-// answers the PSPs read.
+// QueueImportReads queues a read of each live (status <> 'canceled')
+// subscription among ids an import landed whose rail provides a batch
+// ReaderProvider capability (NMI), in d's transaction, and answers the PSPs
+// read. Already-canceled imported rows are populated in bulk by
+// openrails.psp_history date-range scans rather than per-subscription reads.
 func QueueImportReads(ctx context.Context, d *db.DB, reg *rails.Registry, merchantID uuid.UUID, ids []uuid.UUID, now time.Time) ([]uuid.UUID, error) {
+	return queueImportReads(ctx, d, reg, merchantID, ids, now, false)
+}
+
+func queueImportReads(ctx context.Context, d *db.DB, reg *rails.Registry, merchantID uuid.UUID, ids []uuid.UUID, now time.Time, includeCanceled bool) ([]uuid.UUID, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -365,7 +410,14 @@ func QueueImportReads(ctx context.Context, d *db.DB, reg *rails.Registry, mercha
 	}
 	var queued []uuid.UUID
 	for _, r := range rows {
-		if _, ok := rails.As[ReaderProvider](reg, models.Rail(r.Rail)); ok && r.RailSubscriptionID != nil {
+		if _, ok := rails.As[ReaderProvider](reg, models.Rail(r.Rail)); !ok || r.RailSubscriptionID == nil {
+			continue
+		}
+		needsRead := includeCanceled ||
+			r.Status != string(models.StatusCanceled) ||
+			r.EndedAt == nil || r.EndedAt.After(now) ||
+			r.StartedAt == nil || r.PriceID == nil
+		if needsRead {
 			queued = append(queued, r.ID)
 		}
 	}
@@ -433,6 +485,47 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		var roster []RemoteSubscription
 		unread := false
 		var credsRefused error
+		_, hasHistoryProvider := rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider))
+		initialImportBeforeHotWindow := false
+		if hasHistoryProvider {
+			if _, syncRows, fErr := PSPFreshness(ctx, q, mid.UUID(), &psp, now); fErr == nil && len(syncRows) == 1 {
+				initialImportBeforeHotWindow = isInitialImportStaleEpisode(syncRows[0]) && !historyCrossedHotWindow(syncRows[0], now)
+			}
+		}
+		// While Phase 2a hot-window history is still running on an initial
+		// import, skip decision-verify reads for Phase-1 deferred rows
+		// (provider_read_at IS NOT NULL, awaiting_provider) so a slow history
+		// pass never triggers a per-subscription Verify storm.
+		if initialImportBeforeHotWindow && len(verify) > 0 {
+			verifyIDs := make([]uuid.UUID, len(verify))
+			for i, row := range verify {
+				verifyIDs[i] = row.SubscriptionID
+			}
+			waitingIDs, err := q.ListHotWindowUnsettledByIDs(ctx, gen.ListHotWindowUnsettledByIDsParams{
+				MerchantID: mid.UUID(), PspID: psp, Ids: verifyIDs,
+			})
+			if err != nil {
+				return err
+			}
+			if len(waitingIDs) > 0 {
+				if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{
+					MerchantID: mid.UUID(), Ids: waitingIDs, ReadAt: now, DueAt: now.Add(deferredHotWindowVerifyWait), FullRead: false,
+				}); err != nil {
+					return err
+				}
+				skip := make(map[uuid.UUID]bool, len(waitingIDs))
+				for _, id := range waitingIDs {
+					skip[id] = true
+				}
+				filtered := verify[:0]
+				for _, row := range verify {
+					if !skip[row.SubscriptionID] {
+						filtered = append(filtered, row)
+					}
+				}
+				verify = filtered
+			}
+		}
 		// Decision reads (verify) run first so live verifications never wait on
 		// a large preparatory bootstrap.
 		for rows := verify; len(rows) > 0; {
@@ -464,8 +557,11 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		}
 		// Phase 1 (streaming bootstrap): when the reader supports incremental
 		// roster streaming, settle matched live preparatory rows page-by-page
-		// before falling back to batch reads for any remaining rows.
+		// and land live roster gaps inline before falling back to bounded
+		// concurrent probes for any remaining mismatches.
 		runFull := len(full) > 0
+		rosterWalkedInStream := false
+		streamDeferredTxns := false
 		if !unread && backoff == nil && credsRefused == nil && len(full) > 0 {
 			if streamer, ok := reader.(StreamingBootstrapReader); ok {
 				var (
@@ -474,7 +570,11 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 					streamBatchUnread       bool
 					streamBatchCredsRefused bool
 				)
-				handled, err := streamer.StreamBootstrap(ctx, func(railKeys []string, pageReader PSPReader) error {
+				streamOpts := StreamingBootstrapOptions{
+					LandGaps:          imported && !v.pspArchived(ctx, mid, psp),
+					DeferTransactions: initialImportBeforeHotWindow,
+				}
+				streamRes, err := streamer.StreamBootstrap(ctx, streamOpts, func(railKeys []string, pageReader PSPReader) error {
 					if len(railKeys) == 0 {
 						return nil
 					}
@@ -529,6 +629,38 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 					return nil
 				})
 				imported = imported || streamImported
+				rosterWalkedInStream = streamRes.RosterWalked
+				streamDeferredTxns = streamRes.DeferredTransactions
+				var landedForQueue []uuid.UUID
+				if !streamRes.DeferredTransactions {
+					landedForQueue = streamRes.LandedGaps
+				}
+				if len(landedForQueue) > 0 || len(streamRes.ConvergeGaps) > 0 || len(streamRes.LandedGapCustomers) > 0 {
+					if qErr := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						txdb := v.DB.NewWithPgxTx(tx)
+						if len(landedForQueue) > 0 || len(streamRes.ConvergeGaps) > 0 {
+							if err := queueRosterGaps(ctx, txdb, mid.UUID(), psp, provider, landedForQueue, streamRes.ConvergeGaps, now); err != nil {
+								return err
+							}
+						}
+						for _, cid := range streamRes.LandedGapCustomers {
+							if err := jobargs.QueueCustomerConverge(ctx, txdb, mid, cid); err != nil {
+								return err
+							}
+						}
+						return nil
+					}); qErr != nil {
+						return qErr
+					}
+				}
+				if len(streamRes.LandedGaps)+len(streamRes.ConvergeGaps) > 0 {
+					v.Log.InfoContext(ctx, "psp reads: live provider subscriptions the book lacked", "psp_id", psp, "landed", len(streamRes.LandedGaps), "converged", len(streamRes.ConvergeGaps))
+				}
+				if streamRes.Handled && streamRes.RosterWalked {
+					if mErr := v.DB.Gen(ctx).UpsertPSPRosterMark(ctx, gen.UpsertPSPRosterMarkParams{MerchantID: mid.UUID(), PspID: psp, WatermarkAt: now}); mErr != nil {
+						v.Log.WarnContext(ctx, "psp reads: the roster walk was not marked; the next daily read walks it again", "psp_id", psp, logx.Err(mErr))
+					}
+				}
 				switch {
 				case err != nil:
 					if isCredentialsRefused(err) {
@@ -549,12 +681,12 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 					} else {
 						return err
 					}
-				case handled && streamed > 0:
+				case streamRes.Handled && streamed > 0:
 					// Phase 1 streamed the complete live roster and settled
 					// live rows incrementally; skip the stale full slice so
-					// remaining Phase 2 rows read fresh with the warm cache.
+					// remaining mismatch rows read fresh with the warm cache.
 					runFull = false
-				case !handled && streamed > 0:
+				case !streamRes.Handled && streamed > 0:
 					// Mid-stream pagination fallback after settling some pages:
 					// refresh full so already-settled rows are not re-read.
 					refreshed, err := q.ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{MerchantID: mid.UUID(), PspID: psp, Now: now, RowLimit: pspReadsPerRun})
@@ -646,7 +778,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		// drain walks nothing: the daily read walks the roster once a day.
 		var landed []uuid.UUID
 		var gaps []string
-		if imported {
+		if imported && !rosterWalkedInStream {
 			landed, gaps = v.walkRoster(ctx, reader, mid, psp, now)
 		}
 		return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -666,6 +798,29 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			}
 			if err := queuePSPHistory(ctx, txdb, mid.UUID(), psp); err != nil {
 				return err
+			}
+			// When Phase 1 streaming deferred transactions during an initial
+			// import whose hot-window history has not yet landed, Phase 2a's
+			// hot-window history settles live periods and closes/hands off
+			// catch-up without firing thousands of per-subscription Verify calls.
+			// On an already-live PSP or once hot-window history has already
+			// crossed, always queue CatchUpArgs so stale_since cannot strand.
+			if hasHistoryProvider {
+				_, syncRows, err := PSPFreshness(ctx, txdb.Gen(ctx), mid.UUID(), &psp, now)
+				if err != nil {
+					return err
+				}
+				if len(syncRows) == 1 && isInitialImportStaleEpisode(syncRows[0]) && !historyCrossedHotWindow(syncRows[0], now) {
+					deferCatchUp := streamDeferredTxns
+					if !deferCatchUp {
+						if deferCatchUp, err = txdb.Gen(ctx).HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp}); err != nil {
+							return err
+						}
+					}
+					if deferCatchUp {
+						return nil
+					}
+				}
 			}
 			return txdb.QueueRiverJobNowTx(ctx, tx, CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
 		})
@@ -1021,7 +1176,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		cause     error
 		permanent bool
 	}
-	var done, inconclusive, abandoned []uuid.UUID
+	var done, inconclusive, deferredVerify, abandoned []uuid.UUID
 	var abandonedRows []abandonedRow
 	for _, row := range due {
 		id := row.SubscriptionID
@@ -1033,7 +1188,11 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		case settled[id]:
 			done = append(done, id)
 			if unverified[id] {
-				inconclusive = append(inconclusive, id)
+				if reads[id] != nil && reads[id].TransactionsDeferred {
+					deferredVerify = append(deferredVerify, id)
+				} else {
+					inconclusive = append(inconclusive, id)
+				}
 			}
 			continue
 		case settlementErr[id] != nil:
@@ -1103,6 +1262,14 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 					return err
 				}
 				if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{MerchantID: mid.UUID(), Ids: inconclusive, ReadAt: now, DueAt: now.Add(time.Hour), FullRead: false}); err != nil {
+					return err
+				}
+			}
+			// A live row whose transactions were deferred to Phase 2a keeps
+			// awaiting_provider; any remaining verification-only queue entry
+			// waits for hot-window history instead of firing Verify immediately.
+			if len(deferredVerify) > 0 {
+				if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{MerchantID: mid.UUID(), Ids: deferredVerify, ReadAt: now, DueAt: now.Add(deferredHotWindowVerifyWait), FullRead: false}); err != nil {
 					return err
 				}
 			}

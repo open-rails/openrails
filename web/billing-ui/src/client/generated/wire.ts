@@ -2090,6 +2090,7 @@ export type PSPFreshness = {
   severity: "critical" | "info" | "warning"
   last_read_at: string | null
   failing_since: string | null
+  history_known_from?: string
   catch_up: PSPCatchUp | null
   has_data: boolean
   awaiting: PSPAwaiting[]
@@ -2176,6 +2177,7 @@ export type PSPKnownThrough = {
   severity: "critical" | "info" | "warning"
   last_read_at: string | null
   failing_since: string | null
+  history_known_from?: string
   catch_up: PSPCatchUp | null
   has_data: boolean
   awaiting: PSPAwaiting[]

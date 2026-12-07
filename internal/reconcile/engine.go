@@ -133,7 +133,12 @@ func (p *LocalMutationPolicy) allows(f *Finding) bool {
 	switch f.Type {
 	case FindingRemoteSubMissingLocal, FindingChargeMissingLocal, FindingRefundUnrecorded:
 		return p.Insert
-	case FindingLocalActiveRemoteDead, FindingStatusMismatch, FindingPaymentMethodMismatch:
+	case FindingLocalActiveRemoteDead, FindingStatusMismatch:
+		return p.Overwrite
+	case FindingPaymentMethodMismatch:
+		if f.Apply != nil && f.Apply.AdoptPaymentMethod != nil && f.Apply.AdoptPaymentMethod.FillMissingOnly {
+			return p.Insert
+		}
 		return p.Overwrite
 	default:
 		return false

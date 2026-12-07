@@ -203,35 +203,59 @@ func (w *PGLocalWriter) recordStripeRefund(ctx context.Context, original *models
 // card writer every source uses, so the change is a card version
 // (provider_read) and a pull that reads the same card again writes nothing. A
 // method that writer no longer changes (its status is final) keeps the
-// in-place adoption.
+// in-place adoption. When a.FillMissingOnly is set, fields already present on
+// the locked payment_methods row are preserved so a concurrent card update is
+// never overwritten.
 func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMethodAction) (bool, error) {
 	tid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
 	}
-	var life payments.CardLifecycle
+	var changed bool
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		life, err = payments.ApplyCardLifecycle(ctx, gen.New(tx), payments.CardEvent{
+		txq := gen.New(tx)
+		card := a.Card
+		if a.FillMissingOnly {
+			m, err := txq.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{MerchantID: tid.UUID(), ID: a.PaymentMethodID})
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(models.DerefStr(m.CardBrand)) != "" {
+				card.Brand = ""
+			}
+			if strings.TrimSpace(models.DerefStr(m.CardLast4)) != "" {
+				card.Last4 = ""
+			}
+			if m.CardExpMonth != nil || m.CardExpYear != nil {
+				card.ExpMonth, card.ExpYear = 0, 0
+			}
+			if strings.TrimSpace(card.Brand) == "" && strings.TrimSpace(card.Last4) == "" && card.ExpMonth == 0 && card.ExpYear == 0 {
+				return nil
+			}
+		}
+		life, err := payments.ApplyCardLifecycle(ctx, txq, payments.CardEvent{
 			MerchantID: tid.UUID(), PaymentMethodID: a.PaymentMethodID,
-			Source: payments.SourceProviderRead, Card: payments.Card{Card: a.Card}, At: w.now(),
+			Source: payments.SourceProviderRead, Card: payments.Card{Card: card}, At: w.now(),
 		})
+		if err != nil {
+			return err
+		}
+		if life.Method.Status == payments.CardStatusActive {
+			changed = life.Change != ""
+			return nil
+		}
+		_, last4, month, year := card.Columns()
+		n, err := txq.ReconcileAdoptPaymentMethod(ctx, gen.ReconcileAdoptPaymentMethodParams{
+			CardLast4:    last4,
+			CardExpMonth: month,
+			CardExpYear:  year,
+			ID:           a.PaymentMethodID,
+			MerchantID:   tid.UUID(),
+		})
+		changed = n > 0
 		return err
 	})
-	if err != nil {
-		return false, err
-	}
-	if life.Method.Status == payments.CardStatusActive {
-		return life.Change != "", nil
-	}
-	_, last4, month, year := a.Card.Columns()
-	n, err := w.DB.Gen(ctx).ReconcileAdoptPaymentMethod(ctx, gen.ReconcileAdoptPaymentMethodParams{
-		CardLast4:    last4,
-		CardExpMonth: month,
-		CardExpYear:  year,
-		ID:           a.PaymentMethodID,
-		MerchantID:   tid.UUID(),
-	})
-	return n > 0, err
+	return changed, err
 }
 
 func (w *PGLocalWriter) GrantAccess(ctx context.Context, a GrantAccessAction) (bool, error) {

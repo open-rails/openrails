@@ -23,6 +23,30 @@ ORDER BY r.ord
 ON CONFLICT DO NOTHING
 RETURNING *;
 
+-- name: FillImportedPrices :many
+-- A book's price for imported subscriptions whose price was not yet recorded,
+-- matching the subscription's product so a book never changes what product a
+-- subscription grants and never overwrites a price a provider read recorded.
+UPDATE billing.subscriptions s
+SET price_id = r.price_id,
+    access_duration_hours_snapshot = r.access_duration_hours_snapshot,
+    provider_access_default_snapshot = r.provider_access_default_snapshot,
+    row_version = s.row_version + 1,
+    updated_at = sqlc.arg(now)::timestamptz
+FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(
+    id uuid,
+    price_id uuid,
+    product_id uuid,
+    access_duration_hours_snapshot int,
+    provider_access_default_snapshot boolean
+)
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.id = r.id
+  AND s.price_id IS NULL
+  AND s.product_id = r.product_id
+  AND s.deleted_at IS NULL
+RETURNING s.*;
+
 -- name: FillImportedStarts :many
 -- A book's start date for unread subscriptions whose start was not yet recorded.
 UPDATE billing.subscriptions s
@@ -38,8 +62,12 @@ RETURNING s.*;
 -- Closed historical access windows declared by a book for its subscriptions.
 -- Stored as non-provisional grace rows so they never collide with live
 -- subscription periods on product_access_once_key and never enter provisional
--- book-access settlement. Idempotent on re-import; never reinstates a revoked
--- or removed window and never grants live or future access.
+-- book-access settlement. Strictly clamped before the earliest provider-verified
+-- source_type = 'subscription' access window on each subscription so historical
+-- legacy periods land cleanly even after provider_read_at is set without ever
+-- overwriting or overlapping provider-verified windows. Idempotent on re-import;
+-- never reinstates a revoked or removed window and never grants live or future
+-- access.
 INSERT INTO billing.product_access (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
     starts_at, ends_at, granted_ends_at, provisional, created_at, updated_at
@@ -48,14 +76,34 @@ INSERT INTO billing.product_access (
     r.starts_at, r.ends_at, r.ends_at, false,
     GREATEST(sqlc.arg(now)::timestamptz, r.ends_at), GREATEST(sqlc.arg(now)::timestamptz, r.ends_at)
 FROM (
-    SELECT DISTINCT ON (raw.subscription_id, raw.starts_at)
-        raw.subscription_id, raw.customer_id, raw.product_id, raw.starts_at, raw.ends_at
-    FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS raw(
-        subscription_id uuid, customer_id uuid, product_id uuid, starts_at timestamptz, ends_at timestamptz
-    )
-    WHERE raw.starts_at < raw.ends_at
-      AND raw.ends_at <= sqlc.arg(now)::timestamptz
-    ORDER BY raw.subscription_id, raw.starts_at, raw.ends_at DESC
+    SELECT DISTINCT ON (clamped.subscription_id, clamped.starts_at)
+        clamped.subscription_id, clamped.customer_id, clamped.product_id, clamped.starts_at, clamped.ends_at
+    FROM (
+        SELECT
+            raw.subscription_id,
+            raw.customer_id,
+            raw.product_id,
+            raw.starts_at,
+            LEAST(
+                raw.ends_at,
+                COALESCE(
+                    (SELECT min(pa.starts_at)
+                     FROM billing.product_access pa
+                     WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+                       AND pa.source_type = 'subscription'
+                       AND pa.source_id = raw.subscription_id::text
+                       AND pa.deleted_at IS NULL),
+                    raw.ends_at
+                )
+            ) AS ends_at
+        FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS raw(
+            subscription_id uuid, customer_id uuid, product_id uuid, starts_at timestamptz, ends_at timestamptz
+        )
+        WHERE raw.starts_at < raw.ends_at
+          AND raw.ends_at <= sqlc.arg(now)::timestamptz
+    ) AS clamped
+    WHERE clamped.starts_at < clamped.ends_at
+    ORDER BY clamped.subscription_id, clamped.starts_at, clamped.ends_at DESC
 ) AS r
 WHERE NOT EXISTS (
     SELECT 1 FROM billing.product_access existing
@@ -162,7 +210,7 @@ RETURNING s.*;
 -- name: LockImportSubscriptions :many
 -- The subscriptions a book changes, locked in id order: a read of their
 -- provider lands before or after the book, never between.
-SELECT id, status, provider_read_at, started_at, ended_at FROM billing.subscriptions
+SELECT id, status, provider_read_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id
 FOR NO KEY UPDATE;

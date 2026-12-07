@@ -117,7 +117,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				delete(held, key) // pruned meanwhile
 				continue
 			}
-			sub.Status, sub.ProviderReadAt, sub.StartedAt, sub.EndedAt = c.Status, c.ProviderReadAt, c.StartedAt, c.EndedAt
+			sub.Status, sub.ProviderReadAt, sub.StartedAt, sub.EndedAt, sub.PriceID, sub.ProductID = c.Status, c.ProviderReadAt, c.StartedAt, c.EndedAt, c.PriceID, c.ProductID
 			held[key] = sub
 		}
 	}
@@ -133,9 +133,21 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	var unread []member
 	var ends, fills []endRow
 	endFacts := map[uuid.UUID]subFact{}
+	var prices []priceRow
 	var starts []startRow
 	var history []historyRow
 	var keptHeld []heldSub
+	queuePrice := func(sub gen.BillingSubscription, price *gen.BillingPrice) {
+		if sub.PriceID == nil && price != nil && price.ProductID == sub.ProductID {
+			prices = append(prices, priceRow{
+				ID:                            sub.ID,
+				PriceID:                       price.ID,
+				ProductID:                     price.ProductID,
+				AccessDurationHoursSnapshot:   price.AccessDurationHours,
+				ProviderAccessDefaultSnapshot: price.ProviderAccessDefault,
+			})
+		}
+	}
 	queueHistory := func(subID, customerID, productID uuid.UUID, windows []billing.DeclaredAccessWindow) {
 		for _, w := range windows {
 			history = append(history, historyRow{
@@ -215,6 +227,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			e.Older = true
 			fills = append(fills, e)
 			endFacts[sub.ID] = f
+			queuePrice(sub, f.price)
 		case older:
 			if err := l.keepOlderEnd(f, sub, rec); err != nil {
 				return err
@@ -227,16 +240,18 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			if sub.Status == string(models.StatusUnverified) && sub.ProviderReadAt == nil {
 				unread = append(unread, member{sub.ID, sub.CustomerID, sub.ProductID, nil})
 			}
+			queuePrice(sub, f.price)
 			if sub.ProviderReadAt == nil {
 				if sub.StartedAt == nil && f.d.StartedAt != nil {
 					starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
 				}
-				queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 			}
+			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 			keptHeld = append(keptHeld, heldSub{f: f, sub: sub})
 		case sub.Status == string(models.StatusUnverified) && sub.ProviderReadAt == nil:
 			ends = append(ends, newEndRow(sub.ID, f.d.End))
 			endFacts[sub.ID] = f
+			queuePrice(sub, f.price)
 			if sub.StartedAt == nil && f.d.StartedAt != nil {
 				starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
 			}
@@ -244,12 +259,13 @@ func (l *landing) subscriptions(ctx context.Context) error {
 		case sub.Status == string(models.StatusCanceled):
 			fills = append(fills, newEndRow(sub.ID, f.d.End))
 			endFacts[sub.ID] = f
+			queuePrice(sub, f.price)
 			if sub.ProviderReadAt == nil {
 				if sub.StartedAt == nil && f.d.StartedAt != nil {
 					starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
 				}
-				queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 			}
+			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 		default:
 			if err := l.liveAtProvider(ctx, f, sub); err != nil {
 				return err
@@ -274,7 +290,11 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	startedIDs, err := l.fillStarts(ctx, starts)
+	pricedIDs, err := l.fillPrices(ctx, prices, byID)
+	if err != nil {
+		return err
+	}
+	startedIDs, err := l.fillStarts(ctx, starts, byID)
 	if err != nil {
 		return err
 	}
@@ -282,12 +302,16 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	l.recordFillCancelOutcomes(fills, endFacts, byID, filledIDs, startedIDs, historyIDs)
+	l.recordFillCancelOutcomes(fills, endFacts, byID, filledIDs, pricedIDs, startedIDs, historyIDs)
 	for _, h := range keptHeld {
-		if startedIDs[h.sub.ID] || historyIDs[h.sub.ID] {
-			l.updated(l.heldOutcome(h.f, h.sub, ""))
+		sub := h.sub
+		if updated, ok := byID[h.sub.ID]; ok {
+			sub = updated
+		}
+		if pricedIDs[h.sub.ID] || startedIDs[h.sub.ID] || historyIDs[h.sub.ID] {
+			l.updated(l.heldOutcome(h.f, sub, ""))
 		} else {
-			l.skipped(l.heldOutcome(h.f, h.sub, ""))
+			l.skipped(l.heldOutcome(h.f, sub, ""))
 		}
 	}
 	for source, group := range aliases {
@@ -531,8 +555,22 @@ func invalidHistory(history []billing.DeclaredAccessWindow, asOf, now time.Time)
 	return ""
 }
 
+// needsImportRead reports whether an imported subscription with a provider
+// schedule handle requires an automatic read in billing.psp_reads. Live rows
+// always require a read; already-canceled rows only require a read when
+// incomplete or future-ended (missing ended_at, ended_at > now, missing
+// started_at, or missing price_id) so complete past-ended legacy rows stay off
+// the read queue and settle in bulk via openrails.psp_history.
+func needsImportRead(status string, endedAt, startedAt *time.Time, priceID *uuid.UUID, now time.Time) bool {
+	if status != string(models.StatusCanceled) {
+		return true
+	}
+	return endedAt == nil || endedAt.After(now) || startedAt == nil || priceID == nil
+}
+
 // heldOutcome is the record of a row OpenRails holds: read once a read of
-// its provider settled it, else awaiting that read.
+// its provider settled it, landed when a complete past-ended canceled row does
+// not queue an automatic read, else awaiting that read.
 func (l *landing) heldOutcome(f subFact, sub gen.BillingSubscription, note string) outcome {
 	why, unresolved := l.unresolved[f.d.SourceID]
 	if unresolved && note == "" {
@@ -545,6 +583,8 @@ func (l *landing) heldOutcome(f subFact, sub gen.BillingSubscription, note strin
 	case sub.ProviderReadAt != nil && !unresolved:
 		// A row a read could not settle stays unresolved until one does.
 		state = stateRead
+	case !unresolved && !needsImportRead(sub.Status, sub.EndedAt, sub.StartedAt, sub.PriceID, l.now):
+		state = stateLanded
 	}
 	return outcome{kind: recordSubscription, source: f.d.SourceID, recordSource: f.recordSource, psp: f.psp, providerRef: ref,
 		customer: sub.CustomerID, object: sub.ID, state: state, reason: note, observedAt: &l.book.AsOf}
@@ -613,6 +653,15 @@ type landRow struct {
 	PspID                         uuid.UUID  `json:"psp_id"`
 	CollectionPolicy              string     `json:"collection_policy"`
 	CardSubscription              bool       `json:"card_subscription"`
+}
+
+// priceRow is a declared price to fill on an imported subscription with price_id IS NULL.
+type priceRow struct {
+	ID                            uuid.UUID `json:"id"`
+	PriceID                       uuid.UUID `json:"price_id"`
+	ProductID                     uuid.UUID `json:"product_id"`
+	AccessDurationHoursSnapshot   *int32    `json:"access_duration_hours_snapshot"`
+	ProviderAccessDefaultSnapshot bool      `json:"provider_access_default_snapshot"`
 }
 
 // startRow is a declared start to fill on an unread subscription.
@@ -740,9 +789,13 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		if r.Rail == string(models.RailCCBill) && !slices.Contains(ccbill, r.PspID) {
 			ccbill = append(ccbill, r.PspID)
 		}
-		l.reads = append(l.reads, r.ID)
+		state := stateLanded
+		if needsImportRead(r.Status, r.EndedAt, r.StartedAt, r.PriceID, l.now) {
+			l.reads = append(l.reads, r.ID)
+			state = stateAwaitingRead
+		}
 		l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, recordSource: f.recordSource, psp: f.psp, providerRef: f.d.RailSubscriptionID,
-			customer: r.CustomerID, object: r.ID, state: stateAwaitingRead, observedAt: &l.book.AsOf})
+			customer: r.CustomerID, object: r.ID, state: state, observedAt: &l.book.AsOf})
 	}
 	if err := l.keepAccess(ctx, kept); err != nil {
 		return nil, err
@@ -816,23 +869,26 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 	if err != nil {
 		return fmt.Errorf("land the book's ends: %w", err)
 	}
-	ended := make(map[uuid.UUID]bool, len(endedRows))
+	ended := make(map[uuid.UUID]gen.BillingSubscription, len(endedRows))
 	for _, s := range endedRows {
-		ended[s.ID] = true
+		ended[s.ID] = s
+		held[s.ID] = s
 		if s.PriceID != nil && s.StartedAt != nil {
 			l.mrrIDs = append(l.mrrIDs, s.ID)
 		}
 	}
 	for _, r := range rows {
 		f := facts[r.ID]
-		o := l.heldOutcome(f, held[r.ID], "")
-		if ended[r.ID] {
-			if err := l.endAccess(ctx, held[r.ID], f.d.End); err != nil {
+		if sub, ok := ended[r.ID]; ok {
+			if sub.RailSubscriptionID != nil && needsImportRead(sub.Status, sub.EndedAt, sub.StartedAt, sub.PriceID, l.now) {
+				l.reads = append(l.reads, r.ID)
+			}
+			if err := l.endAccess(ctx, sub, f.d.End); err != nil {
 				return err
 			}
-			l.updated(o)
-			l.reads = append(l.reads, r.ID)
+			l.updated(l.heldOutcome(f, sub, ""))
 		} else {
+			o := l.heldOutcome(f, held[r.ID], "")
 			o.reason = reason(billing.ImportReasonProviderRead, "a read of its provider settled it first; the book's end was not applied")
 			l.skipped(o)
 		}
@@ -877,7 +933,7 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 	return filled, nil
 }
 
-func (l *landing) recordFillCancelOutcomes(rows []endRow, facts map[uuid.UUID]subFact, held map[uuid.UUID]gen.BillingSubscription, filled, started, history map[uuid.UUID]bool) {
+func (l *landing) recordFillCancelOutcomes(rows []endRow, facts map[uuid.UUID]subFact, held map[uuid.UUID]gen.BillingSubscription, filled, priced, started, history map[uuid.UUID]bool) {
 	for _, r := range rows {
 		f := facts[r.ID]
 		sub := held[r.ID]
@@ -888,7 +944,7 @@ func (l *landing) recordFillCancelOutcomes(rows []endRow, facts map[uuid.UUID]su
 		case sub.ProviderReadAt != nil && moved:
 			note = reason(billing.ImportReasonProviderRead, "a read of its provider dated its end; the book's end.at was not applied")
 		}
-		if filled[r.ID] || started[r.ID] || history[r.ID] {
+		if filled[r.ID] || priced[r.ID] || started[r.ID] || history[r.ID] {
 			l.updated(l.heldOutcome(f, sub, note))
 			continue
 		}
@@ -900,8 +956,42 @@ func (l *landing) recordFillCancelOutcomes(rows []endRow, facts map[uuid.UUID]su
 	}
 }
 
+// fillPrices fills price_id on imported subscriptions whose price was not yet recorded.
+func (l *landing) fillPrices(ctx context.Context, rows []priceRow, held map[uuid.UUID]gen.BillingSubscription) (map[uuid.UUID]bool, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	body, err := json.Marshal(rows)
+	if err != nil {
+		return nil, err
+	}
+	targets := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		targets = append(targets, r.ID)
+	}
+	updated, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.FillImportedPrices(ctx, gen.FillImportedPricesParams{MerchantID: l.merchant, Rows: body, Now: l.now})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fill in the book's prices: %w", err)
+	}
+	ids := make(map[uuid.UUID]bool, len(updated))
+	for _, s := range updated {
+		ids[s.ID] = true
+		held[s.ID] = s
+		if s.PriceID != nil && s.StartedAt != nil {
+			if s.ProviderReadAt != nil {
+				l.mrrNowIDs = append(l.mrrNowIDs, s.ID)
+			} else {
+				l.mrrIDs = append(l.mrrIDs, s.ID)
+			}
+		}
+	}
+	return ids, nil
+}
+
 // fillStarts fills started_at on unread subscriptions whose start was not yet recorded.
-func (l *landing) fillStarts(ctx context.Context, rows []startRow) (map[uuid.UUID]bool, error) {
+func (l *landing) fillStarts(ctx context.Context, rows []startRow, held map[uuid.UUID]gen.BillingSubscription) (map[uuid.UUID]bool, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -922,6 +1012,7 @@ func (l *landing) fillStarts(ctx context.Context, rows []startRow) (map[uuid.UUI
 	ids := make(map[uuid.UUID]bool, len(updated))
 	for _, s := range updated {
 		ids[s.ID] = true
+		held[s.ID] = s
 		if s.PriceID != nil && s.StartedAt != nil {
 			l.mrrIDs = append(l.mrrIDs, s.ID)
 		}

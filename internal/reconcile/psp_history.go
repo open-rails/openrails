@@ -16,8 +16,13 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // A PSP's transaction history is read once, after its import's subscriptions
@@ -80,10 +85,13 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 			PSPID:      psp,
 			Now:        now,
 		})
-		if isCredentialsRefused(err) {
-			recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+		if err != nil {
+			if isCredentialsRefused(err) {
+				recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+			}
+			return err
 		}
-		return err
+		return v.finishHistoryStep(ctx, mid, psp, provider, now, wait)
 	})
 	return historyReadOutcome(wait, err, v.Clock.Now())
 }
@@ -97,6 +105,353 @@ func historyReadOutcome(wait time.Duration, err error, now time.Time) (time.Dura
 		return max(until.Sub(now), time.Second), nil
 	}
 	return wait, err
+}
+
+func (v *Verifier) finishHistoryStep(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, provider Provider, now time.Time, wait time.Duration) error {
+	cursor, started, err := HistoryMark(ctx, v.DB.Gen(ctx), mid.UUID(), psp, HistoryCursor)
+	if err != nil {
+		return err
+	}
+	if started && (!cursor.After(now.Add(-HotHistoryWindow)) || wait == 0) {
+		_, hadDeferred, err := v.settleHotWindowSubscriptions(ctx, mid, psp, provider, now)
+		if err != nil {
+			return err
+		}
+		return v.tryCompleteHotWindowCatchUp(ctx, mid, psp, now, hadDeferred)
+	}
+	return nil
+}
+
+// HotHistoryWindow is the initial recent transaction window (Phase 2a) after
+// which an initial import's stale episode completes so dashboard views go live
+// while Phase 2b continues backfilling deeper history in the background.
+const HotHistoryWindow = 60 * 24 * time.Hour
+
+// deferredHotWindowVerifyWait is how long a Phase-1 deferred row's
+// verification-only psp_reads entry waits while Phase 2a hot-window history
+// scans run, preventing a per-subscription Verify storm during slow scans.
+const deferredHotWindowVerifyWait = 2 * time.Hour
+
+const hotWindowSettlePage = 200
+
+// isInitialImportStaleEpisode reports whether row represents an initial import
+// stale episode that has never completed a catch-up, non-stale read, pull, or
+// webhook and has no active provider failure. A genuine live outage on an
+// already-live PSP always carries CaughtUpAt != nil, ReadAt != nil,
+// LastPullAt != nil, LastWebhookAt != nil, or a recorded failure and must go
+// through Verifier.CatchUp.
+func isInitialImportStaleEpisode(row gen.ListPSPFreshnessRow) bool {
+	return row.StaleSince != nil &&
+		row.CaughtUpAt == nil &&
+		row.ReadAt == nil &&
+		row.LastPullAt == nil &&
+		row.LastWebhookAt == nil &&
+		row.Failure == nil &&
+		row.FailingSince == nil &&
+		row.FailedAt == nil
+}
+
+// historyCrossedHotWindow reports whether the PSP's history cursor has already
+// covered the hot window [now - HotHistoryWindow, now].
+func historyCrossedHotWindow(row gen.ListPSPFreshnessRow, now time.Time) bool {
+	return row.HistoryKnownFrom != nil && !row.HistoryKnownFrom.After(now.Add(-HotHistoryWindow))
+}
+
+// tryCompleteHotWindowCatchUp completes an initial import's stale episode once
+// the hot window is covered, all live subscriptions have been verified and
+// settled, and no overdue/dunning/unconfirmed subscriptions remain for
+// CatchUp.Verify. When any remainder still requires CatchUp.Verify (or an
+// already-live PSP had deferred rows settled while stale), it queues
+// CatchUpArgs for that remainder instead of completing catch-up prematurely or
+// stranding stale_since.
+func (v *Verifier) tryCompleteHotWindowCatchUp(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, now time.Time, hadDeferred bool) error {
+	q := v.DB.Gen(ctx)
+	_, rows, err := PSPFreshness(ctx, q, mid.UUID(), &psp, now)
+	if err != nil || len(rows) != 1 {
+		return err
+	}
+	row := rows[0]
+	if row.StaleSince == nil {
+		return nil
+	}
+	if !isInitialImportStaleEpisode(row) {
+		if hadDeferred {
+			return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return v.DB.NewWithPgxTx(tx).QueueRiverJobNowTx(ctx, tx, CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
+			})
+		}
+		return nil
+	}
+	if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	unreadLive, err := q.HasUnreadLiveSubscriptions(ctx, gen.HasUnreadLiveSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp})
+	if err != nil || unreadLive {
+		return err
+	}
+	unsettledHot, err := q.HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp})
+	if err != nil || unsettledHot {
+		return err
+	}
+	nmiBefore, otherBefore := now.Add(-NMIRebillDeadline), now.Add(-PeriodGrace)
+	remaining, err := q.ListCatchUpSubscriptions(ctx, gen.ListCatchUpSubscriptionsParams{
+		MerchantID: mid.UUID(), PspID: psp, NmiOverdueBefore: nmiBefore, OverdueBefore: otherBefore,
+		AfterDueAt: time.Time{}, AfterID: uuid.Nil, RowLimit: 1,
+	})
+	if err != nil {
+		return err
+	}
+	if len(remaining) > 0 {
+		// Overdue, dunning, or unconfirmed rows still require CatchUp.Verify:
+		// hand off that small remainder to CatchUpWorker rather than clearing
+		// stale_since prematurely.
+		if hadDeferred {
+			return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return v.DB.NewWithPgxTx(tx).QueueRiverJobNowTx(ctx, tx, CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
+			})
+		}
+		return nil
+	}
+	episode := *row.StaleSince
+	from, _ := latestEvidence(row)
+	start := episode
+	if from != nil {
+		start = *from
+	}
+	return v.completeCatchUp(ctx, mid.UUID(), psp, episode, start, now)
+}
+
+// settleHotWindowSubscriptions settles live imported subscriptions verified
+// during Phase 1 streaming bootstrap (status='unverified',
+// unverified_reason='awaiting_provider', provider_read_at IS NOT NULL) using
+// their hot-window recorded charges/declines and accepted ProviderTerms.
+// Returns the number of subscriptions actually transitioned and whether any
+// deferred rows were processed.
+func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, provider Provider, now time.Time) (int, bool, error) {
+	q := v.DB.Gen(ctx)
+	repo := subscriptions.NewSubscriptionRepo(v.DB)
+	lc := v.lifecycle()
+	hotCutoff := now.Add(-HotHistoryWindow)
+	settledCount := 0
+	hadDeferred := false
+	after := uuid.Nil
+	for {
+		ids, err := q.ListHotWindowUnsettledSubscriptions(ctx, gen.ListHotWindowUnsettledSubscriptionsParams{
+			MerchantID: mid.UUID(), PspID: psp, AfterID: after, RowLimit: hotWindowSettlePage,
+		})
+		if err != nil {
+			return settledCount, hadDeferred, err
+		}
+		if len(ids) == 0 {
+			return settledCount, hadDeferred, nil
+		}
+		after = ids[len(ids)-1]
+		chargesRows, err := q.ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{
+			MerchantID: mid.UUID(), SubscriptionIds: ids, Since: HistoryFloor,
+		})
+		if err != nil {
+			return settledCount, hadDeferred, err
+		}
+		termsRows, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{
+			MerchantID: mid.UUID(), SubscriptionIds: ids,
+		})
+		if err != nil {
+			return settledCount, hadDeferred, err
+		}
+		nextDue := make(map[uuid.UUID]time.Time, len(ids))
+		for _, tr := range termsRows {
+			if !tr.FromDueAt.IsZero() {
+				nextDue[tr.SubscriptionID] = tr.FromDueAt.UTC()
+			}
+		}
+		type chargeBounds struct {
+			approved *time.Time
+			declined *time.Time
+		}
+		charges := make(map[uuid.UUID]*chargeBounds, len(ids))
+		for _, c := range chargesRows {
+			if c.SubscriptionID == nil {
+				continue
+			}
+			subID := *c.SubscriptionID
+			b := charges[subID]
+			if b == nil {
+				b = &chargeBounds{}
+				charges[subID] = b
+			}
+			at := c.OccurredAt.UTC()
+			if c.Status == "succeeded" {
+				if b.approved == nil || at.After(*b.approved) {
+					b.approved = &at
+				}
+			} else {
+				if b.declined == nil || at.After(*b.declined) {
+					b.declined = &at
+				}
+			}
+		}
+
+		type pendingDecision struct {
+			sub      *models.Subscription
+			decision Decision
+			paidAt   *time.Time
+		}
+		var decisions []pendingDecision
+		var unconfirmed []uuid.UUID
+		cancels := 0
+		for _, id := range ids {
+			sub, err := repo.GetByID(ctx, id)
+			if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return settledCount, hadDeferred, err
+			}
+			if sub.Status != models.StatusUnverified || sub.CurrentPeriodEndsAt != nil || sub.ProviderReadAt == nil {
+				continue
+			}
+			hadDeferred = true
+			next, hasNext := nextDue[sub.ID]
+			if sub.ProviderTerms == nil || !hasNext {
+				unconfirmed = append(unconfirmed, sub.ID)
+				continue
+			}
+			cycle := billingCycle{sub.ProviderTerms.Hours, sub.ProviderTerms.Months}
+			if !cycle.known() && sub.PriceID != uuid.Nil {
+				if h, m, err := cycleOf(ctx, v.DB, sub); err == nil {
+					cycle = billingCycle{h, m}
+				}
+			}
+			b := charges[sub.ID]
+			var approved, declined *time.Time
+			if b != nil {
+				approved, declined = b.approved, b.declined
+			}
+			base := Decision{
+				ReadAt:           sub.ProviderReadAt.UTC(),
+				DecidedStatus:    string(sub.Status),
+				DecidedPeriodEnd: sub.CurrentPeriodEndsAt,
+			}
+			if !next.After(now) {
+				// Overdue schedule (next_bill_date <= now): settle directly if
+				// a hot-window decline proves the unpaid renewal; otherwise
+				// mark unconfirmed so CatchUp.Verify probes this small remainder.
+				if declined != nil && (approved == nil || declined.After(*approved)) {
+					due := next
+					last := approved
+					if last == nil {
+						last = sub.StartedAt
+					}
+					if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) {
+						base.Kind, base.Certainty, base.EvidenceAt, base.Reason = TransitionCancel, collection.CertaintyResumeCutoff, sub.ProviderReadAt.UTC(), reasonResumeCutoff
+						cancels++
+					} else {
+						base.Kind, base.ResumeDue, base.Reason = TransitionResume, &due, "hot_window_overdue_unpaid"
+					}
+					decisions = append(decisions, pendingDecision{sub: sub, decision: base})
+				} else {
+					unconfirmed = append(unconfirmed, sub.ID)
+				}
+				continue
+			}
+			switch {
+			case approved != nil && (declined == nil || !declined.After(*approved)):
+				paid := approved.UTC()
+				base.Kind, base.NewPeriodStart, base.NewPeriodEnd, base.Reason = TransitionFirstPeriod, &paid, &next, "hot_window_first_period"
+				decisions = append(decisions, pendingDecision{sub: sub, decision: base, paidAt: &paid})
+			case declined != nil:
+				if !cycle.known() {
+					unconfirmed = append(unconfirmed, sub.ID)
+					continue
+				}
+				start := cycle.add(next, -1)
+				if approved != nil && approved.After(start) {
+					start = approved.UTC()
+				}
+				due := start
+				if due.After(now) {
+					due = now
+				}
+				last := approved
+				if last == nil {
+					last = sub.StartedAt
+				}
+				if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) {
+					base.Kind, base.Certainty, base.EvidenceAt, base.Reason = TransitionCancel, collection.CertaintyResumeCutoff, sub.ProviderReadAt.UTC(), reasonResumeCutoff
+					cancels++
+				} else {
+					base.Kind, base.ResumeDue, base.Reason = TransitionResume, &due, "hot_window_unpaid"
+				}
+				decisions = append(decisions, pendingDecision{sub: sub, decision: base})
+			case cycle.known():
+				cycleStart := cycle.add(next, -1)
+				if !cycleStart.Before(hotCutoff) {
+					// Short cycle with no charges in the hot window: keep unverified.
+					unconfirmed = append(unconfirmed, sub.ID)
+					continue
+				}
+				if sub.StartedAt != nil && sub.StartedAt.After(cycleStart) && sub.StartedAt.Before(next) {
+					cycleStart = sub.StartedAt.UTC()
+				}
+				base.Kind, base.NewPeriodStart, base.NewPeriodEnd, base.Reason = TransitionFirstPeriod, &cycleStart, &next, "hot_window_long_cycle_first_period"
+				decisions = append(decisions, pendingDecision{sub: sub, decision: base, paidAt: &cycleStart})
+			default:
+				unconfirmed = append(unconfirmed, sub.ID)
+			}
+		}
+
+		applyCtx := GateCancelPass(ctx, v.DB, mid, provider, psp, cancels)
+		var settledIDs []uuid.UUID
+		var bookIDs []uuid.UUID
+		bookEvidence := map[uuid.UUID]PaidEvidence{}
+		for _, p := range decisions {
+			applied, err := ApplyDecision(applyCtx, v.DB, lc, p.sub, p.decision, now)
+			if err != nil {
+				v.Log.WarnContext(ctx, "psp history: could not settle hot-window subscription", "subscription_id", p.sub.ID, logx.Err(err))
+				continue
+			}
+			if applied {
+				settledIDs = append(settledIDs, p.sub.ID)
+				if p.paidAt != nil {
+					bookIDs = append(bookIDs, p.sub.ID)
+					bookEvidence[p.sub.ID] = PaidEvidence{Charged: p.paidAt}
+				}
+			}
+		}
+		if len(settledIDs) > 0 {
+			settledCount += len(settledIDs)
+			if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				txq := v.DB.NewWithPgxTx(tx).Gen(ctx)
+				if err := mrrhistory.Restate(ctx, txq, mid.UUID(), settledIDs, now); err != nil {
+					return err
+				}
+				return txq.SettlePSPReads(ctx, gen.SettlePSPReadsParams{MerchantID: mid.UUID(), Ids: settledIDs, FullRead: false})
+			}); err != nil {
+				return settledCount, hadDeferred, err
+			}
+		}
+		if len(bookIDs) > 0 {
+			if _, err := SettleBookAccess(ctx, v.DB, mid.UUID(), psp, bookIDs, bookEvidence, now); err != nil {
+				v.Log.WarnContext(ctx, "psp history: could not settle book access after hot window", "psp_id", psp, logx.Err(err))
+			}
+		}
+		if len(unconfirmed) > 0 {
+			if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				txq := v.DB.NewWithPgxTx(tx).Gen(ctx)
+				if _, err := subscriptionlog.Write(ctx, txq, mid.UUID(), unconfirmed, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+					return q.MarkSubscriptionsUnconfirmed(ctx, gen.MarkSubscriptionsUnconfirmedParams{MerchantID: mid.UUID(), Ids: unconfirmed, ReadAt: now})
+				}); err != nil {
+					return err
+				}
+				return txq.DeferPSPReads(ctx, gen.DeferPSPReadsParams{MerchantID: mid.UUID(), Ids: unconfirmed, ReadAt: now, DueAt: now.Add(time.Hour), FullRead: false})
+			}); err != nil {
+				return settledCount, hadDeferred, err
+			}
+		}
+		if len(ids) < hotWindowSettlePage {
+			return settledCount, hadDeferred, nil
+		}
+	}
 }
 
 // History marks (psp_refresh_watermarks event domains) and bounds shared by

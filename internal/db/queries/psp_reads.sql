@@ -135,8 +135,8 @@ WHERE u.merchant_id = settled.merchant_id AND u.subscription_id = settled.subscr
   AND settled.reasons <> '{}' AND NOT (u.reasons <@ settled.reasons);
 
 -- name: ListSubscriptionRails :many
--- The named subscriptions' rails and provider ids.
-SELECT id, rail, rail_subscription_id
+-- The named subscriptions' rails, statuses, provider ids, and completeness fields.
+SELECT id, rail, status, rail_subscription_id, started_at, ended_at, price_id
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id;

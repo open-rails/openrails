@@ -30630,6 +30630,10 @@
               }
             ]
           },
+          "history_known_from": {
+            "type": "string",
+            "format": "date-time"
+          },
           "catch_up": {
             "oneOf": [
               {
@@ -31179,6 +31183,10 @@
                 "type": "null"
               }
             ]
+          },
+          "history_known_from": {
+            "type": "string",
+            "format": "date-time"
           },
           "catch_up": {
             "oneOf": [

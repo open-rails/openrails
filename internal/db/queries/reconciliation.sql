@@ -543,11 +543,53 @@ ORDER BY 5, s.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListSubscriptionVaultRefs :many
-SELECT s.id, pm.rail_customer_ref
+SELECT s.id,
+       COALESCE(
+           NULLIF(btrim(pm.rail_customer_ref), ''),
+           NULLIF(btrim(pc.remote_customer_ref), ''),
+           sole_pm.rail_customer_ref
+       )::text AS rail_customer_ref
 FROM billing.subscriptions s
-LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
-JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id AND pm.id = COALESCE(s.payment_method_id, cu.default_payment_method_id)
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[]) AND s.deleted_at IS NULL;
+LEFT JOIN billing.customers cu
+  ON cu.merchant_id = s.merchant_id
+ AND cu.id = s.customer_id
+ AND s.payment_method_id IS NULL
+ AND s.price_id IS NOT NULL
+ AND s.card_subscription
+LEFT JOIN billing.payment_methods pm
+  ON pm.merchant_id = s.merchant_id
+ AND pm.id = COALESCE(s.payment_method_id, cu.default_payment_method_id)
+ AND (s.payment_method_id IS NOT NULL OR pm.psp_id = s.psp_id)
+LEFT JOIN billing.psp_customers pc
+  ON pc.merchant_id = s.merchant_id
+ AND pc.customer_id = s.customer_id
+ AND pc.psp_id = s.psp_id
+ AND s.payment_method_id IS NULL
+ AND NULLIF(btrim(pm.rail_customer_ref), '') IS NULL
+LEFT JOIN LATERAL (
+    SELECT COALESCE(
+        CASE WHEN count(DISTINCT btrim(m.rail_customer_ref)) FILTER (WHERE m.status <> 'removed') = 1
+             THEN min(btrim(m.rail_customer_ref)) FILTER (WHERE m.status <> 'removed') END,
+        CASE WHEN count(DISTINCT btrim(m.rail_customer_ref)) = 1
+             THEN min(btrim(m.rail_customer_ref)) END
+    ) AS rail_customer_ref
+    FROM billing.payment_methods m
+    WHERE m.merchant_id = s.merchant_id
+      AND m.customer_id = s.customer_id
+      AND m.psp_id = s.psp_id
+      AND m.rail_customer_ref IS NOT NULL
+      AND btrim(m.rail_customer_ref) <> ''
+) sole_pm ON s.payment_method_id IS NULL
+         AND NULLIF(btrim(pm.rail_customer_ref), '') IS NULL
+         AND NULLIF(btrim(pc.remote_customer_ref), '') IS NULL
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.id = ANY(sqlc.arg(ids)::uuid[])
+  AND s.deleted_at IS NULL
+  AND COALESCE(
+      NULLIF(btrim(pm.rail_customer_ref), ''),
+      NULLIF(btrim(pc.remote_customer_ref), ''),
+      sole_pm.rail_customer_ref
+  ) IS NOT NULL;
 
 -- The PSP's live provider schedules with no accepted terms: each landed
 -- without them (an import, an adoption) or whose terms a read did not prove

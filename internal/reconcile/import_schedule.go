@@ -69,7 +69,7 @@ func ResolveImportedSchedule(ctx context.Context, d *db.DB, reg *rails.Registry,
 	if err := q.SetImportScheduleResolved(ctx, gen.SetImportScheduleResolvedParams{MerchantID: merchantID, ObjectID: subscriptionID, ProviderRef: scheduleID}); err != nil {
 		return err
 	}
-	_, err = QueueImportReads(ctx, d, reg, merchantID, []uuid.UUID{subscriptionID}, now)
+	_, err = queueImportReads(ctx, d, reg, merchantID, []uuid.UUID{subscriptionID}, now, true)
 	return err
 }
 

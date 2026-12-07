@@ -1802,6 +1802,7 @@ func diffPaymentMethods(provider Provider, local *LocalState, ridx *remoteIndex,
 			Apply: &ApplyAction{AdoptPaymentMethod: &AdoptPaymentMethodAction{
 				PaymentMethodID: pm.ID,
 				Card:            remoteCard,
+				FillMissingOnly: !last4Differs && !expDiffers,
 			}},
 		})
 	}

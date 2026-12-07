@@ -48,7 +48,7 @@ func settleReadBookAccess(ctx context.Context, d *db.DB, merchantID, psp uuid.UU
 	evidence := map[uuid.UUID]PaidEvidence{}
 	for _, sub := range subs {
 		r := reads[sub.ID]
-		if !settled[sub.ID] || r == nil || r.Unheld || r.Snapshot == nil {
+		if !settled[sub.ID] || r == nil || r.Unheld || r.Snapshot == nil || r.TransactionsDeferred {
 			continue
 		}
 		ids = append(ids, sub.ID)

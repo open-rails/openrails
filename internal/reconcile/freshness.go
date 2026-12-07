@@ -244,6 +244,10 @@ func KnownThroughs(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.
 // PSPFreshnessOf is a PSP's known-through at now from its evidence.
 func PSPFreshnessOf(row gen.ListPSPFreshnessRow, now time.Time) billing.PSPFreshness {
 	f := billing.PSPFreshness{LastReadAt: row.ReadAt, FailingSince: row.FailingSince, StaleSince: row.StaleSince, HasData: row.HasData, Awaiting: []billing.PSPAwaiting{}}
+	if row.HistoryKnownFrom != nil {
+		at := row.HistoryKnownFrom.UTC()
+		f.HistoryKnownFrom = &at
+	}
 	if len(row.CatchUp) > 0 {
 		var c billing.PSPCatchUp
 		if json.Unmarshal(row.CatchUp, &c) == nil {
