@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/mirror"
+	"github.com/open-rails/openrails/network"
 )
 
 const (
@@ -74,6 +75,20 @@ func (shippingCalculatorStub) Quote(context.Context, billing.ShippingQuoteReques
 	return billing.ShippingQuoteResult{}, nil
 }
 
+type networkVaultStub struct{}
+
+func (networkVaultStub) Namespace() string { return "stub" }
+func (networkVaultStub) AuthorizeCheckout(context.Context, network.AuthorizeCheckoutRequest) (network.AuthorizeCheckoutResult, error) {
+	return network.AuthorizeCheckoutResult{}, nil
+}
+func (networkVaultStub) RemoveMethod(context.Context, network.RemoveMethodRequest) error { return nil }
+
+type networkTermsStub struct{}
+
+func (networkTermsStub) Accepted(context.Context, network.Actor, string) (bool, error) {
+	return true, nil
+}
+
 // Every Deps field reaches the engine, and the host's hooks see every field
 // the engine hands them.
 func TestEngineDepsCopiesEveryField(t *testing.T) {
@@ -90,6 +105,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 		TaxCalculator:           taxCalculatorStub{},
 		DeploymentConfigPins:    map[string]string{"pci_compliance": "env"},
 		ShippingCalculator:      shippingCalculatorStub{},
+		Network:                 NetworkDeps{Auth: struct{ auth.Authenticator }{}, Vault: networkVaultStub{}, Terms: networkTermsStub{}},
 		StripeTransport:         http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
 		Clock: clockwork.NewFakeClock(), Meter: noop.NewMeterProvider(),
 		ProviderEndpoints: ProviderEndpoints{NMIGatewayURL: "http://127.0.0.1:1", StripeAPIURL: "http://127.0.0.1:2", SolanaRPCURL: "http://127.0.0.1:3",

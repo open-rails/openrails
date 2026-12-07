@@ -237,13 +237,23 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	if err == nil {
 		err = merchantconfig.CheckCheckoutFallbackPSPs(settings.Config.CheckoutFallbacks, set.DeclaredPSPKeys())
 	}
+	if err == nil && settings.Config.CustomerAccountMode == billing.CustomerAccountModeShared && !r.NetworkEnabled() {
+		err = fmt.Errorf("customer_account_mode %q requires deployment network.enabled: true", billing.CustomerAccountModeShared)
+	}
 	if err != nil {
 		return reject("settings: " + err.Error()), nil
 	}
 	zoneKnown := true
 	err = r.DB.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		if err := q.SetMerchantCustomerAccountMode(ctx, gen.SetMerchantCustomerAccountModeParams{
+			ID:                  id.UUID(),
+			CustomerAccountMode: string(settings.Config.CustomerAccountMode),
+		}); err != nil {
+			return err
+		}
 		var err error
-		zoneKnown, err = recordAccountingZone(ctx, r.Log, gen.New(tx), id, settings.Config.AccountingTimezone)
+		zoneKnown, err = recordAccountingZone(ctx, r.Log, q, id, settings.Config.AccountingTimezone)
 		return err
 	})
 	if err != nil {
@@ -402,6 +412,7 @@ func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 		return
 	}
 	svc.Changed = r.MerchantChanged
+	svc.Retired = r.OnMerchantRetired
 	if r.Rails != nil {
 		svc.WithRails(r.Rails)
 	}

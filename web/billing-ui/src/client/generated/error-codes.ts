@@ -99,6 +99,11 @@ export type OpenRailsErrorCode =
   | "metered_price_overlap"
   | "method_not_allowed"
   | "metrics_query_invalid"
+  | "network_checkout_not_enabled"
+  | "network_profile_deleting"
+  | "network_profile_unclaimed"
+  | "network_terms_required"
+  | "network_vault_unavailable"
   | "pay_url_attempts_exhausted"
   | "pay_url_expired"
   | "pay_url_not_found"
@@ -319,6 +324,11 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   metered_price_overlap: { status: 409, type: "invalid_request_error", meaning: "A customer could hold two metered prices on one meter: plans that price a meter share one tier group at distinct tier ranks, and one product outside any tier group may price it." },
   method_not_allowed: { status: 405, type: "invalid_request_error", meaning: "The path exists but not for this method; Allow lists its methods." },
   metrics_query_invalid: { status: 400, type: "invalid_request_error", meaning: "The metrics query is invalid; metadata.errors lists why." },
+  network_checkout_not_enabled: { status: 403, type: "authorization_error", meaning: "The merchant has not opted into shared customer accounts (customer_account_mode = shared) for network checkout." },
+  network_profile_deleting: { status: 409, type: "invalid_request_error", meaning: "The network profile is currently being deleted." },
+  network_profile_unclaimed: { status: 403, type: "authorization_error", meaning: "This network operation requires a claimed profile with a verified subject." },
+  network_terms_required: { status: 403, type: "authorization_error", meaning: "The actor must accept the required network terms version before continuing." },
+  network_vault_unavailable: { status: 503, type: "api_error", meaning: "Network card vault operations require a configured VaultProvider." },
   pay_url_attempts_exhausted: { status: 409, type: "invalid_request_error", meaning: "The pay URL took its most card attempts; the merchant creates a new invoice." },
   pay_url_expired: { status: 410, type: "invalid_request_error", meaning: "The pay URL expired; the merchant creates a new invoice." },
   pay_url_not_found: { status: 404, type: "invalid_request_error", meaning: "The pay URL is unknown or no longer valid." },

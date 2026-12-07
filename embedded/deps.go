@@ -12,6 +12,7 @@ import (
 	vaultapi "github.com/hashicorp/vault/api"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
+	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/helpers/notify"
@@ -24,7 +25,23 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/network"
 )
+
+// NetworkDeps supplies the vendor-neutral ports required when
+// Config.Network.Enabled is true. All fields are ignored when Network is
+// disabled.
+type NetworkDeps struct {
+	// Auth authenticates network profile callers on /v1/network/* routes.
+	// Required when Config.Network.Enabled is true.
+	Auth auth.Authenticator
+	// Vault abstracts cross-merchant payment-method custody and merchant-scoped
+	// checkout authorization. Required to save or charge network payment methods.
+	Vault network.VaultProvider
+	// Terms optionally verifies terms acceptance before linking a profile or
+	// saving a network payment method.
+	Terms network.TermsGate
+}
 
 // Deps is everything an embedded engine reaches outside its own process:
 // connections, credentials and test seams. Config is plain data. The host
@@ -138,6 +155,10 @@ type Deps struct {
 	// shipping.mode = "external". Nil falls back to ShippingSettings.Webhook
 	// when configured, or disables external shipping calculation otherwise.
 	ShippingCalculator billing.ShippingCalculator
+
+	// Network supplies the vendor-neutral auth, vault, and terms ports used
+	// when Config.Network.Enabled is true. Ignored when Network is disabled.
+	Network NetworkDeps
 
 	// Test seams, refused beside a live PSP. StripeTransport and
 	// NMITransport replace the provider wires; FXTransport replaces the FX
@@ -281,6 +302,11 @@ func engineDeps(deps Deps) engine.Deps {
 			TaxCalculator:        deps.TaxCalculator,
 			DeploymentConfigPins: config.ParsePins(deps.DeploymentConfigPins),
 			ShippingCalculator:   deps.ShippingCalculator,
+			Network: app.NetworkOptions{
+				Auth:  deps.Network.Auth,
+				Vault: deps.Network.Vault,
+				Terms: deps.Network.Terms,
+			},
 		},
 		CheckoutAssets: deps.CheckoutAssets,
 	}

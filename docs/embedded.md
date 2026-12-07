@@ -122,6 +122,7 @@ an optional section is on once set.
 | `Vault` | `KVMount` (merchant configuration in Vault), `ScopePrefix` (default `openrails`), `TransitMount` (Solana signing, default `transit`). The client is `Deps.Vault`, which turns it on. |
 | `CardVault`, `HyperSwitch` | The hosted card vault a PSP can store its cards in (`card_vault: platform`) and HyperSwitch ([custody](client.md#merchant-configuration-and-psps)). |
 | `Solana` | The deployment's crankers: they publish plans and pull renewals. Without one, Solana rebilling is off. |
+| `Network` | `billing.NetworkConfig`: `Enabled` (default `false`) and `Schema` (default `<database.schema>_network`). Off by default; when `true`, migrates the sibling network schema, mounts `/v1/network/*`, and enables `customer_account_mode: "shared"` merchants. |
 | `ReadCache` | Overrides how long a handle serves catalog and configuration reads from memory ([caching](client.md#caching)); code only. |
 
 How much OpenRails writes to a merchant's providers and whether its destructive actions run are the merchant's controls, kept in the database: `openrails merchant writes` and `merchant destructive`, run with the engine's database and schema, change them ([merchant controls](standalone.md#merchant-controls)).
@@ -150,6 +151,8 @@ and closes none.
 | `DeploymentNotifications` | Where the deployment's own incidents, and merchants' incidents only it can fix, are told: the inbox producer and its operators' user IDs ([customer notices](#customer-notices)). |
 | `Meter` | An OpenTelemetry `metric.MeterProvider` for the deployment's operator: `openrails.signals`, each counted signal's occurrences by `signal`, and `openrails.incidents.open`, open incidents by `type` and `severity` ([signals](architecture/incidents.md#signals-and-rules)). No instrument names a merchant, PSP or customer. Nil reports nothing. |
 | `TaxCalculator` | Optional `billing.TaxCalculator` for merchants configured with `tax.mode: "external"` (for example, wrapping Stripe Tax, Avalara, or Anrok). OpenRails calls `Calculate` synchronously during preview/checkout/invoice/renewal pricing with a bounded timeout and `fallback_on_error` policy, and invokes `Commit` and `Reverse` asynchronously through durable River jobs after invoice finalization, credit notes, and settled refunds. Nil is valid for `none` and `manual` tax modes. |
+| `ShippingCalculator` | Optional `billing.ShippingCalculator` for merchants configured with `shipping.mode: "external"`. |
+| `Network` | `embedded.NetworkDeps` (`Auth`, `Vault`, `Terms`) for opt-in deployment-global customer profiles when `Config.Network.Enabled` is `true` (`Auth` is required when enabled; ignored when disabled). |
 | `CheckoutAssets` | The built payment page (`web/pay`) as an `fs.FS`. |
 | `StripeTransport`, `NMITransport`, `BasisTheoryTransport`, `FXTransport`, `Clock` | Test seams; refused beside a live PSP. |
 | `ProviderEndpoints` | Test seam: loopback fakes the provider clients reach instead of NMI, Stripe, Solana RPC and CCBill DataLink, and extra CCBill webhook source CIDRs for accounts that move no money. Each URL's host is a loopback IP literal; refused beside a live PSP. |

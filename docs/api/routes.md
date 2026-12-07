@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (271), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (288), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -350,3 +350,27 @@ Inbound provider callbacks.
 |---|---|---|---|---|---|---|
 | POST | `/v1/webhooks/{rail}/{account_id}` | provider_signature | — | `application/json` | 200 `WebhookReceipt` |  |
 | POST | `/v1/webhooks/{rail}/{account_id}/{token}` | provider_signature | — | `application/json` | 200 `WebhookReceipt` |  |
+
+## Network profiles (`/v1/network`)
+
+Opt-in deployment-global customer profiles (Shop Pay model), saved addresses, vaulted cards, merchant links, and 1-click checkout. Mounted only when `network.enabled` is true.
+
+| Method | Path | Tier | Permission | Request | Response | Notes |
+|---|---|---|---|---|---|---|
+| GET | `/v1/network/profile` | network | — | — | 200 `NetworkProfile` | when `network` |
+| PATCH | `/v1/network/profile` | network | — | `UpdateNetworkProfileParams` | 200 `NetworkProfile` | when `network` |
+| DELETE | `/v1/network/profile` | network | — | — | 200 `DeleteResult` | when `network`; sensitive |
+| GET | `/v1/network/addresses` | network | — | — | 200 `NetworkAddressList` | when `network` |
+| POST | `/v1/network/addresses` | network | — | `CreateNetworkAddressParams` | 201 `NetworkAddress` | when `network` |
+| GET | `/v1/network/addresses/{address_id}` | network | — | — | 200 `NetworkAddress` | when `network` |
+| PATCH | `/v1/network/addresses/{address_id}` | network | — | `UpdateNetworkAddressParams` | 200 `NetworkAddress` | when `network` |
+| DELETE | `/v1/network/addresses/{address_id}` | network | — | — | 200 `DeleteResult` | when `network` |
+| PUT | `/v1/network/addresses/{address_id}/default` | network | — | — | 200 `NetworkAddress` | when `network` |
+| GET | `/v1/network/payment-methods` | network | — | — | 200 `NetworkPaymentMethodList` | when `network` |
+| POST | `/v1/network/payment-methods` | network | — | `SaveNetworkPaymentMethodParams` | 201 `NetworkPaymentMethod` | when `network` |
+| DELETE | `/v1/network/payment-methods/{payment_method_id}` | network | — | — | 200 `NetworkPaymentMethod` | when `network` |
+| PUT | `/v1/network/payment-methods/{payment_method_id}/default` | network | — | — | 200 `NetworkPaymentMethod` | when `network` |
+| GET | `/v1/network/links` | network | — | — | 200 `NetworkLinkList` | when `network` |
+| DELETE | `/v1/network/links/{link_id}` | network | — | — | 200 `NetworkCustomerLink` | when `network` |
+| POST | `/v1/network/checkout-sessions/{checkout_session_id}/prepare` | network | — | `PrepareNetworkCheckoutParams` | 200 `PrepareNetworkCheckoutResponse` | when `network` |
+| POST | `/v1/network/checkout-sessions/{checkout_session_id}/pay` | network | — | `PayNetworkCheckoutParams` | 200 `PayNetworkCheckoutResponse` | when `network`; `Idempotency-Key` |

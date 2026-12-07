@@ -157,6 +157,12 @@ func loadPublicMerchant(r *httprequest.Request, mid billing.MerchantID) (billing
 		return billing.PublicMerchant{}, nil, billing.BillingFieldSettings{}, false
 	}
 	who := billing.PublicMerchant{DisplayName: name, EmbedOrigins: merchantconfig.EmbedOrigins(settings)}
+	if r.State != nil && r.State.NetworkEnabled() {
+		if mode := billing.CustomerAccountMode(strings.ToLower(strings.TrimSpace(string(settings.CustomerAccountMode)))); mode == billing.CustomerAccountModeShared {
+			who.NetworkEnabled = true
+			who.CustomerAccountMode = billing.CustomerAccountModeShared
+		}
+	}
 	if p := settings.Profile; p != nil {
 		who.LogoURL, who.SupportURL = httpsURL(p.LogoURL), httpsURL(p.SupportURL)
 		who.TermsURL, who.PrivacyURL = httpsURL(p.TermsURL), httpsURL(p.PrivacyURL)

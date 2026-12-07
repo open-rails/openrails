@@ -640,6 +640,9 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 		s.config.Forget(id)
 	}
 	s.changed(id)
+	if err := s.retired(ctx, id); err != nil && s.Log != nil {
+		s.Log.WarnContext(ctx, "merchants: post-purge retirement hook failed", "merchant_id", id.String(), "error", err)
+	}
 	// The event store forgets the merchant's usage; what posted stays. A
 	// deletion the store does not take now is the queued job's to retry.
 	if store != nil {

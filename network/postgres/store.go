@@ -42,6 +42,8 @@ type Store struct {
 	nowFn       func() time.Time
 }
 
+var _ network.Store = (*Store)(nil)
+
 // NewStore builds a Store over a host-owned PostgreSQL pool.
 func NewStore(pool *pgxpool.Pool, opts Options) (*Store, error) {
 	if pool == nil {
@@ -447,6 +449,37 @@ func (s *Store) ListAddresses(ctx context.Context, profileID network.ProfileID) 
 		Items:            items,
 		DefaultAddressID: p.DefaultAddressID,
 	}, nil
+}
+
+// GetAddress returns one saved address owned by a claimed profile.
+func (s *Store) GetAddress(ctx context.Context, profileID network.ProfileID, addressID network.AddressID) (network.Address, error) {
+	if profileID.IsZero() || addressID.IsZero() {
+		return network.Address{}, fmt.Errorf("%w: profile_id and address_id are required", network.ErrInvalid)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return network.Address{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := s.requireClaimedProfileTx(ctx, tx, profileID, false); err != nil {
+		return network.Address{}, err
+	}
+	addr, err := scanAddress(tx.QueryRow(ctx, s.q(`
+		SELECT `+addressColumns+`
+		FROM {{schema}}.addresses
+		WHERE profile_id = $1 AND id = $2
+	`), profileID.UUID(), addressID.UUID()))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return network.Address{}, network.ErrNotFound
+	}
+	if err != nil {
+		return network.Address{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return network.Address{}, err
+	}
+	return addr, nil
 }
 
 // CreateAddress saves a validated address on a claimed profile. The first
@@ -1358,6 +1391,22 @@ func (s *Store) GetActiveLink(ctx context.Context, profileID network.ProfileID, 
 		FROM {{schema}}.customer_links
 		WHERE profile_id = $1 AND merchant_id = $2 AND status = 'active'
 	`), profileID.UUID(), merchantID.UUID()))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return network.CustomerLink{}, network.ErrNotFound
+	}
+	return link, err
+}
+
+// GetLink returns a single link owned by profileID.
+func (s *Store) GetLink(ctx context.Context, profileID network.ProfileID, linkID network.LinkID) (network.CustomerLink, error) {
+	if profileID.IsZero() || linkID.IsZero() {
+		return network.CustomerLink{}, fmt.Errorf("%w: profile_id and link_id are required", network.ErrInvalid)
+	}
+	link, err := scanCustomerLink(s.pool.QueryRow(ctx, s.q(`
+		SELECT `+customerLinkColumns+`
+		FROM {{schema}}.customer_links
+		WHERE profile_id = $1 AND id = $2
+	`), profileID.UUID(), linkID.UUID()))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return network.CustomerLink{}, network.ErrNotFound
 	}

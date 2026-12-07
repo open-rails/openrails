@@ -80,6 +80,9 @@ func (s *Assembler) NewRoutes(opts Options) *router.Table {
 		Auth:           s.Auth,
 		ProviderRoutes: &providerRoutes,
 	})
+	if s.Runtime != nil && s.Runtime.NetworkEnabled() {
+		httproutes.RegisterNetworkRoutes(router.NewMuxRecorded(mux, "/v1/network", s.Runtime, recordBrowser), s.Runtime)
+	}
 	if httproutes.StaffGroups(opts.Groups) || opts.Groups.Programmatic {
 		httproutes.RegisterStaffRoutes(s.Log, router.NewMux(mux, "/v1", s.Runtime), s.Runtime, httproutes.Options{
 			Auth:         s.Auth,

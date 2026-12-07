@@ -80,6 +80,8 @@ type Env struct {
 	Runtime *app.Runtime
 	// Customers gates ordinary customer routes.
 	Customers billingauth.Authenticator
+	// NetworkAuth gates opt-in /v1/network/* routes when Config.Network.Enabled is true.
+	NetworkAuth billingauth.Authenticator
 	// resolveCustomer is a host-authorized existing customer mapping. It never
 	// changes the verified source identity or calls native-network admission.
 	resolveCustomer         func(*http.Request, billingauth.Verified) (config.CustomerBinding, error)
@@ -150,6 +152,8 @@ func (e *Env) enabled(f Feature) bool {
 		return e.providers.StripePortal
 	case FeatureMerchantConfigManages:
 		return rt.MerchantConfigManageable()
+	case FeatureNetwork:
+		return rt != nil && rt.NetworkEnabled()
 	}
 	panic("routes: unknown feature " + string(f))
 }
@@ -235,6 +239,8 @@ func (e *Env) gates(route Route) []router.Middleware {
 			mw = append(mw, e.AdminLimiter.AdminRateLimitMW(route.Limit))
 		}
 		mw = append(mw, conn...)
+	case AuthNetwork:
+		mw = append(e.networkGates(route), e.cardAttack(route)...)
 	default:
 		panic(MountError{Route: route.Key(), Reason: "declares no auth tier"})
 	}
@@ -517,6 +523,18 @@ func customerEnv(rt *app.Runtime, m CustomerMount) *Env {
 // customer.
 func RegisterCustomerRoutes(rr *router.Router, rt *app.Runtime, m CustomerMount) {
 	customerEnv(rt, m).mount(rr, "/v1/me", in(Customer))
+}
+
+// RegisterNetworkRoutes mounts the opt-in deployment-global customer profile
+// surface under /v1/network ONLY when rt.NetworkEnabled() is true. When
+// network profiles are disabled (the default), nothing is mounted.
+func RegisterNetworkRoutes(rr *router.Router, rt *app.Runtime) {
+	if rt == nil || !rt.NetworkEnabled() {
+		return
+	}
+	env := newEnv(rt.Log, rt, Options{})
+	env.NetworkAuth = rt.NetworkAuth
+	env.mount(rr, "/v1/network", in(Network))
 }
 
 // admitCustomer pins the customer to its verified issuer without hosted account enrollment.

@@ -60,7 +60,10 @@ func newPaymentPage(rt *app.Runtime, origin string, assets fs.FS, issuers []stri
 		return "", nil, err
 	}
 	mux := &router.Table{Log: rt.Log}
-	httproutes.RegisterPaymentPageRoutes(router.NewMux(mux, "", rt), rt, httproutes.Options{Capabilities: &billing.Capabilities{RouteGroups: map[string]bool{}, Features: map[string]bool{}}})
+	httproutes.RegisterPaymentPageRoutes(router.NewMux(mux, "", rt), rt, httproutes.Options{Capabilities: &billing.Capabilities{RouteGroups: map[string]bool{}, Features: map[string]bool{"network": rt.NetworkEnabled()}}})
+	if rt.NetworkEnabled() {
+		httproutes.RegisterNetworkRoutes(router.NewMux(mux, "/v1/network", rt), rt)
+	}
 	store := paymentpage.NewStore(rt.DB)
 	var settings db.MerchantConfig
 	if rt.Merchants != nil {

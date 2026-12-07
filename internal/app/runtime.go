@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/vaultconn"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/authkit/auth"
 	riverhelpers "github.com/open-rails/helpers/river"
 	redis "github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
@@ -74,6 +75,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/signals"
+	"github.com/open-rails/openrails/network"
 )
 
 // Runtime aggregates infrastructure clients and application services.
@@ -201,6 +203,12 @@ type Runtime struct {
 	TaxCalculator billing.TaxCalculator
 	// ShippingCalculator is the host-supplied external shipping engine (Deps.ShippingCalculator).
 	ShippingCalculator billing.ShippingCalculator
+	// Network is the opt-in deployment-global customer profile service; nil
+	// whenever Config.Network.Enabled is false.
+	Network *network.Service
+	// NetworkAuth authenticates callers on /v1/network/* routes when
+	// Config.Network.Enabled is true; nil when disabled.
+	NetworkAuth auth.Authenticator
 	// CustodianTransports holds optional test HTTP transports for custodian
 	// adapters wired by the composition root.
 	CustodianTransports custodians.Transports

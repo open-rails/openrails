@@ -28,6 +28,7 @@ migration 0024_customer_addresses.up.sql sha256:b985ed079081940dc8e5a3a4c5978978
 migration 0025_drop_webhook_endpoints_contract.up.sql sha256:08d53d7d9dd145916c0c6c79875dc2e8a324511d85c26cd61f8ed913960472f7
 migration 0026_shipping_rates_and_calculator.up.sql sha256:d2dc9e5ad1f4dd93f0e92e990f7d1d900b508b231d97724b9c989ecd3ad2d13e
 migration 0027_checkout_shipping_and_prelogin.up.sql sha256:9ed7850402e63288bae9301db5e5398b60d2eb2fae63b3a6ed87046e9cd6d82a
+migration 0028_merchant_customer_account_mode.up.sql sha256:2e4a25723ec2cffac1ad978c393c7fdbbbfada57ad98bc053fac963d80014e70
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1694,9 +1695,11 @@ table billing.merchants
   column cancel_window_started_at timestamp with time zone
   column cancels_in_window integer NOT NULL DEFAULT 0
   column allowances_folded_through timestamp with time zone
+  column customer_account_mode text NOT NULL DEFAULT 'isolated'::text
   constraint merchants_cancels_in_window_check CHECK ((cancels_in_window >= 0))
   constraint merchants_catalog_revision_check CHECK ((catalog_revision >= 0))
   constraint merchants_catalog_source_check CHECK ((catalog_source = ANY (ARRAY['file'::text, 'dashboard'::text])))
+  constraint merchants_customer_account_mode_check CHECK ((customer_account_mode = ANY (ARRAY['isolated'::text, 'shared'::text])))
   constraint merchants_permission_group_deleted_check CHECK (((permission_group_deleted_at IS NULL) OR ((deleted_at IS NOT NULL) AND (permission_group_id IS NOT NULL))))
   constraint merchants_pkey PRIMARY KEY (id)
   constraint merchants_status_check CHECK ((status = ANY (ARRAY['active'::text, 'deleted'::text])))

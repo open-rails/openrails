@@ -240,6 +240,19 @@ func validate(cfg *billing.Config, deps Deps) ([]billing.MerchantDeclaration, []
 	if err := validRiverSchema(config.RiverSchemaName(cfg)); err != nil {
 		return nil, nil, err
 	}
+	if err := config.ValidateNetwork(cfg.Network, cfg.Database); err != nil {
+		return nil, nil, fmt.Errorf("openrails: %w", err)
+	}
+	if cfg.Network.Enabled && httproutes.IsNilAuth(deps.Network.Auth) {
+		return nil, nil, fmt.Errorf("openrails: Config.Network.Enabled requires Deps.Network.Auth")
+	}
+	if !cfg.Network.Enabled {
+		for _, m := range declarations {
+			if billing.CustomerAccountMode(strings.ToLower(strings.TrimSpace(string(m.CustomerAccountMode)))) == billing.CustomerAccountModeShared {
+				return nil, nil, fmt.Errorf("openrails: merchant %q sets customer_account_mode %q, which requires Config.Network.Enabled: true", m.Slug, billing.CustomerAccountModeShared)
+			}
+		}
+	}
 	if err := deps.ProviderEndpoints.Validate(); err != nil {
 		return nil, nil, fmt.Errorf("openrails: Deps.ProviderEndpoints: %w", err)
 	}

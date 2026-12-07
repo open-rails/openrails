@@ -86,6 +86,8 @@ type Merchant struct {
 	Slug        string         `json:"slug"`
 	DisplayName *string        `json:"display_name"`
 	Status      MerchantStatus `json:"status"`
+	// CustomerAccountMode is isolated (default) or shared.
+	CustomerAccountMode CustomerAccountMode `json:"customer_account_mode,omitempty"`
 	// RailsArmed is the distinct rails of its live PSPs, as declared.
 	RailsArmed    []Rail     `json:"rails_armed"`
 	LastPaymentAt *time.Time `json:"last_payment_at"`

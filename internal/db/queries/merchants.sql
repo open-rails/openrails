@@ -57,3 +57,14 @@ SELECT pg_advisory_lock(sqlc.arg(lock_key)::bigint);
 
 -- name: TryLockMerchantCreator :one
 SELECT pg_try_advisory_xact_lock(hashtextextended('openrails.merchant_creation:' || sqlc.arg(owner_user_id)::text, 0));
+
+-- name: GetMerchantCustomerAccountMode :one
+SELECT customer_account_mode
+FROM billing.merchants
+WHERE id = sqlc.arg(id)::uuid AND deleted_at IS NULL;
+
+-- name: SetMerchantCustomerAccountMode :exec
+UPDATE billing.merchants
+SET customer_account_mode = sqlc.arg(customer_account_mode)::text,
+    updated_at = now()
+WHERE id = sqlc.arg(id)::uuid;
