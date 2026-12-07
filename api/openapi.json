@@ -38638,6 +38638,7 @@
             "enum": [
               "anrok",
               "http",
+              "numeral",
               "sphere"
             ]
           },
@@ -40914,6 +40915,7 @@
             "enum": [
               "anrok",
               "http",
+              "numeral",
               "sphere"
             ]
           },

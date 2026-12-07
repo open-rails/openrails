@@ -49,6 +49,9 @@ type Descriptor struct {
 	// ValidateSettings optionally runs driver-specific setting validation
 	// (such as URL syntax/SSRF checks) beyond basic type/presence checks.
 	ValidateSettings func(settings map[string]any) error
+	// ValidateSecrets optionally validates secret values against the configured
+	// environment (such as enforcing API key prefixes without echoing secrets).
+	ValidateSecrets func(environment string, secrets map[string]string) error
 }
 
 // SettingNames returns the sorted list of declared setting keys.

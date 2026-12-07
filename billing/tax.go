@@ -135,6 +135,9 @@ const (
 	// TaxProviderAnrok delegates Calculate, Commit, and Reverse to Anrok's
 	// Seller Transactions API.
 	TaxProviderAnrok TaxProviderKind = "anrok"
+	// TaxProviderNumeral delegates Calculate, Commit, and Reverse to Numeral's
+	// tax calculation and compliance API.
+	TaxProviderNumeral TaxProviderKind = "numeral"
 )
 
 // TaxProviderConfig is one merchant-declared external tax provider account

@@ -351,18 +351,30 @@ func readSanitizedError(r io.Reader) (code, msg string) {
 		Error   any    `json:"error"`
 		Code    string `json:"code"`
 		Message string `json:"message"`
+		Detail  string `json:"detail"`
 	}
 	if json.Unmarshal(limited, &env) != nil {
 		return "", ""
 	}
 	code = sanitizeToken(env.Code, 64)
 	msg = sanitizeToken(env.Message, maxErrorMessageLen)
-	if m, ok := env.Error.(map[string]any); ok {
-		if c, ok := m["code"].(string); ok && code == "" {
+	if msg == "" && env.Detail != "" {
+		msg = sanitizeToken(env.Detail, maxErrorMessageLen)
+	}
+	switch e := env.Error.(type) {
+	case string:
+		if msg == "" {
+			msg = sanitizeToken(e, maxErrorMessageLen)
+		}
+	case map[string]any:
+		if c, ok := e["code"].(string); ok && code == "" {
 			code = sanitizeToken(c, 64)
 		}
-		if s, ok := m["message"].(string); ok && msg == "" {
+		if s, ok := e["message"].(string); ok && msg == "" {
 			msg = sanitizeToken(s, maxErrorMessageLen)
+		}
+		if d, ok := e["detail"].(string); ok && msg == "" {
+			msg = sanitizeToken(d, maxErrorMessageLen)
 		}
 	}
 	return code, msg

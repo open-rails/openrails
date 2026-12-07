@@ -4,10 +4,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 )
 
 func TestTaxMoneyFormatterSOLHeaderReconciliation(t *testing.T) {
@@ -41,4 +43,51 @@ func TestTaxMoneyFormatterSOLHeaderReconciliation(t *testing.T) {
 	voidTax := f.native(taxRaw)
 	voidAmount := voidSub + voidTax
 	require.Equal(t, reconciledTotal, voidAmount)
+}
+
+func TestBuildCreditNoteReversalLinesUsesOriginalInvoiceLinePosition(t *testing.T) {
+	invLineID := uuid.New()
+	prodID := uuid.New()
+	qty := int32(1)
+	invLineByID := map[uuid.UUID]gen.BillingInvoiceLine{
+		invLineID: {
+			ID:        invLineID,
+			Position:  2,
+			ProductID: &prodID,
+		},
+	}
+	prodInfo := map[uuid.UUID]taxProductMeta{
+		prodID: {key: "addon_pro", taxCode: "txcd_10103001"},
+	}
+	cnLines := []gen.BillingCreditNoteLine{
+		{
+			Position:      0,
+			InvoiceLineID: &invLineID,
+			Description:   "Addon Pro credit",
+			Quantity:      &qty,
+			Amount:        25_000_000, // $25.00 in USD native micro-units
+			TaxAmount:     2_000_000,  // $2.00
+		},
+		{
+			Position:    1,
+			Description: "Goodwill adjustment",
+			Quantity:    &qty,
+			Amount:      5_000_000,
+			TaxAmount:   0,
+		},
+	}
+
+	formatter := newTaxMoneyFormatter("USD", nil)
+	lines := buildCreditNoteReversalLines(cnLines, invLineByID, prodInfo, formatter)
+	require.NoError(t, formatter.err)
+	require.Len(t, lines, 2)
+	// First credit-note line references invoice line at position 2 -> must preserve original position 2.
+	require.Equal(t, 2, lines[0].Position)
+	require.Equal(t, "addon_pro", lines[0].ProductKey)
+	require.Equal(t, "txcd_10103001", lines[0].TaxCode)
+	require.Equal(t, catalog.Decimal("25"), lines[0].Subtotal)
+	require.Equal(t, catalog.Decimal("2"), lines[0].TaxAmount)
+	// Standalone credit-note line without invoice_line_id retains credit-note position 1.
+	require.Equal(t, 1, lines[1].Position)
+	require.Nil(t, lines[1].InvoiceLineID)
 }

@@ -697,34 +697,7 @@ func (w *TaxReverseWorker) Work(ctx context.Context, job *river.Job[jobargs.TaxR
 		req.TaxAmount = formatter.amount(cn.TaxAmount)
 		req.TaxInclusiveAmount = formatter.amount(cn.TaxInclusiveAmount)
 		req.ReversedAt = cn.IssuedAt.UTC()
-		req.Lines = make([]billing.TaxReversalLine, 0, len(loaded.cnLines))
-		for _, cl := range loaded.cnLines {
-			qty := 1
-			if cl.Quantity != nil && *cl.Quantity > 0 {
-				qty = int(*cl.Quantity)
-			}
-			rl := billing.TaxReversalLine{
-				Position:           int(cl.Position),
-				Description:        cl.Description,
-				Quantity:           qty,
-				Subtotal:           formatter.amount(cl.Amount),
-				TaxAmount:          formatter.amount(cl.TaxAmount),
-				TaxInclusiveAmount: formatter.amount(cl.TaxInclusiveAmount),
-			}
-			if cl.InvoiceLineID != nil {
-				ilID := billing.InvoiceLineID(*cl.InvoiceLineID)
-				rl.InvoiceLineID = &ilID
-				if il, ok := invLineByID[*cl.InvoiceLineID]; ok && il.ProductID != nil {
-					pid := billing.ProductID(*il.ProductID)
-					rl.ProductID = &pid
-					if meta, ok := loaded.prodInfo[*il.ProductID]; ok {
-						rl.ProductKey = meta.key
-						rl.TaxCode = meta.taxCode
-					}
-				}
-			}
-			req.Lines = append(req.Lines, rl)
-		}
+		req.Lines = buildCreditNoteReversalLines(loaded.cnLines, invLineByID, loaded.prodInfo, formatter)
 	} else if pmt != nil {
 		id := billing.PaymentID(pmt.ID)
 		req.PaymentID = &id
@@ -945,4 +918,44 @@ func raiseTaxReversalAbandonedIncident(
 		}, incidents.Item{Key: itemKey, Body: evidence})
 		return err
 	})
+}
+
+func buildCreditNoteReversalLines(
+	cnLines []gen.BillingCreditNoteLine,
+	invLineByID map[uuid.UUID]gen.BillingInvoiceLine,
+	prodInfo map[uuid.UUID]taxProductMeta,
+	formatter *taxMoneyFormatter,
+) []billing.TaxReversalLine {
+	out := make([]billing.TaxReversalLine, 0, len(cnLines))
+	for _, cl := range cnLines {
+		qty := 1
+		if cl.Quantity != nil && *cl.Quantity > 0 {
+			qty = int(*cl.Quantity)
+		}
+		rl := billing.TaxReversalLine{
+			Position:           int(cl.Position),
+			Description:        cl.Description,
+			Quantity:           qty,
+			Subtotal:           formatter.amount(cl.Amount),
+			TaxAmount:          formatter.amount(cl.TaxAmount),
+			TaxInclusiveAmount: formatter.amount(cl.TaxInclusiveAmount),
+		}
+		if cl.InvoiceLineID != nil {
+			ilID := billing.InvoiceLineID(*cl.InvoiceLineID)
+			rl.InvoiceLineID = &ilID
+			if il, ok := invLineByID[*cl.InvoiceLineID]; ok {
+				rl.Position = int(il.Position)
+				if il.ProductID != nil {
+					pid := billing.ProductID(*il.ProductID)
+					rl.ProductID = &pid
+					if meta, ok := prodInfo[*il.ProductID]; ok {
+						rl.ProductKey = meta.key
+						rl.TaxCode = meta.taxCode
+					}
+				}
+			}
+		}
+		out = append(out, rl)
+	}
+	return out
 }

@@ -601,13 +601,22 @@ func validateCustodianDocument(key string, c merchantdocs.Custodian) error {
 }
 
 func validateTaxProviderDocument(key string, tp merchantdocs.TaxProvider) error {
-	return taxproviders.ValidateEntry(taxproviders.Entry{
+	kind := taxproviders.Normalize(tp.Kind)
+	if err := taxproviders.ValidateEntry(taxproviders.Entry{
 		Key:         key,
-		Kind:        taxproviders.Normalize(tp.Kind),
+		Kind:        kind,
 		Environment: tp.Environment,
 		Settings:    tp.Settings,
 		SecretKeys:  slices.Sorted(maps.Keys(tp.Secrets)),
 		Active:      tp.Active,
 		Archived:    tp.Archived,
-	})
+	}); err != nil {
+		return err
+	}
+	if desc, ok := taxproviders.GetDescriptor(kind); ok && desc.ValidateSecrets != nil {
+		if err := desc.ValidateSecrets(tp.Environment, tp.Secrets); err != nil {
+			return err
+		}
+	}
+	return nil
 }

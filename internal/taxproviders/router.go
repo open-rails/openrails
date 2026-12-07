@@ -52,9 +52,10 @@ type cacheKey struct {
 }
 
 type cachedCalculator struct {
-	revision int64
-	kind     string
-	calc     billing.TaxCalculator
+	revision    int64
+	kind        string
+	environment string
+	calc        billing.TaxCalculator
 }
 
 // MerchantTaxRouter implements billing.TaxCalculator by routing each merchant's
@@ -313,7 +314,7 @@ func (r *MerchantTaxRouter) calculatorFor(mid billing.MerchantID, doc ProviderDo
 		r.mu.RLock()
 		hit, ok := r.cache[ck]
 		r.mu.RUnlock()
-		if ok && hit.revision == doc.Revision && hit.kind == doc.Kind {
+		if ok && hit.revision == doc.Revision && hit.kind == doc.Kind && hit.environment == doc.Environment {
 			return hit.calc, nil
 		}
 	}
@@ -341,7 +342,7 @@ func (r *MerchantTaxRouter) calculatorFor(mid billing.MerchantID, doc ProviderDo
 	}
 	if doc.Revision > 0 {
 		r.mu.Lock()
-		r.cache[ck] = cachedCalculator{revision: doc.Revision, kind: doc.Kind, calc: calc}
+		r.cache[ck] = cachedCalculator{revision: doc.Revision, kind: doc.Kind, environment: doc.Environment, calc: calc}
 		r.mu.Unlock()
 	}
 	return calc, nil
