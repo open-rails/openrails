@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/shippingproviders"
 	"github.com/open-rails/openrails/internal/taxproviders"
 )
 
@@ -79,6 +80,21 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 					continue
 				}
 				activeTaxKey = key
+			}
+		}
+		var activeShippingKey string
+		for _, key := range set.ShippingProviderKeys() {
+			sp := set.ShippingProviders[key].Value
+			if err := validateShippingProviderDocument(key, sp); err != nil {
+				reject(merchantdocs.ShippingProviderDoc(key), err.Error())
+				continue
+			}
+			if sp.Active && !sp.Archived {
+				if activeShippingKey != "" {
+					reject(merchantdocs.ShippingProviderDoc(key), fmt.Sprintf("shipping provider %q is already active; only one shipping provider may be active at a time", activeShippingKey))
+					continue
+				}
+				activeShippingKey = key
 			}
 		}
 		if err := s.syncPlatformCustody(ctx, q, id, set, reject); err != nil {
@@ -382,6 +398,9 @@ func isDocument(name string) bool {
 	if _, ok := merchantdocs.ParseTaxProviderDoc(name); ok {
 		return true
 	}
+	if _, ok := merchantdocs.ParseShippingProviderDoc(name); ok {
+		return true
+	}
 	psp, custodian := merchantdocs.ParseDoc(name)
 	return name == merchantdocs.MerchantDoc || name == merchantdocs.MessagesDoc || psp != "" || custodian != ""
 }
@@ -395,6 +414,14 @@ func keepServed(previous, set merchantdocs.Set) merchantdocs.Set {
 				set.TaxProviders[tpKey] = doc
 			} else {
 				delete(set.TaxProviders, tpKey)
+			}
+			continue
+		}
+		if spKey, ok := merchantdocs.ParseShippingProviderDoc(path); ok {
+			if doc, ok := previous.ShippingProviders[spKey]; ok {
+				set.ShippingProviders[spKey] = doc
+			} else {
+				delete(set.ShippingProviders, spKey)
 			}
 			continue
 		}
@@ -620,6 +647,27 @@ func validateTaxProviderDocument(key string, tp merchantdocs.TaxProvider) error 
 	}
 	if desc, ok := taxproviders.GetDescriptor(kind); ok && desc.ValidateSecrets != nil {
 		if err := desc.ValidateSecrets(tp.Environment, tp.Secrets); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateShippingProviderDocument(key string, sp merchantdocs.ShippingProvider) error {
+	kind := shippingproviders.Normalize(sp.Kind)
+	if err := shippingproviders.ValidateEntry(shippingproviders.Entry{
+		Key:         key,
+		Kind:        kind,
+		Environment: sp.Environment,
+		Settings:    sp.Settings,
+		SecretKeys:  slices.Sorted(maps.Keys(sp.Secrets)),
+		Active:      sp.Active,
+		Archived:    sp.Archived,
+	}); err != nil {
+		return err
+	}
+	if desc, ok := shippingproviders.GetDescriptor(kind); ok && desc.ValidateSecrets != nil {
+		if err := desc.ValidateSecrets(sp.Environment, sp.Secrets); err != nil {
 			return err
 		}
 	}

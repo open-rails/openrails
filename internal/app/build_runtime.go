@@ -72,6 +72,7 @@ import (
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/shippingproviders"
 	"github.com/open-rails/openrails/internal/signals"
 	"github.com/open-rails/openrails/internal/taxproviders"
 	"github.com/open-rails/openrails/network"
@@ -287,6 +288,18 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		Fallback: opts.TaxCalculator,
 		Log:      logger,
 	})
+	shippingRegistry := shippingproviders.DefaultRegistry()
+	shippingRouter := shippingproviders.NewRouter(shippingproviders.RouterOptions{
+		Registry: shippingRegistry,
+		Config: func(ctx context.Context, mid billing.MerchantID) (map[string]shippingproviders.ProviderDoc, error) {
+			if m := merchantsFn(); m != nil {
+				return m.ShippingProviderDocs(ctx, mid)
+			}
+			return nil, nil
+		},
+		Fallback: opts.ShippingCalculator,
+		Log:      logger,
+	})
 
 	// Who customers are: the host's directory in process, with the kept copy
 	// behind it for the customers it does not name; else the kept copy alone.
@@ -379,11 +392,12 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		TaxProviders:       taxRegistry,
 		TaxCalculator:      taxRouter,
 		TaxValuator:        taxValuator,
-		ShippingCalculator: opts.ShippingCalculator,
+		ShippingProviders:  shippingRegistry,
+		ShippingCalculator: shippingRouter,
 	}
 	database.SetTaxCalculator(taxRouter)
 	database.SetTaxValuator(taxValuator)
-	database.SetShippingCalculator(opts.ShippingCalculator)
+	database.SetShippingCalculator(shippingRouter)
 	// Arm the late-bound resolvers built above: they close over
 	// runtimeRef, so every post-boot Merchants bind is visible immediately.
 	runtimeRef = runtime

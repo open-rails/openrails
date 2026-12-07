@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shippingproviders"
 )
 
 func strPtr(s string) *string { return &s }
@@ -646,5 +647,172 @@ func TestWebhookCalculatorSigningAndErrors(t *testing.T) {
 			SigningSecret: "not_a_whsec_secret",
 		})
 		require.Error(t, err)
+	})
+}
+
+type routerTestDriver struct {
+	kind string
+	calc billing.ShippingCalculator
+}
+
+func (d routerTestDriver) Descriptor() shippingproviders.Descriptor {
+	return shippingproviders.Descriptor{Kind: d.kind, DisplayName: "Test"}
+}
+
+func (d routerTestDriver) New(context.Context, shippingproviders.BuildOptions) (billing.ShippingCalculator, error) {
+	return d.calc, nil
+}
+
+func TestPrecomputeExternalShippingRouterWebhookFallback(t *testing.T) {
+	secret := testSecret()
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	mid := uuid.New()
+
+	var webhookHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webhookHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(billing.ShippingQuoteResult{
+			QuoteID: "wh_fallback_quote",
+			Options: []billing.ShippingQuotedOption{
+				{OptionID: "wh_std", Code: "standard", DisplayName: "Webhook Standard", Amount: "8.00"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	baseIn := Input{
+		MerchantID:  mid,
+		Currency:    "USD",
+		Destination: &billing.ShippingAddress{Line1: "1 Market St", City: "SF", State: "CA", PostalCode: "94105", Country: "US"},
+		Subtotal:    50_000_000,
+		Timezone:    "UTC",
+		Now:         now,
+		Lines: []LineInput{
+			{Position: 0, ProductID: uuid.New(), ShippingProfile: "standard", Description: "Widget", Quantity: 1, Amount: 50_000_000},
+		},
+	}
+	settingsWithWebhook := billing.ShippingSettings{
+		Mode:            billing.ShippingModeExternal,
+		FallbackOnError: billing.ShippingFallbackFailClosed,
+		Webhook: &billing.ShippingWebhookConfig{
+			URL:            srv.URL + "/quote",
+			SigningSecret:  secret,
+			TimeoutSeconds: 5,
+		},
+	}
+
+	t.Run("no vault provider and no fallback routes cleanly to ShippingSettings.Webhook", func(t *testing.T) {
+		webhookHits.Store(0)
+		router := shippingproviders.NewRouter(shippingproviders.RouterOptions{
+			Registry: shippingproviders.NewRegistry(),
+			Config: func(context.Context, billing.MerchantID) (map[string]shippingproviders.ProviderDoc, error) {
+				return nil, nil
+			},
+		})
+		pre, err := PrecomputeExternalShipping(context.Background(), nil, settingsWithWebhook, router, baseIn)
+		require.NoError(t, err)
+		require.NotNil(t, pre)
+		require.NotNil(t, pre.Calculation)
+		require.Equal(t, strPtr("wh_fallback_quote"), pre.Calculation.QuoteID)
+		require.Equal(t, int32(1), webhookHits.Load())
+	})
+
+	t.Run("active vault provider takes precedence over Fallback and Webhook", func(t *testing.T) {
+		webhookHits.Store(0)
+		vaultCalc := &stubExternalCalculator{fn: func(context.Context, billing.ShippingQuoteRequest) (billing.ShippingQuoteResult, error) {
+			return billing.ShippingQuoteResult{
+				QuoteID: "vault_quote",
+				Options: []billing.ShippingQuotedOption{
+					{OptionID: "v_std", Code: "standard", DisplayName: "Vault Standard", Amount: "4.50"},
+				},
+			}, nil
+		}}
+		fallbackCalc := &stubExternalCalculator{fn: func(context.Context, billing.ShippingQuoteRequest) (billing.ShippingQuoteResult, error) {
+			return billing.ShippingQuoteResult{QuoteID: "embedded_quote"}, nil
+		}}
+		reg := shippingproviders.NewRegistry(routerTestDriver{kind: "ship_engine_test_drv", calc: vaultCalc})
+		router := shippingproviders.NewRouter(shippingproviders.RouterOptions{
+			Registry: reg,
+			Fallback: fallbackCalc,
+			Config: func(context.Context, billing.MerchantID) (map[string]shippingproviders.ProviderDoc, error) {
+				return map[string]shippingproviders.ProviderDoc{
+					"primary": {Key: "primary", Kind: "ship_engine_test_drv", Environment: "live", Active: true, Revision: 1},
+				}, nil
+			},
+		})
+		pre, err := PrecomputeExternalShipping(context.Background(), nil, settingsWithWebhook, router, baseIn)
+		require.NoError(t, err)
+		require.Equal(t, strPtr("vault_quote"), pre.Calculation.QuoteID)
+		require.Equal(t, int32(0), fallbackCalc.calls.Load())
+		require.Equal(t, int32(0), webhookHits.Load())
+	})
+
+	t.Run("embedded Fallback takes precedence over Webhook when no vault provider", func(t *testing.T) {
+		webhookHits.Store(0)
+		fallbackCalc := &stubExternalCalculator{fn: func(context.Context, billing.ShippingQuoteRequest) (billing.ShippingQuoteResult, error) {
+			return billing.ShippingQuoteResult{
+				QuoteID: "embedded_quote",
+				Options: []billing.ShippingQuotedOption{
+					{OptionID: "e_std", Code: "standard", DisplayName: "Embedded Standard", Amount: "6.00"},
+				},
+			}, nil
+		}}
+		router := shippingproviders.NewRouter(shippingproviders.RouterOptions{
+			Registry: shippingproviders.NewRegistry(),
+			Fallback: fallbackCalc,
+			Config: func(context.Context, billing.MerchantID) (map[string]shippingproviders.ProviderDoc, error) {
+				return nil, nil
+			},
+		})
+		pre, err := PrecomputeExternalShipping(context.Background(), nil, settingsWithWebhook, router, baseIn)
+		require.NoError(t, err)
+		require.Equal(t, strPtr("embedded_quote"), pre.Calculation.QuoteID)
+		require.Equal(t, int32(1), fallbackCalc.calls.Load())
+		require.Equal(t, int32(0), webhookHits.Load())
+	})
+
+	t.Run("active vault provider failure does not silently fall through to Webhook", func(t *testing.T) {
+		webhookHits.Store(0)
+		failingVaultCalc := &stubExternalCalculator{fn: func(context.Context, billing.ShippingQuoteRequest) (billing.ShippingQuoteResult, error) {
+			return billing.ShippingQuoteResult{}, errors.New("upstream 503")
+		}}
+		reg := shippingproviders.NewRegistry(routerTestDriver{kind: "ship_engine_fail_drv", calc: failingVaultCalc})
+		router := shippingproviders.NewRouter(shippingproviders.RouterOptions{
+			Registry: reg,
+			Config: func(context.Context, billing.MerchantID) (map[string]shippingproviders.ProviderDoc, error) {
+				return map[string]shippingproviders.ProviderDoc{
+					"primary": {Key: "primary", Kind: "ship_engine_fail_drv", Environment: "live", Active: true, Revision: 1},
+				}, nil
+			},
+		})
+		_, err := PrecomputeExternalShipping(context.Background(), nil, settingsWithWebhook, router, baseIn)
+		var appErr *apperr.Error
+		require.ErrorAs(t, err, &appErr)
+		require.Equal(t, billing.CodeShippingCalculationFailed, appErr.Code)
+		require.Equal(t, int32(0), webhookHits.Load())
+	})
+
+	t.Run("no vault provider, no fallback, and no webhook respects fail_closed and manual fallback", func(t *testing.T) {
+		router := shippingproviders.NewRouter(shippingproviders.RouterOptions{
+			Registry: shippingproviders.NewRegistry(),
+			Config: func(context.Context, billing.MerchantID) (map[string]shippingproviders.ProviderDoc, error) {
+				return nil, nil
+			},
+		})
+		_, err := PrecomputeExternalShipping(context.Background(), nil, billing.ShippingSettings{
+			Mode:            billing.ShippingModeExternal,
+			FallbackOnError: billing.ShippingFallbackFailClosed,
+		}, router, baseIn)
+		var appErr *apperr.Error
+		require.ErrorAs(t, err, &appErr)
+		require.Equal(t, billing.CodeShippingCalculationFailed, appErr.Code)
+
+		pre, err := PrecomputeExternalShipping(context.Background(), nil, billing.ShippingSettings{
+			Mode:            billing.ShippingModeExternal,
+			FallbackOnError: billing.ShippingFallbackManual,
+		}, router, baseIn)
+		require.NoError(t, err)
+		require.True(t, pre.FallbackToManual)
 	})
 }

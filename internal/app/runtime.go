@@ -75,6 +75,7 @@ import (
 	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/iputil"
+	"github.com/open-rails/openrails/internal/shippingproviders"
 	"github.com/open-rails/openrails/internal/signals"
 	"github.com/open-rails/openrails/internal/taxproviders"
 	"github.com/open-rails/openrails/network"
@@ -210,7 +211,12 @@ type Runtime struct {
 	// TaxValuator converts non-fiat settlement currencies (e.g. SOL) to USD at
 	// sale time for external tax calculation.
 	TaxValuator tax.AssetValuator
-	// ShippingCalculator is the host-supplied external shipping engine (Deps.ShippingCalculator).
+	// ShippingProviders is the registry of external shipping provider drivers.
+	ShippingProviders *shippingproviders.Registry
+	// ShippingCalculator is the runtime external shipping engine
+	// (MerchantShippingRouter delegating to per-merchant Vault
+	// shipping_providers/<key> with fallback to Deps.ShippingCalculator and
+	// ShippingSettings.Webhook).
 	ShippingCalculator billing.ShippingCalculator
 	// Network is the opt-in deployment-global customer profile service; nil
 	// whenever Config.Network.Enabled is false.

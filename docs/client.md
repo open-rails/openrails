@@ -743,9 +743,18 @@ Manage per-merchant external tax provider configurations backed by Vault KV v2 f
 | `List` | list configured external tax providers for the merchant (`GET /v1/tax-providers`) |
 | `Set` | create, update, or archive a per-merchant external tax provider configuration (`PUT /v1/tax-providers/{key}`) |
 
+### ShippingProviders
+
+Manage per-merchant external shipping provider configurations backed by Vault KV v2 for merchants configured with `shipping.mode: "external"` (`Client.ShippingProviders()`, `/v1/shipping-providers`). When `shipping.mode` is `"external"`, OpenRails routes quotes first to the merchant's active Vault-backed `shipping_providers/<key>` provider, falling back cleanly to `embedded.Deps.ShippingCalculator` when supplied or `ShippingSettings.Webhook` otherwise. Write-only credentials are never echoed back on reads, updates support compare-and-swap via `ExpectedRevision`, and at most one non-archived provider may be active per merchant.
+
+| Method | Use it to |
+|---|---|
+| `List` | list configured external shipping providers for the merchant (`GET /v1/shipping-providers`) |
+| `Set` | create, update, or archive a per-merchant external shipping provider configuration (`PUT /v1/shipping-providers/{key}`) |
+
 ### ShippingRates
 
-Manage built-in manual shipping zone rates for merchants configured with `shipping.mode: "manual"` or `shipping.fallback_on_error: "manual"` (`Client.ShippingRates()`, `/v1/shipping-rates`). `Code` (stable speed tier key such as `"standard"` or `"express"`), `ShippingProfile`, `Currency`, destination scope (`Country`, `State`, `PostalCodePrefix`), pricing (`BaseAmount`, `PerExtraUnitAmount`, `FreeThresholdAmount`), and delivery-day bounds (`HandlingDaysMin`, `HandlingDaysMax`, `TransitDaysMin`, `TransitDaysMax`) are immutable once created; `DisplayName`, `Description`, and `Active` may be updated. Merchants using `shipping.mode: "none"` (the default) with digital products (`ShippingProfile == nil`) incur zero shipping queries or overhead, while merchants using `shipping.mode: "external"` delegate shipping quotes and delivery estimates to the host's `embedded.Deps.ShippingCalculator` implementation or a standalone Standard-Webhooks-signed HTTP endpoint (`ShippingSettings.Webhook`).
+Manage built-in manual shipping zone rates for merchants configured with `shipping.mode: "manual"` or `shipping.fallback_on_error: "manual"` (`Client.ShippingRates()`, `/v1/shipping-rates`). `Code` (stable speed tier key such as `"standard"` or `"express"`), `ShippingProfile`, `Currency`, destination scope (`Country`, `State`, `PostalCodePrefix`), pricing (`BaseAmount`, `PerExtraUnitAmount`, `FreeThresholdAmount`), and delivery-day bounds (`HandlingDaysMin`, `HandlingDaysMax`, `TransitDaysMin`, `TransitDaysMax`) are immutable once created; `DisplayName`, `Description`, and `Active` may be updated. Merchants using `shipping.mode: "none"` (the default) with digital products (`ShippingProfile == nil`) incur zero shipping queries or overhead, while merchants using `shipping.mode: "external"` delegate shipping quotes and delivery estimates to the merchant's active Vault-backed `shipping_providers/<key>` driver, falling back to the host's `embedded.Deps.ShippingCalculator` implementation or a standalone Standard-Webhooks-signed HTTP endpoint (`ShippingSettings.Webhook`).
 
 | Method | Use it to |
 |---|---|

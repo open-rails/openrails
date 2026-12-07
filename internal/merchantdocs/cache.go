@@ -536,6 +536,14 @@ func (c *Cache) PutTaxProvider(ctx context.Context, id billing.MerchantID, key s
 	})
 }
 
+// PutShippingProvider writes one external shipping provider document at revision cas.
+func (c *Cache) PutShippingProvider(ctx context.Context, id billing.MerchantID, key string, doc ShippingProvider, cas int64) (Set, error) {
+	return c.admittedWrite(ctx, id, ShippingProviderDoc(key), doc, cas, func(ctx context.Context) (int64, error) {
+		written, err := c.source.PutShippingProvider(ctx, id, key, doc, cas)
+		return written.Revision, err
+	})
+}
+
 // Delete removes every document of the merchant.
 func (c *Cache) Delete(ctx context.Context, id billing.MerchantID) error {
 	if err := c.held(); err != nil {

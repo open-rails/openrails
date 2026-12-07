@@ -33,3 +33,25 @@ func (g ShippingRates) List(ctx context.Context, params billing.ShippingRateList
 func (g ShippingRates) Update(ctx context.Context, id billing.ShippingRateID, params billing.UpdateShippingRateParams) (*billing.ShippingRate, error) {
 	return call[*billing.ShippingRate](ctx, g.c, "PATCH /v1/shipping-rates/{id}", []string{id.String()}, "", params)
 }
+
+// ShippingProviders manages per-merchant Vault-backed external shipping providers.
+type ShippingProviders struct{ c *Client }
+
+// ShippingProviders is the handle's external shipping provider operations.
+func (c *Client) ShippingProviders() ShippingProviders { return ShippingProviders{c} }
+
+// List reads the merchant's Vault-backed external shipping provider
+// configurations without returning secret values.
+func (g ShippingProviders) List(ctx context.Context) ([]billing.ShippingProviderConfig, error) {
+	page, err := call[billing.ListPage[billing.ShippingProviderConfig]](ctx, g.c, "GET /v1/shipping-providers", nil, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	return page.Items, nil
+}
+
+// Set creates or updates one merchant external shipping provider in Vault at
+// its explicit CAS expected_revision.
+func (g ShippingProviders) Set(ctx context.Context, key string, params billing.SetShippingProviderParams) (*billing.ShippingProviderConfig, error) {
+	return call[*billing.ShippingProviderConfig](ctx, g.c, "PUT /v1/shipping-providers/{key}", []string{key}, "", params)
+}
