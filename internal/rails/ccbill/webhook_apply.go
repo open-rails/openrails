@@ -679,8 +679,9 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		}
 
 		// Validate the billed amount matches the new price.
+		// Another currency is a mismatch even when its amount does not parse.
 		billedAmountCents, err := parseCCBillAmountCents(currencyValue, billedAmountStr, "billedInitialPrice", "billedAmount", newPrice.Amount == 0)
-		if err != nil {
+		if err != nil && currencyValue == newPrice.Currency {
 			return err
 		}
 		expectedAmountCents, err := moneyutil.NativeToRailMinorExact(newPrice.Currency, newPrice.Amount)
@@ -688,12 +689,15 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			return err
 		}
 		tolerance := expectedAmountCents * 2 / 100 // 2% tolerance, integer-only
-		if billedAmountCents < (expectedAmountCents-tolerance) || billedAmountCents > (expectedAmountCents+tolerance) {
+		if currencyValue != newPrice.Currency || billedAmountCents < (expectedAmountCents-tolerance) || billedAmountCents > (expectedAmountCents+tolerance) {
 			billingErr := webhooks.NewBillingError(webhooks.ErrorTypeAmount,
 				"Upgrade billed amount does not match expected price",
 				map[string]interface{}{
 					"expected_amount_cents":       expectedAmountCents,
+					"expected_currency":           newPrice.Currency,
 					"billed_amount_cents":         billedAmountCents,
+					"billed_amount":               billedAmountStr,
+					"billed_currency":             currencyValue,
 					"tolerance_cents":             tolerance,
 					"new_price_id":                newPrice.ID.String(),
 					"new_flex_id":                 flexID,
