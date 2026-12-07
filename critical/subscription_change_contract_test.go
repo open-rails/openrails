@@ -162,8 +162,34 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		}
 		higher, lower := tier("higher", 3, 20_000_000), tier("lower", 1, 5_000_000)
 		due := *sub.CurrentPeriodEndsAt
+		path := "/v1/me/subscriptions/" + sub.ID.String() + "/change"
+		change := func(price billing.PriceID, key string) billing.SubscriptionChange {
+			t.Helper()
+			status, raw := a.request(t, http.MethodPost, path, a.aliceToken, map[string]any{"price_id": price}, map[string]string{"Idempotency-Key": key})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var changed billing.SubscriptionChange
+			require.NoError(t, json.Unmarshal(raw, &changed))
+			require.Equal(t, "succeeded", changed.Status)
+			return changed
+		}
+
+		// A downgrade made just before the period ends is answered the same
+		// when its request is sent again after the end, and can be canceled.
+		a.clock.advanceTo(due.Add(-time.Minute))
+		scheduled := change(lower.ID, "early-downgrade")
+		require.Equal(t, "period_end", scheduled.Effective)
+		a.clock.advanceTo(due.Add(time.Minute))
+		same(t, scheduled, change(lower.ID, "early-downgrade"))
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.NotNil(t, current.ScheduledChange)
+		require.Equal(t, lower.ID, current.ScheduledChange.PriceID)
+		require.Equal(t, "now", change(*sub.PriceID, "cancel-downgrade").Effective)
+		current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Nil(t, current.ScheduledChange)
+
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -182,10 +208,10 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		refused(err)
 		_, err = invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "past-due-change", sub.ID, params)
 		refused(err)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": lower.ID}, map[string]string{"Idempotency-Key": "past-due-downgrade"})
+		status, raw := a.request(t, http.MethodPost, path, a.aliceToken, map[string]any{"price_id": lower.ID}, map[string]string{"Idempotency-Key": "past-due-downgrade"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), billing.CodeSubscriptionChangeRenewalDue)
-		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.ScheduledChange)
 

@@ -381,6 +381,12 @@ func (s *Collector) scheduleEngineChange(ctx context.Context, c *changeTarget) (
 		return nil, err
 	}
 	sub := c.sub
+	// Once the renewal is due no change is scheduled into it; the one already
+	// pending is answered again.
+	scheduled := sub.Pending != nil && sub.Pending.PriceID == next.ID && subscriptions.SameQuantity(sub.Pending.Quantity, quantity)
+	if !scheduled && !sub.CurrentPeriodEndsAt.After(s.now()) {
+		return nil, errTierChangeRenewalDue
+	}
 	err = subscriptions.NewSubscriptionRepo(s.deps.db).ReplaceScheduledChange(ctx, sub.ID, subscriptions.RenewalChange{
 		ExpectedPriceID: sub.PriceID, ExpectedQuantity: subscriptions.CloneQuantity(sub.Quantity), ExpectedPending: sub.Pending,
 		PriceID: next.ID, Quantity: quantity, Staff: c.staff,
@@ -455,15 +461,12 @@ func scheduleRefusal(err error) error {
 }
 
 // engineScheduleAdmissible refuses what the period-end renewal could not
-// honour, a change once that renewal is due, and a change to another tier
-// while one is pending: a pending tier change is canceled by changing back.
+// honour, and a change to another tier while one is pending: a pending tier
+// change is canceled by changing back.
 func (s *Collector) engineScheduleAdmissible(c *changeTarget) error {
 	sub := c.sub
 	if sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.IsZero() {
 		return ErrTierChangePeriodUnknown
-	}
-	if !sub.CurrentPeriodEndsAt.After(s.now()) {
-		return errTierChangeRenewalDue
 	}
 	if c.sub.Pending != nil && c.tier && c.sub.Pending.PriceID != c.price.ID {
 		return errTierChangeScheduled
@@ -518,6 +521,9 @@ func (s *Collector) renewalTarget(ctx context.Context, c *changeTarget) (*models
 func (s *Collector) previewEngineSchedule(ctx context.Context, resp *TierChangePreviewResponse, c *changeTarget) (*TierChangePreviewResponse, error) {
 	if err := s.engineScheduleAdmissible(c); err != nil {
 		return nil, err
+	}
+	if !c.sub.CurrentPeriodEndsAt.After(s.now()) {
+		return nil, errTierChangeRenewalDue
 	}
 	next, product, quantity, err := s.renewalTarget(ctx, c)
 	if err != nil {
