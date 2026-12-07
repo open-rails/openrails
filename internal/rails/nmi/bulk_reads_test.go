@@ -49,7 +49,7 @@ func TestBootstrapReadPagesSubscriptionRosterAndSkipsPerSubGets(t *testing.T) {
 	vaultBySub := map[uuid.UUID]string{}
 	var subs []*models.Subscription
 
-	// 150 live subscriptions (2 pages of GET /v5/subscriptions).
+	// 150 live subscriptions (3 pages of GET /v5/subscriptions at 50/page).
 	liveIDs := make([]uuid.UUID, 0, 150)
 	for range 150 {
 		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
@@ -128,7 +128,7 @@ func TestBootstrapReadPagesSubscriptionRosterAndSkipsPerSubGets(t *testing.T) {
 	}
 
 	reads := gateway.Reads()
-	require.Equal(t, 2, reads["v5:subscriptions"], "150 live schedules paged once across all batches (100/page)")
+	require.Equal(t, 3, reads["v5:subscriptions"], "150 live schedules paged once across all batches (50/page)")
 	require.Equal(t, 4, reads["v5:subscriptions/{id}"], "only the 2 unverified absent rows, 1 unpriced canceled row, and 1 undated canceled row probed by id; 0 per-sub GETs for 150 live + 50 known canceled")
 
 	for _, id := range liveIDs {
@@ -477,4 +477,330 @@ func TestCycleWindowStartFallsBackWhenPeriodStartMissing(t *testing.T) {
 	start := end.Add(-30 * 24 * time.Hour)
 	gotNormal := cycleWindowStart(&models.Subscription{CurrentPeriodStartsAt: &start, CurrentPeriodEndsAt: &end}, now)
 	require.True(t, gotNormal.Equal(start.Add(15*24*time.Hour)), "got %s", gotNormal)
+}
+
+func TestNMISubscriptionCallersUsePageSize50AndAdaptOnTimeout(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+
+	seed := func(n int) (*nmimock.Mock, string) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+		var targetVault string
+		for i := range n {
+			vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			if i == n-1 {
+				targetVault = vault
+			}
+			gateway.AddSchedule(nmimock.Schedule{
+				Vault:       vault,
+				Plan:        "monthly",
+				Amount:      "10.00",
+				Days:        30,
+				Created:     now.Add(-10 * 24 * time.Hour),
+				NextBilling: now.Add(20 * 24 * time.Hour),
+			})
+		}
+		return gateway, targetVault
+	}
+
+	t.Run("readNMIRoster_halves_on_timeout_and_keeps_customers_at_100", func(t *testing.T) {
+		gateway, _ := seed(65)
+		var mu sync.Mutex
+		var subPerPages, custPerPages []string
+		gateway.Intercept(func(r *http.Request) bool {
+			return r.URL.Path == "/api/v5/subscriptions" || r.URL.Path == "/api/v5/customers"
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			per := r.URL.Query().Get("per_page")
+			mu.Lock()
+			if r.URL.Path == "/api/v5/subscriptions" {
+				subPerPages = append(subPerPages, per)
+			} else {
+				custPerPages = append(custPerPages, per)
+			}
+			mu.Unlock()
+			if r.URL.Path == "/api/v5/subscriptions" && per == "50" {
+				return nil, context.DeadlineExceeded
+			}
+			return serve(), nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		fetcher := NewFetcher(client)
+		snap, err := fetcher.Fetch(t.Context(), reconcile.FetchParams{ObservedAt: now})
+		require.NoError(t, err)
+		require.Len(t, snap.Subscriptions, 65)
+		require.Equal(t, []string{"50", "25", "25", "25"}, subPerPages)
+		require.Equal(t, []string{"100"}, custPerPages)
+	})
+
+	t.Run("importSource_uses_50_with_adaptive_halving_and_customers_100", func(t *testing.T) {
+		gateway, _ := seed(60)
+		var mu sync.Mutex
+		var subPerPages, custPerPages []string
+		gateway.Intercept(func(r *http.Request) bool {
+			return r.URL.Path == "/api/v5/subscriptions" || r.URL.Path == "/api/v5/customers"
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			per := r.URL.Query().Get("per_page")
+			mu.Lock()
+			if r.URL.Path == "/api/v5/subscriptions" {
+				subPerPages = append(subPerPages, per)
+			} else {
+				custPerPages = append(custPerPages, per)
+			}
+			mu.Unlock()
+			if r.URL.Path == "/api/v5/subscriptions" && (per == "50" || per == "25") {
+				return nil, context.DeadlineExceeded
+			}
+			return serve(), nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		src := &importSource{client: client, now: func() time.Time { return now }}
+		records, err := src.Roster(t.Context())
+		require.NoError(t, err)
+
+		subCount := 0
+		for _, rec := range records {
+			if rec.Kind == billing.PSPImportSubscription {
+				subCount++
+			}
+		}
+		require.Equal(t, 60, subCount)
+		require.Equal(t, []string{"50", "25", "10", "10", "10", "10", "10", "10"}, subPerPages)
+		require.Equal(t, []string{"100"}, custPerPages)
+	})
+
+	t.Run("checkout_scanRemoteSubscriptions_uses_50_and_adapts", func(t *testing.T) {
+		gateway, targetVault := seed(60)
+		var mu sync.Mutex
+		var subPerPages []string
+		gateway.Intercept(func(r *http.Request) bool {
+			return r.URL.Path == "/api/v5/subscriptions"
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			per := r.URL.Query().Get("per_page")
+			mu.Lock()
+			subPerPages = append(subPerPages, per)
+			mu.Unlock()
+			if per == "50" {
+				return nil, context.DeadlineExceeded
+			}
+			return serve(), nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		matches, err := scanRemoteSubscriptions(t.Context(), client, targetVault, "monthly")
+		require.NoError(t, err)
+		require.Len(t, matches, 1)
+		require.Equal(t, targetVault, matches[0].CustomerVaultID)
+		require.Equal(t, []string{"50", "25", "25", "25"}, subPerPages)
+	})
+}
+
+func TestPSPReaderRosterFailureCachesErrorAndMarksProviderUnread(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("rosterOnce_caches_transient_failure_and_marks_ErrProviderUnread", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		sale := gateway.AddSale(nmimock.Sale{Vault: vault, Amount: "10.00", At: now.Add(-time.Hour)})
+
+		subHits := 0
+		gateway.Intercept(func(r *http.Request) bool {
+			return r.URL.Path == "/api/v5/subscriptions"
+		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			subHits++
+			return &http.Response{
+				StatusCode: http.StatusBadGateway,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"message":"bad gateway"}`)),
+				Request:    r,
+			}, nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+
+		_, err1 := reader.ChargeSchedules(t.Context(), []string{sale.TransactionID})
+		require.Error(t, err1)
+		require.ErrorIs(t, err1, reconcile.ErrProviderUnread, "transient roster failure must mark ErrProviderUnread so pass aborts")
+		require.Equal(t, 1, subHits)
+
+		// Second call in the same pass must reuse the cached failure instead of re-paging NMI.
+		_, err2 := reader.ChargeSchedules(t.Context(), []string{sale.TransactionID})
+		require.ErrorIs(t, err2, reconcile.ErrProviderUnread)
+		require.Equal(t, 1, subHits, "cached roster failure must not re-hit /v5/subscriptions within the same pass")
+	})
+
+	t.Run("bootstrap_Read_caches_subs_failure_and_marks_ErrProviderUnread", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		subHits := 0
+		gateway.Intercept(func(r *http.Request) bool {
+			return r.URL.Path == "/api/v5/subscriptions"
+		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			subHits++
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"message":"unavailable"}`)),
+				Request:    r,
+			}, nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, &vaultRosters{}, uuid.New(), uuid.New(), true, func() time.Time { return now }).(*nmiPSPReader)
+
+		batch1 := []*models.Subscription{{ID: uuid.New(), RailSubscriptionID: "sched-1", Status: models.StatusUnverified}}
+		batch2 := []*models.Subscription{{ID: uuid.New(), RailSubscriptionID: "sched-2", Status: models.StatusUnverified}}
+
+		res1 := reader.Read(t.Context(), batch1, now)
+		require.ErrorIs(t, res1[batch1[0].ID].Err, reconcile.ErrProviderUnread)
+		require.Equal(t, 1, subHits)
+
+		res2 := reader.Read(t.Context(), batch2, now)
+		require.ErrorIs(t, res2[batch2[0].ID].Err, reconcile.ErrProviderUnread)
+		require.Equal(t, 1, subHits, "failed bootstrap roster must not be re-fetched on subsequent batches of the same pass")
+	})
+
+	t.Run("bootstrap_ChargeSchedules_reuses_vaultRosters_across_runs", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: now.Add(-time.Hour), NextBilling: now.Add(29 * 24 * time.Hour)})
+		sale := gateway.AddSale(nmimock.Sale{Vault: vault, Amount: "10.00", At: now.Add(-time.Hour)})
+
+		client := newMockNMIClient(t, gateway)
+		rosters := &vaultRosters{}
+		mid, psp := uuid.New(), uuid.New()
+
+		reader1 := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+		reader2 := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+
+		_, err := reader1.ChargeSchedules(t.Context(), []string{sale.TransactionID})
+		require.NoError(t, err)
+		_, err = reader2.ChargeSchedules(t.Context(), []string{sale.TransactionID})
+		require.NoError(t, err)
+
+		require.Equal(t, 1, gateway.Reads()["v5:subscriptions"], "bootstrap ChargeSchedules must share cached subscription roster across runs")
+		_ = sched
+	})
+
+	t.Run("rosterOnce_does_not_mark_ErrProviderUnread_or_poison_on_ctx_cancel", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: now, NextBilling: now.Add(30 * 24 * time.Hour)})
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := reader.rosterOnce(canceled)
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, reconcile.ErrProviderUnread)
+
+		// A fresh active context still succeeds because cancel did not poison rosterErr.
+		roster, err := reader.rosterOnce(t.Context())
+		require.NoError(t, err)
+		require.Len(t, roster, 1)
+	})
+
+	t.Run("backoff_is_neither_tagged_ErrProviderUnread_nor_cached", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: now, NextBilling: now.Add(30 * 24 * time.Hour)})
+		client := newMockNMIClient(t, gateway)
+
+		backoffErr := &nmiint.Backoff{Until: now.Add(time.Minute), Cause: "rate limited"}
+		subsCalls := 0
+		vaultCalls := 0
+		reader := &nmiPSPReader{
+			client: client,
+			subs: func(context.Context) (map[string]nmiint.V5Subscription, error) {
+				subsCalls++
+				if subsCalls == 1 {
+					return nil, backoffErr
+				}
+				return map[string]nmiint.V5Subscription{"sched-1": {ID: "sched-1"}}, nil
+			},
+			vaults: func(context.Context) (map[string][]vaultCard, error) {
+				vaultCalls++
+				if vaultCalls == 1 {
+					return nil, backoffErr
+				}
+				return map[string][]vaultCard{"vault-1": {}}, nil
+			},
+		}
+
+		// subsOnce: first call returns backoff untagged and uncached; second call succeeds.
+		_, err := reader.subsOnce(t.Context())
+		require.ErrorIs(t, err, backoffErr)
+		require.NotErrorIs(t, err, reconcile.ErrProviderUnread)
+		_, isBackoff := reconcile.BackoffUntil(err)
+		require.True(t, isBackoff)
+		subs, err := reader.subsOnce(t.Context())
+		require.NoError(t, err)
+		require.Len(t, subs, 1)
+
+		// vaultsOnce: first call returns backoff untagged and uncached; second call succeeds.
+		_, err = reader.vaultsOnce(t.Context())
+		require.ErrorIs(t, err, backoffErr)
+		require.NotErrorIs(t, err, reconcile.ErrProviderUnread)
+		cards, err := reader.vaultsOnce(t.Context())
+		require.NoError(t, err)
+		require.Len(t, cards, 1)
+
+		// rosterOnce: 429 triggers *nmi.Backoff, neither tagged ErrProviderUnread nor cached.
+		gateway.TooManyRequests(func(r *http.Request) bool {
+			return r.URL.Path == "/api/v5/subscriptions"
+		}, 1, 10*time.Minute)
+		_, err = reader.rosterOnce(t.Context())
+		require.Error(t, err)
+		require.NotErrorIs(t, err, reconcile.ErrProviderUnread)
+		_, isBackoff = reconcile.BackoffUntil(err)
+		require.True(t, isBackoff)
+		require.Nil(t, reader.rosterErr, "temporary Backoff must never be cached in rosterErr")
+	})
+
+	t.Run("credentials_rejected_401_preserves_PSPCredentialsRefused", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		gateway.Intercept(func(r *http.Request) bool {
+			return r.URL.Path == "/api/v5/subscriptions"
+		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error_code":"E_UNAUTHORIZED","message":"invalid key"}`)),
+				Request:    r,
+			}, nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+
+		_, err := reader.rosterOnce(t.Context())
+		require.Error(t, err)
+		require.ErrorIs(t, err, reconcile.ErrProviderUnread)
+		require.ErrorIs(t, err, nmiint.ErrCredentialsRejected)
+		require.Equal(t, reconcile.PSPCredentialsRefused, reconcile.ReadFailureOf(err))
+	})
+
+	t.Run("ChargeSchedules_filters_malformed_charge_ids_without_marking_provider_unread", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: now.Add(-time.Hour), NextBilling: now.Add(29 * 24 * time.Hour)})
+		sale := gateway.AddScheduleSale(sched, now.Add(-time.Hour))
+
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+
+		// Malformed IDs mixed with a valid charge ID must not fail the batch or mark ErrProviderUnread.
+		got, err := reader.ChargeSchedules(t.Context(), []string{"", "   ", "bad,charge", sale.TransactionID})
+		require.NoError(t, err)
+		require.Equal(t, sched, got[sale.TransactionID])
+		_, hasBad := got["bad,charge"]
+		require.False(t, hasBad)
+
+		// All-malformed input returns empty map with nil error and zero NMI queries.
+		gotEmpty, err := reader.ChargeSchedules(t.Context(), []string{"", "a,b"})
+		require.NoError(t, err)
+		require.Empty(t, gotEmpty)
+	})
 }

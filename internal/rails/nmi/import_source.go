@@ -102,28 +102,15 @@ func (s *importSource) Roster(ctx context.Context) ([]rails.ImportRecord, error)
 		}
 		seen[next], cursor = true, next
 	}
-	var subs []nmiint.V5Subscription
-	var subIDs []string
-	cursor, seen = "", map[string]bool{}
-	for {
-		page, err := s.client.ListSubscriptionsPage(ctx, cursor, importPageSize)
-		if err != nil {
-			return nil, fmt.Errorf("nmi subscriptions: %w", err)
+	subs, err := readNMIRoster(ctx, s.client)
+	if err != nil {
+		return nil, fmt.Errorf("nmi subscriptions: %w", err)
+	}
+	subIDs := make([]string, 0, len(subs))
+	for _, sub := range subs {
+		if id := strings.TrimSpace(sub.ID); id != "" {
+			subIDs = append(subIDs, id)
 		}
-		for _, sub := range page.Subscriptions {
-			subs = append(subs, sub)
-			if id := strings.TrimSpace(sub.ID); id != "" {
-				subIDs = append(subIDs, id)
-			}
-		}
-		if !page.HasMore {
-			break
-		}
-		next := string(page.NextCursor)
-		if seen[next] {
-			return nil, fmt.Errorf("nmi subscriptions: pagination repeated cursor %s", next)
-		}
-		seen[next], cursor = true, next
 	}
 	// Enrich live subscriptions with orderid/ponumber/email/name from
 	// report_type=recurring in bounded chunks rather than an unbounded full

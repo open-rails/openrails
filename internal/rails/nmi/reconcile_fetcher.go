@@ -50,8 +50,11 @@ func (f *Fetcher) Capabilities() reconcile.Capabilities {
 	}
 }
 
-// nmiV5PageLimit is the per_page for v5 cursor pagination.
-const nmiV5PageLimit = 100
+// nmiV5CustomerPageLimit is the per_page for v5 customer cursor pagination.
+// Subscriptions use nmiint.DefaultV5SubscriptionPageLimit (50) via
+// ListAllSubscriptions because larger subscription pages hang on large live
+// accounts while /v5/customers?per_page=100 remains fast.
+const nmiV5CustomerPageLimit = 100
 
 func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*reconcile.RemoteSnapshot, error) {
 	ctx = nmiint.Bulk(ctx)
@@ -145,32 +148,12 @@ func (f *Fetcher) fetchSubscriptions(ctx context.Context, params reconcile.Fetch
 	return out, nil
 }
 
-// readNMIRoster reads every page of GET /v5/subscriptions. Live-verified
-// pagination contract: next_cursor is a string and empty pages mid-stream are
-// legal; the read stops only on has_more=false. A page claiming more rows
-// without a cursor, or repeating one, is refused: an incomplete roster must
-// never pass for an exhaustive one.
+// readNMIRoster reads every page of GET /v5/subscriptions via
+// ListAllSubscriptions (default per_page=50 with adaptive halving on
+// per-request timeout). An incomplete or canceled read returns an error and
+// never passes for an exhaustive roster.
 func readNMIRoster(ctx context.Context, client *nmiint.NMIClient) ([]nmiint.V5Subscription, error) {
-	var out []nmiint.V5Subscription
-	cursor, seen := "", map[string]bool{}
-	for {
-		page, err := client.ListSubscriptionsPage(ctx, cursor, nmiV5PageLimit)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, page.Subscriptions...)
-		next := string(page.NextCursor)
-		if !page.HasMore {
-			return out, nil
-		}
-		if next == "" {
-			return nil, fmt.Errorf("nmi subscription pagination omitted the next cursor")
-		}
-		if seen[next] {
-			return nil, fmt.Errorf("nmi subscription pagination repeated cursor %s; refusing incomplete snapshot", next)
-		}
-		seen[next], cursor = true, next
-	}
+	return client.ListAllSubscriptions(ctx)
 }
 
 // reconcile.RemoteSubscription is one v5 subscription as a pull reads it at now.
@@ -512,7 +495,7 @@ func (f *Fetcher) fetchPaymentMethods(ctx context.Context, params reconcile.Fetc
 	cursor := ""
 	seenCursor := map[string]bool{}
 	for {
-		page, err := f.Client.ListCustomersPage(ctx, cursor, nmiV5PageLimit, params.CustomerID)
+		page, err := f.Client.ListCustomersPage(ctx, cursor, nmiV5CustomerPageLimit, params.CustomerID)
 		if err != nil {
 			return nil, nil, err
 		}

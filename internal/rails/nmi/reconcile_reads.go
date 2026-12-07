@@ -59,7 +59,12 @@ type nmiPSPReader struct {
 	// vaultLookup overrides vaultsOf in unit tests without a database.
 	vaultLookup func(context.Context, []*models.Subscription) (map[uuid.UUID]string, error)
 	// roster is NMI's live schedules, read once a run (rosterOnce).
-	roster []nmiint.V5Subscription
+	roster    []nmiint.V5Subscription
+	rosterErr error
+	// subsErr and vaultsErr remember a roster failure for the lifetime of this
+	// reader so a transient outage never re-pages NMI across batches in a pass.
+	subsErr   error
+	vaultsErr error
 	// onVault is the roster's schedules by the vault each charges.
 	onVault map[string][]string
 }
@@ -78,14 +83,43 @@ func (n *nmiPSPReader) SettleOverdueCycles(ctx context.Context, database *db.DB,
 
 var _ reconcile.OverdueCycleSettler = (*nmiPSPReader)(nil)
 
+// markProviderUnread tags a provider-wide read failure (such as a failed
+// roster pull or batch charge lookup) with reconcile.ErrProviderUnread so
+// Verifier.ReadQueued aborts the pass cleanly instead of hammering subsequent
+// batches. Caller cancellations and pacing backoffs stay untagged so their own
+// control paths win.
+func markProviderUnread(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	if _, backoff := reconcile.BackoffUntil(err); backoff {
+		return err
+	}
+	if errors.Is(err, reconcile.ErrProviderUnread) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", reconcile.ErrProviderUnread, err)
+}
+
 // ChargeSchedules reads the charges by transaction id, nmiint.MaxQueryIDs a
 // request. One NMI names no schedule on is tied by NMI's attachment rule
 // (tieCharges) to a live schedule on the vault it charged.
 func (n *nmiPSPReader) ChargeSchedules(ctx context.Context, charges []string) (map[string]string, error) {
 	ctx = nmiint.Bulk(ctx)
-	txns, err := n.client.TransactionsByID(ctx, charges)
+	valid := make([]string, 0, len(charges))
+	for _, id := range charges {
+		id = strings.TrimSpace(id)
+		if id == "" || strings.Contains(id, ",") {
+			continue
+		}
+		valid = append(valid, id)
+	}
+	if len(valid) == 0 {
+		return map[string]string{}, nil
+	}
+	txns, err := n.client.TransactionsByID(ctx, valid)
 	if err != nil {
-		return nil, err
+		return nil, markProviderUnread(ctx, err)
 	}
 	out := make(map[string]string, len(txns))
 	candidates := map[string][]string{}
@@ -103,30 +137,84 @@ func (n *nmiPSPReader) ChargeSchedules(ctx context.Context, charges []string) (m
 	}
 	ties, err := tieCharges(ctx, n.client, candidates)
 	if err != nil {
-		return nil, err
+		return nil, markProviderUnread(ctx, err)
 	}
 	maps.Copy(out, ties)
 	return out, nil
 }
 
 // rosterOnce is NMI's live schedules (v5 GET /subscriptions, paged whole),
-// read once a run, when needed.
+// read once a run, when needed. A provider-unread failure is remembered for
+// this reader pass so subsequent batches abort cleanly instead of re-paging
+// NMI in a tight loop; caller cancellations and temporary pacing backoffs are
+// not cached.
 func (n *nmiPSPReader) rosterOnce(ctx context.Context) ([]nmiint.V5Subscription, error) {
 	if n.roster != nil {
 		return n.roster, nil
 	}
+	if n.rosterErr != nil {
+		return nil, n.rosterErr
+	}
 	roster, err := readNMIRoster(nmiint.Bulk(ctx), n.client)
 	if err != nil {
-		return nil, fmt.Errorf("nmi schedule roster: %w", err)
+		err = markProviderUnread(ctx, fmt.Errorf("nmi schedule roster: %w", err))
+		if errors.Is(err, reconcile.ErrProviderUnread) {
+			n.rosterErr = err
+		}
+		return nil, err
 	}
 	n.roster = append([]nmiint.V5Subscription{}, roster...)
 	return n.roster, nil
 }
 
+func (n *nmiPSPReader) subsOnce(ctx context.Context) (map[string]nmiint.V5Subscription, error) {
+	if n.subsErr != nil {
+		return nil, n.subsErr
+	}
+	subs, err := n.subs(ctx)
+	if err != nil {
+		err = markProviderUnread(ctx, err)
+		if errors.Is(err, reconcile.ErrProviderUnread) {
+			n.subsErr = err
+		}
+		return nil, err
+	}
+	return subs, nil
+}
+
+func (n *nmiPSPReader) vaultsOnce(ctx context.Context) (map[string][]vaultCard, error) {
+	if n.vaultsErr != nil {
+		return nil, n.vaultsErr
+	}
+	cards, err := n.vaults(ctx)
+	if err != nil {
+		err = markProviderUnread(ctx, err)
+		if errors.Is(err, reconcile.ErrProviderUnread) {
+			n.vaultsErr = err
+		}
+		return nil, err
+	}
+	return cards, nil
+}
+
 // liveSchedules is NMI's live schedules by the vault each charges. Only its
-// whole roster states their vaults.
+// whole roster states their vaults. In bootstrap mode it reuses the cached
+// bootstrap subscription roster (n.subs) so multi-run drains page once.
 func (n *nmiPSPReader) liveSchedules(ctx context.Context) (map[string][]string, error) {
 	if n.onVault != nil {
+		return n.onVault, nil
+	}
+	if n.roster == nil && n.subs != nil {
+		subs, err := n.subsOnce(ctx)
+		if err != nil {
+			return nil, err
+		}
+		n.onVault = map[string][]string{}
+		for _, s := range subs {
+			if vault, id := strings.TrimSpace(s.CustomerVaultID), strings.TrimSpace(s.ID); vault != "" && id != "" {
+				n.onVault[vault] = append(n.onVault[vault], id)
+			}
+		}
 		return n.onVault, nil
 	}
 	roster, err := n.rosterOnce(ctx)
@@ -312,7 +400,7 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 	var subRoster map[string]nmiint.V5Subscription
 	if n.subs != nil {
 		var err error
-		subRoster, err = n.subs(ctx)
+		subRoster, err = n.subsOnce(ctx)
 		if err != nil {
 			for _, r := range reads {
 				r.out.Err = err
@@ -573,7 +661,7 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 		done[vault] = v
 		if n.vaults != nil && !rosterLoaded {
 			rosterLoaded = true
-			roster, rosterErr = n.vaults(ctx)
+			roster, rosterErr = n.vaultsOnce(ctx)
 		}
 		if rosterErr != nil {
 			v.err = rosterErr
@@ -745,7 +833,7 @@ func (r *vaultRosters) nmi(ctx context.Context, client *nmiint.NMIClient, mercha
 	cards := map[string][]vaultCard{}
 	cursor, seen := "", map[string]bool{}
 	for {
-		page, err := client.ListCustomersPage(nmiint.Bulk(ctx), cursor, nmiV5PageLimit, "")
+		page, err := client.ListCustomersPage(nmiint.Bulk(ctx), cursor, nmiV5CustomerPageLimit, "")
 		if err != nil {
 			return nil, fmt.Errorf("nmi vault roster: %w", err)
 		}
@@ -772,8 +860,8 @@ func (r *vaultRosters) nmi(ctx context.Context, client *nmiint.NMIClient, mercha
 }
 
 // nmiSubs is the PSP's live NMI subscription roster, paged whole
-// (GET /v5/subscriptions, 100 a page, NMI's most) when none younger than
-// vaultRosterTTL / vaultRosterMaxAge is kept.
+// (GET /v5/subscriptions, 50 a page with adaptive timeout halving) when none
+// younger than vaultRosterTTL / vaultRosterMaxAge is kept.
 func (r *vaultRosters) nmiSubs(ctx context.Context, client *nmiint.NMIClient, merchantID, psp uuid.UUID, now time.Time) (map[string]nmiint.V5Subscription, error) {
 	key := [2]uuid.UUID{merchantID, psp}
 	r.mu.Lock()
