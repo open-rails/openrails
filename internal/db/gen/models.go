@@ -1678,6 +1678,10 @@ type BillingProduct struct {
 	Entitlements []string
 	// Optional vendor-neutral tax category code passed to external tax calculators.
 	TaxCode *string
+	// Optional shipping profile key (e.g. standard, heavy); NULL marks a digital/non-shippable product incurring zero shipping overhead.
+	ShippingProfile *string
+	// Optional physical package metadata (weight_grams, length_mm, width_mm, height_mm, requires_signature) passed to external shipping calculators.
+	ShippingSpec []byte
 }
 
 // Each access grant and its window: a customer holds the product for [starts_at, ends_at) unless revoked or removed. Ending access updates the row; who revoked is in destructive_actions.
@@ -1883,6 +1887,35 @@ type BillingRunningCharge struct {
 	PostedAmount int64
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+// Merchant-configured manual shipping zone rates keyed by speed tier code, optional shipping profile, currency, and destination scope; pricing, scope, and delivery-day terms are immutable once created and only display_name, description, and active may change. Retention: permanent, never pruned.
+type BillingShippingRate struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	// Stable speed tier identifier (e.g. standard, express) preserved when buyers change addresses.
+	Code        string
+	DisplayName string
+	Description *string
+	// Optional product shipping_profile this rate targets; NULL acts as a catch-all rate for any shippable profile.
+	ShippingProfile  *string
+	Currency         string
+	Country          string
+	State            *string
+	PostalCodePrefix *string
+	// Base shipping charge in currency native units (micros for fiat) for the first shippable unit.
+	BaseAmount int64
+	// Incremental shipping charge in currency native units for each additional shippable unit beyond the first.
+	PerExtraUnitAmount int64
+	// Order subtotal threshold (evaluated per shipping.free_shipping_basis) at or above which this rate charges 0.
+	FreeThresholdAmount *int64
+	HandlingDaysMin     *int32
+	HandlingDaysMax     *int32
+	TransitDaysMin      *int32
+	TransitDaysMax      *int32
+	Active              bool
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 // Hourly counts of counted signals, occurrences nothing else stores (webhooks refused or accepted, changes only a pull found): each process sums them in memory and adds its sums every few seconds. A merchant's, or the deployment's when merchant_id is NULL. Retention: rows are deleted 90 days after hour_at.

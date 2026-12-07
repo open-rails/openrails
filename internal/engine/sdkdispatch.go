@@ -997,6 +997,40 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		return s.UpdateTaxRate(ctx, id, p)
 	},
 
+	// Shipping rates
+	"POST /v1/shipping-rates": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.CreateShippingRateParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.CreateShippingRate(ctx, p)
+	},
+	"GET /v1/shipping-rates/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseShippingRateID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.GetShippingRate(ctx, id)
+	},
+	"GET /v1/shipping-rates": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.ShippingRateListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ListShippingRates(ctx, p)
+	},
+	"PATCH /v1/shipping-rates/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseShippingRateID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateShippingRateParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateShippingRate(ctx, id, p)
+	},
+
 	// Events
 	"GET /v1/events": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.EventListParams](req.In)

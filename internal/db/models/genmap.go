@@ -193,6 +193,7 @@ func ProductFromGen(p gen.BillingProduct) (*Product, error) {
 		TierRank:             int(p.TierRank),
 		Ownership:            catalog.Ownership(DerefStr(p.Ownership)),
 		TaxCode:              p.TaxCode,
+		ShippingProfile:      p.ShippingProfile,
 		Archived:             p.Archived,
 		CreatedAt:            p.CreatedAt,
 		UpdatedAt:            p.UpdatedAt,
@@ -200,6 +201,9 @@ func ProductFromGen(p gen.BillingProduct) (*Product, error) {
 		RequiredEntitlements: p.RequiredEntitlements,
 	}
 	if err := FromJSONB(p.CreditGrant, &m.CreditGrant, "products.credit_grant"); err != nil {
+		return nil, err
+	}
+	if err := FromJSONB(p.ShippingSpec, &m.ShippingSpec, "products.shipping_spec"); err != nil {
 		return nil, err
 	}
 	return m, nil

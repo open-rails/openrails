@@ -271,6 +271,52 @@ tax:
   fallback_on_error: ""
   # DefaultTaxCode is passed to an external TaxCalculator for products that do not declare their own tax_code.
   default_tax_code: ""
+# Shipping configures shipping cost and delivery-time calculation (none, manual shipping_rates, or external ShippingCalculator / webhook); a patch replaces it whole.
+shipping:
+  # Mode selects none (default), manual, or external.
+  mode: ""
+  # FallbackOnError selects fail_closed (default) or manual for external mode.
+  fallback_on_error: ""
+  # FreeShippingBasis selects post_discount (default) or pre_discount for manual free_threshold_amount evaluation.
+  free_shipping_basis: ""
+  # DefaultSelection selects cheapest (default), first, or none when no option has been selected yet.
+  default_selection: ""
+  # Taxable controls whether manual tax mode taxes the shipping charge.
+  taxable: false
+  # TaxCode is an optional vendor-neutral tax category code passed to external tax calculators for the shipping charge.
+  tax_code: ""
+  # QuoteTTLSeconds controls how long external shipping quotes remain fresh before re-quoting (default 900s, clamped to 60..86400s).
+  quote_ttl_seconds: 0
+  # DefaultHandlingDaysMin is the fallback minimum business-day handling time when a shipping rate or external quote omits handling days.
+  default_handling_days_min: 0
+  # DefaultHandlingDaysMax is the fallback maximum business-day handling time when a shipping rate or external quote omits handling days.
+  default_handling_days_max: 0
+  # OriginAddress is the merchant's ship-from address passed to external shipping calculators.
+  origin_address:
+    # RecipientName is the optional recipient or warehouse contact name.
+    recipient_name: ""
+    # Line1 is the primary street address line.
+    line1: ""
+    # Line2 is the optional secondary address line (suite, unit, or building).
+    line2: ""
+    # City is the locality or city name.
+    city: ""
+    # State is the optional state, province, or administrative region.
+    state: ""
+    # PostalCode is the optional postal or ZIP code.
+    postal_code: ""
+    # Country is an ISO 3166-1 alpha-2 country code (e.g. "US", "DE").
+    country: ""
+    # Phone is the optional contact phone number for delivery carriers.
+    phone: ""
+  # Webhook configures a standalone signed HTTP shipping calculator when shipping.mode = "external" and no Go ShippingCalculator is wired.
+  webhook:
+    # URL receives POST requests with ShippingQuoteRequest JSON and answers ShippingQuoteResult JSON (https everywhere; http only on loopback hosts).
+    url: ""
+    # SigningSecret is the Standard Webhooks secret ("whsec_<base64>") used to sign outbound quote requests; omitted from configuration read responses.
+    signing_secret: ""
+    # TimeoutSeconds overrides the default 5-second request timeout (1..15).
+    timeout_seconds: 0
 # PricingUnits are the merchant's own units (PricingUnit), at most 32.
 pricing_units:
     # Code is the unit's code: up to twelve upper-case letters or digits, starting with a letter.

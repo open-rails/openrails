@@ -5751,6 +5751,336 @@
         ]
       }
     },
+    "/v1/shipping-rates": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "CreateShippingRate",
+        "description": "CreateShippingRate creates an immutable manual shipping zone rate; code, profile, currency, destination scope, amounts, and delivery days are immutable after creation.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateShippingRateParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippingRate"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_param",
+          "merchant_unit_unsupported",
+          "resource_not_found",
+          "service_unavailable",
+          "shipping_rate_conflict"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      },
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListShippingRates",
+        "description": "ListShippingRates lists the merchant's manual shipping rates, newest first.",
+        "parameters": [
+          {
+            "name": "active",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "country",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "currency",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "shipping_profile",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ShippingRate"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "merchant_unit_unsupported",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/shipping-rates/{id}": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GetShippingRate",
+        "description": "GetShippingRate reads one manual shipping rate.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippingRate"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "merchant_unit_unsupported",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "UpdateShippingRate",
+        "description": "UpdateShippingRate updates mutable display_name, description, or active status on a manual shipping rate.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateShippingRateParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippingRate"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "invalid_param",
+          "merchant_unit_unsupported",
+          "resource_not_found",
+          "service_unavailable",
+          "shipping_rate_conflict"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/subscriptions": {
       "get": {
         "tags": [
@@ -17203,6 +17533,7 @@
                 "price",
                 "product",
                 "psp",
+                "shipping_rate",
                 "tax_rate"
               ]
             }
@@ -21192,6 +21523,26 @@
               }
             ]
           },
+          "shipping_profile": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shipping_spec": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ShippingSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "entitlements": {
             "type": "array",
             "items": {
@@ -23485,6 +23836,12 @@
           "tax_code": {
             "type": "string"
           },
+          "shipping_profile": {
+            "type": "string"
+          },
+          "shipping_spec": {
+            "$ref": "#/components/schemas/ShippingSpec"
+          },
           "archived": {
             "type": "boolean"
           }
@@ -23570,6 +23927,62 @@
           "to": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "CreateShippingRateParams": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "shipping_profile": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "postal_code_prefix": {
+            "type": "string"
+          },
+          "base_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "per_extra_unit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "free_threshold_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "handling_days_min": {
+            "type": "integer"
+          },
+          "handling_days_max": {
+            "type": "integer"
+          },
+          "transit_days_min": {
+            "type": "integer"
+          },
+          "transit_days_max": {
+            "type": "integer"
+          },
+          "active": {
+            "type": "boolean"
           }
         }
       },
@@ -27486,6 +27899,7 @@
               "catalog_managed_by_file",
               "catalog_revision_conflict",
               "checkout_session_not_draft",
+              "checkout_session_not_editable",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
               "config_field_locked",
@@ -27614,6 +28028,12 @@
               "scheduled_change_exists",
               "service_credential_customer_scope_denied",
               "service_unavailable",
+              "shipping_address_required",
+              "shipping_calculation_failed",
+              "shipping_not_configured",
+              "shipping_option_required",
+              "shipping_option_unavailable",
+              "shipping_rate_conflict",
               "solana_rpc_unavailable",
               "solana_transaction_refused",
               "step_up_required",
@@ -29397,6 +29817,7 @@
               "price",
               "product",
               "psp",
+              "shipping_rate",
               "tax_rate"
             ]
           },
@@ -29991,6 +30412,9 @@
           },
           "tax": {
             "$ref": "#/components/schemas/TaxSettings"
+          },
+          "shipping": {
+            "$ref": "#/components/schemas/ShippingSettings"
           },
           "pricing_units": {
             "type": "array",
@@ -34516,6 +34940,19 @@
               }
             ]
           },
+          "shipping_profile": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shipping_spec": {
+            "$ref": "#/components/schemas/ShippingSpec"
+          },
           "archived": {
             "type": "boolean"
           },
@@ -34546,6 +34983,7 @@
           "tier_rank",
           "ownership",
           "tax_code",
+          "shipping_profile",
           "archived",
           "prices",
           "created_at",
@@ -36575,6 +37013,284 @@
           "amount",
           "currency",
           "started_at"
+        ]
+      },
+      "ShippingAddress": {
+        "type": "object",
+        "properties": {
+          "recipient_name": {
+            "type": "string"
+          },
+          "line1": {
+            "type": "string"
+          },
+          "line2": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "postal_code": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "line1",
+          "city",
+          "country"
+        ]
+      },
+      "ShippingRate": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shipping_profile": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string"
+          },
+          "state": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "postal_code_prefix": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "base_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "per_extra_unit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "free_threshold_amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "handling_days_min": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "handling_days_max": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "transit_days_min": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "transit_days_max": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "display_name",
+          "description",
+          "shipping_profile",
+          "currency",
+          "country",
+          "state",
+          "postal_code_prefix",
+          "base_amount",
+          "per_extra_unit_amount",
+          "free_threshold_amount",
+          "handling_days_min",
+          "handling_days_max",
+          "transit_days_min",
+          "transit_days_max",
+          "active",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "ShippingSettings": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "external",
+              "manual",
+              "none"
+            ]
+          },
+          "fallback_on_error": {
+            "type": "string",
+            "enum": [
+              "fail_closed",
+              "manual"
+            ]
+          },
+          "free_shipping_basis": {
+            "type": "string",
+            "enum": [
+              "post_discount",
+              "pre_discount"
+            ]
+          },
+          "default_selection": {
+            "type": "string",
+            "enum": [
+              "cheapest",
+              "first",
+              "none"
+            ]
+          },
+          "taxable": {
+            "type": "boolean"
+          },
+          "tax_code": {
+            "type": "string"
+          },
+          "quote_ttl_seconds": {
+            "type": "integer"
+          },
+          "default_handling_days_min": {
+            "type": "integer"
+          },
+          "default_handling_days_max": {
+            "type": "integer"
+          },
+          "origin_address": {
+            "$ref": "#/components/schemas/ShippingAddress"
+          },
+          "webhook": {
+            "$ref": "#/components/schemas/ShippingWebhookConfig"
+          }
+        }
+      },
+      "ShippingSpec": {
+        "type": "object",
+        "properties": {
+          "weight_grams": {
+            "type": "integer"
+          },
+          "length_mm": {
+            "type": "integer"
+          },
+          "width_mm": {
+            "type": "integer"
+          },
+          "height_mm": {
+            "type": "integer"
+          },
+          "requires_signature": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ShippingWebhookConfig": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "signing_secret": {
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "url"
         ]
       },
       "SnoozeIncidentParams": {
@@ -38784,6 +39500,9 @@
           "tax": {
             "$ref": "#/components/schemas/TaxSettings"
           },
+          "shipping": {
+            "$ref": "#/components/schemas/ShippingSettings"
+          },
           "pricing_units": {
             "type": "array",
             "items": {
@@ -39050,6 +39769,26 @@
               }
             ]
           },
+          "shipping_profile": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shipping_spec": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ShippingSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "archived": {
             "oneOf": [
               {
@@ -39062,6 +39801,27 @@
           },
           "expected_revision": {
             "type": "integer"
+          }
+        }
+      },
+      "UpdateShippingRateParams": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active": {
+            "type": "boolean"
           }
         }
       },
@@ -39746,6 +40506,7 @@
               "catalog_managed_by_file",
               "catalog_revision_conflict",
               "checkout_session_not_draft",
+              "checkout_session_not_editable",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
               "config_field_locked",
@@ -39874,6 +40635,12 @@
               "scheduled_change_exists",
               "service_credential_customer_scope_denied",
               "service_unavailable",
+              "shipping_address_required",
+              "shipping_calculation_failed",
+              "shipping_not_configured",
+              "shipping_option_required",
+              "shipping_option_unavailable",
+              "shipping_rate_conflict",
               "solana_rpc_unavailable",
               "solana_transaction_refused",
               "step_up_required",
@@ -40650,6 +41417,7 @@
               "catalog_managed_by_file",
               "catalog_revision_conflict",
               "checkout_session_not_draft",
+              "checkout_session_not_editable",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
               "config_field_locked",
@@ -40778,6 +41546,12 @@
               "scheduled_change_exists",
               "service_credential_customer_scope_denied",
               "service_unavailable",
+              "shipping_address_required",
+              "shipping_calculation_failed",
+              "shipping_not_configured",
+              "shipping_option_required",
+              "shipping_option_unavailable",
+              "shipping_rate_conflict",
               "solana_rpc_unavailable",
               "solana_transaction_refused",
               "step_up_required",
@@ -41149,6 +41923,11 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The checkout session is no longer a draft: it froze when its customer started to pay."
+    },
+    "checkout_session_not_editable": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The checkout session can no longer be edited in its current state."
     },
     "checkout_session_not_expirable": {
       "status": 409,
@@ -41789,6 +42568,36 @@
       "status": 503,
       "type": "api_error",
       "meaning": "A dependency is temporarily unavailable; retry."
+    },
+    "shipping_address_required": {
+      "status": 400,
+      "type": "invalid_request_error",
+      "meaning": "A shipping address is required before calculating shipping for physical items."
+    },
+    "shipping_calculation_failed": {
+      "status": 503,
+      "type": "api_error",
+      "meaning": "External shipping calculation failed and the merchant's shipping fallback policy is fail_closed."
+    },
+    "shipping_not_configured": {
+      "status": 400,
+      "type": "invalid_request_error",
+      "meaning": "The merchant's shipping mode is none, so products requiring shipping cannot be priced."
+    },
+    "shipping_option_required": {
+      "status": 400,
+      "type": "invalid_request_error",
+      "meaning": "A shipping option must be selected before freezing or paying for physical items."
+    },
+    "shipping_option_unavailable": {
+      "status": 422,
+      "type": "invalid_request_error",
+      "meaning": "No matching shipping option is available for this destination or selection."
+    },
+    "shipping_rate_conflict": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "An active manual shipping rate already exists for this code, shipping profile, currency, country, state, and postal code prefix."
     },
     "solana_rpc_unavailable": {
       "status": 502,

@@ -37,8 +37,14 @@ type Product struct {
 	Ownership *catalog.Ownership `json:"ownership"`
 	// TaxCode is an optional vendor-neutral tax category code passed to external
 	// tax calculators.
-	TaxCode  *string `json:"tax_code"`
-	Archived bool    `json:"archived"`
+	TaxCode *string `json:"tax_code"`
+	// ShippingProfile marks a physical/shippable product and selects manual
+	// shipping rates; null marks a digital product incurring zero shipping overhead.
+	ShippingProfile *string `json:"shipping_profile"`
+	// ShippingSpec carries optional physical package dimensions and mass passed
+	// to external shipping calculators.
+	ShippingSpec *catalog.ShippingSpec `json:"shipping_spec,omitempty"`
+	Archived     bool                  `json:"archived"`
 	// Prices are the product's current prices; archived ones are listed with
 	// ListPrices.
 	Prices    []Price   `json:"prices"`
@@ -62,8 +68,12 @@ type CreateProductParams struct {
 	// Ownership declares the rule; empty derives it.
 	Ownership catalog.Ownership `json:"ownership,omitempty"`
 	// TaxCode sets an optional vendor-neutral tax category code on the product.
-	TaxCode  *string `json:"tax_code,omitempty"`
-	Archived bool    `json:"archived,omitempty"`
+	TaxCode *string `json:"tax_code,omitempty"`
+	// ShippingProfile marks a physical/shippable product; nil keeps it digital.
+	ShippingProfile *string `json:"shipping_profile,omitempty"`
+	// ShippingSpec carries optional physical package dimensions and mass.
+	ShippingSpec *catalog.ShippingSpec `json:"shipping_spec,omitempty"`
+	Archived     bool                  `json:"archived,omitempty"`
 }
 
 // UpdateProductParams changes a product's fields: an omitted field is left
@@ -84,8 +94,12 @@ type UpdateProductParams struct {
 	// Ownership declares the rule; null derives it again.
 	Ownership catalog.Field[catalog.Ownership] `json:"ownership,omitzero"`
 	// TaxCode sets or clears (null) the product's tax category code.
-	TaxCode  catalog.Field[string] `json:"tax_code,omitzero"`
-	Archived catalog.Field[bool]   `json:"archived,omitzero"`
+	TaxCode catalog.Field[string] `json:"tax_code,omitzero"`
+	// ShippingProfile sets or clears (null) the product's shipping profile.
+	ShippingProfile catalog.Field[string] `json:"shipping_profile,omitzero"`
+	// ShippingSpec sets or clears (null) the product's physical shipping dimensions.
+	ShippingSpec catalog.Field[catalog.ShippingSpec] `json:"shipping_spec,omitzero"`
+	Archived     catalog.Field[bool]                 `json:"archived,omitzero"`
 	// ExpectedRevision refuses the edit with revision_mismatch unless the
 	// product is still at this revision.
 	ExpectedRevision *int64 `json:"expected_revision,omitempty"`

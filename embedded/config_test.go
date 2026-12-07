@@ -68,6 +68,12 @@ func (taxCalculatorStub) Reverse(context.Context, billing.TaxReversalRequest) (b
 	return billing.TaxReversalResult{}, nil
 }
 
+type shippingCalculatorStub struct{}
+
+func (shippingCalculatorStub) Quote(context.Context, billing.ShippingQuoteRequest) (billing.ShippingQuoteResult, error) {
+	return billing.ShippingQuoteResult{}, nil
+}
+
 // Every Deps field reaches the engine, and the host's hooks see every field
 // the engine hands them.
 func TestEngineDepsCopiesEveryField(t *testing.T) {
@@ -83,6 +89,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 		CheckoutAssets:          fstest.MapFS{"index.html": {}},
 		TaxCalculator:           taxCalculatorStub{},
 		DeploymentConfigPins:    map[string]string{"pci_compliance": "env"},
+		ShippingCalculator:      shippingCalculatorStub{},
 		StripeTransport:         http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
 		Clock: clockwork.NewFakeClock(), Meter: noop.NewMeterProvider(),
 		ProviderEndpoints: ProviderEndpoints{NMIGatewayURL: "http://127.0.0.1:1", StripeAPIURL: "http://127.0.0.1:2", SolanaRPCURL: "http://127.0.0.1:3",

@@ -66,6 +66,16 @@ func DocumentOf(name string, value any, revision int64) Document {
 			d.Fields["event_notices"] = jsonValue(map[string]any{"url": n.URL})
 			d.Secrets["event_notices.secrets.signing_secret"] = n.Secrets.SigningSecret
 		}
+		if s := v.Shipping; s != nil && s.Webhook != nil {
+			if s.Webhook.SigningSecret != "" {
+				d.Secrets["shipping.webhook.signing_secret"] = s.Webhook.SigningSecret
+			}
+			sc := *s
+			wh := *s.Webhook
+			wh.SigningSecret = ""
+			sc.Webhook = &wh
+			v.Shipping = &sc
+		}
 		v.Notifications, v.EventNotices = nil, nil
 		fields = objectFields(v)
 		// History records amounts in native units, as it always has.

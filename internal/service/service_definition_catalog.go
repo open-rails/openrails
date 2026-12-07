@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	railreg "github.com/open-rails/openrails/internal/rails"
@@ -86,6 +87,14 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 	if err != nil {
 		return nil, err
 	}
+	req.ShippingProfile, err = shipping.NormalizeShippingProfile(req.ShippingProfile, "shipping_profile")
+	if err != nil {
+		return nil, err
+	}
+	req.ShippingSpec, err = shipping.NormalizeShippingSpec(req.ShippingSpec, "shipping_spec")
+	if err != nil {
+		return nil, err
+	}
 	// catalogMutation holds the merchant's catalog row lock across this lookup
 	// and the insert, so concurrent creates compare against the committed winner.
 	existing, err := products.GetByKey(ctx, req.Key)
@@ -96,6 +105,8 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 			!reflect.DeepEqual(existing.CreditGrant, credit) ||
 			!reflect.DeepEqual(existing.TierGroup, req.TierGroup) ||
 			!reflect.DeepEqual(existing.TaxCode, req.TaxCode) ||
+			!reflect.DeepEqual(existing.ShippingProfile, req.ShippingProfile) ||
+			!reflect.DeepEqual(existing.ShippingSpec, req.ShippingSpec) ||
 			existing.TierRank != req.TierRank || existing.Ownership != req.Ownership || existing.Archived != req.Archived {
 			return nil, ErrCatalogConflict
 		}
@@ -123,6 +134,8 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 		TierRank:             req.TierRank,
 		Ownership:            req.Ownership,
 		TaxCode:              req.TaxCode,
+		ShippingProfile:      req.ShippingProfile,
+		ShippingSpec:         req.ShippingSpec,
 		Archived:             req.Archived,
 		CreatedAt:            now,
 		UpdatedAt:            now,
@@ -164,6 +177,10 @@ type UpdateProductRequest struct {
 	SetOwnership               bool
 	TaxCode                    *string
 	SetTaxCode                 bool
+	ShippingProfile            *string
+	SetShippingProfile         bool
+	ShippingSpec               *catalogwire.ShippingSpec
+	SetShippingSpec            bool
 	Archived                   *bool
 	SkipRailSync               bool
 	// ExpectedRevision refuses the edit unless the product is at it.
@@ -222,6 +239,26 @@ func productPatch(p billing.UpdateProductParams) (UpdateProductRequest, error) {
 				return req, err
 			}
 			req.TaxCode = normalized
+		}
+	}
+	if p.ShippingProfile.Set {
+		req.SetShippingProfile = true
+		if !p.ShippingProfile.Null {
+			normalized, err := shipping.NormalizeShippingProfile(&p.ShippingProfile.Value, "shipping_profile")
+			if err != nil {
+				return req, err
+			}
+			req.ShippingProfile = normalized
+		}
+	}
+	if p.ShippingSpec.Set {
+		req.SetShippingSpec = true
+		if !p.ShippingSpec.Null {
+			normalized, err := shipping.NormalizeShippingSpec(&p.ShippingSpec.Value, "shipping_spec")
+			if err != nil {
+				return req, err
+			}
+			req.ShippingSpec = normalized
 		}
 	}
 	if p.Archived.Set {
@@ -326,14 +363,18 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		Entitlements:    req.Entitlements,
 		SetEntitlements: req.SetEntitlements, CreditGrant: credit, SetCreditGrant: req.SetCreditGrant,
 		RequiredEntitlements: req.RequiredEntitlements, SetRequiredEntitlements: req.SetRequiredEntitlements,
-		TierGroup:    req.TierGroup,
-		SetTierGroup: req.SetTierGroup,
-		TierRank:     req.TierRank,
-		Ownership:    req.Ownership,
-		SetOwnership: req.SetOwnership,
-		TaxCode:      req.TaxCode,
-		SetTaxCode:   req.SetTaxCode,
-		Archived:     req.Archived,
+		TierGroup:          req.TierGroup,
+		SetTierGroup:       req.SetTierGroup,
+		TierRank:           req.TierRank,
+		Ownership:          req.Ownership,
+		SetOwnership:       req.SetOwnership,
+		TaxCode:            req.TaxCode,
+		SetTaxCode:         req.SetTaxCode,
+		ShippingProfile:    req.ShippingProfile,
+		SetShippingProfile: req.SetShippingProfile,
+		ShippingSpec:       req.ShippingSpec,
+		SetShippingSpec:    req.SetShippingSpec,
+		Archived:           req.Archived,
 	})
 	if err != nil {
 		return nil, productLookup(err)

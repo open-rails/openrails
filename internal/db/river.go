@@ -32,14 +32,15 @@ type RiverJobInserter interface {
 // shared by every handle derived from it: the River producer and the
 // merchant configuration.
 type runtimeBinding struct {
-	mu       sync.RWMutex
-	inserter RiverJobInserter
-	config   MerchantConfig
-	now      func() time.Time
-	notices  NoticeDestinations
-	events   *eventstore.Store
-	usage    UsageLedger
-	taxCalc  billing.TaxCalculator
+	mu           sync.RWMutex
+	inserter     RiverJobInserter
+	config       MerchantConfig
+	now          func() time.Time
+	notices      NoticeDestinations
+	events       *eventstore.Store
+	usage        UsageLedger
+	taxCalc      billing.TaxCalculator
+	shippingCalc billing.ShippingCalculator
 }
 
 // NoticeDestinations say whether a merchant's customers of an issuer have a
@@ -185,6 +186,30 @@ func (d *DB) TaxCalculator() billing.TaxCalculator {
 	d.river.mu.RLock()
 	defer d.river.mu.RUnlock()
 	return d.river.taxCalc
+}
+
+// SetShippingCalculator binds the host-supplied external ShippingCalculator to
+// d and every transaction handle derived from it.
+func (d *DB) SetShippingCalculator(calc billing.ShippingCalculator) {
+	if d == nil {
+		return
+	}
+	if d.river == nil {
+		d.river = &runtimeBinding{}
+	}
+	d.river.mu.Lock()
+	defer d.river.mu.Unlock()
+	d.river.shippingCalc = calc
+}
+
+// ShippingCalculator returns the bound external ShippingCalculator, or nil when none is wired.
+func (d *DB) ShippingCalculator() billing.ShippingCalculator {
+	if d == nil || d.river == nil {
+		return nil
+	}
+	d.river.mu.RLock()
+	defer d.river.mu.RUnlock()
+	return d.river.shippingCalc
 }
 
 // MerchantConfigOf is the merchant configuration bound to the DB q runs on,

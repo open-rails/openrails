@@ -86,6 +86,8 @@ const (
 	LogObjectCustomer LogObjectType = "customer"
 	// LogObjectTaxRate is one manual tax rate: its object id is the rate's id (txr_<uuid>).
 	LogObjectTaxRate LogObjectType = "tax_rate"
+	// LogObjectShippingRate is one manual shipping rate: its object id is the rate's id (shr_<uuid>).
+	LogObjectShippingRate LogObjectType = "shipping_rate"
 )
 
 // LogAction is what happened to the object.

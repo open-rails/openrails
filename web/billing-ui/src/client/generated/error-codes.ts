@@ -32,6 +32,7 @@ export type OpenRailsErrorCode =
   | "catalog_managed_by_file"
   | "catalog_revision_conflict"
   | "checkout_session_not_draft"
+  | "checkout_session_not_editable"
   | "checkout_session_not_expirable"
   | "checkout_session_not_payable"
   | "config_field_locked"
@@ -160,6 +161,12 @@ export type OpenRailsErrorCode =
   | "scheduled_change_exists"
   | "service_credential_customer_scope_denied"
   | "service_unavailable"
+  | "shipping_address_required"
+  | "shipping_calculation_failed"
+  | "shipping_not_configured"
+  | "shipping_option_required"
+  | "shipping_option_unavailable"
+  | "shipping_rate_conflict"
   | "solana_rpc_unavailable"
   | "solana_transaction_refused"
   | "step_up_required"
@@ -245,6 +252,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   catalog_managed_by_file: { status: 409, type: "invalid_request_error", meaning: "The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard." },
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
   checkout_session_not_draft: { status: 409, type: "invalid_request_error", meaning: "The checkout session is no longer a draft: it froze when its customer started to pay." },
+  checkout_session_not_editable: { status: 409, type: "invalid_request_error", meaning: "The checkout session can no longer be edited in its current state." },
   checkout_session_not_expirable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or a draft (deleted, not expired), or its payment is processing." },
   checkout_session_not_payable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or expired, or a draft, which is paid once frozen." },
   config_field_locked: { status: 409, type: "invalid_request_error", meaning: "One or more requested deployment configuration fields are locked by a higher-precedence source (config file, secret file, or environment variable); metadata.locked_fields lists them." },
@@ -373,6 +381,12 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   scheduled_change_exists: { status: 409, type: "invalid_request_error", meaning: "The subscription already has a scheduled change." },
   service_credential_customer_scope_denied: { status: 403, type: "authorization_error", meaning: "The service credential may not act for this customer." },
   service_unavailable: { status: 503, type: "api_error", meaning: "A dependency is temporarily unavailable; retry." },
+  shipping_address_required: { status: 400, type: "invalid_request_error", meaning: "A shipping address is required before calculating shipping for physical items." },
+  shipping_calculation_failed: { status: 503, type: "api_error", meaning: "External shipping calculation failed and the merchant's shipping fallback policy is fail_closed." },
+  shipping_not_configured: { status: 400, type: "invalid_request_error", meaning: "The merchant's shipping mode is none, so products requiring shipping cannot be priced." },
+  shipping_option_required: { status: 400, type: "invalid_request_error", meaning: "A shipping option must be selected before freezing or paying for physical items." },
+  shipping_option_unavailable: { status: 422, type: "invalid_request_error", meaning: "No matching shipping option is available for this destination or selection." },
+  shipping_rate_conflict: { status: 409, type: "invalid_request_error", meaning: "An active manual shipping rate already exists for this code, shipping profile, currency, country, state, and postal code prefix." },
   solana_rpc_unavailable: { status: 502, type: "api_error", meaning: "The Solana RPC endpoints did not answer; retry." },
   solana_transaction_refused: { status: 400, type: "invalid_request_error", meaning: "The wallet transaction could not be prepared or confirmed; the message says why." },
   step_up_required: { status: 401, type: "authentication_error", meaning: "The operation needs a recent sign-in (RFC 9470: WWW-Authenticate insufficient_user_authentication with max_age); metadata carries the provider's challenge." },

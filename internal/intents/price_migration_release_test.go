@@ -181,6 +181,7 @@ func (tx *fakeMigrationTx) Query(_ context.Context, sql string, args ...any) (pg
 				prod.TierRank, prod.Archived, prod.CreatedAt, prod.UpdatedAt, prod.MerchantID,
 				prod.Revision, prod.CreditGrant, prod.Ownership, prod.DeletedAt,
 				prod.RequiredEntitlements, prod.Entitlements, prod.TaxCode,
+				prod.ShippingProfile, prod.ShippingSpec,
 			)
 			rows = append(rows, row)
 		}

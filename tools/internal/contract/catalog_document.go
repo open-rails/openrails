@@ -14,17 +14,19 @@ import (
 
 // ApplyProduct is catalog.ApplyProduct in a document.
 type ApplyProduct struct {
-	DisplayName          catalog.Field[string]              `json:"display_name,omitzero"`
-	Description          catalog.Field[string]              `json:"description,omitzero"`
-	TierGroup            catalog.Field[string]              `json:"tier_group,omitzero"`
-	TierRank             catalog.Field[int]                 `json:"tier_rank,omitzero"`
-	Archived             catalog.Field[bool]                `json:"archived,omitzero"`
-	Ownership            catalog.Field[catalog.Ownership]   `json:"ownership,omitzero"`
-	Entitlements         catalog.Field[[]string]            `json:"entitlements,omitzero"`
-	RequiredEntitlements catalog.Field[[]string]            `json:"required_entitlements,omitzero"`
-	CreditGrant          catalog.Field[CreditGrantDocument] `json:"credit_grant,omitzero"`
-	Prices               map[string]ApplyPrice              `json:"prices,omitempty"`
-	ProviderPrices       map[string]ApplyProviderPrice      `json:"provider_prices,omitempty"`
+	DisplayName          catalog.Field[string]               `json:"display_name,omitzero"`
+	Description          catalog.Field[string]               `json:"description,omitzero"`
+	TierGroup            catalog.Field[string]               `json:"tier_group,omitzero"`
+	TierRank             catalog.Field[int]                  `json:"tier_rank,omitzero"`
+	Archived             catalog.Field[bool]                 `json:"archived,omitzero"`
+	Ownership            catalog.Field[catalog.Ownership]    `json:"ownership,omitzero"`
+	ShippingProfile      catalog.Field[string]               `json:"shipping_profile,omitzero"`
+	ShippingSpec         catalog.Field[catalog.ShippingSpec] `json:"shipping_spec,omitzero"`
+	Entitlements         catalog.Field[[]string]             `json:"entitlements,omitzero"`
+	RequiredEntitlements catalog.Field[[]string]             `json:"required_entitlements,omitzero"`
+	CreditGrant          catalog.Field[CreditGrantDocument]  `json:"credit_grant,omitzero"`
+	Prices               map[string]ApplyPrice               `json:"prices,omitempty"`
+	ProviderPrices       map[string]ApplyProviderPrice       `json:"provider_prices,omitempty"`
 }
 
 // CreditGrantDocument is catalog.CreditGrantSpec in a document: its amount

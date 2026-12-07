@@ -67,8 +67,16 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 	if err != nil {
 		return nil, err
 	}
+	settings := set.Merchant.Value.MerchantSettings
+	if settings.Shipping != nil && settings.Shipping.Webhook != nil && settings.Shipping.Webhook.SigningSecret != "" {
+		sc := *settings.Shipping
+		wh := *settings.Shipping.Webhook
+		wh.SigningSecret = ""
+		sc.Webhook = &wh
+		settings.Shipping = &sc
+	}
 	state := &billing.MerchantConfigurationState{
-		Revision: set.Merchant.Revision, DisplayName: set.Merchant.Value.DisplayName, MerchantSettings: set.Merchant.Value.MerchantSettings,
+		Revision: set.Merchant.Revision, DisplayName: set.Merchant.Value.DisplayName, MerchantSettings: settings,
 	}
 	if refused, ok := set.RefusedRevisions[merchantdocs.MerchantDoc]; ok {
 		state.RefusedRevision = &refused
@@ -324,6 +332,18 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	}
 	if patch.Tax != nil {
 		current.Tax = patch.Tax
+	}
+	if patch.Shipping != nil {
+		nextShipping := *patch.Shipping
+		if nextShipping.Webhook != nil {
+			wh := *nextShipping.Webhook
+			if wh.SigningSecret == "" && current.Shipping != nil && current.Shipping.Webhook != nil &&
+				strings.TrimSpace(current.Shipping.Webhook.URL) == strings.TrimSpace(wh.URL) {
+				wh.SigningSecret = current.Shipping.Webhook.SigningSecret
+			}
+			nextShipping.Webhook = &wh
+		}
+		current.Shipping = &nextShipping
 	}
 	if patch.BalanceNotices != nil {
 		current.BalanceNotices = patch.BalanceNotices

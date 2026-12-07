@@ -744,6 +744,17 @@ Manage built-in manual tax rates for merchants configured with `tax.mode: "manua
 | `Get` | read one manual tax rate (`GET /v1/tax-rates/{id}`) |
 | `Update` | update a tax rate's mutable `DisplayName` or `Active` status (`PATCH /v1/tax-rates/{id}`) |
 
+### ShippingRates
+
+Manage built-in manual shipping zone rates for merchants configured with `shipping.mode: "manual"` or `shipping.fallback_on_error: "manual"` (`Client.ShippingRates()`, `/v1/shipping-rates`). `Code` (stable speed tier key such as `"standard"` or `"express"`), `ShippingProfile`, `Currency`, destination scope (`Country`, `State`, `PostalCodePrefix`), pricing (`BaseAmount`, `PerExtraUnitAmount`, `FreeThresholdAmount`), and delivery-day bounds (`HandlingDaysMin`, `HandlingDaysMax`, `TransitDaysMin`, `TransitDaysMax`) are immutable once created; `DisplayName`, `Description`, and `Active` may be updated. Merchants using `shipping.mode: "none"` (the default) with digital products (`ShippingProfile == nil`) incur zero shipping queries or overhead, while merchants using `shipping.mode: "external"` delegate shipping quotes and delivery estimates to the host's `embedded.Deps.ShippingCalculator` implementation or a standalone Standard-Webhooks-signed HTTP endpoint (`ShippingSettings.Webhook`).
+
+| Method | Use it to |
+|---|---|
+| `Create` | create an immutable manual shipping zone rate (`POST /v1/shipping-rates`) |
+| `List` | list manual shipping rates, newest first, with optional `Country`, `Currency`, `Code`, `ShippingProfile`, and `Active` filters (`GET /v1/shipping-rates`) |
+| `Get` | read one manual shipping rate (`GET /v1/shipping-rates/{id}`) |
+| `Update` | update a shipping rate's mutable `DisplayName`, `Description`, or `Active` status (`PATCH /v1/shipping-rates/{id}`) |
+
 The envelope: `id` (`evt_` for new host events; retained `hev_` ids may appear during retention), `merchant_id`, `source` (`host`), `type`, `version`, `occurred_at`, `recorded_at`, `subject` and `data`, money as decimal strings. External `GET /v1/events` reads and `event_log.updated` notices emit host events only; internal customer notices (`ntf_`) are delivered through the customer-notice publisher and do not appear in `/v1/events`. A `type` filter names host event types; any other (a customer notice's type such as `balance_low`, now `balance.low`) is `400 invalid_query`. Host events are the `billing.HostEventType` constants: `payment.{settled,refunded,failed}`, `subscription.{created,updated,renewed,canceled,past_due,resumed,ended}`, `dispute.{created,updated,closed}`, `invoice.{created,finalized,paid,requires_action,payment_failed,voided,marked_uncollectible}`, `customer.{created,updated,erased}`, `payment_method.{attached,detached,updated}`, `credit_grant.{created,revoked,expired}`, `checkout.session.{completed,expired}`, `mandate.revoked`, `delinquency.*`, `balance.{low,depleted}`, `receivable.high`, `product.entitlements_changed`, `psp.{stale,recovered}`, and `incident.{opened,updated,resolved}`. In `data`, `customer_id` is a bare UUID (paired with `account_issuer`) while object ids carry their prefix (`in_`, `cs_`, `pay_`, `att_`, `pm_`, `sub_`, `dsp_`, `wgr_`, `prod_`, `mdt_`); an invoice event names the invoice's number `number`.
 
 - `subscription_canceled` is renewal stopped with access remaining; `subscription_ended` with `data.access_ended: true` is access closed.

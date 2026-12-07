@@ -199,6 +199,8 @@ type Runtime struct {
 	Discounts *discounts.Service
 	// TaxCalculator is the host-supplied external tax engine (Deps.TaxCalculator).
 	TaxCalculator billing.TaxCalculator
+	// ShippingCalculator is the host-supplied external shipping engine (Deps.ShippingCalculator).
+	ShippingCalculator billing.ShippingCalculator
 	// CustodianTransports holds optional test HTTP transports for custodian
 	// adapters wired by the composition root.
 	CustodianTransports custodians.Transports

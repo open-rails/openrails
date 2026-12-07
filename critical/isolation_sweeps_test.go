@@ -62,7 +62,7 @@ var collectionKinds = map[string]string{
 	"payment-attempts": "PaymentAttemptID", "disputes": "DisputeID", "renewals": "RenewalID",
 	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "incidents": "IncidentID",
 	"mandates": "MandateID", "meters": "meter", "allowances": "allowance", "card-vaults": "card_vault", "usage-sessions": "reference",
-	"tax-rates": "TaxRateID", "discounts": "DiscountID", "discount-codes": "DiscountCodeID",
+	"tax-rates": "TaxRateID", "shipping-rates": "ShippingRateID", "discounts": "DiscountID", "discount-codes": "DiscountCodeID",
 	"customer-sessions": "CustomerSessionID", "backfills": "UsageBackfillID", "events": "usage-event", "addresses": "AddressID",
 }
 
@@ -81,7 +81,7 @@ var idTypes = func() map[string]reflect.Type {
 		billing.MandateID{}, billing.PaymentAttemptID{}, billing.PSPID{}, billing.InvoiceID{}, billing.CheckoutSessionID{}, billing.ReservationID{},
 		billing.CreditGrantID{}, billing.CreditNoteID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
 		billing.EntitlementGrantID{}, billing.ProviderOperationID{}, billing.PSPImportID{}, billing.GateSessionID{},
-		billing.TaxRateID{}, billing.DiscountID{}, billing.DiscountCodeID{}, billing.CustomerSessionID{}, billing.UsageBackfillID{}, billing.AddressID{}} {
+		billing.TaxRateID{}, billing.ShippingRateID{}, billing.DiscountID{}, billing.DiscountCodeID{}, billing.CustomerSessionID{}, billing.UsageBackfillID{}, billing.AddressID{}} {
 		t := reflect.TypeOf(id)
 		out[t.Name()] = t
 	}
@@ -530,6 +530,15 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	})
 	require.NoError(t, err)
 	p.add("TaxRateID", taxRate.ID.String())
+	shippingRate, err := a.alpha.ShippingRates().Create(ctx, billing.CreateShippingRateParams{
+		Code:        "standard",
+		DisplayName: "Isolation US Standard",
+		Currency:    "USD",
+		Country:     "US",
+		BaseAmount:  "5.99",
+	})
+	require.NoError(t, err)
+	p.add("ShippingRateID", shippingRate.ID.String())
 	disc, err := a.alpha.Discounts().Create(ctx, billing.CreateDiscountParams{
 		Name:       "Isolation 10%",
 		Kind:       billing.DiscountKindPercent,
@@ -625,7 +634,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	p.add("RenewalID", billing.NewRenewalID(m.sub.ID, *m.sub.CurrentPeriodEndsAt).String())
 	p.add("product-key", "membership", "isolation-extra")
 	p.add("price-key", "membership-day", "isolation-extra")
-	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "CreditGrantID", "CreditNoteID", "TaxRateID", "DiscountID", "DiscountCodeID", "CustomerSessionID", "SubscriptionItemID", "UsageBackfillID", "AddressID"} {
+	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "CreditGrantID", "CreditNoteID", "TaxRateID", "ShippingRateID", "DiscountID", "DiscountCodeID", "CustomerSessionID", "SubscriptionItemID", "UsageBackfillID", "AddressID"} {
 		require.NotEmpty(t, p[kind], "alpha has a %s", kind)
 	}
 	require.Len(t, p["InvoiceID"], 2, "the membership's paid invoice and an open one")

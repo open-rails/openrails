@@ -95,6 +95,10 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product) er
 	if err != nil {
 		return err
 	}
+	shipSpec, err := models.PointerToJSONB(product.ShippingSpec)
+	if err != nil {
+		return err
+	}
 	var desc *string
 	if product.Description != "" {
 		desc = &product.Description
@@ -114,6 +118,8 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product) er
 		TierRank:             tierRank32,
 		Ownership:            ownershipColumn(product.Ownership),
 		TaxCode:              product.TaxCode,
+		ShippingProfile:      product.ShippingProfile,
+		ShippingSpec:         shipSpec,
 		Archived:             product.Archived,
 		RequiredEntitlements: required,
 		Entitlements:         entitlements,
@@ -243,19 +249,23 @@ func (s *ProductService) SetArchived(ctx context.Context, id uuid.UUID, archived
 }
 
 type ProductDefinitionUpdateParams struct {
-	CreditGrant     *models.CreditGrant
-	SetCreditGrant  bool
-	DisplayName     *string
-	Description     *string
-	Entitlements    []string
-	SetEntitlements bool
-	TierGroup       *string
-	SetTierGroup    bool
-	TierRank        *int
-	Ownership       catalogwire.Ownership
-	SetOwnership    bool
-	TaxCode         *string
-	SetTaxCode      bool
+	CreditGrant        *models.CreditGrant
+	SetCreditGrant     bool
+	DisplayName        *string
+	Description        *string
+	Entitlements       []string
+	SetEntitlements    bool
+	TierGroup          *string
+	SetTierGroup       bool
+	TierRank           *int
+	Ownership          catalogwire.Ownership
+	SetOwnership       bool
+	TaxCode            *string
+	SetTaxCode         bool
+	ShippingProfile    *string
+	SetShippingProfile bool
+	ShippingSpec       *catalogwire.ShippingSpec
+	SetShippingSpec    bool
 	// RequiredEntitlements replaces the keys a buyer must hold when set.
 	RequiredEntitlements    []string
 	SetRequiredEntitlements bool
@@ -298,6 +308,10 @@ func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, par
 	if err != nil {
 		return nil, change, err
 	}
+	shipSpec, err := models.PointerToJSONB(params.ShippingSpec)
+	if err != nil {
+		return nil, change, err
+	}
 	if err := params.Ownership.Validate(); err != nil {
 		return nil, change, apperr.Invalidf("%v", err)
 	}
@@ -327,6 +341,8 @@ func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, par
 			TierGroup: params.TierGroup, SetTierGroup: params.SetTierGroup,
 			TierRank: rank, Ownership: ownershipColumn(params.Ownership), SetOwnership: params.SetOwnership,
 			TaxCode: params.TaxCode, SetTaxCode: params.SetTaxCode,
+			ShippingProfile: params.ShippingProfile, SetShippingProfile: params.SetShippingProfile,
+			ShippingSpec: shipSpec, SetShippingSpec: params.SetShippingSpec,
 			RequiredEntitlements: required, SetRequiredEntitlements: params.SetRequiredEntitlements,
 			Entitlements: keys, SetEntitlements: params.SetEntitlements,
 			Archived: params.Archived,
