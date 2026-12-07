@@ -276,3 +276,44 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
   AND rail_customer_ref = sqlc.arg(vault)::text AND status <> 'removed'
 ORDER BY customer_id
 LIMIT 2;
+
+-- name: ListVaultPaymentMethodsByRefs :many
+-- Stored cards on the named NMI vaults of one PSP, excluding any whose removal
+-- has not yet erased it.
+SELECT * FROM billing.payment_methods pm
+WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pm.psp_id = sqlc.arg(psp_id)::uuid
+  AND pm.rail = 'nmi'
+  AND pm.rail_customer_ref = ANY(sqlc.arg(rail_customer_refs)::text[])
+  AND NOT EXISTS (
+    SELECT 1 FROM billing.actions d
+    WHERE d.merchant_id = pm.merchant_id
+      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status <> 'succeeded'
+  )
+ORDER BY pm.created_at, pm.id;
+
+-- name: ListCustomerPSPVaults :many
+-- Distinct non-removed vault references held by each named customer on one PSP
+-- across psp_customers and payment_methods.
+SELECT v.customer_id::uuid AS customer_id, v.vault::text AS vault
+FROM (
+    SELECT c.customer_id, c.remote_customer_ref::text AS vault
+    FROM billing.psp_customers c
+    WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND c.psp_id = sqlc.arg(psp_id)::uuid
+      AND c.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+    UNION
+    SELECT m.customer_id, m.rail_customer_ref::text AS vault
+    FROM billing.payment_methods m
+    WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND m.psp_id = sqlc.arg(psp_id)::uuid
+      AND m.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+      AND m.rail_customer_ref IS NOT NULL
+      AND m.status <> 'removed'
+      AND NOT EXISTS (
+        SELECT 1 FROM billing.actions d
+        WHERE d.merchant_id = m.merchant_id
+          AND d.idempotency_key = 'payment_method_delete:' || m.id::text AND d.status <> 'succeeded'
+      )
+) v
+ORDER BY v.customer_id, v.vault;

@@ -41,6 +41,15 @@ const (
 	// maxV5SubscriptionPages is a hard safety ceiling on GET /v5/subscriptions
 	// cursor pagination so synthetic unique cursors cannot grow seen unboundedly.
 	maxV5SubscriptionPages = 100_000
+
+	// DefaultV5CustomerPageLimit is the default per_page for GET /v5/customers.
+	DefaultV5CustomerPageLimit = 100
+	// MinV5CustomerPageLimit is the floor for adaptive page-size halving when a
+	// GET /v5/customers page hits its per-request timeout.
+	MinV5CustomerPageLimit = 25
+	// maxV5CustomerPages is a hard safety ceiling on GET /v5/customers cursor
+	// pagination so synthetic unique cursors cannot grow seen unboundedly.
+	maxV5CustomerPages = 100_000
 )
 
 // ErrV5NotFound marks any v5 HTTP 404.
@@ -512,10 +521,143 @@ func (c *NMIClient) ListCustomersPage(ctx context.Context, cursor string, perPag
 	if err := c.sendV5RequestWithTimeout(ctx, http.MethodGet, path, nil, &wire, c.v5ListTimeout(ctx)); err != nil {
 		return page, err
 	}
-	if wire.Customers == nil || wire.HasMore == nil || (*wire.HasMore && wire.NextCursor == "") {
-		return page, errors.New("nmi customer list is incomplete")
+	nextCursor := V5Cursor(strings.TrimSpace(string(wire.NextCursor)))
+	if wire.Customers == nil || wire.HasMore == nil || (*wire.HasMore && nextCursor == "") {
+		return page, fmt.Errorf("%w: nmi customer list is incomplete", ErrCustomerPaginationIncomplete)
 	}
-	return CustomerPage{Customers: *wire.Customers, NextCursor: wire.NextCursor, HasMore: *wire.HasMore}, nil
+	return CustomerPage{Customers: *wire.Customers, NextCursor: nextCursor, HasMore: *wire.HasMore}, nil
+}
+
+// ErrCustomerPaginationIncomplete reports that GET /v5/customers returned HTTP
+// 200 with a structurally incomplete pagination sequence (missing next_cursor
+// when has_more=true, repeated cursor, or exceeded page bound).
+var ErrCustomerPaginationIncomplete = errors.New("nmi customer pagination incomplete")
+
+func clampCustomerPageLimit(perPage int) int {
+	if perPage <= 0 || perPage > DefaultV5CustomerPageLimit {
+		return DefaultV5CustomerPageLimit
+	}
+	return perPage
+}
+
+// nextCustomerPageLimit steps a customer page size down on a per-request
+// timeout: 100 -> 50 -> 25 (floor MinV5CustomerPageLimit).
+func nextCustomerPageLimit(cur int) (int, bool) {
+	if cur <= MinV5CustomerPageLimit {
+		return 0, false
+	}
+	next := (cur / 2 / 5) * 5
+	if next < MinV5CustomerPageLimit {
+		next = MinV5CustomerPageLimit
+	}
+	if next >= cur {
+		return 0, false
+	}
+	return next, true
+}
+
+// ListCustomersPageAdaptive fetches one page of GET /v5/customers starting at
+// perPage (defaulted and capped at DefaultV5CustomerPageLimit). On a
+// per-request context.DeadlineExceeded while ctx itself is still active, it
+// halves perPage (100 -> 50 -> 25) and retries the same cursor.
+func (c *NMIClient) ListCustomersPageAdaptive(ctx context.Context, cursor string, perPage int) (CustomerPage, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	limit := clampCustomerPageLimit(perPage)
+	if err := ctx.Err(); err != nil {
+		return CustomerPage{}, limit, err
+	}
+	for {
+		page, err := c.ListCustomersPage(ctx, cursor, limit, "")
+		if err == nil {
+			return page, limit, nil
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return CustomerPage{}, limit, err
+		}
+		next, ok := nextCustomerPageLimit(limit)
+		if !ok {
+			return CustomerPage{}, limit, err
+		}
+		if c.Log != nil {
+			c.Log.WarnContext(ctx, "NMI v5 customers page timed out; reducing page size",
+				"provider", c.providerName, "per_page", limit, "next_per_page", next, "has_cursor", strings.TrimSpace(cursor) != "")
+		}
+		limit = next
+	}
+}
+
+// PageCustomersFrom streams up to maxPages pages of GET /v5/customers starting
+// at startCursor via ListCustomersPageAdaptive, invoking fn for each page
+// without buffering across pages. When maxPages <= 0 it streams until
+// has_more=false (bounded by maxV5CustomerPages). It returns the next cursor
+// and hasMore=true when maxPages was reached with more pages remaining, or
+// when an error occurs after at least one page was already processed so
+// callers can resume from the first uncommitted page without re-streaming.
+func (c *NMIClient) PageCustomersFrom(ctx context.Context, startCursor string, maxPages int, fn func([]V5Customer) error) (string, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := c.checkConfiguration(); err != nil {
+		return "", false, err
+	}
+	limit := maxV5CustomerPages
+	bounded := false
+	if maxPages > 0 && maxPages < limit {
+		limit = maxPages
+		bounded = true
+	}
+	cursor := strings.TrimSpace(startCursor)
+	seen := map[string]bool{}
+	if cursor != "" {
+		seen[cursor] = true
+	}
+	partialErr := func(pages int, err error) (string, bool, error) {
+		if pages > 0 && cursor != "" {
+			return cursor, true, err
+		}
+		return "", false, err
+	}
+	perPage := DefaultV5CustomerPageLimit
+	for pages := 0; pages < limit; pages++ {
+		if err := ctx.Err(); err != nil {
+			return partialErr(pages, err)
+		}
+		page, nextPerPage, err := c.ListCustomersPageAdaptive(ctx, cursor, perPage)
+		if err != nil {
+			return partialErr(pages, err)
+		}
+		perPage = nextPerPage
+		if fn != nil {
+			if err := fn(page.Customers); err != nil {
+				return partialErr(pages, err)
+			}
+		}
+		if !page.HasMore {
+			return "", false, nil
+		}
+		next := strings.TrimSpace(string(page.NextCursor))
+		if next == "" {
+			return "", false, fmt.Errorf("%w: omitted the next cursor", ErrCustomerPaginationIncomplete)
+		}
+		if seen[next] {
+			return "", false, fmt.Errorf("%w: repeated cursor %s; refusing incomplete snapshot", ErrCustomerPaginationIncomplete, next)
+		}
+		seen[next], cursor = true, next
+	}
+	if bounded {
+		return cursor, true, nil
+	}
+	return "", false, fmt.Errorf("%w: exceeded %d pages; refusing incomplete snapshot", ErrCustomerPaginationIncomplete, maxV5CustomerPages)
+}
+
+// PageCustomers streams every page of GET /v5/customers via PageCustomersFrom
+// until has_more=false, invoking fn for each page with bounded O(page_size)
+// memory.
+func (c *NMIClient) PageCustomers(ctx context.Context, fn func([]V5Customer) error) error {
+	_, _, err := c.PageCustomersFrom(ctx, "", 0, fn)
+	return err
 }
 
 // GetCustomer reads one vault customer by id (GET /v5/customers/{id}). The

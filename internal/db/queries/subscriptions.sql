@@ -601,6 +601,38 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND 
   AND deleted_at IS NULL
 RETURNING *;
 
+-- name: LinkHydratedSubscriptionPaymentMethod :many
+-- Atomically links a hydrated vault payment method onto an unlinked live NMI
+-- card subscription, re-checking status and card_subscription at write time.
+UPDATE billing.subscriptions
+SET payment_method_id = sqlc.arg(payment_method_id)::uuid, row_version = row_version + 1
+WHERE id = sqlc.arg(id)::uuid
+  AND merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND rail = 'nmi'
+  AND card_subscription = true
+  AND status IN ('active', 'past_due', 'unverified')
+  AND payment_method_id IS NULL
+  AND deleted_at IS NULL
+RETURNING *;
+
+-- name: ListUnlinkedLivePSPSubscriptions :many
+-- Live NMI card subscriptions on the PSP for the named customers that have no
+-- payment_method_id linked yet. Excludes pending, awaiting_method, canceled,
+-- and non-card subscriptions.
+SELECT id, customer_id
+FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND rail = 'nmi'
+  AND card_subscription = true
+  AND status IN ('active', 'past_due', 'unverified')
+  AND payment_method_id IS NULL
+  AND deleted_at IS NULL
+ORDER BY id;
+
 -- A cancel about to end the subscription at its provider is made final first,
 -- under the row lock, so no resume is answered for an ended subscription. No
 -- row: it is no longer canceled.

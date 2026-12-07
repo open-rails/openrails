@@ -267,6 +267,9 @@ type AdoptPaymentMethodAction struct {
 	PaymentMethodID uuid.UUID
 	// Card is the rail's record: its last four and expiry are adopted.
 	Card models.Card
+	// RailMethodRef optionally populates a missing provider billing/method id
+	// when FillMissingOnly is set and no sibling payment method already holds it.
+	RailMethodRef string
 	// FillMissingOnly is true when the stored payment method states no
 	// contradicting last4 or expiry (pure additive hydration of imported cards).
 	FillMissingOnly bool

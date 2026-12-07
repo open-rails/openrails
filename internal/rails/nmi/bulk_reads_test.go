@@ -237,50 +237,35 @@ func TestBootstrapRosterTTLSlidesOnAccess(t *testing.T) {
 
 	_, err := rosters.nmiSubs(t.Context(), client, mid, psp, base)
 	require.NoError(t, err)
-	_, err = rosters.nmi(t.Context(), client, mid, psp, base)
-	require.NoError(t, err)
 	require.Equal(t, 1, gateway.Reads()["v5:subscriptions"])
-	require.Equal(t, 1, gateway.Reads()["v5:customers"])
+	require.Zero(t, gateway.Reads()["v5:customers"], "bootstrap roster must never dump full /v5/customers into RAM")
 
-	// Access at +10h slides both TTLs forward (within 12h).
+	// Access at +10h slides TTL forward (within 12h).
 	_, err = rosters.nmiSubs(t.Context(), client, mid, psp, base.Add(10*time.Hour))
 	require.NoError(t, err)
-	_, err = rosters.nmi(t.Context(), client, mid, psp, base.Add(10*time.Hour))
-	require.NoError(t, err)
 	require.Equal(t, 1, gateway.Reads()["v5:subscriptions"])
-	require.Equal(t, 1, gateway.Reads()["v5:customers"])
 
 	// Access at +20h (10h since last hit, < 24h max age) is still cached.
 	_, err = rosters.nmiSubs(t.Context(), client, mid, psp, base.Add(20*time.Hour))
 	require.NoError(t, err)
-	_, err = rosters.nmi(t.Context(), client, mid, psp, base.Add(20*time.Hour))
-	require.NoError(t, err)
 	require.Equal(t, 1, gateway.Reads()["v5:subscriptions"])
-	require.Equal(t, 1, gateway.Reads()["v5:customers"])
 
 	// Populate a second tenant at +20h so we can verify cross-key eviction.
 	otherMid, otherPSP := uuid.New(), uuid.New()
 	_, err = rosters.nmiSubs(t.Context(), client, otherMid, otherPSP, base.Add(20*time.Hour))
 	require.NoError(t, err)
-	_, err = rosters.nmi(t.Context(), client, otherMid, otherPSP, base.Add(20*time.Hour))
-	require.NoError(t, err)
 	require.Equal(t, 2, gateway.Reads()["v5:subscriptions"])
-	require.Equal(t, 2, gateway.Reads()["v5:customers"])
 
 	// Access at +25h (only 5h since last hit, but past 24h hard max-age cap)
 	// must refresh the first tenant even under continuous sliding hits.
 	_, err = rosters.nmiSubs(t.Context(), client, mid, psp, base.Add(25*time.Hour))
 	require.NoError(t, err)
-	_, err = rosters.nmi(t.Context(), client, mid, psp, base.Add(25*time.Hour))
-	require.NoError(t, err)
 	require.Equal(t, 3, gateway.Reads()["v5:subscriptions"])
-	require.Equal(t, 3, gateway.Reads()["v5:customers"])
 
 	// Advance to +38h (18h idle for otherMid, 13h idle for mid): NewPSPReader
-	// evicts all expired entries across both maps so stale tenants never leak heap.
+	// evicts all expired entries so stale tenants never leak heap.
 	_ = NewPSPReader(client, nil, rosters, uuid.New(), uuid.New(), false, func() time.Time { return base.Add(38 * time.Hour) })
 	rosters.mu.Lock()
-	require.Empty(t, rosters.byID, "expired vault rosters must be evicted across all keys")
 	require.Empty(t, rosters.subsByID, "expired sub rosters must be evicted across all keys")
 	rosters.mu.Unlock()
 }
@@ -322,19 +307,14 @@ func TestReadCardsLoadsVaultRosterLazily(t *testing.T) {
 	gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
 	client := newMockNMIClient(t, gateway)
 
-	vaultCalls := 0
-	reader := &nmiPSPReader{
-		client: client,
-		vaults: func(context.Context) (map[string][]vaultCard, error) {
-			vaultCalls++
-			return map[string][]vaultCard{}, nil
-		},
-	}
+	reader := &nmiPSPReader{client: client}
 	var counts nmiReadCounts
 	reader.readCards(t.Context(), []*nmiRead{
 		{sub: &models.Subscription{ID: uuid.New()}, vault: "", out: &reconcile.PSPRead{}},
 	}, &counts)
-	require.Zero(t, vaultCalls, "readCards must not page /v5/customers when no schedule needs a vault")
+	require.Zero(t, counts.vaultCards, "readCards must not call GetCustomer when no schedule needs a vault")
+	require.Zero(t, gateway.Reads()["v5:customers"], "readCards must never page /v5/customers")
+	require.Zero(t, gateway.Reads()["v5:customers/{id}"], "readCards must not call /v5/customers/{id} when vault is empty")
 }
 
 func TestPSPReaderAbortsMidBatchOnBackoffAndCancel(t *testing.T) {
@@ -715,7 +695,6 @@ func TestPSPReaderRosterFailureCachesErrorAndMarksProviderUnread(t *testing.T) {
 
 		backoffErr := &nmiint.Backoff{Until: now.Add(time.Minute), Cause: "rate limited"}
 		subsCalls := 0
-		vaultCalls := 0
 		reader := &nmiPSPReader{
 			client: client,
 			subs: func(context.Context) (map[string]nmiint.V5Subscription, error) {
@@ -724,13 +703,6 @@ func TestPSPReaderRosterFailureCachesErrorAndMarksProviderUnread(t *testing.T) {
 					return nil, backoffErr
 				}
 				return map[string]nmiint.V5Subscription{"sched-1": {ID: "sched-1"}}, nil
-			},
-			vaults: func(context.Context) (map[string][]vaultCard, error) {
-				vaultCalls++
-				if vaultCalls == 1 {
-					return nil, backoffErr
-				}
-				return map[string][]vaultCard{"vault-1": {}}, nil
 			},
 		}
 
@@ -743,14 +715,6 @@ func TestPSPReaderRosterFailureCachesErrorAndMarksProviderUnread(t *testing.T) {
 		subs, err := reader.subsOnce(t.Context())
 		require.NoError(t, err)
 		require.Len(t, subs, 1)
-
-		// vaultsOnce: first call returns backoff untagged and uncached; second call succeeds.
-		_, err = reader.vaultsOnce(t.Context())
-		require.ErrorIs(t, err, backoffErr)
-		require.NotErrorIs(t, err, reconcile.ErrProviderUnread)
-		cards, err := reader.vaultsOnce(t.Context())
-		require.NoError(t, err)
-		require.Len(t, cards, 1)
 
 		// rosterOnce: 429 triggers *nmi.Backoff, neither tagged ErrProviderUnread nor cached.
 		gateway.TooManyRequests(func(r *http.Request) bool {
@@ -1233,27 +1197,22 @@ func TestReadCardsSkipsCompleteCanceledAndStreamCardsBehavior(t *testing.T) {
 		}
 
 		client := newMockNMIClient(t, gateway)
-		vaultRosterCalls := 0
 		reader := &nmiPSPReader{
 			client: client,
-			vaults: func(context.Context) (map[string][]vaultCard, error) {
-				vaultRosterCalls++
-				return map[string][]vaultCard{}, nil
-			},
 			methodsLookup: func(_ context.Context, sub *models.Subscription, _ string) ([]gen.BillingPaymentMethod, error) {
 				return methodsBySub[sub.ID], nil
 			},
 		}
 
-		// Case 1: Only canceled with complete linked card -> zero vault roster or GetCustomer calls!
+		// Case 1: Only canceled with complete linked card -> zero /v5/customers or GetCustomer calls!
 		var counts nmiReadCounts
 		rComplete := &nmiRead{sub: subCanceledComplete, vault: vCanceledComplete, out: &reconcile.PSPRead{}}
 		reader.readCards(t.Context(), []*nmiRead{rComplete}, &counts)
 		require.NoError(t, rComplete.out.Err)
-		require.Zero(t, vaultRosterCalls, "complete linked canceled row must not trigger bulk vault roster")
+		require.Zero(t, gateway.Reads()["v5:customers"], "complete linked canceled row must not trigger bulk vault roster")
 		require.Zero(t, counts.vaultCards, "complete linked canceled row must not call GetCustomer")
 
-		// Case 2: Incomplete canceled, unlinked canceled, and live complete all read their vaults.
+		// Case 2: Incomplete canceled, unlinked canceled, and live complete all read their vaults via targeted GetCustomer.
 		readerNonBootstrap := &nmiPSPReader{
 			client: client,
 			methodsLookup: func(_ context.Context, sub *models.Subscription, _ string) ([]gen.BillingPaymentMethod, error) {
@@ -1269,13 +1228,14 @@ func TestReadCardsSkipsCompleteCanceledAndStreamCardsBehavior(t *testing.T) {
 		require.NoError(t, rUnlinked.out.Err)
 		require.NoError(t, rLive.out.Err)
 		require.Equal(t, 3, counts2.vaultCards, "3 vaults read; complete linked canceled row skipped")
+		require.Zero(t, gateway.Reads()["v5:customers"], "targeted reads must never dump /v5/customers")
 		require.Len(t, rIncomplete.out.Cards, 1)
 		require.NotNil(t, rUnlinked.out.Billed)
 		require.Equal(t, "3333", rUnlinked.out.Billed.Card.Last4)
 		require.Len(t, rLive.out.Cards, 1)
 	})
 
-	t.Run("streamCards_uses_cachedVaults_and_propagates_backoff_without_caching_it", func(t *testing.T) {
+	t.Run("streamCards_dedups_sharedVaultReads_and_propagates_backoff_without_caching_it", func(t *testing.T) {
 		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
 		vCached := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "5555"})
 		vFetch := gateway.AddVault(nmimock.Card{Brand: "mastercard", Last4: "6666"})
@@ -1283,18 +1243,13 @@ func TestReadCardsSkipsCompleteCanceledAndStreamCardsBehavior(t *testing.T) {
 
 		rosters := &vaultRosters{}
 		mid, psp := uuid.New(), uuid.New()
-		rosters.byID = map[[2]uuid.UUID]*vaultRoster{
-			{mid, psp}: {
-				created: now,
-				at:      now,
-				cards: map[string][]vaultCard{
-					vCached: {{BillingID: "b1", Card: models.Card{Brand: "visa", Last4: "5555", ExpMonth: 12, ExpYear: 2029}, Complete: true}},
-				},
+		client := newMockNMIClient(t, gateway)
+		shared := map[string]*vaultRead{
+			vCached: {
+				found: true,
+				cards: []vaultCard{{BillingID: "b1", Card: models.Card{Brand: "visa", Last4: "5555", ExpMonth: 12, ExpYear: 2029}, Complete: true}},
 			},
 		}
-
-		client := newMockNMIClient(t, gateway)
-		shared := map[string]*vaultRead{}
 		reader := &nmiPSPReader{
 			client:           client,
 			rosterCache:      rosters,

@@ -325,6 +325,7 @@ func TestWorkersCancelOnUnwiredDependenciesAndInvalidArgs(t *testing.T) {
 	requireJobCanceled(t, (&ProviderRefreshWorker{}).Work(ctx, &river.Job[ProviderRefreshRequestArgs]{Args: ProviderRefreshRequestArgs{MerchantID: uuid.New()}}))
 	requireJobCanceled(t, (&PacedProviderRefreshWorker{}).Work(ctx, &river.Job[PacedProviderRefreshArgs]{Args: PacedProviderRefreshArgs{MerchantID: uuid.New(), PSPID: uuid.New()}}))
 	requireJobCanceled(t, (&PSPHistoryWorker{}).Work(ctx, &river.Job[reconcile.PSPHistoryArgs]{Args: reconcile.PSPHistoryArgs{MerchantID: uuid.New(), PSPID: uuid.New()}}))
+	requireJobCanceled(t, (&PSPVaultHydrationWorker{}).Work(ctx, &river.Job[reconcile.PSPVaultHydrationArgs]{Args: reconcile.PSPVaultHydrationArgs{MerchantID: uuid.New(), PSPID: uuid.New()}}))
 	requireJobCanceled(t, (&PSPTransactionsWorker{}).Work(ctx, &river.Job[reconcile.PSPTransactionsArgs]{Args: reconcile.PSPTransactionsArgs{MerchantID: uuid.New(), PSPID: uuid.New()}}))
 	requireJobCanceled(t, (&PSPReadsWorker{}).Work(ctx, &river.Job[jobargs.PSPReadsArgs]{Args: jobargs.PSPReadsArgs{MerchantID: uuid.New(), PSPID: uuid.New()}}))
 	requireJobCanceled(t, (&CCBillHistoryWorker{}).Work(ctx, &river.Job[reconcile.CCBillHistoryArgs]{Args: reconcile.CCBillHistoryArgs{MerchantID: uuid.New(), PSPID: uuid.New()}}))

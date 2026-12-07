@@ -1,0 +1,480 @@
+package nmi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
+)
+
+// nmiVaultHydrationRunPages bounds how many GET /v5/customers pages one
+// background hydration step streams before handing off its cursor to the next
+// River job turn (50 pages * 100 vaults/page = 5,000 vaults per step, while
+// peak memory remains O(100) per page).
+const nmiVaultHydrationRunPages = 50
+
+// StepVaultHydration streams up to nmiVaultHydrationRunPages pages of NMI's
+// GET /v5/customers starting at cursor, hydrating missing payment method card
+// metadata under FillMissingOnly and linking unambiguous vault records onto
+// live card subscriptions with bounded O(page_size) memory. When advisory is
+// true, no local database mutations are executed.
+func StepVaultHydration(ctx context.Context, d *db.DB, client *nmiint.NMIClient, merchantID, psp uuid.UUID, cursor string, advisory bool, now time.Time) (reconcile.VaultHydrationResult, error) {
+	return stepVaultHydrationPages(ctx, d, client, merchantID, psp, cursor, nmiVaultHydrationRunPages, advisory, now)
+}
+
+func stepVaultHydrationPages(ctx context.Context, d *db.DB, client *nmiint.NMIClient, merchantID, psp uuid.UUID, cursor string, maxPages int, advisory bool, now time.Time) (reconcile.VaultHydrationResult, error) {
+	var res reconcile.VaultHydrationResult
+	if client == nil || d == nil {
+		return res, nil
+	}
+	now = now.UTC().Truncate(time.Second)
+	mctx := merchant.WithID(ctx, billing.MerchantID(merchantID))
+	nextCursor, hasMore, err := client.PageCustomersFrom(nmiint.Bulk(ctx), cursor, maxPages, func(page []nmiint.V5Customer) error {
+		hydrated, linked, err := hydrateVaultPage(mctx, d, merchantID, psp, page, advisory, now)
+		if err != nil {
+			return err
+		}
+		res.Pages++
+		res.VaultsSeen += len(page)
+		res.MethodsHydrated += hydrated
+		res.SubscriptionsLinked += linked
+		return nil
+	})
+	res.NextCursor = nextCursor
+	res.HasMore = hasMore
+	if err != nil {
+		return res, fmt.Errorf("nmi vault hydration: %w", err)
+	}
+	if d.Log != nil {
+		d.Log.InfoContext(ctx, "psp vault hydration: NMI step",
+			"psp_id", psp, "pages", res.Pages, "vaults", res.VaultsSeen,
+			"methods_hydrated", res.MethodsHydrated, "subscriptions_linked", res.SubscriptionsLinked,
+			"has_more", res.HasMore, "advisory", advisory)
+	}
+	return res, nil
+}
+
+func hydrateVaultPage(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, page []nmiint.V5Customer, advisory bool, now time.Time) (hydrated, linked int, err error) {
+	if len(page) == 0 {
+		return 0, 0, nil
+	}
+	cardsByVault := make(map[string][]vaultCard, len(page))
+	vaultIDs := make([]string, 0, len(page))
+	for _, c := range page {
+		vaultID := strings.TrimSpace(c.ID)
+		if vaultID == "" {
+			continue
+		}
+		if _, seen := cardsByVault[vaultID]; !seen {
+			vaultIDs = append(vaultIDs, vaultID)
+		}
+		cardsByVault[vaultID] = vaultCardsOf(c)
+	}
+	if len(vaultIDs) == 0 {
+		return 0, 0, nil
+	}
+
+	q := d.Gen(ctx)
+	writer := &reconcile.PGLocalWriter{DB: d, Now: func() time.Time { return now }}
+
+	// Step 1: Hydrate missing card/vault metadata on existing payment_methods
+	// rows for this page's vaults under FillMissingOnly (never overwrites
+	// non-empty fields, never stitches contradicting card metadata, and never
+	// hydrates removed or unreferenced non-active rows).
+	methods, err := q.ListVaultPaymentMethodsByRefs(ctx, gen.ListVaultPaymentMethodsByRefsParams{
+		MerchantID:       merchantID,
+		PspID:            psp,
+		RailCustomerRefs: vaultIDs,
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("load vault payment methods: %w", err)
+	}
+	methodsByVault := make(map[string][]gen.BillingPaymentMethod, len(vaultIDs))
+	methodRefExists := make(map[[2]string]bool, len(methods))
+	for _, pm := range methods {
+		vault := strings.TrimSpace(models.DerefStr(pm.RailCustomerRef))
+		methodsByVault[vault] = append(methodsByVault[vault], pm)
+		if ref := strings.TrimSpace(models.DerefStr(pm.RailMethodRef)); ref != "" {
+			methodRefExists[[2]string{vault, ref}] = true
+		}
+	}
+	for vault, list := range methodsByVault {
+		cards := cardsByVault[vault]
+		for i := range list {
+			pm := list[i]
+			if pm.Status == payments.CardStatusRemoved {
+				continue
+			}
+			if pm.Status != payments.CardStatusActive && strings.TrimSpace(models.DerefStr(pm.RailMethodRef)) == "" {
+				continue
+			}
+			held := matchVaultCardForHydration(pm, cards)
+			if held == nil || !held.Complete {
+				continue
+			}
+			if cardMetadataContradicts(pm, held.Card) {
+				continue
+			}
+			missingBrand := pm.Status == payments.CardStatusActive && strings.TrimSpace(models.DerefStr(pm.CardBrand)) == "" && strings.TrimSpace(held.Card.Brand) != ""
+			missingLast4 := strings.TrimSpace(models.DerefStr(pm.CardLast4)) == "" && strings.TrimSpace(held.Card.Last4) != ""
+			missingExp := pm.CardExpMonth == nil && pm.CardExpYear == nil && held.Card.ExpMonth >= 1 && held.Card.ExpMonth <= 12 && held.Card.ExpYear >= 2000
+			missingMethodRef := ""
+			if pm.Status == payments.CardStatusActive && strings.TrimSpace(models.DerefStr(pm.RailMethodRef)) == "" && held.BillingID != "" && !methodRefExists[[2]string{vault, held.BillingID}] {
+				missingMethodRef = held.BillingID
+			}
+			if !missingBrand && !missingLast4 && !missingExp && missingMethodRef == "" {
+				continue
+			}
+			if advisory {
+				hydrated++
+				continue
+			}
+			changed, err := writer.AdoptPaymentMethod(ctx, reconcile.AdoptPaymentMethodAction{
+				PaymentMethodID: pm.ID,
+				Card:            held.Card,
+				RailMethodRef:   missingMethodRef,
+				FillMissingOnly: true,
+			})
+			if err != nil {
+				return hydrated, linked, fmt.Errorf("hydrate payment method %s: %w", pm.ID, err)
+			}
+			if changed {
+				hydrated++
+				if missingMethodRef != "" {
+					methodRefExists[[2]string{vault, missingMethodRef}] = true
+					ref := missingMethodRef
+					list[i].RailMethodRef = &ref
+				}
+			}
+		}
+	}
+
+	// Step 2: Link payment_method_id onto live NMI card subscriptions whose
+	// customer has a unique unambiguous vault record on this PSP.
+	ownerRows, err := q.ListPSPVaultCustomers(ctx, gen.ListPSPVaultCustomersParams{
+		MerchantID: merchantID,
+		PspID:      psp,
+		Vaults:     vaultIDs,
+	})
+	if err != nil {
+		return hydrated, linked, fmt.Errorf("load vault owners: %w", err)
+	}
+	ownersByVault := make(map[string][]uuid.UUID, len(vaultIDs))
+	ownerSeen := make(map[[2]string]bool, len(ownerRows))
+	for _, r := range ownerRows {
+		vault := strings.TrimSpace(r.Vault)
+		if vault == "" || r.CustomerID == uuid.Nil {
+			continue
+		}
+		key := [2]string{vault, r.CustomerID.String()}
+		if ownerSeen[key] {
+			continue
+		}
+		ownerSeen[key] = true
+		ownersByVault[vault] = append(ownersByVault[vault], r.CustomerID)
+	}
+
+	candidateVaultByCustomer := make(map[uuid.UUID]string, len(vaultIDs))
+	ambiguousCustomer := map[uuid.UUID]bool{}
+	var candidateOrder []uuid.UUID
+	for _, vault := range vaultIDs {
+		owners := ownersByVault[vault]
+		if len(owners) != 1 {
+			continue
+		}
+		primary := primaryCard(cardsByVault[vault])
+		if primary == nil || !primary.Complete {
+			continue
+		}
+		cid := owners[0]
+		if prev, seen := candidateVaultByCustomer[cid]; seen {
+			if prev != vault {
+				ambiguousCustomer[cid] = true
+			}
+			continue
+		}
+		candidateVaultByCustomer[cid] = vault
+		candidateOrder = append(candidateOrder, cid)
+	}
+	var candidateCustomers []uuid.UUID
+	for _, cid := range candidateOrder {
+		if !ambiguousCustomer[cid] {
+			candidateCustomers = append(candidateCustomers, cid)
+		}
+	}
+	if len(candidateCustomers) == 0 {
+		return hydrated, linked, nil
+	}
+
+	custVaultRows, err := q.ListCustomerPSPVaults(ctx, gen.ListCustomerPSPVaultsParams{
+		MerchantID:  merchantID,
+		PspID:       psp,
+		CustomerIds: candidateCustomers,
+	})
+	if err != nil {
+		return hydrated, linked, fmt.Errorf("load customer vaults: %w", err)
+	}
+	vaultsByCustomer := make(map[uuid.UUID][]string, len(candidateCustomers))
+	for _, r := range custVaultRows {
+		if v := strings.TrimSpace(r.Vault); v != "" {
+			vaultsByCustomer[r.CustomerID] = append(vaultsByCustomer[r.CustomerID], v)
+		}
+	}
+	var unambiguousCustomers []uuid.UUID
+	for _, cid := range candidateCustomers {
+		vaults := vaultsByCustomer[cid]
+		if len(vaults) == 1 && vaults[0] == candidateVaultByCustomer[cid] {
+			unambiguousCustomers = append(unambiguousCustomers, cid)
+		}
+	}
+	if len(unambiguousCustomers) == 0 {
+		return hydrated, linked, nil
+	}
+
+	unlinkedSubs, err := q.ListUnlinkedLivePSPSubscriptions(ctx, gen.ListUnlinkedLivePSPSubscriptionsParams{
+		MerchantID:  merchantID,
+		PspID:       psp,
+		CustomerIds: unambiguousCustomers,
+	})
+	if err != nil {
+		return hydrated, linked, fmt.Errorf("load unlinked live subscriptions: %w", err)
+	}
+	if len(unlinkedSubs) == 0 {
+		return hydrated, linked, nil
+	}
+	subsByCustomer := make(map[uuid.UUID][]uuid.UUID, len(unambiguousCustomers))
+	for _, s := range unlinkedSubs {
+		subsByCustomer[s.CustomerID] = append(subsByCustomer[s.CustomerID], s.ID)
+	}
+
+	for _, cid := range unambiguousCustomers {
+		subIDs := subsByCustomer[cid]
+		if len(subIDs) == 0 {
+			continue
+		}
+		vault := candidateVaultByCustomer[cid]
+		primary := primaryCard(cardsByVault[vault])
+		if primary == nil || !primary.Complete {
+			continue
+		}
+		existingID, blocked := resolveLinkableVaultMethod(methodsByVault[vault], cid, primary.BillingID)
+		if blocked {
+			continue
+		}
+		if advisory {
+			linked += len(subIDs)
+			continue
+		}
+		n, err := linkUnambiguousVaultSubscriptions(ctx, d, merchantID, psp, cid, vault, *primary, existingID, subIDs, now)
+		if err != nil {
+			return hydrated, linked, err
+		}
+		linked += n
+	}
+	return hydrated, linked, nil
+}
+
+// matchVaultCardForHydration resolves the NMI billing card corresponding to pm.
+// When pm carries a rail_method_ref it matches strictly by billing id. When
+// rail_method_ref is empty and the vault holds multiple billing entries while
+// pm already states a last4, it matches only a unique card (or the primary
+// card) with that same last4 so metadata from a different card is never fused.
+func matchVaultCardForHydration(pm gen.BillingPaymentMethod, cards []vaultCard) *vaultCard {
+	if ref := strings.TrimSpace(models.DerefStr(pm.RailMethodRef)); ref != "" {
+		for i := range cards {
+			if cards[i].BillingID == ref {
+				return &cards[i]
+			}
+		}
+		return nil
+	}
+	localLast4 := strings.TrimSpace(models.DerefStr(pm.CardLast4))
+	if localLast4 != "" && len(cards) > 1 {
+		var matched *vaultCard
+		matches := 0
+		for i := range cards {
+			if strings.TrimSpace(cards[i].Card.Last4) == localLast4 {
+				matched = &cards[i]
+				matches++
+			}
+		}
+		if matches == 1 {
+			return matched
+		}
+		if p := primaryCard(cards); p != nil && strings.TrimSpace(p.Card.Last4) == localLast4 {
+			return p
+		}
+		return nil
+	}
+	return primaryCard(cards)
+}
+
+// cardMetadataContradicts reports whether pm already states a last4 or expiry
+// that disagrees with remote's card, preventing FillMissingOnly hydration from
+// stitching fields from a rotated/different card onto pm.
+func cardMetadataContradicts(pm gen.BillingPaymentMethod, remote models.Card) bool {
+	localLast4 := strings.TrimSpace(models.DerefStr(pm.CardLast4))
+	remoteLast4 := strings.TrimSpace(remote.Last4)
+	if localLast4 != "" && remoteLast4 != "" && localLast4 != remoteLast4 {
+		return true
+	}
+	if pm.CardExpMonth != nil && remote.ExpMonth >= 1 && remote.ExpMonth <= 12 && int(*pm.CardExpMonth) != remote.ExpMonth {
+		return true
+	}
+	if pm.CardExpYear != nil && remote.ExpYear >= 2000 && int(*pm.CardExpYear) != remote.ExpYear {
+		return true
+	}
+	return false
+}
+
+// resolveLinkableVaultMethod selects an existing active payment method on vault
+// owned by customerID matching billingID (or a sole active method without a
+// rail_method_ref). blocked=true indicates a non-active or foreign row already
+// occupies (vault, billingID), so no new method may be created or linked.
+func resolveLinkableVaultMethod(methods []gen.BillingPaymentMethod, customerID uuid.UUID, billingID string) (uuid.UUID, bool) {
+	billingID = strings.TrimSpace(billingID)
+	var unrefActive []uuid.UUID
+	for _, m := range methods {
+		ref := strings.TrimSpace(models.DerefStr(m.RailMethodRef))
+		if ref == billingID {
+			if m.CustomerID == customerID && m.Status == payments.CardStatusActive {
+				return m.ID, false
+			}
+			return uuid.Nil, true
+		}
+		if ref == "" && m.CustomerID == customerID && m.Status == payments.CardStatusActive {
+			unrefActive = append(unrefActive, m.ID)
+		}
+	}
+	if len(unrefActive) == 1 {
+		return unrefActive[0], false
+	}
+	return uuid.Nil, false
+}
+
+func isInstrumentUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "payment_methods_custodian_instrument_key"
+}
+
+func linkUnambiguousVaultSubscriptions(ctx context.Context, d *db.DB, merchantID, psp, customerID uuid.UUID, vault string, primary vaultCard, existingID uuid.UUID, subIDs []uuid.UUID, now time.Time) (int, error) {
+	linked := 0
+	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := d.NewWithPgxTx(tx).Gen(ctx)
+		pmID := existingID
+		if pmID != uuid.Nil {
+			full, err := q.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{
+				MerchantID: merchantID,
+				ID:         pmID,
+			})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if full.CustomerID != customerID || full.Status != payments.CardStatusActive {
+				return nil
+			}
+		} else {
+			existing, err := q.GetPaymentMethodByPSPRefs(ctx, gen.GetPaymentMethodByPSPRefsParams{
+				MerchantID:      merchantID,
+				PspID:           psp,
+				RailCustomerRef: vault,
+				RailMethodRef:   primary.BillingID,
+			})
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				sp, spErr := tx.Begin(ctx)
+				if spErr != nil {
+					return spErr
+				}
+				pmID = uuidutil.NewV7()
+				brand, last4, month, year := primary.Card.Columns()
+				_, createErr := d.NewWithPgxTx(sp).Gen(ctx).CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
+					ID:              pmID,
+					MerchantID:      merchantID,
+					CustomerID:      customerID,
+					Rail:            string(models.RailNMI),
+					RailCustomerRef: vault,
+					RailMethodRef:   primary.BillingID,
+					PspID:           &psp,
+					CardBrand:       brand,
+					CardLast4:       last4,
+					CardExpMonth:    month,
+					CardExpYear:     year,
+					CreatedAt:       now,
+					UpdatedAt:       now,
+				})
+				if isInstrumentUniqueViolation(createErr) {
+					_ = sp.Rollback(ctx)
+					reloaded, rErr := q.GetPaymentMethodByPSPRefs(ctx, gen.GetPaymentMethodByPSPRefsParams{
+						MerchantID:      merchantID,
+						PspID:           psp,
+						RailCustomerRef: vault,
+						RailMethodRef:   primary.BillingID,
+					})
+					if rErr != nil {
+						return rErr
+					}
+					if reloaded.CustomerID != customerID {
+						return nil
+					}
+					full, fErr := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: merchantID, ID: reloaded.ID})
+					if fErr != nil || full.Status != payments.CardStatusActive {
+						return fErr
+					}
+					pmID = full.ID
+				} else if createErr != nil {
+					_ = sp.Rollback(ctx)
+					return createErr
+				} else if cErr := sp.Commit(ctx); cErr != nil {
+					return cErr
+				}
+			case err != nil:
+				return err
+			case existing.CustomerID != customerID:
+				return nil
+			default:
+				full, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: merchantID, ID: existing.ID})
+				if err != nil || full.Status != payments.CardStatusActive {
+					return err
+				}
+				pmID = full.ID
+			}
+		}
+		for _, subID := range subIDs {
+			updated, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.LinkHydratedSubscriptionPaymentMethod(ctx, gen.LinkHydratedSubscriptionPaymentMethodParams{
+					PaymentMethodID: pmID,
+					ID:              subID,
+					MerchantID:      merchantID,
+					PspID:           psp,
+					CustomerID:      customerID,
+				})
+			})
+			if err != nil {
+				return err
+			}
+			linked += len(updated)
+		}
+		return nil
+	})
+	return linked, err
+}

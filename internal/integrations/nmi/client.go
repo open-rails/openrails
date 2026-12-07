@@ -86,11 +86,15 @@ const (
 	maxV5Response     = 32 << 20
 )
 
+// ErrResponseTooLarge reports that an NMI HTTP response exceeded its safety
+// byte bound.
+var ErrResponseTooLarge = errors.New("response exceeds size limit")
+
 // readBounded reads r whole, refusing more than limit bytes.
 func readBounded(r io.Reader, limit int64) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err == nil && int64(len(raw)) > limit {
-		err = fmt.Errorf("response exceeds %d bytes", limit)
+		err = fmt.Errorf("%w (%d bytes)", ErrResponseTooLarge, limit)
 	}
 	return raw, err
 }

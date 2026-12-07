@@ -107,6 +107,17 @@ func (r *Rail) StepHistory(ctx context.Context, req reconcile.HistoryStepRequest
 	return StepHistory(ctx, req.DB, req.Lifecycle, client, req.MerchantID, req.PSPID, req.Now)
 }
 
+// StepVaultHydration streams the PSP's next pages of NMI customer vaults to
+// hydrate missing card metadata under FillMissingOnly and link unambiguous
+// vault cards onto live subscriptions.
+func (r *Rail) StepVaultHydration(ctx context.Context, req reconcile.VaultHydrationRequest) (reconcile.VaultHydrationResult, error) {
+	client, _ := nmiReader(req.Armed)
+	if client == nil {
+		return reconcile.VaultHydrationResult{}, nil
+	}
+	return StepVaultHydration(ctx, req.DB, client, req.MerchantID, req.PSPID, req.Cursor, req.Advisory, req.Now)
+}
+
 // ReadNewTransactions reads NMI's transactions changed since the PSP's daily mark.
 func (r *Rail) ReadNewTransactions(ctx context.Context, req reconcile.TransactionsReadRequest) error {
 	client, _ := nmiReader(req.Armed)
@@ -178,6 +189,7 @@ var (
 	_ reconcile.FetcherProvider        = (*Rail)(nil)
 	_ reconcile.ReaderProvider         = (*Rail)(nil)
 	_ reconcile.HistoryProvider        = (*Rail)(nil)
+	_ reconcile.VaultHydrationProvider = (*Rail)(nil)
 	_ reconcile.TransactionsProvider   = (*Rail)(nil)
 	_ reconcile.TransactionPlacer      = (*Rail)(nil)
 	_ reconcile.ChargeReader           = (*Rail)(nil)

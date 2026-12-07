@@ -1067,6 +1067,108 @@ func (q *Queries) GetSubscriptionByProviderOrderRef(ctx context.Context, arg Get
 	return i, err
 }
 
+const linkHydratedSubscriptionPaymentMethod = `-- name: LinkHydratedSubscriptionPaymentMethod :many
+UPDATE billing.subscriptions
+SET payment_method_id = $1::uuid, row_version = row_version + 1
+WHERE id = $2::uuid
+  AND merchant_id = $3::uuid
+  AND psp_id = $4::uuid
+  AND customer_id = $5::uuid
+  AND rail = 'nmi'
+  AND card_subscription = true
+  AND status IN ('active', 'past_due', 'unverified')
+  AND payment_method_id IS NULL
+  AND deleted_at IS NULL
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end
+`
+
+type LinkHydratedSubscriptionPaymentMethodParams struct {
+	PaymentMethodID uuid.UUID
+	ID              uuid.UUID
+	MerchantID      uuid.UUID
+	PspID           uuid.UUID
+	CustomerID      uuid.UUID
+}
+
+// Atomically links a hydrated vault payment method onto an unlinked live NMI
+// card subscription, re-checking status and card_subscription at write time.
+func (q *Queries) LinkHydratedSubscriptionPaymentMethod(ctx context.Context, arg LinkHydratedSubscriptionPaymentMethodParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, linkHydratedSubscriptionPaymentMethod,
+		arg.PaymentMethodID,
+		arg.ID,
+		arg.MerchantID,
+		arg.PspID,
+		arg.CustomerID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.CardSubscription,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.ProviderOrderRef,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.RowVersion,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.CheckoutSessionID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
+			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const linkImportedSubscriptionPaymentMethod = `-- name: LinkImportedSubscriptionPaymentMethod :many
 UPDATE billing.subscriptions SET payment_method_id = $1::uuid, row_version = row_version + 1
 WHERE id = $2::uuid AND merchant_id = $3::uuid AND payment_method_id IS NULL
@@ -2655,6 +2757,54 @@ func (q *Queries) ListSubscriptionsToWake(ctx context.Context, arg ListSubscript
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnlinkedLivePSPSubscriptions = `-- name: ListUnlinkedLivePSPSubscriptions :many
+SELECT id, customer_id
+FROM billing.subscriptions
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND customer_id = ANY($3::uuid[])
+  AND rail = 'nmi'
+  AND card_subscription = true
+  AND status IN ('active', 'past_due', 'unverified')
+  AND payment_method_id IS NULL
+  AND deleted_at IS NULL
+ORDER BY id
+`
+
+type ListUnlinkedLivePSPSubscriptionsParams struct {
+	MerchantID  uuid.UUID
+	PspID       uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListUnlinkedLivePSPSubscriptionsRow struct {
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// Live NMI card subscriptions on the PSP for the named customers that have no
+// payment_method_id linked yet. Excludes pending, awaiting_method, canceled,
+// and non-card subscriptions.
+func (q *Queries) ListUnlinkedLivePSPSubscriptions(ctx context.Context, arg ListUnlinkedLivePSPSubscriptionsParams) ([]ListUnlinkedLivePSPSubscriptionsRow, error) {
+	rows, err := q.db.Query(ctx, listUnlinkedLivePSPSubscriptions, arg.MerchantID, arg.PspID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnlinkedLivePSPSubscriptionsRow
+	for rows.Next() {
+		var i ListUnlinkedLivePSPSubscriptionsRow
+		if err := rows.Scan(&i.ID, &i.CustomerID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -215,6 +216,7 @@ func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMe
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txq := gen.New(tx)
 		card := a.Card
+		railMethodRef := strings.TrimSpace(a.RailMethodRef)
 		if a.FillMissingOnly {
 			m, err := txq.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{MerchantID: tid.UUID(), ID: a.PaymentMethodID})
 			if err != nil {
@@ -229,14 +231,61 @@ func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMe
 			if m.CardExpMonth != nil || m.CardExpYear != nil {
 				card.ExpMonth, card.ExpYear = 0, 0
 			}
-			if strings.TrimSpace(card.Brand) == "" && strings.TrimSpace(card.Last4) == "" && card.ExpMonth == 0 && card.ExpYear == 0 {
+			if strings.TrimSpace(models.DerefStr(m.RailMethodRef)) != "" || m.Status != payments.CardStatusActive {
+				railMethodRef = ""
+			} else if railMethodRef != "" && m.PspID != nil && m.RailCustomerRef != nil {
+				_, lookupErr := txq.GetPaymentMethodByPSPRefs(ctx, gen.GetPaymentMethodByPSPRefsParams{
+					MerchantID:      tid.UUID(),
+					PspID:           *m.PspID,
+					RailCustomerRef: *m.RailCustomerRef,
+					RailMethodRef:   railMethodRef,
+				})
+				switch {
+				case errors.Is(lookupErr, pgx.ErrNoRows):
+				case lookupErr != nil:
+					return lookupErr
+				default:
+					// Another row already holds this (rail_customer_ref, rail_method_ref).
+					railMethodRef = ""
+				}
+			}
+			if strings.TrimSpace(card.Brand) == "" && strings.TrimSpace(card.Last4) == "" && card.ExpMonth == 0 && card.ExpYear == 0 && railMethodRef == "" {
 				return nil
 			}
+		} else {
+			railMethodRef = ""
 		}
-		life, err := payments.ApplyCardLifecycle(ctx, txq, payments.CardEvent{
-			MerchantID: tid.UUID(), PaymentMethodID: a.PaymentMethodID,
-			Source: payments.SourceProviderRead, Card: payments.Card{Card: card}, At: w.now(),
-		})
+		var life payments.CardLifecycle
+		if railMethodRef != "" {
+			sp, spErr := tx.Begin(ctx)
+			if spErr != nil {
+				return spErr
+			}
+			life, err = payments.ApplyCardLifecycle(ctx, gen.New(sp), payments.CardEvent{
+				MerchantID: tid.UUID(), PaymentMethodID: a.PaymentMethodID,
+				Source: payments.SourceProviderRead, Card: payments.Card{Card: card, RailMethodRef: railMethodRef}, At: w.now(),
+			})
+			if isInstrumentUniqueViolation(err) {
+				_ = sp.Rollback(ctx)
+				if strings.TrimSpace(card.Brand) == "" && strings.TrimSpace(card.Last4) == "" && card.ExpMonth == 0 && card.ExpYear == 0 {
+					return nil
+				}
+				life, err = payments.ApplyCardLifecycle(ctx, txq, payments.CardEvent{
+					MerchantID: tid.UUID(), PaymentMethodID: a.PaymentMethodID,
+					Source: payments.SourceProviderRead, Card: payments.Card{Card: card}, At: w.now(),
+				})
+			} else if err != nil {
+				_ = sp.Rollback(ctx)
+				return err
+			} else if cErr := sp.Commit(ctx); cErr != nil {
+				return cErr
+			}
+		} else {
+			life, err = payments.ApplyCardLifecycle(ctx, txq, payments.CardEvent{
+				MerchantID: tid.UUID(), PaymentMethodID: a.PaymentMethodID,
+				Source: payments.SourceProviderRead, Card: payments.Card{Card: card}, At: w.now(),
+			})
+		}
 		if err != nil {
 			return err
 		}
@@ -363,4 +412,11 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 		res.PaymentBackfilled = backfilled
 	}
 	return res, nil
+}
+
+// isInstrumentUniqueViolation reports a PostgreSQL unique_violation (23505) on
+// payment_methods_custodian_instrument_key from a concurrent card creation.
+func isInstrumentUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "payment_methods_custodian_instrument_key"
 }
