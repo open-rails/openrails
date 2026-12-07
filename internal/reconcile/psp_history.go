@@ -80,11 +80,21 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 			PSPID:      psp,
 			Now:        now,
 		})
+		if isCredentialsRefused(err) {
+			recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+		}
 		return err
 	})
+	return historyReadOutcome(wait, err, v.Clock.Now())
+}
+
+func historyReadOutcome(wait time.Duration, err error, now time.Time) (time.Duration, error) {
+	if isCredentialsRefused(err) {
+		return 0, err
+	}
 	if until, ok := BackoffUntil(err); ok {
 		// The provider's pacing holds the account: read again once it may.
-		return max(time.Until(until), time.Second), nil
+		return max(until.Sub(now), time.Second), nil
 	}
 	return wait, err
 }

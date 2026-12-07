@@ -432,11 +432,16 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		lc := v.lifecycle()
 		var roster []RemoteSubscription
 		unread := false
+		var credsRefused error
 		// Decision reads (verify) run first so live verifications never wait on
 		// a large preparatory bootstrap.
 		for rows := verify; len(rows) > 0; {
 			n := min(len(rows), max(reader.Batch(), 1))
 			read, err := v.readBatch(ctx, lc, reader, provider, psp, rows[:n], now, readVerify)
+			if isCredentialsRefused(err) {
+				credsRefused = err
+				break
+			}
 			if until, ok := BackoffUntil(err); ok {
 				// The provider's pacing holds the account: the run stops, its
 				// rows still due, and sleeps until it may read again.
@@ -461,13 +466,13 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		// roster streaming, settle matched live preparatory rows page-by-page
 		// before falling back to batch reads for any remaining rows.
 		runFull := len(full) > 0
-		if !unread && backoff == nil && len(full) > 0 {
+		if !unread && backoff == nil && credsRefused == nil && len(full) > 0 {
 			if streamer, ok := reader.(StreamingBootstrapReader); ok {
 				var (
-					streamed           int
-					streamImported     bool
-					streamBatchUnread  bool
-					streamBatchBackoff bool
+					streamed                int
+					streamImported          bool
+					streamBatchUnread       bool
+					streamBatchCredsRefused bool
 				)
 				handled, err := streamer.StreamBootstrap(ctx, func(railKeys []string, pageReader PSPReader) error {
 					if len(railKeys) == 0 {
@@ -502,8 +507,11 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 					for len(rows) > 0 {
 						n := min(len(rows), batchSize)
 						read, err := v.readBatch(ctx, lc, pageReader, provider, psp, rows[:n], now, readFull)
+						if isCredentialsRefused(err) {
+							streamBatchCredsRefused = true
+							return err
+						}
 						if _, ok := BackoffUntil(err); ok {
-							streamBatchBackoff = true
 							return err
 						}
 						if errors.Is(err, ErrProviderUnread) {
@@ -523,10 +531,13 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 				imported = imported || streamImported
 				switch {
 				case err != nil:
-					if until, ok := BackoffUntil(err); ok {
-						if !streamBatchBackoff && isCredentialsRefused(err) {
+					if isCredentialsRefused(err) {
+						if !streamBatchCredsRefused {
 							recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
 						}
+						credsRefused = err
+						runFull = false
+					} else if until, ok := BackoffUntil(err); ok {
 						backoff = &until
 						runFull = false
 					} else if errors.Is(err, ErrProviderUnread) {
@@ -561,10 +572,14 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 				}
 			}
 		}
-		if !unread && backoff == nil && runFull {
+		if !unread && backoff == nil && credsRefused == nil && runFull {
 			for rows := full; len(rows) > 0; {
 				n := min(len(rows), max(reader.Batch(), 1))
 				read, err := v.readBatch(ctx, lc, reader, provider, psp, rows[:n], now, readFull)
+				if isCredentialsRefused(err) {
+					credsRefused = err
+					break
+				}
 				if until, ok := BackoffUntil(err); ok {
 					// The provider's pacing holds the account: the run stops, its
 					// rows still due, and sleeps until it may read again.
@@ -593,6 +608,16 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			if _, err := w.AcceptProviderSchedules(ctx, psp, &RemoteSnapshot{Provider: provider, FetchedAt: now, Subscriptions: roster}, false, nil); err != nil {
 				v.Log.WarnContext(ctx, "psp reads: provider schedules not accepted", "psp_id", psp, logx.Err(err))
 			}
+		}
+		if credsRefused != nil {
+			// Rejected credentials (including CCBill AuthLockoutError, which
+			// also implements BackoffUntil) park the PSP's queued reads on a
+			// credentials hold and surface the refusal instead of snoozing 1h
+			// forever.
+			if err := v.blockReads(ctx, holds.PSPCredentials(mid.UUID(), psp, credsRefused.Error())); err != nil {
+				return err
+			}
+			return credsRefused
 		}
 		if backoff != nil {
 			return nil
@@ -645,6 +670,10 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			return txdb.QueueRiverJobNowTx(ctx, tx, CatchUpArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
 		})
 	})
+	return finalizeReadQueuedOutcome(backoff, next, err, v.Clock.Now())
+}
+
+func finalizeReadQueuedOutcome(backoff, next *time.Time, err error, now time.Time) (*time.Duration, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -656,7 +685,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 	if next == nil {
 		return nil, nil
 	}
-	wait := max(next.Sub(v.Clock.Now()), 0)
+	wait := max(next.Sub(now), 0)
 	return &wait, nil
 }
 
@@ -938,10 +967,11 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			return nil, err
 		}
 		for id, err := range undecided {
+			if isCredentialsRefused(err) {
+				recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+				return nil, err
+			}
 			if _, ok := BackoffUntil(err); ok {
-				if isCredentialsRefused(err) {
-					recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
-				}
 				return nil, err
 			}
 			delete(settled, id)

@@ -18,10 +18,12 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/holds"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -126,7 +128,16 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	customer, present, err := h.vaultCustomer(ctx, client, vaultID)
 	if err != nil {
 		if errors.Is(err, nmiint.ErrCredentialsRejected) {
+			if intent.PspID != nil && *intent.PspID != uuid.Nil {
+				return intents.BeforeEffect(intents.Blocked(holds.PSPCredentials(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected)))
+			}
+			if intent.Attempts >= nmiDenialMaxAttempts {
+				return intents.Terminal(intents.NMIDeleteCredentialRejected)
+			}
 			return intents.Retryable(intents.NMIDeleteCredentialRejected)
+		}
+		if isPermanentNMIV5Refusal(err) {
+			return intents.Terminal("provider read before delete refused permanently: " + err.Error())
 		}
 		return intents.Retryable("provider read before delete failed: " + err.Error())
 	}
@@ -157,10 +168,22 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingAct
 		switch {
 		case errors.Is(err, nmiint.ErrProviderReadOnly):
 			return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
+		case errors.Is(err, providerposture.ErrDisarmed):
+			return intents.UnprovenBeforeEffect(intent, "nmi vault delete held by posture gate: "+err.Error())
 		case errors.Is(err, nmiint.ErrCredentialsRejected):
+			if intent.PspID != nil && *intent.PspID != uuid.Nil {
+				return intents.Blocked(holds.PSPCredentials(intent.MerchantID, *intent.PspID, intents.NMIDeleteCredentialRejected))
+			}
+			if intent.Attempts >= nmiDenialMaxAttempts {
+				return intents.Terminal(intents.NMIDeleteCredentialRejected)
+			}
 			return intents.Retryable(intents.NMIDeleteCredentialRejected)
+		case errors.Is(err, nmiint.ErrNotDispatched):
+			return intents.Retryable("vault delete not dispatched: " + err.Error())
 		case errors.Is(err, nmiint.ErrV5NotFound), nmiint.IsTransportAmbiguous(err):
 			return intents.Ambiguous("vault delete outcome unknown: " + err.Error())
+		case isPermanentNMIV5Refusal(err):
+			return intents.Terminal("vault delete refused permanently by NMI: " + err.Error())
 		default:
 			return intents.Retryable("vault delete rejected cleanly: " + err.Error())
 		}

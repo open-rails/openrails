@@ -94,6 +94,9 @@ func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.Merchant
 			PSPID:      psp,
 			Now:        now,
 		}); err != nil {
+			if isCredentialsRefused(err) {
+				recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+			}
 			return err
 		}
 		// Once a day its live roster is walked for schedules the book lacks.
@@ -141,7 +144,7 @@ func (v *Verifier) ReadTransactionsWindow(ctx context.Context, mid billing.Merch
 		if !from.Before(to) {
 			return nil
 		}
-		return tp.ReadTransactionsWindow(ctx, TransactionsWindowRequest{
+		if err := tp.ReadTransactionsWindow(ctx, TransactionsWindowRequest{
 			Armed:      armed,
 			DB:         v.DB,
 			Lifecycle:  v.lifecycle(),
@@ -150,6 +153,12 @@ func (v *Verifier) ReadTransactionsWindow(ctx context.Context, mid billing.Merch
 			From:       from,
 			To:         to,
 			Now:        now,
-		})
+		}); err != nil {
+			if isCredentialsRefused(err) {
+				recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+			}
+			return err
+		}
+		return nil
 	})
 }

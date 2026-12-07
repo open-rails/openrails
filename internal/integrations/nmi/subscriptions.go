@@ -176,6 +176,35 @@ func (c *NMIClient) UpdateSubscriptionPaymentSource(ctx context.Context, subscri
 	return nil
 }
 
+// ErrDirectPostRefused marks a deterministic permanent refusal from NMI's
+// classic Direct Post endpoint (e.g. invalid request/subscription/format).
+// Auth rejections wrap ErrCredentialsRejected, while processor/transient/
+// unclassified errors remain ambiguous/retryable.
+var ErrDirectPostRefused = errors.New("nmi direct post refused the request")
+
+func isDirectPostAuthRejection(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "authentic") ||
+		strings.Contains(lower, "security key") ||
+		strings.Contains(lower, "access denied") ||
+		strings.Contains(lower, "permission")
+}
+
+func isDirectPostPermanentRefusal(code int, text string) bool {
+	switch code {
+	case 441, 460, 461:
+		return true
+	case 300:
+		lower := strings.ToLower(text)
+		return strings.Contains(lower, "invalid subscription") ||
+			strings.Contains(lower, "subscription not found") ||
+			strings.Contains(lower, "does not exist") ||
+			strings.Contains(lower, "cannot be paused")
+	default:
+		return false
+	}
+}
+
 // SetRecurringSubscriptionPaused pauses or resumes a schedule through classic
 // Direct Post (recurring=update_subscription, paused_subscription): v5 has no
 // live subscription-update route (see UpdateRecurringSubscription). A paused
@@ -202,11 +231,19 @@ func (c *NMIClient) SetRecurringSubscriptionPaused(ctx context.Context, subscrip
 		return err
 	}
 	if !isDirectResponseApproved(output) {
-		err := fmt.Errorf("failed to set subscription paused=%t: %s", paused, responseText(output, response))
-		if UncertainResponseCode(parseMobiusResponseCode(output)) {
+		code := parseMobiusResponseCode(output)
+		text := responseText(output, response)
+		err := fmt.Errorf("failed to set subscription paused=%t (code %d): %s", paused, code, text)
+		switch {
+		case isDirectPostAuthRejection(text):
+			return fmt.Errorf("%w: %w", ErrCredentialsRejected, err)
+		case UncertainResponseCode(code) || code == 400 || code == 410 || code == 440:
 			return ambiguous(err)
+		case isDirectPostPermanentRefusal(code, text):
+			return fmt.Errorf("%w: %w", ErrDirectPostRefused, err)
+		default:
+			return err
 		}
-		return err
 	}
 	return nil
 }

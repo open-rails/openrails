@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/providerposture"
 )
 
 // NMIVaultDiscardHandler removes a declined card's vault. Gone already is
@@ -52,17 +53,40 @@ func (h *NMIVaultDiscardHandler) Execute(ctx context.Context, intent gen.Billing
 	}
 	present, err := vaultDiscardPresent(ctx, client, p)
 	if err != nil {
+		if errors.Is(err, nmiint.ErrCredentialsRejected) {
+			return nmiAuthDenialOutcome(intent.Attempts, "read the vault before discarding it", err)
+		}
+		if isPermanentNMIV5Refusal(err) {
+			return intents.Terminal("read the vault before discarding it refused permanently: " + err.Error())
+		}
 		return intents.Retryable("read the vault before discarding it: " + err.Error())
 	}
 	if !present {
 		return intents.Succeeded(map[string]any{"already_absent": true, "vault_id": p.VaultID})
 	}
 	err = client.DeleteCustomerVault(ctx, nmiint.DeleteCustomerVaultData{CustomerVaultID: p.VaultID})
-	if errors.Is(err, nmiint.ErrProviderReadOnly) {
-		return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
-	}
 	if err != nil {
-		return intents.Ambiguous("discard the vault: " + err.Error())
+		switch {
+		case errors.Is(err, nmiint.ErrProviderReadOnly):
+			return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
+		case errors.Is(err, providerposture.ErrDisarmed):
+			return intents.UnprovenBeforeEffect(intent, "nmi vault discard held by posture gate: "+err.Error())
+		case errors.Is(err, nmiint.ErrCredentialsRejected):
+			return nmiAuthDenialOutcome(intent.Attempts, "discard the vault", err)
+		case errors.Is(err, nmiint.ErrNotDispatched):
+			return intents.Retryable("discard the vault not dispatched: " + err.Error())
+		case isPermanentNMIV5Refusal(err):
+			present, perr := vaultDiscardPresent(ctx, client, p)
+			if perr != nil {
+				return intents.Ambiguous("discard the vault refused; status check failed: " + perr.Error())
+			}
+			if !present {
+				return intents.Succeeded(map[string]any{"verified_absent": true, "vault_id": p.VaultID})
+			}
+			return intents.Terminal("discard the vault refused permanently by NMI: " + err.Error())
+		default:
+			return intents.Ambiguous("discard the vault: " + err.Error())
+		}
 	}
 	return intents.Succeeded(map[string]any{"deleted": true, "vault_id": p.VaultID})
 }

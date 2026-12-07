@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/jobargs"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -28,6 +29,8 @@ import (
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // Webhooks are wake-up signals. This worker is the coalesced dirty-flag
@@ -100,13 +103,18 @@ type SubscriptionConvergeWorker struct {
 func (SubscriptionConvergeWorker) Kind() string { return KindSubscriptionConverge }
 
 func (w *SubscriptionConvergeWorker) Work(ctx context.Context, job *river.Job[SubscriptionConvergeArgs]) error {
-	args := job.Args
 	if w.DB == nil {
-		return fmt.Errorf("subscription converge: db not configured")
+		return river.JobCancel(errors.New("subscription converge: db not configured"))
 	}
+	if job == nil {
+		return river.JobCancel(errors.New("subscription converge: missing job"))
+	}
+	args := job.Args
 	if args.PSPID == uuid.Nil || args.MerchantID == uuid.Nil || strings.TrimSpace(args.Rail) == "" || strings.TrimSpace(args.SubscriptionReference) == "" {
-		w.Log.WarnContext(ctx, "subscription converge: incomplete identity; dropping job", "merchant_id", args.MerchantID, "rail", args.Rail, "reference", args.SubscriptionReference)
-		return nil
+		if w.Log != nil {
+			w.Log.WarnContext(ctx, "subscription converge: incomplete identity; canceling job", "merchant_id", args.MerchantID, "rail", args.Rail, "reference", args.SubscriptionReference)
+		}
+		return river.JobCancel(errors.New("subscription converge: incomplete identity"))
 	}
 
 	if args.After != 0 && predecessorRunning(ctx, args.After) {
@@ -114,6 +122,7 @@ func (w *SubscriptionConvergeWorker) Work(ctx context.Context, job *river.Job[Su
 		return river.JobSnooze(SubscriptionConvergeDebounce)
 	}
 
+	now := timeutil.FirstClock(w.Clock).Now()
 	mctx := db.WithPSPID(merchant.WithID(ctx, billing.MerchantID(args.MerchantID)), args.PSPID)
 	err := w.DB.RunInMerchantConn(mctx, func(cctx context.Context) error {
 		_, cerr := w.convergeOne(cctx, args)
@@ -121,14 +130,30 @@ func (w *SubscriptionConvergeWorker) Work(ctx context.Context, job *river.Job[Su
 			// The cause was fixed while this read was in flight: read again.
 			_, cerr = w.convergeOne(cctx, args)
 		}
+		if reconcile.IsCredentialsRefused(cerr) {
+			if recErr := reconcile.RecordPSPRead(cctx, w.DB, args.MerchantID, args.PSPID, now, cerr); recErr != nil {
+				logx.Or(w.Log).WarnContext(cctx, "subscription converge: record credentials refusal failed",
+					"merchant_id", args.MerchantID, "psp_id", args.PSPID, logx.Err(recErr))
+			}
+		}
 		return cerr
 	})
+	return subscriptionConvergeOutcome(ctx, w.Log, err, timeutil.FirstClock(w.Clock).Now())
+}
+
+func subscriptionConvergeOutcome(ctx context.Context, log *slog.Logger, err error, now time.Time) error {
 	if err == nil {
 		return nil
 	}
 	// A held PSP waits for its configuration to change, which wakes it.
 	if h, ok := psphold.As(err); ok {
-		return psphold.Park(ctx, w.Log, h)
+		return psphold.Park(ctx, log, h)
+	}
+	if reconcile.IsCredentialsRefused(err) {
+		return river.JobCancel(err)
+	}
+	if until, ok := reconcile.BackoffUntil(err); ok {
+		return river.JobSnooze(max(until.Sub(now), time.Second))
 	}
 	// Retryable: provider API down / transient DB failure — the job IS the
 	// dirty mark; River backoff re-fetches and converges later. Access intact.

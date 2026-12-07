@@ -69,6 +69,10 @@ func (c *NMIClient) CheckPosture(ctx context.Context) (providerposture.Verdict, 
 		// The gateway answered, just not with the documented answer: asking
 		// again gets the same, so it never arms until its credentials reload.
 		return providerposture.Unsupported, err
+	case isPermanentPostureRefusal(err):
+		// The gateway rejected the credentials or permanently refused the
+		// posture request (4xx): stop polling until credentials change.
+		return providerposture.Refused, err
 	case err != nil:
 		return providerposture.Unknown, err
 	case result == ProbeLive && c.Live():

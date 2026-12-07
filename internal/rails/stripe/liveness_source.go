@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/railresolve"
-	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
@@ -322,13 +321,12 @@ func (p *HTTPStripeLivenessProber) ProbeSubscription(ctx context.Context, railSu
 				Code string `json:"code"`
 			} `json:"error"`
 		}
-		if resp.StatusCode == http.StatusNotFound && json.Unmarshal(body, &envelope) == nil && envelope.Error.Code == "resource_missing" {
+		_ = json.Unmarshal(body, &envelope)
+		if resp.StatusCode == http.StatusNotFound && envelope.Error.Code == "resource_missing" {
 			return StripeLivenessRecord{Found: false}, nil
 		}
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return StripeLivenessRecord{}, fmt.Errorf("stripe subscription probe failed (%d): %w: %s", resp.StatusCode, rails.ErrKeyRefused, ParseStripeAPIError(body))
-		}
-		return StripeLivenessRecord{}, fmt.Errorf("stripe subscription probe failed (%d): %s", resp.StatusCode, ParseStripeAPIError(body))
+		apiErr := &APIError{Status: resp.StatusCode, Code: envelope.Error.Code, Message: ParseStripeAPIError(body)}
+		return StripeLivenessRecord{}, fmt.Errorf("stripe subscription probe failed: %w", apiErr)
 	}
 	rec, err := parseStripeLivenessSubscription(body)
 	if err != nil {

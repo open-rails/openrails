@@ -96,7 +96,7 @@ type WebhookDispatchWorker struct {
 
 func (w *WebhookDispatchWorker) Work(ctx context.Context, job *river.Job[jobargs.WebhookDispatchArgs]) error {
 	if w.DB == nil {
-		return fmt.Errorf("webhook dispatch worker is not wired")
+		return river.JobCancel(errors.New("webhook dispatch worker is not wired"))
 	}
 	if job == nil || job.Args.MerchantID == uuid.Nil {
 		return river.JobCancel(errors.New("webhook dispatch: merchant_id is required"))
@@ -305,7 +305,7 @@ type webhookTestPayloadData struct {
 
 func (w *WebhookDeliverWorker) Work(ctx context.Context, job *river.Job[jobargs.WebhookDeliverArgs]) error {
 	if w.DB == nil || w.Endpoints == nil {
-		return fmt.Errorf("webhook deliver worker is not wired")
+		return river.JobCancel(errors.New("webhook deliver worker is not wired"))
 	}
 	if job == nil || job.Args.MerchantID == uuid.Nil || job.Args.DeliveryID == uuid.Nil {
 		return river.JobCancel(errors.New("webhook deliver: merchant_id and delivery_id are required"))
@@ -467,7 +467,15 @@ func (w *WebhookDeliverWorker) Work(ctx context.Context, job *river.Job[jobargs.
 	}
 
 	detail := fmt.Sprintf("HTTP %d", res.StatusCode)
-	return w.recordFailure(ctx, mid, delivery, endpoint.ID, now, job, statusCodePtr, detail, excerpt, false, fmt.Errorf("webhook deliver: destination answered HTTP %d", res.StatusCode))
+	terminal := webhookStatusTerminal(res.StatusCode)
+	return w.recordFailure(ctx, mid, delivery, endpoint.ID, now, job, statusCodePtr, detail, excerpt, terminal, fmt.Errorf("webhook deliver: destination answered HTTP %d", res.StatusCode))
+}
+
+// webhookStatusTerminal reports HTTP response codes that permanently reject a
+// webhook delivery without retrying (410 Gone). Other 4xx statuses retain
+// documented retry behavior.
+func webhookStatusTerminal(statusCode int) bool {
+	return statusCode == http.StatusGone
 }
 
 func (w *WebhookDeliverWorker) buildPayload(

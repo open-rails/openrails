@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -61,9 +62,14 @@ func RegisterCredentialsRefusedMatcher(fn func(error) bool) {
 	credentialsRefusedMatchers = append(credentialsRefusedMatchers, fn)
 }
 
-func isCredentialsRefused(err error) bool {
+// IsCredentialsRefused reports whether err represents a provider refusing the
+// PSP's credentials (401/403, auth lockout, or a rail-registered refusal).
+func IsCredentialsRefused(err error) bool {
 	if err == nil {
 		return false
+	}
+	if errors.Is(err, rails.ErrKeyRefused) {
+		return true
 	}
 	var c interface{ CredentialsRefused() bool }
 	if errors.As(err, &c) && c.CredentialsRefused() {
@@ -77,6 +83,10 @@ func isCredentialsRefused(err error) bool {
 		}
 	}
 	return false
+}
+
+func isCredentialsRefused(err error) bool {
+	return IsCredentialsRefused(err)
 }
 
 // ReadFailureOf classifies a failed provider read.

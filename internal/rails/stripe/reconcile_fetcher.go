@@ -579,9 +579,17 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("stripe API error (%d)", e.Status)
 }
 
-// Is makes a busy or failing Stripe (429, 5xx) transient.ErrUnavailable.
+// Is makes a busy, timed-out, or failing Stripe (408, 429, 5xx)
+// transient.ErrUnavailable and an auth/permission refusal (401, 403)
+// stripeapi.ErrKeyRefused.
 func (e *APIError) Is(target error) bool {
-	return target == transient.ErrUnavailable && transient.Status(e.Status)
+	if target == transient.ErrUnavailable {
+		return e.Status == http.StatusRequestTimeout || transient.Status(e.Status)
+	}
+	if target == stripeapi.ErrKeyRefused {
+		return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
+	}
+	return false
 }
 
 type stripeSubscriptionJSON struct {

@@ -11,12 +11,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -154,14 +158,64 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 	return true, nil
 }
 
+// CheckArmed verifies whether a declared CCBill PSP has its DataLink credentials
+// available. Returns (false, nil) when target is not a CCBill PSP; preserves
+// *psphold.Held when declared credentials are missing.
+func (r *Rail) CheckArmed(ctx context.Context, target rails.PSPTarget) (bool, error) {
+	if target.ID == uuid.Nil {
+		return false, nil
+	}
+	svc := r.merchants()
+	if svc == nil {
+		return false, nil
+	}
+	scope, ok, err := svc.PSPScopeByID(ctx, target.MerchantID, target.ID)
+	if err != nil {
+		return false, err
+	}
+	if !ok || scope.Rail != string(models.RailCCBill) {
+		return false, nil
+	}
+	for _, key := range []string{"datalink_username", "datalink_password"} {
+		_, err := r.pspSecret(ctx, target, key)
+		if errors.Is(err, merchants.ErrSecretNotFound) {
+			if !scope.Declared {
+				return false, fmt.Errorf("merchant %s: %w", target.MerchantID.String(), scope.ErrUndeclared())
+			}
+			name, _ := merchants.PSPSecretName(scope.Rail, scope.Environment, scope.AccountID, key)
+			return false, psphold.Missing(target.MerchantID.UUID(), scope.ID, scope.Key, scope.Rail, name)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// CheckWritable verifies that target is armed and not in readonly mode.
+func (r *Rail) CheckWritable(ctx context.Context, target rails.PSPTarget) error {
+	armed, err := r.CheckArmed(ctx, target)
+	if err != nil {
+		return err
+	}
+	if !armed {
+		return rails.ErrAccountNotArmed
+	}
+	if (controls.View{DB: r.deps.DB}).Posture(ctx, target.MerchantID.UUID()).ReadOnly() {
+		return ccbillint.ErrProviderReadOnly
+	}
+	return nil
+}
+
 // DataLinkPacing is the pacing its DataLink reads keep.
 func (r *Rail) DataLinkPacing() ccbillint.Pacing { return r.deps.DataLinkPacing }
 
 var (
-	_ rails.Rail                 = (*Rail)(nil)
-	_ rails.PostureVerifier      = (*Rail)(nil)
-	_ rails.CredentialProber     = (*Rail)(nil)
-	_ rails.ImportSourceProvider = (*Rail)(nil)
-	_ rails.WebhookIngestor      = (*Rail)(nil)
-	_ rails.OrphanEventReplayer  = (*Rail)(nil)
+	_ rails.Rail                  = (*Rail)(nil)
+	_ rails.PostureVerifier       = (*Rail)(nil)
+	_ rails.WriteReadinessChecker = (*Rail)(nil)
+	_ rails.CredentialProber      = (*Rail)(nil)
+	_ rails.ImportSourceProvider  = (*Rail)(nil)
+	_ rails.WebhookIngestor       = (*Rail)(nil)
+	_ rails.OrphanEventReplayer   = (*Rail)(nil)
 )

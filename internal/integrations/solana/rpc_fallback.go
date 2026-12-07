@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -251,6 +252,29 @@ func isMethodNotFoundError(err error) bool {
 	return errors.As(err, &rpcErr) && rpcErr.Code == -32601
 }
 
+// isNonRetryableRPCError reports application-level JSON-RPC client/preflight
+// errors (-32600, -32601, -32602, -32002, -32003, -32004) and permanent HTTP
+// 400/422 refusals. The endpoint itself is healthy and rejected the request,
+// so callers get the error immediately without cooling the endpoint or failing
+// over to another RPC.
+func isNonRetryableRPCError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *jsonrpc.RPCError
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Code {
+		case -32600, -32601, -32602, -32002, -32003, -32004:
+			return true
+		}
+	}
+	var httpErr *jsonrpc.HTTPError
+	if errors.As(err, &httpErr) && (httpErr.Code == http.StatusBadRequest || httpErr.Code == http.StatusUnprocessableEntity) {
+		return true
+	}
+	return false
+}
+
 // withFallback executes a function against RPC endpoints with automatic failover
 // and a per-call timeout. Bulk contexts (Bulk(ctx)) are paced separately and
 // back off on 429 without cooling live endpoint health.
@@ -304,11 +328,9 @@ func (c *RPCClient) withLiveFallback(ctx context.Context, operation string, time
 			c.markSuccess(idx)
 			continue
 		}
-		if isMethodNotFoundError(err) {
-			// Unsupported RPC method (e.g. getMultipleAccounts on a minimal
-			// node) is not an endpoint outage; try the next endpoint without
-			// cooling this one for live traffic.
-			continue
+		if isNonRetryableRPCError(err) {
+			c.markSuccess(idx)
+			return err
 		}
 		cooldown := failureCooldown
 		if isRateLimitError(err) {
@@ -368,6 +390,10 @@ func (c *RPCClient) withBulkFallback(ctx context.Context, operation string, time
 			if errors.Is(err, rpc.ErrNotFound) {
 				c.bulk.onSuccess()
 				break
+			}
+			if isNonRetryableRPCError(err) {
+				c.bulk.onSuccess()
+				return err
 			}
 			if isRateLimitError(err) {
 				wait := c.bulk.onRateLimitContext(ctx)
