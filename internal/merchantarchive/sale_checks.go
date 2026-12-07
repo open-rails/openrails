@@ -94,7 +94,7 @@ func salePaymentMatches(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 		if err != nil {
 			return false, err
 		}
-		if session.CustomerID != observed.CustomerID {
+		if session.CustomerID == nil || *session.CustomerID != observed.CustomerID {
 			return false, nil
 		}
 		if observed.CheckoutSessionID != nil {

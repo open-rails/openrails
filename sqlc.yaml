@@ -29,6 +29,7 @@ sql:
       - "internal/migrate/postgres/0024_customer_addresses.up.sql"
       - "internal/migrate/postgres/0025_drop_webhook_endpoints_contract.up.sql"
       - "internal/migrate/postgres/0026_shipping_rates_and_calculator.up.sql"
+      - "internal/migrate/postgres/0027_checkout_shipping_and_prelogin.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

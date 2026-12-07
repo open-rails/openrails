@@ -36,6 +36,7 @@ func writeRefusal(r *httprequest.Request, err error, internalMessage string) {
 func Refusal(err error) *api.APIError {
 	var line *invoices.LineError
 	var blocked *checkout.CardAttemptsBlockedError
+	var totalChanged *checkout.TotalChangedError
 	var refused *payments.PaymentMethodError
 	var lastActive *merchants.LastActivePSPError
 	var limited *merchants.ProbeLimitedError
@@ -43,6 +44,10 @@ func Refusal(err error) *api.APIError {
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &totalChanged):
+		out := api.Coded(billing.CodeTotalChanged, totalChanged.Error())
+		out.CheckoutSession = totalChanged.Session
+		return out
 	case errors.As(err, &catalogFailed):
 		out := api.Coded(billing.CodeCatalogApplyFailed, catalogFailed.Error())
 		out.CatalogReceipt = catalogFailed.Receipt

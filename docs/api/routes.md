@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (268), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (271), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -48,6 +48,7 @@ A customer acting on its own account.
 | POST | `/v1/me/invoices/{id}/pay-url-failure` | customer | — | — | 204 — |  |
 | POST | `/v1/me/checkout-sessions` | customer | — | `CreateMyCheckoutSessionParams` | 200 `CheckoutSession`<br>201 `CheckoutSession` | `Idempotency-Key` |
 | GET | `/v1/me/checkout-sessions/draft` | customer | — | — | 200 `CheckoutSession` |  |
+| PATCH | `/v1/me/checkout-sessions/draft` | customer | — | `UpdateCheckoutSessionParams` | 200 `CheckoutSession` |  |
 | PUT | `/v1/me/checkout-sessions/draft/lines/{price_id}` | customer | — | `SetDraftLineParams` | 200 `CheckoutSession` |  |
 | DELETE | `/v1/me/checkout-sessions/draft` | customer | — | — | 200 `DeleteResult` |  |
 | PUT | `/v1/me/checkout-sessions/draft/discount` | customer | — | `SetDraftDiscountParams` | 200 `CheckoutSession` |  |
@@ -57,6 +58,7 @@ A customer acting on its own account.
 | POST | `/v1/me/checkout-sessions/preview` | customer | — | `PreviewMyCheckoutSessionParams` | 200 `Preview` |  |
 | GET | `/v1/me/checkout-sessions` | customer | — | — | 200 `ListPage<CheckoutSession>` |  |
 | GET | `/v1/me/checkout-sessions/{id}` | customer | — | — | 200 `CheckoutSession` |  |
+| PATCH | `/v1/me/checkout-sessions/{id}` | customer | — | `UpdateCheckoutSessionParams` | 200 `CheckoutSession` |  |
 | GET | `/v1/me/checkout-sessions/{id}/payment-intent` | customer | — | — | 200 `PaymentIntent` |  |
 | POST | `/v1/me/checkout-sessions/{id}/pay` | customer | — | `PayParams` | 200 `CheckoutSession` | `Idempotency-Key` |
 | POST | `/v1/me/checkout-sessions/{id}/confirm` | customer | — | `ConfirmParams` | 200 `CheckoutSession` |  |
@@ -321,6 +323,7 @@ The host backend's own calls, with `RouteGroups.Programmatic`: an application th
 | POST | `/v1/checkout-sessions/preview` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | `PreviewParams` | 200 `Preview` |  |
 | GET | `/v1/checkout-sessions/{id}/payment-intent` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | — | 200 `PaymentIntent` |  |
 | POST | `/v1/checkout-sessions/{id}/expire` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | — | 200 `CheckoutSession` |  |
+| PATCH | `/v1/checkout-sessions/{id}` | application | `merchant:checkout-sessions:manage`<br>`root:checkout-sessions:manage` | `UpdateMerchantCheckoutSessionParams` | 200 `CheckoutSession` |  |
 | POST | `/v1/entitlements/check` | application | `merchant:entitlements:read`<br>`root:entitlements:read` | `CheckEntitlementsParams` | 200 `EntitlementCheck` |  |
 | POST | `/v1/usage/events` | application | `merchant:usage:manage`<br>`root:usage:manage` | `CreateUsageEventsParams` | 200 `CreateUsageEventsResult` | event store |
 | POST | `/v1/usage/raw` | application | `merchant:usage:manage`<br>`root:usage:manage` | `IngestRawUsageParams` | 200 `IngestRawUsageResult` | event store |

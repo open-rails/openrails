@@ -410,7 +410,7 @@ export type CheckoutPayURLParams = {
 
 export type CheckoutSession = {
   id: string
-  customer_id: string
+  customer_id?: string
   customer_contact?: CustomerContact
   origin: "customer" | "merchant"
   status: "complete" | "draft" | "expired" | "open"
@@ -418,6 +418,15 @@ export type CheckoutSession = {
   currency: string
   subtotal: string
   discount_amount: string
+  collect_shipping?: boolean
+  shipping_address?: ShippingAddress
+  billing_address?: ShippingAddress
+  shipping_options?: ShippingQuotedOption[]
+  shipping_option?: ShippingSnapshot
+  shipping_amount?: string
+  shipping_provider?: "external" | "manual" | "none"
+  shipping_quote_id?: string
+  shipping_quote_expires_at?: string
   tax_amount: string
   tax_inclusive_amount: string
   total: string
@@ -485,6 +494,12 @@ export type CreateCheckoutSessionParams = {
   lines?: LineParams[]
   discount_code?: string
   tax_address?: TaxAddress
+  collect_shipping?: boolean
+  shipping_address?: ShippingAddress
+  shipping_address_id?: string
+  billing_address?: ShippingAddress
+  shipping_option_id?: string
+  shipping_option_code?: string
   expected_total?: string
   pay_url?: CheckoutPayURLParams
   attribution?: Attribution
@@ -603,6 +618,12 @@ export type CreateMyCheckoutSessionParams = {
   expected_revision?: number
   discount_code?: string
   tax_address?: TaxAddress
+  collect_shipping?: boolean
+  shipping_address?: ShippingAddress
+  shipping_address_id?: string
+  billing_address?: ShippingAddress
+  shipping_option_id?: string
+  shipping_option_code?: string
   expected_total?: string
   payment?: PaymentParams
   reusable?: boolean
@@ -1182,6 +1203,16 @@ export type DeleteResult = {
   deleted: boolean
 }
 
+export type DeliveryEstimate = {
+  handling_days_min?: number
+  handling_days_max?: number
+  transit_days_min?: number
+  transit_days_max?: number
+  estimated_delivery_min?: string
+  estimated_delivery_max?: string
+  guaranteed?: boolean
+}
+
 export type DeploymentConfigAudit = {
   actor?: string
   actor_label?: string
@@ -1709,6 +1740,11 @@ export type Invoice = {
   currency: string
   subtotal: string
   discount_amount: string
+  shipping_address?: ShippingAddress
+  billing_address?: ShippingAddress
+  shipping_option?: ShippingSnapshot
+  shipping_amount?: string
+  shipping_provider?: "external" | "manual" | "none"
   tax_amount: string
   tax_inclusive_amount: string
   total: string
@@ -2648,6 +2684,14 @@ export type Preview = {
   currency: string
   subtotal: string
   discount_amount: string
+  collect_shipping?: boolean
+  shipping_address?: ShippingAddress
+  shipping_options?: ShippingQuotedOption[]
+  shipping_option?: ShippingSnapshot
+  shipping_amount?: string
+  shipping_provider?: "external" | "manual" | "none"
+  shipping_quote_id?: string
+  shipping_quote_expires_at?: string
   tax_amount: string
   tax_inclusive_amount: string
   total: string
@@ -2678,6 +2722,11 @@ export type PreviewMyCheckoutSessionParams = {
   lines?: LineParams[]
   discount_code?: string
   tax_address?: TaxAddress
+  collect_shipping?: boolean
+  shipping_address?: ShippingAddress
+  shipping_address_id?: string
+  shipping_option_id?: string
+  shipping_option_code?: string
 }
 
 export type PreviewPSPRoutingParams = {
@@ -2690,6 +2739,11 @@ export type PreviewParams = {
   lines?: LineParams[]
   discount_code?: string
   tax_address?: TaxAddress
+  collect_shipping?: boolean
+  shipping_address?: ShippingAddress
+  shipping_address_id?: string
+  shipping_option_id?: string
+  shipping_option_code?: string
 }
 
 export type PreviewSubscriptionChangeParams = {
@@ -3262,6 +3316,18 @@ export type ShippingAddress = {
   phone?: string
 }
 
+export type ShippingQuotedOption = {
+  option_id: string
+  code: string
+  display_name: string
+  description?: string
+  carrier?: string
+  service?: string
+  amount: string
+  delivery_estimate?: DeliveryEstimate
+  provider_ref?: string
+}
+
 export type ShippingRate = {
   id: string
   code: string
@@ -3296,6 +3362,23 @@ export type ShippingSettings = {
   default_handling_days_max?: number
   origin_address?: ShippingAddress
   webhook?: ShippingWebhookConfig
+}
+
+export type ShippingSnapshot = {
+  provider: "external" | "manual" | "none"
+  quote_id?: string
+  shipping_rate_id?: string
+  option_id: string
+  code: string
+  display_name: string
+  description?: string
+  carrier?: string
+  service?: string
+  amount: string
+  original_amount?: string
+  free_shipping?: boolean
+  delivery_estimate?: DeliveryEstimate
+  provider_ref?: string
 }
 
 export type ShippingSpec = {
@@ -3716,6 +3799,14 @@ export type UnitPrice = {
   currency: string
 }
 
+export type UpdateCheckoutSessionParams = {
+  shipping_address?: ShippingAddress
+  shipping_address_id?: string
+  billing_address?: ShippingAddress
+  shipping_option_id?: string
+  shipping_option_code?: string
+}
+
 export type UpdateCustomerAddressParams = {
   label?: string | null
   recipient_name?: string
@@ -3771,6 +3862,15 @@ export type UpdateInvoiceParams = {
   memo?: string
   due_at?: string
   metadata?: Record<string, string>
+}
+
+export type UpdateMerchantCheckoutSessionParams = {
+  customer_id?: string
+  shipping_address?: ShippingAddress
+  shipping_address_id?: string
+  billing_address?: ShippingAddress
+  shipping_option_id?: string
+  shipping_option_code?: string
 }
 
 export type UpdateMerchantConfigurationParams = {

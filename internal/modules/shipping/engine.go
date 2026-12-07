@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -904,31 +905,231 @@ func WireSnapshot(money *moneyutil.Wire, cur string, calc *Calculation) *billing
 	if calc == nil || calc.Selected == nil {
 		return nil
 	}
-	o := calc.Selected
+	snap := StoredSnapshotFromCalculation(calc)
+	return WireStoredSnapshot(money, cur, snap)
+}
+
+// StoredSnapshot is the native-unit JSONB representation persisted in
+// checkout_sessions.shipping_option and invoices.shipping_option.
+type StoredSnapshot struct {
+	Provider billing.ShippingProvider `json:"provider"`
+	QuoteID  *string                  `json:"quote_id,omitempty"`
+	QuotedOption
+}
+
+// StoredSnapshotFromCalculation builds a StoredSnapshot from a Calculation's
+// selected option, or returns nil when no option is selected.
+func StoredSnapshotFromCalculation(calc *Calculation) *StoredSnapshot {
+	if calc == nil || calc.Selected == nil {
+		return nil
+	}
+	return &StoredSnapshot{
+		Provider:     calc.Provider,
+		QuoteID:      calc.QuoteID,
+		QuotedOption: *calc.Selected,
+	}
+}
+
+// WireStoredSnapshot converts a stored JSONB shipping_option snapshot to the
+// wire billing.ShippingSnapshot struct.
+func WireStoredSnapshot(money *moneyutil.Wire, cur string, s *StoredSnapshot) *billing.ShippingSnapshot {
+	if s == nil {
+		return nil
+	}
 	var rateID *billing.ShippingRateID
-	if o.ShippingRateID != nil {
-		id := billing.ShippingRateID(*o.ShippingRateID)
+	if s.ShippingRateID != nil {
+		id := billing.ShippingRateID(*s.ShippingRateID)
 		rateID = &id
 	}
 	var orig *catalog.Decimal
-	if o.OriginalAmount != o.Amount {
-		d := money.Amount(o.OriginalAmount, cur)
+	if s.OriginalAmount != s.Amount {
+		d := money.Amount(s.OriginalAmount, cur)
 		orig = &d
 	}
 	return &billing.ShippingSnapshot{
-		Provider:         calc.Provider,
-		QuoteID:          calc.QuoteID,
+		Provider:         s.Provider,
+		QuoteID:          s.QuoteID,
 		ShippingRateID:   rateID,
-		OptionID:         o.OptionID,
-		Code:             o.Code,
-		DisplayName:      o.DisplayName,
-		Description:      o.Description,
-		Carrier:          o.Carrier,
-		Service:          o.Service,
-		Amount:           money.Amount(o.Amount, cur),
+		OptionID:         s.OptionID,
+		Code:             s.Code,
+		DisplayName:      s.DisplayName,
+		Description:      s.Description,
+		Carrier:          s.Carrier,
+		Service:          s.Service,
+		Amount:           money.Amount(s.Amount, cur),
 		OriginalAmount:   orig,
-		FreeShipping:     o.FreeShipping,
-		DeliveryEstimate: o.DeliveryEstimate,
-		ProviderRef:      o.ProviderRef,
+		FreeShipping:     s.FreeShipping,
+		DeliveryEstimate: s.DeliveryEstimate,
+		ProviderRef:      s.ProviderRef,
 	}
+}
+
+// SelectFromCachedOptions chooses a shipping option from previously quoted
+// cached options without invoking any external carrier or DB query.
+func SelectFromCachedOptions(settings billing.ShippingSettings, cached []QuotedOption, selectedOptionID, selectedCode string, allowMissing bool) (*QuotedOption, error) {
+	calc := &Calculation{
+		RequiresShipping: true,
+		Options:          slices.Clone(cached),
+	}
+	if err := selectOption(settings, Input{
+		SelectedOptionID:      selectedOptionID,
+		SelectedCode:          selectedCode,
+		AllowMissingSelection: allowMissing,
+	}, calc); err != nil {
+		return nil, err
+	}
+	return calc.Selected, nil
+}
+
+// ParseStoredAddress unmarshals a nullable JSONB shipping_address or
+// billing_address column.
+func ParseStoredAddress(raw []byte) *billing.ShippingAddress {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var addr billing.ShippingAddress
+	if err := json.Unmarshal(raw, &addr); err != nil || strings.TrimSpace(addr.Country) == "" {
+		return nil
+	}
+	return &addr
+}
+
+// ParseStoredOptions unmarshals a nullable JSONB shipping_options column.
+func ParseStoredOptions(raw []byte) []QuotedOption {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var opts []QuotedOption
+	if err := json.Unmarshal(raw, &opts); err != nil {
+		return nil
+	}
+	return opts
+}
+
+// ParseStoredSnapshot unmarshals a nullable JSONB shipping_option column.
+func ParseStoredSnapshot(raw []byte) *StoredSnapshot {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var snap StoredSnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil || strings.TrimSpace(snap.OptionID) == "" {
+		return nil
+	}
+	return &snap
+}
+
+// MarshalOptionalJSON marshals v to JSON bytes or returns nil when v is nil or
+// an empty slice/typed-nil pointer.
+func MarshalOptionalJSON(v any) ([]byte, error) {
+	if v == nil {
+		return nil, nil
+	}
+	switch x := v.(type) {
+	case *billing.ShippingAddress:
+		if x == nil {
+			return nil, nil
+		}
+	case *StoredSnapshot:
+		if x == nil {
+			return nil, nil
+		}
+	case []QuotedOption:
+		if len(x) == 0 {
+			return nil, nil
+		}
+	}
+	return json.Marshal(v)
+}
+
+// AddressFromCustomerAddress builds a ShippingAddress from a saved
+// billing.customer_addresses row.
+func AddressFromCustomerAddress(row gen.BillingCustomerAddress) (*billing.ShippingAddress, error) {
+	var postal billing.PostalAddress
+	if err := json.Unmarshal(row.Address, &postal); err != nil {
+		return nil, fmt.Errorf("shipping: decode customer address %s: %w", row.ID, err)
+	}
+	var phone string
+	if row.Phone != nil {
+		phone = *row.Phone
+	}
+	return &billing.ShippingAddress{
+		RecipientName: row.RecipientName,
+		Line1:         postal.Line1,
+		Line2:         postal.Line2,
+		City:          postal.City,
+		State:         postal.State,
+		PostalCode:    postal.PostalCode,
+		Country:       postal.Country,
+		Phone:         phone,
+	}, nil
+}
+
+// LoadDefaultCustomerAddress looks up the customer's default_address_id from
+// billing.customer_addresses and returns it as a normalized ShippingAddress, or
+// (nil, nil) if the customer has no default address or the saved address lacks
+// a required shipping field (such as city).
+func LoadDefaultCustomerAddress(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) (*billing.ShippingAddress, error) {
+	if q == nil || customerID == uuid.Nil {
+		return nil, nil
+	}
+	defID, err := q.GetCustomerDefaultAddressID(ctx, gen.GetCustomerDefaultAddressIDParams{
+		MerchantID: merchantID,
+		CustomerID: customerID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if defID == nil || *defID == uuid.Nil {
+		return nil, nil
+	}
+	row, err := q.GetCustomerAddress(ctx, gen.GetCustomerAddressParams{
+		MerchantID: merchantID,
+		CustomerID: customerID,
+		ID:         *defID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	addr, err := AddressFromCustomerAddress(row)
+	if err != nil {
+		return nil, err
+	}
+	norm, err := NormalizeAddress(addr, "shipping_address")
+	if err != nil {
+		// Saved postal address may omit city; treat as incomplete rather than
+		// failing checkout creation.
+		return nil, nil
+	}
+	return norm, nil
+}
+
+// ResolveCustomerAddress loads a specific saved customer address by ID and
+// normalizes it as a ShippingAddress (returning 404 resource_not_found if not
+// found for this customer).
+func ResolveCustomerAddress(ctx context.Context, q *gen.Queries, merchantID, customerID, addressID uuid.UUID) (*billing.ShippingAddress, error) {
+	if q == nil || customerID == uuid.Nil || addressID == uuid.Nil {
+		return nil, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Customer address not found.").WithParam("shipping_address_id")
+	}
+	row, err := q.GetCustomerAddress(ctx, gen.GetCustomerAddressParams{
+		MerchantID: merchantID,
+		CustomerID: customerID,
+		ID:         addressID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Customer address not found.").WithParam("shipping_address_id")
+		}
+		return nil, err
+	}
+	addr, err := AddressFromCustomerAddress(row)
+	if err != nil {
+		return nil, err
+	}
+	return NormalizeAddress(addr, "shipping_address_id")
 }

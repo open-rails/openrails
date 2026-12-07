@@ -59,31 +59,40 @@ const (
 // settlement creates its invoice.
 type CheckoutSession struct {
 	ID              CheckoutSessionID     `json:"id"`
-	CustomerID      CustomerID            `json:"customer_id"`
+	CustomerID      CustomerID            `json:"customer_id,omitzero"`
 	CustomerContact *CustomerContact      `json:"customer_contact,omitempty"`
 	Origin          CheckoutSessionOrigin `json:"origin"`
 	Status          CheckoutSessionStatus `json:"status"`
-	// Revision counts a draft's changes; freezing names the one its
-	// customer saw (ExpectedRevision).
-	Revision            int64                 `json:"revision"`
-	Currency            catalog.Currency      `json:"currency"`
-	Subtotal            catalog.Decimal       `json:"subtotal"`
-	DiscountAmount      catalog.Decimal       `json:"discount_amount"`
-	TaxAmount           catalog.Decimal       `json:"tax_amount"`
-	TaxInclusiveAmount  catalog.Decimal       `json:"tax_inclusive_amount"`
-	Total               catalog.Decimal       `json:"total"`
-	Discount            *DiscountSnapshot     `json:"discount"`
-	TaxAddress          *TaxAddress           `json:"tax_address"`
-	TaxLines            []TaxLine             `json:"tax_lines"`
-	Lines               []CheckoutSessionLine `json:"lines"`
-	Payment             PaymentState          `json:"payment"`
-	PaymentOptions      []PaymentOption       `json:"payment_options"`
-	InvoiceID           *InvoiceID            `json:"invoice_id"`
-	PayURL              *string               `json:"pay_url"`
-	SuccessURL          *string               `json:"success_url"`
-	CancelURL           *string               `json:"cancel_url"`
-	SavedPaymentMethods bool                  `json:"saved_payment_methods"`
-	Embedded            bool                  `json:"embedded"`
+	// Revision counts a draft's changes (or shipping/address updates on an open
+	// session); freezing names the one its customer saw (ExpectedRevision).
+	Revision               int64                  `json:"revision"`
+	Currency               catalog.Currency       `json:"currency"`
+	Subtotal               catalog.Decimal        `json:"subtotal"`
+	DiscountAmount         catalog.Decimal        `json:"discount_amount"`
+	CollectShipping        bool                   `json:"collect_shipping,omitempty"`
+	ShippingAddress        *ShippingAddress       `json:"shipping_address,omitempty"`
+	BillingAddress         *ShippingAddress       `json:"billing_address,omitempty"`
+	ShippingOptions        []ShippingQuotedOption `json:"shipping_options,omitempty"`
+	ShippingOption         *ShippingSnapshot      `json:"shipping_option,omitempty"`
+	ShippingAmount         catalog.Decimal        `json:"shipping_amount,omitempty"`
+	ShippingProvider       ShippingProvider       `json:"shipping_provider,omitempty"`
+	ShippingQuoteID        *string                `json:"shipping_quote_id,omitempty"`
+	ShippingQuoteExpiresAt *time.Time             `json:"shipping_quote_expires_at,omitempty"`
+	TaxAmount              catalog.Decimal        `json:"tax_amount"`
+	TaxInclusiveAmount     catalog.Decimal        `json:"tax_inclusive_amount"`
+	Total                  catalog.Decimal        `json:"total"`
+	Discount               *DiscountSnapshot      `json:"discount"`
+	TaxAddress             *TaxAddress            `json:"tax_address"`
+	TaxLines               []TaxLine              `json:"tax_lines"`
+	Lines                  []CheckoutSessionLine  `json:"lines"`
+	Payment                PaymentState           `json:"payment"`
+	PaymentOptions         []PaymentOption        `json:"payment_options"`
+	InvoiceID              *InvoiceID             `json:"invoice_id"`
+	PayURL                 *string                `json:"pay_url"`
+	SuccessURL             *string                `json:"success_url"`
+	CancelURL              *string                `json:"cancel_url"`
+	SavedPaymentMethods    bool                   `json:"saved_payment_methods"`
+	Embedded               bool                   `json:"embedded"`
 	// Facts is what OpenRails recorded of the checkout, on staff and
 	// application reads; null on the customer's own.
 	Facts *CheckoutFacts `json:"facts"`
@@ -113,15 +122,47 @@ type CheckoutSessionLine struct {
 	Refusal               *LineRefusal    `json:"refusal"`
 }
 
-// CreateCheckoutSessionParams prepares a merchant's checkout for a customer.
+// CreateCheckoutSessionParams prepares a merchant's checkout for a customer, or
+// a pre-login checkout when CustomerID is omitted (a customer must be bound
+// before payment completes).
 type CreateCheckoutSessionParams struct {
-	CustomerID    CustomerID            `json:"customer_id"`
-	Lines         []LineParams          `json:"lines"`
-	DiscountCode  string                `json:"discount_code,omitempty"`
-	TaxAddress    *TaxAddress           `json:"tax_address,omitempty"`
-	ExpectedTotal *catalog.Decimal      `json:"expected_total,omitempty"`
-	PayURL        *CheckoutPayURLParams `json:"pay_url,omitempty"`
-	Attribution   *Attribution          `json:"attribution,omitempty"`
+	CustomerID         CustomerID            `json:"customer_id,omitzero"`
+	Lines              []LineParams          `json:"lines"`
+	DiscountCode       string                `json:"discount_code,omitempty"`
+	TaxAddress         *TaxAddress           `json:"tax_address,omitempty"`
+	CollectShipping    bool                  `json:"collect_shipping,omitempty"`
+	ShippingAddress    *ShippingAddress      `json:"shipping_address,omitempty"`
+	ShippingAddressID  AddressID             `json:"shipping_address_id,omitzero"`
+	BillingAddress     *ShippingAddress      `json:"billing_address,omitempty"`
+	ShippingOptionID   string                `json:"shipping_option_id,omitempty"`
+	ShippingOptionCode string                `json:"shipping_option_code,omitempty"`
+	ExpectedTotal      *catalog.Decimal      `json:"expected_total,omitempty"`
+	PayURL             *CheckoutPayURLParams `json:"pay_url,omitempty"`
+	Attribution        *Attribution          `json:"attribution,omitempty"`
+}
+
+// UpdateCheckoutSessionParams updates a customer's open checkout session or
+// draft cart with shipping/billing addresses and shipping option selection
+// (PATCH /v1/me/checkout-sessions/{id} and PATCH /v1/me/checkout-sessions/draft).
+type UpdateCheckoutSessionParams struct {
+	ShippingAddress    *ShippingAddress `json:"shipping_address,omitempty"`
+	ShippingAddressID  AddressID        `json:"shipping_address_id,omitzero"`
+	BillingAddress     *ShippingAddress `json:"billing_address,omitempty"`
+	ShippingOptionID   string           `json:"shipping_option_id,omitempty"`
+	ShippingOptionCode string           `json:"shipping_option_code,omitempty"`
+}
+
+// UpdateMerchantCheckoutSessionParams updates an open merchant checkout session
+// from the merchant's backend (PATCH /v1/checkout-sessions/{id}), binding a
+// customer onto a pre-login session and/or updating shipping/billing addresses
+// and shipping option selection.
+type UpdateMerchantCheckoutSessionParams struct {
+	CustomerID         CustomerID       `json:"customer_id,omitzero"`
+	ShippingAddress    *ShippingAddress `json:"shipping_address,omitempty"`
+	ShippingAddressID  AddressID        `json:"shipping_address_id,omitzero"`
+	BillingAddress     *ShippingAddress `json:"billing_address,omitempty"`
+	ShippingOptionID   string           `json:"shipping_option_id,omitempty"`
+	ShippingOptionCode string           `json:"shipping_option_code,omitempty"`
 }
 
 // CheckoutPayURLParams makes a link that stays open through the session's
@@ -139,17 +180,23 @@ type CheckoutPayURLParams struct {
 // Payment optionally submits it in the same request with ExpectedTotal and an
 // Idempotency-Key; Reusable and KeepDefault are then as PayParams'.
 type CreateMyCheckoutSessionParams struct {
-	Lines            []LineParams            `json:"lines,omitempty"`
-	DraftID          CheckoutSessionID       `json:"draft_id,omitzero"`
-	ExpectedRevision *int64                  `json:"expected_revision,omitempty"`
-	DiscountCode     string                  `json:"discount_code,omitempty"`
-	TaxAddress       *TaxAddress             `json:"tax_address,omitempty"`
-	ExpectedTotal    *catalog.Decimal        `json:"expected_total,omitempty"`
-	Payment          *PaymentParams          `json:"payment,omitempty"`
-	Reusable         *bool                   `json:"reusable,omitempty"`
-	KeepDefault      bool                    `json:"keep_default,omitempty"`
-	PayURL           *MyCheckoutPayURLParams `json:"pay_url,omitempty"`
-	Attribution      *Attribution            `json:"attribution,omitempty"`
+	Lines              []LineParams            `json:"lines,omitempty"`
+	DraftID            CheckoutSessionID       `json:"draft_id,omitzero"`
+	ExpectedRevision   *int64                  `json:"expected_revision,omitempty"`
+	DiscountCode       string                  `json:"discount_code,omitempty"`
+	TaxAddress         *TaxAddress             `json:"tax_address,omitempty"`
+	CollectShipping    bool                    `json:"collect_shipping,omitempty"`
+	ShippingAddress    *ShippingAddress        `json:"shipping_address,omitempty"`
+	ShippingAddressID  AddressID               `json:"shipping_address_id,omitzero"`
+	BillingAddress     *ShippingAddress        `json:"billing_address,omitempty"`
+	ShippingOptionID   string                  `json:"shipping_option_id,omitempty"`
+	ShippingOptionCode string                  `json:"shipping_option_code,omitempty"`
+	ExpectedTotal      *catalog.Decimal        `json:"expected_total,omitempty"`
+	Payment            *PaymentParams          `json:"payment,omitempty"`
+	Reusable           *bool                   `json:"reusable,omitempty"`
+	KeepDefault        bool                    `json:"keep_default,omitempty"`
+	PayURL             *MyCheckoutPayURLParams `json:"pay_url,omitempty"`
+	Attribution        *Attribution            `json:"attribution,omitempty"`
 }
 
 // CheckoutSessionListParams selects purchases newest first. A customer's own
@@ -164,9 +211,14 @@ type CheckoutSessionListParams struct {
 // PreviewMyCheckoutSessionParams prices lines for the signed-in customer
 // without creating a checkout session.
 type PreviewMyCheckoutSessionParams struct {
-	Lines        []LineParams `json:"lines"`
-	DiscountCode string       `json:"discount_code,omitempty"`
-	TaxAddress   *TaxAddress  `json:"tax_address,omitempty"`
+	Lines              []LineParams     `json:"lines"`
+	DiscountCode       string           `json:"discount_code,omitempty"`
+	TaxAddress         *TaxAddress      `json:"tax_address,omitempty"`
+	CollectShipping    bool             `json:"collect_shipping,omitempty"`
+	ShippingAddress    *ShippingAddress `json:"shipping_address,omitempty"`
+	ShippingAddressID  AddressID        `json:"shipping_address_id,omitzero"`
+	ShippingOptionID   string           `json:"shipping_option_id,omitempty"`
+	ShippingOptionCode string           `json:"shipping_option_code,omitempty"`
 }
 
 // SetDraftLineParams puts a price in the customer's draft, or changes its

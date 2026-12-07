@@ -614,6 +614,17 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.ExpireCheckoutSession(ctx, id, uuid.Nil)
 	},
+	"PATCH /v1/checkout-sessions/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseCheckoutSessionID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.UpdateMerchantCheckoutSessionParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.UpdateMerchantCheckoutSession(ctx, id, p)
+	},
 
 	// Invoices
 	"GET /v1/invoices": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {

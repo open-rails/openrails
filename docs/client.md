@@ -333,6 +333,7 @@ return *session.PayURL, nil // redirect the buyer there
 | `Create` | freeze a customer's purchase, optionally with a hosted link; accepts `openrails.WithIdempotencyKey` |
 | `Get` | read a purchase: verify it at `success_url` before fulfilling |
 | `List` | list checkout sessions |
+| `Update` | bind a customer onto a pre-login checkout session or update its shipping and billing details (`PATCH /v1/checkout-sessions/{id}`) |
 | `Expire` | expire an open checkout session early |
 
 ### Invoices

@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/discounts"
+	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -370,23 +371,33 @@ func (s *Service) changeDraft(ctx context.Context, q *gen.Queries, merchantID, c
 	return row.ID, nil
 }
 
+type draftSnapshot struct {
+	lines           []billing.LineParams
+	discountCode    string
+	taxAddress      *billing.TaxAddress
+	shippingAddress *billing.ShippingAddress
+	billingAddress  *billing.ShippingAddress
+	shippingOption  *shipping.StoredSnapshot
+}
+
 // lockDraft takes the row lock of the draft in names, to freeze it at the
 // revision its customer saw, and reads its lines, optional draft discount
-// code, and optional draft tax address. A draft frozen meanwhile by this
-// request's key is a retry racing it: errRaced reads it by the key.
-func lockDraft(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, in CreateInput, now time.Time) ([]billing.LineParams, string, *billing.TaxAddress, error) {
+// code, optional draft tax address, and optional shipping/billing details.
+// A draft frozen meanwhile by this request's key is a retry racing it:
+// errRaced reads it by the key.
+func lockDraft(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, in CreateInput, now time.Time) (draftSnapshot, error) {
 	row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: in.Draft})
 	switch {
-	case db.IsNotFound(err) || err == nil && (row.CustomerID != in.CustomerID || draftLapsed(row, now)):
-		return nil, "", nil, ErrNotFound
+	case db.IsNotFound(err) || err == nil && (sessionCustomerUUID(row) != in.CustomerID || draftLapsed(row, now)):
+		return draftSnapshot{}, ErrNotFound
 	case err != nil:
-		return nil, "", nil, err
+		return draftSnapshot{}, err
 	case row.Status != string(billing.CheckoutSessionDraft) && in.Key != "" && row.IdempotencyKey != nil && *row.IdempotencyKey == in.Key:
-		return nil, "", nil, errRaced
+		return draftSnapshot{}, errRaced
 	case row.Status != string(billing.CheckoutSessionDraft):
-		return nil, "", nil, ErrNotDraft
+		return draftSnapshot{}, ErrNotDraft
 	case row.Revision != in.DraftRevision:
-		return nil, "", nil, apperr.New(http.StatusConflict, billing.CodeRevisionMismatch,
+		return draftSnapshot{}, apperr.New(http.StatusConflict, billing.CodeRevisionMismatch,
 			fmt.Sprintf("the draft is at revision %d, not %d: it changed since it was read", row.Revision, in.DraftRevision)).
 			WithMetadata(map[string]any{"revision": row.Revision})
 	}
@@ -394,7 +405,14 @@ func lockDraft(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, in Cre
 	if err == nil && len(lines) == 0 {
 		err = apperr.Invalidf("the draft has no lines").WithParam("draft_id")
 	}
-	return lines, models.DerefStr(row.DraftDiscountCode), tax.ParseStoredAddress(row.TaxAddress), err
+	return draftSnapshot{
+		lines:           lines,
+		discountCode:    models.DerefStr(row.DraftDiscountCode),
+		taxAddress:      tax.ParseStoredAddress(row.TaxAddress),
+		shippingAddress: shipping.ParseStoredAddress(row.ShippingAddress),
+		billingAddress:  shipping.ParseStoredAddress(row.BillingAddress),
+		shippingOption:  shipping.ParseStoredSnapshot(row.ShippingOption),
+	}, err
 }
 
 // keyTaken is a unique violation of the session's idempotency key.
@@ -408,6 +426,10 @@ func freezeParams(id uuid.UUID, p gen.CreateCheckoutSessionParams) gen.FreezeChe
 	return gen.FreezeCheckoutDraftParams{
 		MerchantID: p.MerchantID, ID: id, Currency: p.Currency,
 		Subtotal: p.Subtotal, DiscountAmount: p.DiscountAmount,
+		CollectShipping: p.CollectShipping, ShippingAddress: p.ShippingAddress, BillingAddress: p.BillingAddress,
+		ShippingOptions: p.ShippingOptions, ShippingOption: p.ShippingOption,
+		ShippingAmount: p.ShippingAmount, ShippingProvider: p.ShippingProvider,
+		ShippingQuoteID: p.ShippingQuoteID, ShippingQuoteExpiresAt: p.ShippingQuoteExpiresAt,
 		TaxAmount: p.TaxAmount, TaxInclusiveAmount: p.TaxInclusiveAmount,
 		TaxProvider: p.TaxProvider, TaxCalculationID: p.TaxCalculationID,
 		TaxAddress: p.TaxAddress, TaxExempt: p.TaxExempt, CustomerTaxID: p.CustomerTaxID,

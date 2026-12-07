@@ -238,7 +238,7 @@ type BillingChargeCheckpoint struct {
 type BillingCheckoutSession struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
-	CustomerID uuid.UUID
+	CustomerID *uuid.UUID
 	Origin     string
 	Status     string
 	Currency   *string
@@ -302,6 +302,24 @@ type BillingCheckoutSession struct {
 	TaxExempt *string
 	// Frozen customer tax identifier ({type, value}) at checkout creation; cleared on customer erasure.
 	CustomerTaxID []byte
+	// True when this checkout session requires or collects a physical shipping address and shipping option.
+	CollectShipping bool
+	// Destination shipping address snapshot on the draft or checkout session; cleared on customer erasure.
+	ShippingAddress []byte
+	// Optional billing address snapshot on the draft or checkout session; cleared on customer erasure.
+	BillingAddress []byte
+	// Cached quoted shipping options array reused for option switching while shipping_quote_expires_at is in the future.
+	ShippingOptions []byte
+	// Selected shipping option snapshot (including carrier, service, code, amount, and delivery estimate).
+	ShippingOption []byte
+	// Selected shipping charge added to subtotal - discount_amount before tax; 0 when no shipping applies.
+	ShippingAmount int64
+	// Shipping engine used for this checkout session: none, manual, or external.
+	ShippingProvider string
+	// Opaque quote reference returned by an external ShippingCalculator.
+	ShippingQuoteID *string
+	// Timestamp after which an external shipping quote must be refreshed before payment.
+	ShippingQuoteExpiresAt *time.Time
 }
 
 // Frozen catalog terms copied to invoice lines at settlement. Retention: deleted with their checkout session.
@@ -925,6 +943,16 @@ type BillingInvoice struct {
 	TaxExempt string
 	// Snapshot of customer tax identifier ({type, value}) applied to this invoice; cleared on customer erasure.
 	CustomerTaxID []byte
+	// Destination shipping address snapshot copied at settlement; cleared on customer erasure.
+	ShippingAddress []byte
+	// Optional billing address snapshot copied at settlement; cleared on customer erasure.
+	BillingAddress []byte
+	// Immutable selected shipping option snapshot (including delivery estimate) frozen onto the invoice.
+	ShippingOption []byte
+	// Immutable shipping charge added to subtotal - discount_amount before tax; 0 when no shipping applies.
+	ShippingAmount int64
+	// Immutable shipping engine used for this invoice: none, manual, or external.
+	ShippingProvider string
 }
 
 // Each merchant's invoice numbering, created by its first invoice. Finalizing an invoice takes the next number under this row's lock, held until its transaction ends: a merchant's numbers follow one another in commit order, and a rolled-back finalization takes none.

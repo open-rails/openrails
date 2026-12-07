@@ -100,11 +100,15 @@ UPDATE billing.invoices
 SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END,
     tax_address = NULL,
     customer_tax_id = NULL,
+    shipping_address = NULL,
+    billing_address = NULL,
     updated_at = now()
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND ((billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb)
        OR tax_address IS NOT NULL
-       OR customer_tax_id IS NOT NULL)
+       OR customer_tax_id IS NOT NULL
+       OR shipping_address IS NOT NULL
+       OR billing_address IS NOT NULL)
 `
 
 type EraseCustomerInvoiceBillingContactsParams struct {
@@ -112,9 +116,9 @@ type EraseCustomerInvoiceBillingContactsParams struct {
 	CustomerID uuid.UUID
 }
 
-// Clear billing contacts and personal tax snapshots copied onto the customer's
+// Clear billing contacts and personal tax/address snapshots copied onto the customer's
 // invoices while preserving usage-invoice non-null arrays and immutable
-// invoice_tax_lines jurisdiction records.
+// financial/shipping-option/invoice_tax_lines records.
 func (q *Queries) EraseCustomerInvoiceBillingContacts(ctx context.Context, arg EraseCustomerInvoiceBillingContactsParams) error {
 	_, err := q.db.Exec(ctx, eraseCustomerInvoiceBillingContacts, arg.MerchantID, arg.CustomerID)
 	return err

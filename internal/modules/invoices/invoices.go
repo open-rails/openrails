@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -202,6 +203,19 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 		Lines: make([]billing.InvoiceLine, 0, len(o.Lines)), PaymentOptions: []billing.PaymentOption{},
 		Payment:     billing.PaymentState{Status: billing.PaymentIntentStatus(o.PaymentStatus)},
 		FinalizedAt: o.FinalizedAt, CompletedAt: o.CompletedAt, VoidedAt: o.VoidedAt, UncollectibleAt: o.UncollectibleAt, CreatedAt: o.CreatedAt,
+	}
+	if o.ShippingAmount > 0 || (o.ShippingProvider != "" && o.ShippingProvider != string(billing.ShippingProviderNone)) || len(o.ShippingOption) > 0 || len(o.ShippingAddress) > 0 || len(o.BillingAddress) > 0 {
+		out.ShippingAddress = shipping.ParseStoredAddress(o.ShippingAddress)
+		out.BillingAddress = shipping.ParseStoredAddress(o.BillingAddress)
+		if snap := shipping.ParseStoredSnapshot(o.ShippingOption); snap != nil {
+			out.ShippingOption = shipping.WireStoredSnapshot(&money, o.Currency, snap)
+		}
+		if o.ShippingAmount > 0 || (o.ShippingProvider != "" && o.ShippingProvider != string(billing.ShippingProviderNone)) || len(o.ShippingOption) > 0 {
+			out.ShippingAmount = money.Amount(o.ShippingAmount, o.Currency)
+		}
+		if o.ShippingProvider != "" && o.ShippingProvider != string(billing.ShippingProviderNone) {
+			out.ShippingProvider = billing.ShippingProvider(o.ShippingProvider)
+		}
 	}
 	if len(o.Metadata) > 0 && string(o.Metadata) != "null" {
 		var meta map[string]string

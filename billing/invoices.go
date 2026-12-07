@@ -164,13 +164,18 @@ type Invoice struct {
 	// open or paid) and kept through every later transition; null on a draft.
 	// Each merchant numbers its own invoices from 1, consecutively in the order
 	// they were finalized.
-	Number             *int64           `json:"number"`
-	Currency           catalog.Currency `json:"currency"`
-	Subtotal           catalog.Decimal  `json:"subtotal"`
-	DiscountAmount     catalog.Decimal  `json:"discount_amount"`
-	TaxAmount          catalog.Decimal  `json:"tax_amount"`
-	TaxInclusiveAmount catalog.Decimal  `json:"tax_inclusive_amount"`
-	Total              catalog.Decimal  `json:"total"`
+	Number             *int64            `json:"number"`
+	Currency           catalog.Currency  `json:"currency"`
+	Subtotal           catalog.Decimal   `json:"subtotal"`
+	DiscountAmount     catalog.Decimal   `json:"discount_amount"`
+	ShippingAddress    *ShippingAddress  `json:"shipping_address,omitempty"`
+	BillingAddress     *ShippingAddress  `json:"billing_address,omitempty"`
+	ShippingOption     *ShippingSnapshot `json:"shipping_option,omitempty"`
+	ShippingAmount     catalog.Decimal   `json:"shipping_amount,omitempty"`
+	ShippingProvider   ShippingProvider  `json:"shipping_provider,omitempty"`
+	TaxAmount          catalog.Decimal   `json:"tax_amount"`
+	TaxInclusiveAmount catalog.Decimal   `json:"tax_inclusive_amount"`
+	Total              catalog.Decimal   `json:"total"`
 	// CreditedAmount is the cumulative applied_to_invoice_amount from credit
 	// notes reducing what is due on this invoice without mutating Total.
 	CreditedAmount catalog.Decimal `json:"credited_amount"`
