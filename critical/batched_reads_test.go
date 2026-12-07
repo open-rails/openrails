@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -250,6 +251,155 @@ func TestBatchedProviderReads(t *testing.T) {
 			sub.ID.UUID(), weeklyTenMRR))
 		require.Zero(t, c.derivedCount(t, "mrr_ln", "subscription_id = $2 AND NOT imported", sub.ID.UUID()), "nothing dated at the read")
 		require.Equal(t, decUSD(weeklyTenMRR), mrrOf(t, c.a.alpha, sub.ID).Amount)
+	})
+	t.Run("streaming-bootstrap-verifies-live-pages-incrementally-and-settles-phase2-from-cache", func(t *testing.T) {
+		c := newClaimWorld(t)
+		const (
+			liveCount     = 80 // 2 pages of GET /v5/subscriptions (50 + 30)
+			canceledCount = 38 // known price, start, complete linked card
+		)
+		start := c.now.Truncate(claimDay).Add(-30 * claimDay)
+		endAt := start.Add(14 * claimDay)
+		canceledAt := endAt.Add(-claimDay)
+		nextBill := c.now.Truncate(claimDay).Add(5 * claimDay)
+
+		book := billing.DeclaredBilling{}
+		var liveMembers, canceledMembers []claimed
+
+		// 80 live subscriptions on NMI.
+		for range liveCount {
+			m := c.schedule(t, start, nextBill)
+			c.p.core.AddScheduleSale(m.schedule, start)
+			liveMembers = append(liveMembers, m)
+			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
+			book.Subscriptions = append(book.Subscriptions, c.subscription(m, "legacy-live-"+m.schedule, nil))
+		}
+
+		// 38 already-canceled subscriptions with known start date and complete linked card.
+		for range canceledCount {
+			m := c.schedule(t, start, nextBill)
+			vault := c.p.core.Vault(m.vault)
+			c.p.core.AddScheduleSale(m.schedule, start)
+			c.p.core.DeleteSchedule(m.schedule)
+			canceledMembers = append(canceledMembers, m)
+			pmSource := "card-" + m.vault
+			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
+			book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{
+				SourceID:        pmSource,
+				Customer:        m.customer,
+				Rail:            "nmi",
+				RailCustomerRef: m.vault,
+				RailMethodRef:   vault.BillingID,
+			})
+			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{
+				SourceID:           "legacy-canceled-" + m.schedule,
+				Customer:           m.customer,
+				Price:              c.price,
+				Rail:               "nmi",
+				RailSubscriptionID: m.schedule,
+				StartedAt:          &start,
+				End:                &billing.DeclaredEnd{At: endAt, CancelType: billing.CancelTypeUser, CanceledAt: &canceledAt},
+			})
+		}
+
+		// 1 locally-unverified subscription deleted on NMI (tombstone): must settle to canceled in Phase 2.
+		tombstone := c.schedule(t, start, nextBill)
+		c.p.core.AddScheduleSale(tombstone.schedule, start)
+		c.p.core.DeleteSchedule(tombstone.schedule)
+		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: tombstone.customer})
+		book.Subscriptions = append(book.Subscriptions, c.subscription(tombstone, "legacy-tombstone-"+tombstone.schedule, nil))
+
+		// 1 locally-unverified subscription NMI never held (E_NOT_FOUND): must raise absent finding in Phase 2.
+		absent := claimed{customer: billing.CustomerID(uuid.New()), schedule: "never-held-streaming-sched"}
+		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: absent.customer})
+		book.Subscriptions = append(book.Subscriptions, c.subscription(absent, "legacy-absent-"+absent.schedule, nil))
+
+		res := c.post(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, liveCount+canceledCount+2, c.count(t, "psp_reads", "'import' = ANY(reasons)"))
+
+		// Mark the 38 already-canceled subscriptions' cards complete and linked,
+		// simulating an account whose historical card metadata is already stored.
+		pmTable := pgx.Identifier{c.a.schema, "payment_methods"}.Sanitize()
+		subsTable := pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()
+		merchantUUID := c.a.alpha.MerchantID().UUID()
+		_, err := c.a.pool.Exec(t.Context(),
+			"UPDATE "+pmTable+" SET card_brand = 'visa', card_last4 = '4242', card_exp_month = 12, card_exp_year = 2029 WHERE merchant_id = $1",
+			merchantUUID)
+		require.NoError(t, err)
+		_, err = c.a.pool.Exec(t.Context(),
+			"UPDATE "+subsTable+" s SET payment_method_id = pm.id FROM "+pmTable+" pm WHERE s.merchant_id = $1 AND pm.merchant_id = s.merchant_id AND pm.customer_id = s.customer_id AND s.status = 'canceled'",
+			merchantUUID)
+		require.NoError(t, err)
+
+		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
+		armDestructive(t, c.a, true)
+
+		readsBefore := c.p.core.Reads()
+		var (
+			subPage                   atomic.Int64
+			activeBeforePage2         atomic.Int64
+			readsRemainingBeforePage2 atomic.Int64
+			customersBeforePage2      atomic.Int64
+			page2Observed             atomic.Bool
+			page2QueryErr             atomic.Pointer[error]
+		)
+		readsTable := pgx.Identifier{c.a.schema, "psp_reads"}.Sanitize()
+		c.p.core.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && r.URL.Path == "/api/v5/subscriptions"
+		}, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+			if subPage.Add(1) == 2 {
+				var activeCount, remainingCount int
+				if err := c.a.pool.QueryRow(context.Background(),
+					"SELECT count(*) FROM "+subsTable+" WHERE merchant_id = $1 AND status = 'active' AND provider_read_at IS NOT NULL",
+					merchantUUID).Scan(&activeCount); err != nil {
+					e := err
+					page2QueryErr.CompareAndSwap(nil, &e)
+				}
+				if err := c.a.pool.QueryRow(context.Background(),
+					"SELECT count(*) FROM "+readsTable+" WHERE merchant_id = $1 AND reasons <> '{unverified}'",
+					merchantUUID).Scan(&remainingCount); err != nil {
+					e := err
+					page2QueryErr.CompareAndSwap(nil, &e)
+				}
+				activeBeforePage2.Store(int64(activeCount))
+				readsRemainingBeforePage2.Store(int64(remainingCount))
+				customersBeforePage2.Store(int64(c.p.core.Reads()["v5:customers"] - readsBefore["v5:customers"]))
+				page2Observed.Store(true)
+			}
+			return serve(), nil
+		})
+
+		fleet := quietFleet(t, c.a.world)
+		wakeJobs(t, fleet, "openrails.psp_reads")
+		eventually(t, func() bool {
+			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 &&
+				c.count(t, "psp_refresh_watermarks", "event_domain = 'roster'") == 1
+		}, 3*time.Minute, 100*time.Millisecond, "streaming Phase 1, Phase 2, and WalkRoster all complete")
+
+		require.True(t, page2Observed.Load(), "GET /v5/subscriptions must page 2 pages for 80 live schedules")
+		require.Nil(t, page2QueryErr.Load())
+		require.Equal(t, int64(50), activeBeforePage2.Load(), "page 1's 50 live subscriptions must be verified and committed in Postgres before page 2 finishes")
+		require.Equal(t, int64(liveCount+canceledCount+2-50), readsRemainingBeforePage2.Load(), "page 1's 50 rows must already be deleted from psp_reads before page 2 finishes")
+		require.Zero(t, customersBeforePage2.Load(), "zero bulk v5:customers requests during Phase 1")
+
+		after := c.p.core.Reads()
+		require.Equal(t, 2, after["v5:subscriptions"]-readsBefore["v5:subscriptions"], "live subscription roster paged once (2 pages) and reused across Phase 2 and WalkRoster")
+		require.Equal(t, 2, after["v5:subscriptions/{id}"]-readsBefore["v5:subscriptions/{id}"], "only the 2 missing-unverified rows probed by id; 0 per-ID GETs for 80 live and 38 known canceled rows")
+		require.Zero(t, after["v5:customers"]-readsBefore["v5:customers"], "complete linked canceled rows must not trigger bulk /v5/customers dump in Phase 2")
+		require.Equal(t, liveCount+1, after["v5:customers/{id}"]-readsBefore["v5:customers/{id}"], "only the 80 live rows and 1 unlinked tombstone row fetch their vault; 0 vault reads for 38 complete linked canceled rows")
+
+		// Verify final database state across all cohorts.
+		require.Equal(t, liveCount, c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL"))
+		for _, m := range canceledMembers {
+			s := c.stored(t, m)
+			require.Equal(t, "canceled", s.Status)
+			require.NotNil(t, s.Read)
+		}
+		tombStored := c.stored(t, tombstone)
+		require.Equal(t, "canceled", tombStored.Status)
+		require.Equal(t, "provider", tombStored.CancelType)
+		require.Equal(t, 1, c.count(t, "incidents", "type = $2 AND subject = $3 AND state = 'open'", incidents.ImportReview, reconcile.ImportUnreadableSubject+"absent"), "absent unverified row raises an unreadable finding")
 	})
 }
 

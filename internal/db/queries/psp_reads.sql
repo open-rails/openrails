@@ -30,6 +30,26 @@ ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL),
     ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC, r.due_at, r.subscription_id
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: ListDuePSPReadsByRailRefs :many
+-- The PSP's due, unblocked preparatory reads matching the given provider
+-- subscription keys (hitting subscriptions_psp_id_rail_subscription_key_key).
+-- Used by streaming bootstrap readers to settle live subscriptions page-by-page.
+SELECT r.subscription_id, r.attempts,
+    (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
+    (r.reasons <> '{unverified}')::boolean AS preparatory
+FROM billing.subscriptions s
+JOIN billing.psp_reads r ON r.merchant_id = s.merchant_id AND r.subscription_id = s.id
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.psp_id = sqlc.arg(psp_id)::uuid
+  AND s.rail_subscription_key = ANY(sqlc.arg(rail_keys)::text[])
+  AND s.rail_subscription_key IS NOT NULL
+  AND s.deleted_at IS NULL
+  AND r.psp_id = sqlc.arg(psp_id)::uuid
+  AND r.due_at <= sqlc.arg(now)::timestamptz
+  AND r.blocked_by IS NULL
+  AND r.reasons <> '{unverified}'
+ORDER BY r.due_at, r.subscription_id;
+
 -- name: NextPSPReadDue :one
 -- When the PSP's next row is due; no row when none waits but on a cause.
 SELECT due_at

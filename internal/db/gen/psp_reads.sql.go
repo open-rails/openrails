@@ -234,6 +234,71 @@ func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams
 	return items, nil
 }
 
+const listDuePSPReadsByRailRefs = `-- name: ListDuePSPReadsByRailRefs :many
+SELECT r.subscription_id, r.attempts,
+    (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
+    (r.reasons <> '{unverified}')::boolean AS preparatory
+FROM billing.subscriptions s
+JOIN billing.psp_reads r ON r.merchant_id = s.merchant_id AND r.subscription_id = s.id
+WHERE s.merchant_id = $1::uuid
+  AND s.psp_id = $2::uuid
+  AND s.rail_subscription_key = ANY($3::text[])
+  AND s.rail_subscription_key IS NOT NULL
+  AND s.deleted_at IS NULL
+  AND r.psp_id = $2::uuid
+  AND r.due_at <= $4::timestamptz
+  AND r.blocked_by IS NULL
+  AND r.reasons <> '{unverified}'
+ORDER BY r.due_at, r.subscription_id
+`
+
+type ListDuePSPReadsByRailRefsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	RailKeys   []string
+	Now        time.Time
+}
+
+type ListDuePSPReadsByRailRefsRow struct {
+	SubscriptionID uuid.UUID
+	Attempts       int32
+	Imported       bool
+	Preparatory    bool
+}
+
+// The PSP's due, unblocked preparatory reads matching the given provider
+// subscription keys (hitting subscriptions_psp_id_rail_subscription_key_key).
+// Used by streaming bootstrap readers to settle live subscriptions page-by-page.
+func (q *Queries) ListDuePSPReadsByRailRefs(ctx context.Context, arg ListDuePSPReadsByRailRefsParams) ([]ListDuePSPReadsByRailRefsRow, error) {
+	rows, err := q.db.Query(ctx, listDuePSPReadsByRailRefs,
+		arg.MerchantID,
+		arg.PspID,
+		arg.RailKeys,
+		arg.Now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDuePSPReadsByRailRefsRow
+	for rows.Next() {
+		var i ListDuePSPReadsByRailRefsRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.Attempts,
+			&i.Imported,
+			&i.Preparatory,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRosterGaps = `-- name: ListRosterGaps :many
 SELECT r.ref::text AS ref
 FROM unnest($1::text[]) AS r(ref)

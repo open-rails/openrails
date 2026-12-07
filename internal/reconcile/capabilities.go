@@ -88,7 +88,12 @@ type ReaderRequest struct {
 	MerchantID uuid.UUID
 	PSPID      uuid.UUID
 	Bootstrap  bool
-	Now        func() time.Time
+	// ReuseCachedRoster allows a non-bootstrap tail pass (such as the final
+	// rows of an import drain after a bootstrap pass cached the roster) to
+	// reuse an already-warm roster cache without initiating a cold full-roster
+	// page.
+	ReuseCachedRoster bool
+	Now               func() time.Time
 }
 
 // ReaderProvider builds a batch PSPReader for a rail (such as NMI's batched
