@@ -243,7 +243,7 @@ With `DatabaseConfig.SkipMigrations`, `New` applies nothing: it checks that ever
   migrations alone), so rolling upgrades work in both directions within v1.
 - Released migrations never change: a database that applied a migration whose
   file differs from the build's by even a byte is refused, and nothing is applied.
-- Only OpenRails' objects may live in its schemas. From v0.290.0 a release migrates a database and event store an earlier one built in place; one built before v0.290.0 is refused: rebuild it (drop, migrate fresh, import its data again). Before v1 a migration may remove what the previous release used (its name ends `_contract.up.sql`), so that release's replicas can fail until they are replaced.
+- Only OpenRails' objects may live in its schemas. From v0.293.0 a release migrates a database and event store an earlier one built in place; one built before v0.293.0 is refused: rebuild it (drop, migrate fresh, import its data again). Before v1 a migration may remove what the previous release used (its name ends `_contract.up.sql`), so that release's replicas can fail until they are replaced.
 - 0.290 counts usage quantities in micro-units, and its schema change is in comments only, so the migration accepts a database an earlier build wrote in whole units and reads it a million times too small: rebuild the `billing` schema and the ClickHouse database together before upgrading ([standalone](standalone.md#upgrades-and-migrations)).
 
 ## River

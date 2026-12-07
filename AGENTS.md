@@ -8,7 +8,7 @@ The rules below are the ones agent pull requests have broken most often.
 
 - OpenRails has not launched, so no client, stored document or job payload needs to keep working across a release.
 - Write no shims: no fallback for an old job payload, no reader for a previous row or file shape, no deprecated alias. Change the shape and delete the old one.
-- Databases are kept from v0.290.0: never edit a `0001` baseline or a released migration. A schema change is a new numbered migration that converts the rows it affects in place ("Schema / DB").
+- Databases are kept from v0.293.0: never edit a `0001` baseline or a released migration. A schema change is a new numbered migration that converts the rows it affects in place ("Schema / DB").
 
 ## Finish the change
 
