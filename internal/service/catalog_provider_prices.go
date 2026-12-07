@@ -123,6 +123,9 @@ func (s *Service) readProviderPriceTerms(ctx context.Context, account merchants.
 	default:
 		return providerPriceTerms{}, nil, nil, apperr.Invalidf("PSP %q runs no provider prices", account.Key)
 	}
+	if account.Archived {
+		return providerPriceTerms{}, nil, nil, fmt.Errorf("PSP %q is archived: %w", account.Key, ErrProviderPriceUnreadable)
+	}
 	catalogs := s.providerCatalogs()
 	if catalogs == nil {
 		return providerPriceTerms{}, nil, nil, fmt.Errorf("the provider catalog is not wired: %w", ErrProviderPriceUnreadable)
@@ -665,7 +668,7 @@ func (s *Service) verifyProviderPrice(ctx context.Context, price *models.Price, 
 	}
 	account, found, err := merchants.Of(s.catalogDatabase()).PSPScopeByID(ctx, mid, pspID)
 	desc, knownRail := rails.Lookup(models.Rail(account.Rail))
-	if err != nil || !found || !knownRail || !desc.SupportsCatalogSync {
+	if err != nil || !found || account.Archived || !knownRail || !desc.SupportsCatalogSync {
 		out.SyncStatus = billing.SyncStatusSyncDisabled
 		return
 	}

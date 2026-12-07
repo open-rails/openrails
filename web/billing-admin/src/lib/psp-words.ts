@@ -71,6 +71,13 @@ export function pspStatus(psp: PSP): {
   reason?: string
   tone: Tone
 } {
+  if (psp.archived) {
+    return {
+      label: "Archived",
+      reason: "Historical only: reads and writes are paused.",
+      tone: "muted",
+    }
+  }
   switch (psp.status) {
     case "active":
       return { label: "Active", tone: "settled" }
@@ -89,14 +96,12 @@ export function pspStatus(psp: PSP): {
         tone: "held",
       }
     case "draining":
+    case "archived":
       return {
-        label: `Draining (${psp.open_obligations} open)`,
-        reason:
-          "Archived: existing subscriptions, refunds and webhooks still use it.",
+        label: "Archived",
+        reason: "Historical only: reads and writes are paused.",
         tone: "muted",
       }
-    case "archived":
-      return { label: "Archived", tone: "muted" }
   }
   return { label: psp.status, tone: "muted" }
 }

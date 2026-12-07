@@ -9,13 +9,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -34,22 +33,10 @@ import (
 // daily read's.
 
 // KindPSPHistory reads one PSP's transaction history back.
-const KindPSPHistory = "openrails.psp_history"
+const KindPSPHistory = jobargs.KindPSPHistory
 
 // PSPHistoryArgs names the PSP whose history a job reads.
-type PSPHistoryArgs struct {
-	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
-	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
-}
-
-func (PSPHistoryArgs) Kind() string { return KindPSPHistory }
-
-// InsertOpts: one job per PSP.
-func (PSPHistoryArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
-		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
-		rivertype.JobStateRetryable, rivertype.JobStateScheduled}}}
-}
+type PSPHistoryArgs = jobargs.PSPHistoryArgs
 
 // queuePSPHistory queues the PSP's history read, in d's transaction.
 func queuePSPHistory(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID) error {
@@ -68,6 +55,8 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 		switch {
 		case arming == PSPArmingUnavailable:
 			return fmt.Errorf("psp history %s: %w", psp, ErrPSPConfigUnavailable)
+		case arming == PSPDisabled:
+			return nil
 		case arming != PSPArmed:
 			wait = time.Hour
 			return nil
@@ -117,7 +106,7 @@ func (v *Verifier) finishHistoryStep(ctx context.Context, mid billing.MerchantID
 		if err != nil {
 			return err
 		}
-		return v.tryCompleteHotWindowCatchUp(ctx, mid, psp, now, hadDeferred)
+		return v.tryCompleteHotWindowCatchUp(ctx, mid, psp, provider, now, hadDeferred)
 	}
 	return nil
 }
@@ -164,7 +153,7 @@ func historyCrossedHotWindow(row gen.ListPSPFreshnessRow, now time.Time) bool {
 // already-live PSP had deferred rows settled while stale), it queues
 // CatchUpArgs for that remainder instead of completing catch-up prematurely or
 // stranding stale_since.
-func (v *Verifier) tryCompleteHotWindowCatchUp(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, now time.Time, hadDeferred bool) error {
+func (v *Verifier) tryCompleteHotWindowCatchUp(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, provider Provider, now time.Time, hadDeferred bool) error {
 	q := v.DB.Gen(ctx)
 	_, rows, err := PSPFreshness(ctx, q, mid.UUID(), &psp, now)
 	if err != nil || len(rows) != 1 {
@@ -218,7 +207,7 @@ func (v *Verifier) tryCompleteHotWindowCatchUp(ctx context.Context, mid billing.
 	if from != nil {
 		start = *from
 	}
-	return v.completeCatchUp(ctx, mid.UUID(), psp, episode, start, now)
+	return v.completeCatchUp(ctx, mid.UUID(), psp, provider, episode, start, now)
 }
 
 // settleHotWindowSubscriptions settles live imported subscriptions verified
@@ -476,20 +465,10 @@ const (
 
 // KindCCBillHistory reads a CCBill PSP's DataLink history back for what its
 // subscriptions did not record.
-const KindCCBillHistory = "openrails.ccbill_history"
+const KindCCBillHistory = jobargs.KindCCBillHistory
 
 // CCBillHistoryArgs names the PSP; one is outstanding per PSP.
-type CCBillHistoryArgs struct {
-	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
-	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
-}
-
-func (CCBillHistoryArgs) Kind() string { return KindCCBillHistory }
-
-func (CCBillHistoryArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
-		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
-}
+type CCBillHistoryArgs = jobargs.CCBillHistoryArgs
 
 // QueueCCBillHistory queues each PSP's history read, in d's transaction; one
 // already outstanding stands.

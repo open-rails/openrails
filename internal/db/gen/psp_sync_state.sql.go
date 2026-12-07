@@ -581,6 +581,26 @@ func (q *Queries) LockPSPFreshness(ctx context.Context, arg LockPSPFreshnessPara
 	return i, err
 }
 
+const markPSPArchivedStale = `-- name: MarkPSPArchivedStale :exec
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
+VALUES ($1::uuid, $2::uuid, $3::timestamptz)
+ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+    stale_since = COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), updated_at = now()
+`
+
+type MarkPSPArchivedStaleParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	ArchivedAt time.Time
+}
+
+// An archived PSP stops observing at archived_at: preserve an existing
+// stale_since, else open one so unarchiving catches up from when observation stopped.
+func (q *Queries) MarkPSPArchivedStale(ctx context.Context, arg MarkPSPArchivedStaleParams) error {
+	_, err := q.db.Exec(ctx, markPSPArchivedStale, arg.MerchantID, arg.PspID, arg.ArchivedAt)
+	return err
+}
+
 const markPSPStaleNotified = `-- name: MarkPSPStaleNotified :execrows
 UPDATE billing.psp_sync_state SET notified_at = $1::timestamptz, updated_at = now()
 WHERE merchant_id = $2::uuid AND psp_id = $3::uuid

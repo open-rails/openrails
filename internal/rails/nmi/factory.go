@@ -14,6 +14,7 @@ import (
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/psphold"
+	"github.com/open-rails/openrails/internal/railresolve"
 )
 
 // NMIFactory is the only way OpenRails builds an NMI client for a PSP. The
@@ -43,6 +44,9 @@ func (f *NMIFactory) gateway() string {
 // Settings reads the PSP's credential set: its versioned security key, the
 // optional webhook secret and the declared environment.
 func (f *NMIFactory) Settings(ctx context.Context, secrets merchants.MerchantSecretReader, mid billing.MerchantID, scope merchants.PSPScope) (*config.NMIProviderSettings, error) {
+	if scope.Archived {
+		return nil, fmt.Errorf("NMI PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
+	}
 	if secrets == nil {
 		return nil, errors.New("merchant credential store is not armed")
 	}
@@ -78,6 +82,9 @@ func (f *NMIFactory) Settings(ctx context.Context, secrets merchants.MerchantSec
 
 // Client builds the PSP-bound client for scope.
 func (f *NMIFactory) Client(ctx context.Context, secrets merchants.MerchantSecretReader, mid billing.MerchantID, scope merchants.PSPScope) (*nmiint.NMIClient, error) {
+	if scope.Archived {
+		return nil, fmt.Errorf("NMI PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
+	}
 	settings, err := f.Settings(ctx, secrets, mid, scope)
 	if err != nil {
 		return nil, err
@@ -89,6 +96,9 @@ func (f *NMIFactory) Client(ctx context.Context, secrets merchants.MerchantSecre
 // credential set, such as a custodian proxy, still get the same client). The
 // client is readonly when the merchant's write posture is.
 func (f *NMIFactory) ClientFor(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, settings *config.NMIProviderSettings) (*nmiint.NMIClient, error) {
+	if scope.Archived {
+		return nil, fmt.Errorf("NMI PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
+	}
 	client, err := nmiint.NewAccountClient(f.Log, mid.UUID(), scope.ID, scope.AccountID, settings)
 	if err != nil {
 		return nil, fmt.Errorf("build NMI client for PSP %s: %w", scope.ID, err)

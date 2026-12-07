@@ -364,7 +364,7 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 	_, err = database.DataPool().Exec(ctx, `DELETE FROM `+schema+`.river_job WHERE kind = $1`, KindPSPCatchUp)
 	require.NoError(t, err)
 	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
-		return v.tryCompleteHotWindowCatchUp(ctx, mid, pspID, outageAt.Add(3*time.Minute), true)
+		return v.tryCompleteHotWindowCatchUp(ctx, mid, pspID, ProviderNMI, outageAt.Add(3*time.Minute), true)
 	})
 	require.NoError(t, err)
 	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.river_job WHERE kind = $1`, KindPSPCatchUp).Scan(&catchUpJobs))

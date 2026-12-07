@@ -42,6 +42,7 @@ let AdminUIContext
 let AdminRouter
 let RouteParams
 let ConfirmProvider
+let ConfirmContext
 let ConnectionsPage
 let ImportsPage
 let connectionsRedirectTo
@@ -49,6 +50,8 @@ let ImportDetailPage
 let ImportRecordsPage
 let ReadNowForm
 let PSPsTab
+let PSPRow
+let buildUnarchivePSPRequest
 let KpiChange
 let kpiBetter
 let CohortViz
@@ -87,6 +90,7 @@ before(async () => {
   ;({ ConfirmProvider } = await ssr.ssrLoadModule(
     "/src/components/confirm.tsx"
   ))
+  ;({ ConfirmContext } = await ssr.ssrLoadModule("/src/lib/confirm.ts"))
   ;({ ConnectionsPage } = await ssr.ssrLoadModule(
     "/src/pages/ops/connections.tsx"
   ))
@@ -100,7 +104,9 @@ before(async () => {
     "/src/pages/imports/records.tsx"
   ))
   ;({ ReadNowForm } = await ssr.ssrLoadModule("/src/pages/imports/shared.tsx"))
-  ;({ PSPsTab } = await ssr.ssrLoadModule("/src/pages/settings/index.tsx"))
+  ;({ PSPsTab, PSPRow, buildUnarchivePSPRequest } = await ssr.ssrLoadModule(
+    "/src/pages/settings/index.tsx"
+  ))
   ;({ Change: KpiChange, better: kpiBetter } = await ssr.ssrLoadModule(
     "/src/pages/dashboard/viz/kpi.tsx"
   ))
@@ -1663,6 +1669,255 @@ describe("billing-admin unit checks (browser-free)", () => {
       ccbillEditHtml.includes(
         "The previous webhook token is still accepted until "
       )
+    )
+  })
+
+  // Owner decision (2026-12-06): Disabled (archived) PSPs stop all reads and
+  // writes immediately and can be re-enabled (unarchived) with automatic catch-up.
+  it("renders Unarchive on archived PSPs when editable and sends { archived: false }", async () => {
+    const requests = []
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: 0, retry: false } },
+    })
+    const services = createAdminServices({
+      baseUrl: "https://example.test/v1",
+      auth: {
+        authFetch: async (url, init) => {
+          requests.push({
+            url: String(url),
+            method: init?.method,
+            body: init?.body ? JSON.parse(String(init.body)) : null,
+          })
+          return new Response(
+            JSON.stringify({
+              id: "psp_arch_1",
+              key: "stripe-legacy",
+              rail: "stripe",
+              environment: "test",
+              archived: false,
+              takes_new_payments: false,
+              open_obligations: 0,
+              armed: true,
+              status: "active",
+              status_reason: null,
+              revision: 8,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        },
+      },
+      merchant: { id: "m_1", slug: "acme", display_name: "Acme" },
+    })
+
+    const basePSP = {
+      id: "psp_arch_1",
+      key: "stripe-legacy",
+      rail: "stripe",
+      environment: "test",
+      archived: true,
+      takes_new_payments: false,
+      open_obligations: 0,
+      armed: false,
+      status: "archived",
+      status_reason: null,
+      freshness: {
+        psp_id: "psp_arch_1",
+        key: "stripe-legacy",
+        rail: "stripe",
+        current: true,
+        has_data: false,
+        known_through: null,
+        source: "none",
+        cause: "",
+        severity: "info",
+        awaiting: [],
+      },
+      account_id: "acct_legacy",
+      card_storage_options: [""],
+      credentials: {
+        secret_key: { configured: true, required: true, validated_at: null },
+      },
+      revision: 7,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-02T00:00:00Z",
+    }
+
+    const renderRow = (psp, edits) =>
+      renderToStaticMarkup(
+        React.createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          React.createElement(
+            AdminContext.Provider,
+            {
+              value: {
+                host: {},
+                services,
+                activeMerchant: {
+                  id: "m_1",
+                  slug: "acme",
+                  display_name: "Acme",
+                },
+                basePath: "/admin/billing",
+              },
+            },
+            React.createElement(
+              ConfirmContext.Provider,
+              { value: async () => true },
+              React.createElement(
+                "table",
+                null,
+                React.createElement(
+                  "tbody",
+                  null,
+                  React.createElement(PSPRow, {
+                    psp,
+                    railDefinitions: [],
+                    vaultKinds: {},
+                    edits,
+                  })
+                )
+              )
+            )
+          )
+        )
+      )
+
+    try {
+      const archivedEditableHtml = renderRow(basePSP, true)
+      assert.ok(
+        archivedEditableHtml.includes(">Unarchive</button>"),
+        "archived PSP with edits enabled must render Unarchive button"
+      )
+      assert.equal(
+        archivedEditableHtml.includes(">Archive</button>"),
+        false,
+        "archived PSP must not render Archive button"
+      )
+
+      const archivedReadOnlyHtml = renderRow(basePSP, false)
+      assert.equal(
+        archivedReadOnlyHtml.includes(">Unarchive</button>"),
+        false,
+        "archived PSP without edits permission must not render Unarchive button"
+      )
+
+      const liveEditableHtml = renderRow(
+        { ...basePSP, archived: false, status: "active" },
+        true
+      )
+      assert.ok(
+        liveEditableHtml.includes(">Archive</button>"),
+        "live PSP with edits enabled must render Archive button"
+      )
+      assert.equal(
+        liveEditableHtml.includes(">Unarchive</button>"),
+        false,
+        "live PSP must not render Unarchive button"
+      )
+
+      const req = buildUnarchivePSPRequest(basePSP)
+      assert.equal(req.confirm.title, "Unarchive stripe-legacy?")
+      assert.equal(req.confirm.confirmLabel, "Unarchive PSP")
+      assert.deepEqual(req.mutation, {
+        id: "psp_arch_1",
+        psp: { archived: false, expected_revision: 7 },
+      })
+
+      const mutation = services.adminMutations.updatePSP(queryClient)
+      await mutation.mutationFn(req.mutation)
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].method, "PATCH")
+      assert.equal(requests[0].url, "https://example.test/v1/psps/psp_arch_1")
+      assert.deepEqual(requests[0].body, {
+        archived: false,
+        expected_revision: 7,
+      })
+    } finally {
+      queryClient.clear()
+    }
+  })
+
+  it("renders archived PSPs with open obligations or catching_up freshness as Archived, never Catching up or Draining", () => {
+    const archivedPsp = {
+      id: "psp_arch_conn_1",
+      key: "nmi-archived",
+      rail: "nmi",
+      environment: "test",
+      account: { gateway_id: "gw_arch_conn" },
+      status: "archived",
+      archived: true,
+      takes_new_payments: false,
+      armed: false,
+      open_obligations: 4,
+      freshness: {
+        known_through: "2026-12-01T00:00:00Z",
+        cause: "catching_up",
+        stale_since: "2026-12-01T00:00:00Z",
+      },
+      credentials: {},
+      revision: 3,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+    }
+
+    const html = renderWithServices(React.createElement(ConnectionsPage), {
+      pathname: "/admin/billing/ops/connections",
+      access: { merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.connections().queryKey, {
+          data: [
+            {
+              psp: archivedPsp,
+              webhooks: {
+                last_received_at: null,
+                errors: 0,
+                errors_since: "2026-12-01T00:00:00Z",
+              },
+              reads: { queued: 0 },
+            },
+          ],
+        })
+        qc.setQueryData(services.importQueries.providerReads().queryKey, {
+          data: [],
+        })
+        qc.setQueryData(services.adminQueries.psps().queryKey, {
+          data: [archivedPsp],
+        })
+        qc.setQueryData(
+          services.importQueries.list({}, 25, undefined).queryKey,
+          {
+            data: [],
+            next_cursor: "",
+          }
+        )
+      },
+    })
+
+    assert.ok(
+      html.includes("Archived"),
+      "Connections must label archived PSP as Archived"
+    )
+    assert.ok(
+      html.includes("Historical only: reads and writes are paused."),
+      "Connections must explain that archived PSP reads and writes are paused"
+    )
+    assert.equal(
+      html.includes("Catching up"),
+      false,
+      "Connections must never label an archived PSP as Catching up"
+    )
+    assert.equal(
+      html.includes("Draining"),
+      false,
+      "Connections must never label an archived PSP as Draining"
+    )
+    assert.equal(
+      html.includes(
+        "existing subscriptions, refunds and webhooks still use it"
+      ),
+      false,
+      "Connections must never claim an archived PSP still processes subscriptions/webhooks"
     )
   })
 })

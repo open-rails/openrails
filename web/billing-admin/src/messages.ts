@@ -1862,4 +1862,17 @@ export const billingAdminMessages = {
   "Manual tax rates": "Manual tax rates",
   "Create tax rate": "Create tax rate",
   "Edit tax rate": "Edit tax rate",
+  Unarchive: "Unarchive",
+  "Archive PSP": "Archive PSP",
+  "Unarchive PSP": "Unarchive PSP",
+  "PSP archived": "PSP archived",
+  "PSP unarchived": "PSP unarchived",
+  "Historical only: reads and writes are paused.":
+    "Historical only: reads and writes are paused.",
+  "Stops all reads and writes to this PSP immediately while keeping historical records. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.":
+    "Stops all reads and writes to this PSP immediately while keeping historical records. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.",
+  "All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.":
+    "All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.",
+  "Resumes reads and writes to this PSP and automatically catches up from its last known state. New payments stay off until you turn them on.":
+    "Resumes reads and writes to this PSP and automatically catches up from its last known state. New payments stay off until you turn them on.",
 } as const

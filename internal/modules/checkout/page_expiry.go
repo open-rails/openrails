@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/railresolve"
 )
 
 // ExpireLapsedPages closes an invoice's Stripe Checkout page past its
@@ -46,6 +47,9 @@ func (s *Collector) expireLapsedPage(ctx context.Context, attempt gen.BillingPay
 	}
 	session, err := s.stripeCheckoutSession(db.WithPSPID(ctx, pspOf(attempt)), id, true)
 	if err != nil {
+		if errors.Is(err, railresolve.ErrPSPArchived) {
+			return nil
+		}
 		return err
 	}
 	switch {

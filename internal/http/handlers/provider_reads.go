@@ -133,6 +133,10 @@ func CreateProviderRead(r *httprequest.Request) {
 		r.APIError(api.Coded(billing.CodeResourceNotFound, "PSP not found").WithParam("psp"))
 		return
 	}
+	if scope.Archived {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "an archived PSP cannot be read; unarchive it first").WithParam("psp"))
+		return
+	}
 	if !readable(r.State.Rails, billing.Rail(scope.Rail)) {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "OpenRails does not read this provider's subscriptions or transactions yet").WithParam("psp"))
 		return

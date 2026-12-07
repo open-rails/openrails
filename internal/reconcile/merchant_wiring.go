@@ -134,10 +134,13 @@ const (
 	// PSPArmingUnavailable: the merchant's configuration could not be read;
 	// a later attempt may arm it.
 	PSPArmingUnavailable
+	// PSPDisabled: the PSP is archived (historical-only); no outbound provider
+	// calls may be made until it is unarchived.
+	PSPDisabled
 )
 
-// ArmPSP is BuildPSP telling an unarmed PSP from configuration that could
-// not be read.
+// ArmPSP is BuildPSP telling an unarmed or archived PSP from configuration
+// that could not be read.
 func (b MerchantFetcherBuilder) ArmPSP(ctx context.Context, mid billing.MerchantID, pspID uuid.UUID) (MerchantPullClients, Provider, PSPArming) {
 	out := newPullClients()
 	if b.Merchants == nil {
@@ -151,6 +154,9 @@ func (b MerchantFetcherBuilder) ArmPSP(ctx context.Context, mid billing.Merchant
 	if !ok {
 		b.warnOnce(ctx, pullKey{"psp-undeclared", mid, pspID.String()}, "", "provider pull: PSP not armed — its objects are not read", logx.Err(errors.New("PSP is not declared for this merchant")), "merchant_id", mid.String(), "psp_id", pspID.String())
 		return out, "", PSPUnarmed
+	}
+	if scope.Archived {
+		return out, Provider(scope.Rail), PSPDisabled
 	}
 	provider := Provider(scope.Rail)
 	out.Coverage[provider] = PSPCoverage{Declared: 1, Pulled: 1, Binding: PSPBinding{ID: scope.ID, Rail: scope.Rail, AccountID: scope.AccountID}}
@@ -265,6 +271,9 @@ func (b MerchantFetcherBuilder) resolveScopeInner(ctx context.Context, mid billi
 		scope, ok, err := b.Merchants.PSPScopeByAccountID(ctx, mid, rail, pin)
 		if err == nil && !ok {
 			b.warnOnce(ctx, pullKey{"pin", mid, rail + "/" + pin}, "", "provider pull: pinned PSP is not declared for this merchant", "merchant_id", mid.String(), "rail", rail, "account_id", pin)
+		}
+		if err == nil && ok && scope.Archived {
+			return merchants.PSPScope{}, false, nil
 		}
 		return scope, ok, err
 	}

@@ -270,6 +270,10 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 			return
 		}
 		if vault != nil && vaultDesc.CaptureMode == custodians.CaptureSession {
+			if !found || psp.Archived {
+				r.APIError(api.Coded(billing.CodeInvalidParam, "card setup through a vault requires an available PSP").WithParam("psp_id"))
+				return
+			}
 			if r.State.Collector == nil {
 				r.ErrorCode(billing.CodeServiceUnavailable, "card capture unavailable")
 				return

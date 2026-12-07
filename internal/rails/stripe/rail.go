@@ -89,6 +89,9 @@ func (r *Rail) resolveScope(ctx context.Context, target rails.PSPTarget) (mercha
 			Settings:    target.Settings,
 		}, nil
 	}
+	if scope.Archived {
+		return merchants.PSPScope{}, fmt.Errorf("Stripe PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
+	}
 	return scope, nil
 }
 

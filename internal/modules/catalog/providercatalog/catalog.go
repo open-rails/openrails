@@ -8,6 +8,7 @@ package providercatalog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -54,6 +56,9 @@ func (c *Catalogs) Now() time.Time { return timeutil.FirstClock(c.Clock).Now() }
 
 // Reader builds read-only clients from the PSP's credentials.
 func (c *Catalogs) Reader(ctx context.Context, psp merchants.PSPScope) (Reader, error) {
+	if psp.Archived {
+		return nil, fmt.Errorf("provider catalog PSP %s: %w: %w", psp.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
+	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err

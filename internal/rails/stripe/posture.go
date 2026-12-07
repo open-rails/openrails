@@ -11,10 +11,10 @@ import (
 )
 
 // SyncConfigPosture registers, when a merchant's configuration loads, the
-// posture check of each Stripe PSP document that changed, archived ones too
-// (their refunds and cancels still write): it replaces the declaration's
-// earlier registration (a corrected account_id or a rotated key), and a
-// document gone or holding no key drops its own.
+// posture check of each active Stripe PSP document that changed: it replaces
+// the declaration's earlier registration (a corrected account_id or a rotated
+// key), and a document archived, gone or holding no key drops its own so an
+// archived PSP makes zero outbound calls.
 func (r *Rail) SyncConfigPosture(id billing.MerchantID, previous, current map[string]rails.PSPPostureConfig) {
 	RegisterPosture(r.stripeClients(), id, previous, current)
 }
@@ -28,7 +28,7 @@ func RegisterPosture(f *stripeapi.Factory, id billing.MerchantID, previous, curr
 			continue
 		}
 		secret := strings.TrimSpace(p.Secrets["secret_key"])
-		if p.Rail != models.RailStripe || secret == "" {
+		if p.Rail != models.RailStripe || secret == "" || p.Archived {
 			f.DropPosture(declaration(key))
 			continue
 		}

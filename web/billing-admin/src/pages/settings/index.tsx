@@ -691,7 +691,30 @@ function credentialTitle(c: PSPCredential) {
   return c.configured ? "Set" : c.required ? "Not set: required" : "Not set"
 }
 
-function PSPRow({
+export function buildUnarchivePSPRequest(
+  psp: Pick<PSP, "id" | "key" | "revision">
+): {
+  confirm: { title: string; description: string; confirmLabel: string }
+  mutation: { id: string; psp: UpdatePSPParams }
+} {
+  return {
+    confirm: {
+      title: `Unarchive ${psp.key}?`,
+      description:
+        "Resumes reads and writes to this PSP and automatically catches up from its last known state. New payments stay off until you turn them on.",
+      confirmLabel: "Unarchive PSP",
+    },
+    mutation: {
+      id: psp.id,
+      psp: {
+        archived: false,
+        expected_revision: psp.revision,
+      },
+    },
+  }
+}
+
+export function PSPRow({
   psp,
   railDefinitions,
   vaultKinds,
@@ -760,7 +783,8 @@ function PSPRow({
       toastApiError(err, "Change new payments")
     }
   }
-  // Archive exactly this PSP (#655). It never contacts the provider, so a
+  // Archive exactly this PSP: stops all reads and writes immediately while
+  // keeping historical records. It never contacts the provider, so a
   // terminated account archives too. The rail's last active PSP needs an
   // explicit confirmation.
   const archive = async (allowLast: boolean) => {
@@ -768,9 +792,10 @@ function PSPRow({
       !allowLast &&
       !(await confirm({
         title: `Archive ${psp.key}?`,
-        description:
-          "New payments stop using it. Existing subscriptions, refunds and webhooks keep using it.",
-        confirmLabel: "Archive PSP",
+        description: adminText(
+          "Stops all reads and writes to this PSP immediately while keeping historical records. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead."
+        ),
+        confirmLabel: adminText("Archive PSP"),
       }))
     )
       return
@@ -783,18 +808,39 @@ function PSPRow({
           ...(allowLast ? { allow_last: true } : {}),
         },
       })
-      toast.success("PSP archived")
+      toast.success(adminText("PSP archived"))
     } catch (err) {
       if (err instanceof ApiError && err.code === "psp_last_active") {
         if (!allowLast) setConfirmLastOpen(true)
-        else toastApiError(err, "Archive PSP")
+        else toastApiError(err, adminText("Archive PSP"))
         return
       }
       if (err instanceof ApiError && err.revisionMismatch) {
         toastStaleEdit(`PSP ${psp.key}`)
         return
       }
-      toastApiError(err, "Archive PSP")
+      toastApiError(err, adminText("Archive PSP"))
+    }
+  }
+  const unarchive = async () => {
+    const req = buildUnarchivePSPRequest(psp)
+    if (
+      !(await confirm({
+        ...req.confirm,
+        description: adminText(req.confirm.description),
+        confirmLabel: adminText(req.confirm.confirmLabel),
+      }))
+    )
+      return
+    try {
+      await updatePSP.mutateAsync(req.mutation)
+      toast.success(adminText("PSP unarchived"))
+    } catch (err) {
+      if (err instanceof ApiError && err.revisionMismatch) {
+        toastStaleEdit(`PSP ${psp.key}`)
+        return
+      }
+      toastApiError(err, adminText("Unarchive PSP"))
     }
   }
   return (
@@ -908,7 +954,18 @@ function PSPRow({
       </TableCell>
       {edits && (
         <TableCell className="py-3 text-right">
-          {!psp.archived && (
+          {psp.archived ? (
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={updatePSP.isPending}
+                onClick={() => void unarchive()}
+              >
+                <AdminMessage id={"Unarchive"} />
+              </Button>
+            </div>
+          ) : (
             <div className="flex justify-end gap-2">
               <EditPSPDialog
                 key={`${selectedMerchant() ?? ""}:${psp.id}`}
@@ -934,10 +991,10 @@ function PSPRow({
                 onOpenChange={setConfirmLastOpen}
                 title={`Archive the last active ${railName(psp.rail)} PSP?`}
                 description={adminText(
-                  "New payments on this provider are refused until another of its accounts is active. Existing subscriptions, refunds and webhooks keep using this one."
+                  "All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead."
                 )}
                 confirmationWord="ARCHIVE"
-                actionLabel="Archive PSP"
+                actionLabel={adminText("Archive PSP")}
                 onConfirm={() => archive(true)}
               />
             </div>

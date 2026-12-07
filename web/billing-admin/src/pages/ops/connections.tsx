@@ -56,6 +56,13 @@ export function ConnectionsPage() {
 function state(c: Connection): { label: string; detail?: string; tone: Tone } {
   const p = c.psp
   const f = p.freshness
+  if (p.archived || p.status === "archived" || p.status === "draining") {
+    return {
+      label: "Archived",
+      detail: "Historical only: reads and writes are paused.",
+      tone: "muted",
+    }
+  }
   switch (p.status) {
     case "not_configured":
       return {
@@ -99,12 +106,6 @@ function state(c: Connection): { label: string; detail?: string; tone: Tone } {
         tone: "held",
       }
   }
-  if (p.status === "draining")
-    return {
-      label: "Connected, draining",
-      detail: `Archived; ${p.open_obligations} open subscriptions and operations still use it.`,
-      tone: "muted",
-    }
   return { label: "Connected", tone: "settled" }
 }
 

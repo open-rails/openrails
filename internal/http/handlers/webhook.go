@@ -171,6 +171,18 @@ func processWebhook(r *httprequest.Request, ingestor rails.WebhookIngestor, hasI
 	}
 	defer release()
 
+	if ingestor.TargetKind() != rails.WebhookTargetCustodian && r.State.Merchants != nil {
+		scope, found, err := r.State.Merchants.PSPScopeByID(r.Request.Context(), winner.MerchantID, winner.ID)
+		if err != nil {
+			r.ErrorCode(billing.CodeServiceUnavailable, "Merchant configuration unavailable")
+			return true, false
+		}
+		if found && scope.Archived {
+			r.SuccessJSON(WebhookReceipt{Status: "ignored"})
+			return true, false
+		}
+	}
+
 	dispatchMsg, refusal := ingestor.Prepare(r.Request.Context(), req, winner, extracted, verified)
 	if refusal != nil {
 		if refusal.Rejected {

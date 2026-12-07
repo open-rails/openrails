@@ -44,7 +44,7 @@ func (w *CCBillHistoryWorker) Work(ctx context.Context, job *river.Job[reconcile
 	err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(mid), "ccbill history", func(ctx context.Context) error {
 		armed, provider, arming := w.Pulls.ArmPSP(ctx, billing.MerchantID(mid), psp)
 		switch {
-		case arming == reconcile.PSPUnarmed:
+		case arming == reconcile.PSPUnarmed || arming == reconcile.PSPDisabled:
 			return nil
 		case arming != reconcile.PSPArmed:
 			return fmt.Errorf("psp %s: %w", psp, reconcile.ErrPSPConfigUnavailable)

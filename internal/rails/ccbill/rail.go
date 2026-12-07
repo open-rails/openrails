@@ -80,6 +80,9 @@ func (r *Rail) pspSecret(ctx context.Context, target rails.PSPTarget, name strin
 			Settings:    target.Settings,
 		}
 	}
+	if scope.Archived {
+		return "", fmt.Errorf("CCBill PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
+	}
 	ref, err := scope.SecretRef(name)
 	if err != nil {
 		return "", err
@@ -175,6 +178,9 @@ func (r *Rail) CheckArmed(ctx context.Context, target rails.PSPTarget) (bool, er
 	}
 	if !ok || scope.Rail != string(models.RailCCBill) {
 		return false, nil
+	}
+	if scope.Archived {
+		return false, fmt.Errorf("CCBill PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
 	}
 	for _, key := range []string{"datalink_username", "datalink_password"} {
 		_, err := r.pspSecret(ctx, target, key)

@@ -86,9 +86,12 @@ func (s *stripeAccounts) count(secret, path string) int {
 	return n
 }
 
-func stripePSP(account, secret string, archived bool) billing.PSPConfig {
+// Owner decision (2026-12-06): Disabled (archived) PSPs stop all reads and
+// writes immediately and can be re-enabled with automatic catch-up;
+// takes_new_payments=false is the draining control.
+func stripePSP(account, secret string, draining bool) billing.PSPConfig {
 	return embedded.StripePSP{AccountID: account, Environment: billing.EnvironmentTest, SecretKey: secret,
-		WebhookSigningSecret: "whsec_" + account, PublishableKey: "pk_test_" + account, Archived: archived}.PSPConfig()
+		WebhookSigningSecret: "whsec_" + account, PublishableKey: "pk_test_" + account, TakesNewPayments: ptr(!draining)}.PSPConfig()
 }
 
 // armDestructive arms (or disarms) the world's merchants' destructive
@@ -433,9 +436,12 @@ type nmiAccounts struct {
 	cores map[string]*nmimock.Mock
 }
 
-func nmiPSP(name string, archived bool) billing.PSPConfig {
+// Owner decision (2026-12-06): Disabled (archived) PSPs stop all reads and
+// writes immediately and can be re-enabled with automatic catch-up;
+// takes_new_payments=false is the draining control.
+func nmiPSP(name string, draining bool) billing.PSPConfig {
 	return embedded.NMIPSP{GatewayID: name + "-gateway", Environment: billing.EnvironmentTest, SecurityKey: "nmi-" + name + "-key",
-		WebhookSigningSecret: "nmi-" + name + "-webhook", TokenizationKey: "nmi-" + name + "-collect", Archived: archived}.PSPConfig()
+		WebhookSigningSecret: "nmi-" + name + "-webhook", TokenizationKey: "nmi-" + name + "-collect", TakesNewPayments: ptr(!draining)}.PSPConfig()
 }
 
 // nmiAccountsWorld boots with only account "old" declared.

@@ -61,12 +61,17 @@ func (l *stripeLoad) refund(t *testing.T) error {
 	return err
 }
 
-// After a restart no key has a verdict, and an archived PSP is no live PSP;
-// the load of its merchant's configuration registers it, so its refund goes
-// out on its own check's verdict.
-func TestAnArchivedStripePSPsRefundAfterARestartIsSent(t *testing.T) {
+// Owner decision (2026-12-06): Disabled (archived) PSPs stop all reads and
+// writes immediately and can be re-enabled with automatic catch-up.
+func TestAnArchivedStripePSPMakesNoOutboundCallsUntilUnarchived(t *testing.T) {
 	l := newStripeLoad()
-	RegisterPosture(l.factory, l.merchant, nil, map[string]rails.PSPPostureConfig{"retired": l.psp("retired", "acct_"+l.name, true)})
+	archived := map[string]rails.PSPPostureConfig{"retired": l.psp("retired", "acct_"+l.name, true)}
+	RegisterPosture(l.factory, l.merchant, nil, archived)
+	require.ErrorIs(t, l.refund(t), providerposture.ErrDisarmed)
+	require.Empty(t, l.stripe.Submitted("/v1/refunds"))
+
+	// Unarchiving re-registers posture so writes resume cleanly.
+	RegisterPosture(l.factory, l.merchant, archived, map[string]rails.PSPPostureConfig{"retired": l.psp("retired", "acct_"+l.name, false)})
 	require.NoError(t, l.refund(t))
 	require.Len(t, l.stripe.Submitted("/v1/refunds"), 1)
 }

@@ -62,6 +62,14 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.superseded_at IS NULL
 ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
     stale_since = COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), updated_at = now();
 
+-- An archived PSP stops observing at archived_at: preserve an existing
+-- stale_since, else open one so unarchiving catches up from when observation stopped.
+-- name: MarkPSPArchivedStale :exec
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(archived_at)::timestamptz)
+ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+    stale_since = COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), updated_at = now();
+
 -- name: LockPSPFreshness :one
 SELECT * FROM billing.psp_sync_state
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid

@@ -53,6 +53,11 @@ func (c *Catalogs) Scope(ctx context.Context, ref string) (merchants.PSPScope, e
 	if err != nil {
 		return scope, err
 	} else if !found {
+		if psp.ID == nil {
+			if archived, archErr := c.Merchants.PSPKeyArchived(ctx, mid, psp.Key); archErr == nil && archived {
+				return scope, apperr.Invalidf("PSP %q is archived; unarchive it first", psp.Key).WithParam("psp")
+			}
+		}
 		return scope, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, fmt.Sprintf("PSP %s not found", psp)).WithParam("psp")
 	}
 	return scope, nil
@@ -70,6 +75,9 @@ func (c *Catalogs) List(ctx context.Context, p billing.ProviderCatalogListParams
 	scope, err := c.Scope(ctx, p.PSP)
 	if err != nil {
 		return out, err
+	}
+	if scope.Archived {
+		return out, apperr.Invalidf("PSP %q is archived; unarchive it first", scope.Key).WithParam("psp")
 	}
 	limit, err := pagination.Limit(p.PageRequest)
 	if err != nil {

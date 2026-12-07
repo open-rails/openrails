@@ -448,8 +448,11 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 	err := v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
 		now := v.Clock.Now()
 		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
-		if arming == PSPArmingUnavailable {
+		switch arming {
+		case PSPArmingUnavailable:
 			return fmt.Errorf("psp reads %s: %w", psp, ErrPSPConfigUnavailable)
+		case PSPDisabled:
+			return nil
 		}
 		q := v.DB.Gen(ctx)
 		due, err := q.ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{MerchantID: mid.UUID(), PspID: psp, Now: now, RowLimit: pspReadsPerRun})
