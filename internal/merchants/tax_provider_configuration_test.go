@@ -120,6 +120,60 @@ func TestSetTaxProviderRejectsNonCanonicalKey(t *testing.T) {
 	}
 }
 
+func TestSetTaxProviderNumeralEnvironmentAndKeyPrefixValidation(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cache := merchantdocs.NewCache(logger, &fakeTaxProviderSource{})
+	t.Cleanup(cache.Close)
+	svc := &Service{Log: logger, config: cache}
+	mid := billing.MerchantID(uuid.New())
+	activeTrue := true
+
+	// Numeral refuses "test" environment with dynamic message listing live, sandbox.
+	_, err := svc.SetTaxProviderConfiguration(t.Context(), mid, "numeral-sbx", billing.SetTaxProviderParams{
+		Kind:        billing.TaxProviderNumeral,
+		Environment: billing.EnvironmentTest,
+		Credentials: map[string]string{"api_key": "sk_test_abc123"},
+		Active:      &activeTrue,
+	})
+	require.Error(t, err)
+	var ae *apperr.Error
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, http.StatusBadRequest, ae.Status)
+	require.Equal(t, "environment", ae.Param)
+	require.Contains(t, ae.Message, "sandbox")
+
+	// Numeral refuses sk_test_ key in live environment without echoing the secret.
+	const leakedKey = "sk_test_must_not_leak_42"
+	_, err = svc.SetTaxProviderConfiguration(t.Context(), mid, "numeral-live", billing.SetTaxProviderParams{
+		Kind:        billing.TaxProviderNumeral,
+		Environment: billing.EnvironmentLive,
+		Credentials: map[string]string{"api_key": leakedKey},
+		Active:      &activeTrue,
+	})
+	require.Error(t, err)
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, http.StatusBadRequest, ae.Status)
+	require.Equal(t, "credentials", ae.Param)
+	require.NotContains(t, err.Error(), leakedKey)
+
+	// Document sync validation accepts valid sandbox Numeral config and refuses mismatched key prefix.
+	require.NoError(t, validateTaxProviderDocument("numeral-sbx", merchantdocs.TaxProvider{
+		Kind:        string(billing.TaxProviderNumeral),
+		Environment: string(billing.EnvironmentSandbox),
+		Settings:    map[string]any{"ip_resolution": "lenient"},
+		Secrets:     map[string]string{"api_key": "sk_test_good_sandbox_1"},
+		Active:      true,
+	}))
+	syncErr := validateTaxProviderDocument("numeral-live", merchantdocs.TaxProvider{
+		Kind:        string(billing.TaxProviderNumeral),
+		Environment: string(billing.EnvironmentLive),
+		Secrets:     map[string]string{"api_key": leakedKey},
+		Active:      true,
+	})
+	require.Error(t, syncErr)
+	require.NotContains(t, syncErr.Error(), leakedKey)
+}
+
 func TestSetTaxProviderRollsBackRejectedConcurrentActiveWrite(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
 	if dsn == "" {

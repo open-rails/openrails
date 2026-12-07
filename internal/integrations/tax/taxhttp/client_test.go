@@ -215,3 +215,23 @@ func TestSanitizeTokenStripsControlCharsAndDoJSONRejectsHostHijack(t *testing.T)
 	require.Error(t, err)
 	require.True(t, IsNonRetryable(err))
 }
+
+func TestReadSanitizedErrorStringAndDetailAndLoopbackIPs(t *testing.T) {
+	// Full loopback range (e.g. 127.0.0.2) matches net.IP.IsLoopback.
+	u, err := ValidateBaseURL("http://127.0.0.2:18080", allowLoopbackPolicy(), true)
+	require.NoError(t, err)
+	require.Equal(t, "http://127.0.0.2:18080", u.String())
+
+	// String error and detail fields are extracted and sanitized.
+	code, msg := readSanitizedError(strings.NewReader(`{"error":"calculation expired"}`))
+	require.Equal(t, "", code)
+	require.Equal(t, "calculation expired", msg)
+
+	code, msg = readSanitizedError(strings.NewReader(`{"code":"not_found","detail":"calculation not found"}`))
+	require.Equal(t, "not_found", code)
+	require.Equal(t, "calculation not found", msg)
+
+	code, msg = readSanitizedError(strings.NewReader(`{"error":{"code":"bad","detail":"Bearer secret_token"}}`))
+	require.Equal(t, "bad", code)
+	require.Equal(t, "", msg)
+}

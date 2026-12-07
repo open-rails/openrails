@@ -35,6 +35,7 @@ type ProviderEndpoints struct {
 	CCBillDataLinkURL string
 	SphereAPIURL      string
 	AnrokAPIURL       string
+	NumeralAPIURL     string
 	// CCBillWebhookSources are extra CCBill webhook source CIDRs, honored
 	// only for a webhook naming a CCBill account that moves no money.
 	CCBillWebhookSources []string
@@ -76,6 +77,7 @@ func (e ProviderEndpoints) gateways() map[string]string {
 		"CCBillDataLinkURL": e.CCBillDataLinkURL,
 		"SphereAPIURL":      e.SphereAPIURL,
 		"AnrokAPIURL":       e.AnrokAPIURL,
+		"NumeralAPIURL":     e.NumeralAPIURL,
 	} {
 		if raw != "" {
 			out[name] = raw

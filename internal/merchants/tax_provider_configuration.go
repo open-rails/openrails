@@ -117,7 +117,11 @@ func (s *Service) SetTaxProviderConfiguration(ctx context.Context, mid billing.M
 		env = config.ClassLive
 	}
 	if !desc.SupportsEnvironment(env) {
-		return zero, apperr.Invalidf("environment must be live or test").WithParam("environment")
+		allowed := desc.Environments
+		if len(allowed) == 0 {
+			allowed = []string{"live", "test"}
+		}
+		return zero, apperr.Invalidf("environment must be one of %s", strings.Join(allowed, ", ")).WithParam("environment")
 	}
 
 	set, err := s.config.Reload(ctx, mid)
@@ -193,6 +197,11 @@ func (s *Service) SetTaxProviderConfiguration(ctx context.Context, mid billing.M
 		Archived:    next.Archived,
 	}); err != nil {
 		return zero, apperr.Invalidf("%s", err.Error()).WithParam("settings")
+	}
+	if desc.ValidateSecrets != nil {
+		if err := desc.ValidateSecrets(next.Environment, next.Secrets); err != nil {
+			return zero, apperr.Invalidf("%s", err.Error()).WithParam("credentials")
+		}
 	}
 
 	written, err := s.config.PutTaxProvider(ctx, mid, key, next, request.ExpectedRevision)

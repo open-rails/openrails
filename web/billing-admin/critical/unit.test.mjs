@@ -3145,4 +3145,180 @@ describe("billing-admin unit checks (browser-free)", () => {
     assert.ok("error" in httpBad)
     assert.ok(httpBad.error.includes("https://"))
   })
+
+  it("renders Numeral tax provider rows and enforces Numeral environments and key prefixes", async () => {
+    const {
+      TaxSettingsPage,
+      environmentsForTaxProviderKind,
+      normalizeNumeralIPResolution,
+      providerEndpointSummary,
+      validateTaxProviderDraft,
+    } = await ssr.ssrLoadModule("/src/pages/settings/tax.tsx")
+    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/messages.ts")
+
+    assert.equal(normalizeNumeralIPResolution("  LENIENT "), "lenient")
+    assert.equal(normalizeNumeralIPResolution("STRICT"), "strict")
+    assert.equal(normalizeNumeralIPResolution("unknown"), "off")
+
+    for (const key of [
+      "Numeral",
+      "Sandbox",
+      "IP resolution",
+      "Off (address only)",
+      "Lenient (fallback to IP)",
+      "Strict (IP when incomplete)",
+      "Numeral live environment requires an API key starting with sk_prod_.",
+      "Numeral sandbox environment requires an API key starting with sk_test_.",
+    ]) {
+      assert.equal(
+        billingAdminMessages[key],
+        key,
+        `expected message key ${key} in messages.ts`
+      )
+    }
+
+    assert.deepEqual(
+      environmentsForTaxProviderKind("numeral").map((o) => o.value),
+      ["live", "sandbox"]
+    )
+    assert.deepEqual(
+      environmentsForTaxProviderKind("http").map((o) => o.value),
+      ["live", "test"]
+    )
+
+    assert.equal(
+      providerEndpointSummary({
+        key: "numeral-live",
+        kind: "numeral",
+        environment: "live",
+        settings: { ip_resolution: "off" },
+        credentials: { api_key: { configured: true, required: true } },
+        active: true,
+        archived: false,
+        revision: 1,
+      }),
+      "api.numeralhq.com"
+    )
+    assert.equal(
+      providerEndpointSummary({
+        key: "numeral-sbx",
+        kind: "numeral",
+        environment: "sandbox",
+        settings: { ip_resolution: "lenient" },
+        credentials: { api_key: { configured: true, required: true } },
+        active: false,
+        archived: false,
+        revision: 2,
+      }),
+      "api.numeralhq.com · IP: lenient"
+    )
+
+    // Validation enforces sk_prod_ / sk_test_ prefixes for Numeral without requiring endpoint_url
+    assert.equal(
+      validateTaxProviderDraft({
+        isEdit: false,
+        providerKey: "numeral-sbx",
+        kind: "numeral",
+        environment: "sandbox",
+        endpointUrl: "",
+        apiKey: "sk_test_valid_123",
+      }),
+      null
+    )
+    const liveMismatch = validateTaxProviderDraft({
+      isEdit: false,
+      providerKey: "numeral-live",
+      kind: "numeral",
+      environment: "live",
+      endpointUrl: "",
+      apiKey: "sk_test_wrong_secret_999",
+    })
+    assert.ok(liveMismatch && liveMismatch.includes("sk_prod_"))
+    assert.equal(liveMismatch.includes("sk_test_wrong_secret_999"), false)
+
+    // Bare prefix without key body is rejected for both live and sandbox.
+    assert.ok(
+      validateTaxProviderDraft({
+        isEdit: false,
+        providerKey: "numeral-live",
+        kind: "numeral",
+        environment: "live",
+        endpointUrl: "",
+        apiKey: "sk_prod_",
+      })
+    )
+    assert.ok(
+      validateTaxProviderDraft({
+        isEdit: false,
+        providerKey: "numeral-sbx",
+        kind: "numeral",
+        environment: "sandbox",
+        endpointUrl: "",
+        apiKey: "sk_test_",
+      })
+    )
+
+    // HTTP still requires https:// endpoint URL
+    const httpNoUrl = validateTaxProviderDraft({
+      isEdit: false,
+      providerKey: "custom-http",
+      kind: "http",
+      environment: "live",
+      endpointUrl: "http://insecure.example.com",
+      apiKey: "secret",
+    })
+    assert.ok(httpNoUrl && httpNoUrl.includes("https://"))
+
+    // TaxSettingsPage renders both Numeral and HTTP rows cleanly
+    const html = renderWithServices(React.createElement(TaxSettingsPage), {
+      pathname: "/admin/billing/settings/tax",
+      access: { merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.merchantConfiguration("Load tax settings")
+            .queryKey,
+          {
+            display_name: "Shop",
+            revision: 4,
+            tax: {
+              mode: "external",
+              default_behavior: "exclusive",
+              require_address: false,
+              fallback_on_error: "fail_closed",
+            },
+          }
+        )
+        qc.setQueryData(services.adminQueries.taxProviders().queryKey, {
+          data: [
+            {
+              key: "numeral-prod",
+              kind: "numeral",
+              environment: "live",
+              settings: { ip_resolution: "strict" },
+              credentials: { api_key: { configured: true, required: true } },
+              active: true,
+              archived: false,
+              revision: 3,
+            },
+            {
+              key: "legacy-http",
+              kind: "http",
+              environment: "live",
+              settings: { endpoint_url: "https://tax.example.com" },
+              credentials: { api_key: { configured: true, required: true } },
+              active: false,
+              archived: true,
+              revision: 1,
+            },
+          ],
+          has_more: false,
+        })
+      },
+    })
+    assert.ok(html.includes("numeral-prod"))
+    assert.ok(html.includes("Numeral"))
+    assert.ok(html.includes("api.numeralhq.com · IP: strict"))
+    assert.ok(html.includes("legacy-http"))
+    assert.ok(html.includes("https://tax.example.com"))
+  })
 })

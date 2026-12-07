@@ -266,6 +266,9 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	if endpoints.AnrokAPIURL != "" {
 		taxEndpoints[string(billing.TaxProviderAnrok)] = endpoints.AnrokAPIURL
 	}
+	if endpoints.NumeralAPIURL != "" {
+		taxEndpoints[string(billing.TaxProviderNumeral)] = endpoints.NumeralAPIURL
+	}
 	if len(taxEndpoints) == 0 {
 		taxEndpoints = nil
 	}

@@ -52,7 +52,8 @@ type TaxMode = NonNullable<TaxSettings["mode"]>
 type TaxBehavior = NonNullable<TaxSettings["default_behavior"]>
 type TaxFallback = NonNullable<TaxSettings["fallback_on_error"]>
 type TaxProviderKind = TaxProviderConfig["kind"]
-type TaxProviderEnvironment = "live" | "test"
+type TaxProviderEnvironment = "live" | "test" | "sandbox"
+type NumeralIPResolution = "off" | "lenient" | "strict"
 
 function taxModeLabel(mode: TaxMode): string {
   switch (mode) {
@@ -63,12 +64,14 @@ function taxModeLabel(mode: TaxMode): string {
   }
 }
 
-function providerKindLabel(kind: TaxProviderKind): string {
+export function providerKindLabel(kind: TaxProviderKind): string {
   switch (kind) {
     case "anrok":
       return "Anrok"
     case "sphere":
       return "Sphere"
+    case "numeral":
+      return "Numeral"
     case "http":
       return "HTTP"
     default:
@@ -76,7 +79,30 @@ function providerKindLabel(kind: TaxProviderKind): string {
   }
 }
 
-function providerConfiguration(provider: TaxProviderConfig): string {
+export function environmentsForTaxProviderKind(
+  kind: TaxProviderKind
+): Array<{ value: TaxProviderEnvironment; label: string }> {
+  if (kind === "numeral") {
+    return [
+      { value: "live", label: "Live" },
+      { value: "sandbox", label: "Sandbox" },
+    ]
+  }
+  return [
+    { value: "live", label: "Live" },
+    { value: "test", label: "Test" },
+  ]
+}
+
+export function normalizeNumeralIPResolution(
+  raw: unknown
+): NumeralIPResolution {
+  const normalized = typeof raw === "string" ? raw.trim().toLowerCase() : ""
+  if (normalized === "lenient" || normalized === "strict") return normalized
+  return "off"
+}
+
+export function providerConfiguration(provider: TaxProviderConfig): string {
   if (provider.kind === "anrok") {
     const productId = provider.settings?.default_product_id
     if (typeof productId === "string" && productId.trim()) {
@@ -91,8 +117,57 @@ function providerConfiguration(provider: TaxProviderConfig): string {
     }
     return "Sphere API"
   }
+  if (provider.kind === "numeral") {
+    const ipRes = normalizeNumeralIPResolution(provider.settings?.ip_resolution)
+    return ipRes === "off"
+      ? "api.numeralhq.com"
+      : `api.numeralhq.com · IP: ${ipRes}`
+  }
   const val = provider.settings?.endpoint_url
   return typeof val === "string" && val.trim() ? val.trim() : "—"
+}
+
+export const providerEndpointSummary = providerConfiguration
+
+export function validateTaxProviderDraft(input: {
+  isEdit: boolean
+  providerKey: string
+  kind: TaxProviderKind
+  environment: TaxProviderEnvironment
+  endpointUrl: string
+  apiKey: string
+}): string | null {
+  const cleanKey = input.providerKey.trim().toLowerCase()
+  if (!cleanKey || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(cleanKey)) {
+    return "Provider key must be 1–63 characters using lowercase letters, digits, hyphens, or underscores."
+  }
+  if (input.kind === "http") {
+    const cleanEndpoint = input.endpointUrl.trim()
+    if (!cleanEndpoint || !cleanEndpoint.startsWith("https://")) {
+      return "Endpoint URL must start with https://."
+    }
+  }
+  const cleanKeySecret = input.apiKey.trim()
+  if (!input.isEdit && !cleanKeySecret) {
+    return "API key is required when adding a tax provider."
+  }
+  if (input.kind === "numeral" && cleanKeySecret) {
+    if (
+      input.environment === "live" &&
+      (!cleanKeySecret.startsWith("sk_prod_") ||
+        cleanKeySecret.length <= "sk_prod_".length)
+    ) {
+      return "Numeral live environment requires an API key starting with sk_prod_."
+    }
+    if (
+      input.environment === "sandbox" &&
+      (!cleanKeySecret.startsWith("sk_test_") ||
+        cleanKeySecret.length <= "sk_test_".length)
+    ) {
+      return "Numeral sandbox environment requires an API key starting with sk_test_."
+    }
+  }
+  return null
 }
 
 function providerApiKeyConfigured(provider: TaxProviderConfig): boolean {
@@ -533,6 +608,7 @@ export function buildTaxProviderRequest({
   environment,
   endpointUrl,
   defaultProductId,
+  ipResolution = "off",
   apiKey,
   active,
   archived,
@@ -543,35 +619,36 @@ export function buildTaxProviderRequest({
   environment: TaxProviderEnvironment
   endpointUrl: string
   defaultProductId: string
+  ipResolution?: NumeralIPResolution
   apiKey: string
   active: boolean
   archived: boolean
 }): { key: string; body: SetTaxProviderParams } | { error: string } {
   const isEdit = provider !== null
-  const cleanKey = providerKey.trim().toLowerCase()
-  if (!cleanKey || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(cleanKey)) {
-    return {
-      error:
-        "Provider key must be 1–63 characters using lowercase letters, digits, hyphens, or underscores.",
-    }
-  }
   const effectiveKind: TaxProviderKind = provider ? provider.kind : kind
+  const validationError = validateTaxProviderDraft({
+    isEdit,
+    providerKey,
+    kind: effectiveKind,
+    environment,
+    endpointUrl,
+    apiKey,
+  })
+  if (validationError) {
+    return { error: validationError }
+  }
+  const cleanKey = providerKey.trim().toLowerCase()
   let settings: Record<string, unknown>
   if (effectiveKind === "anrok" || effectiveKind === "sphere") {
     const cleanProductId = defaultProductId.trim()
     settings = cleanProductId ? { default_product_id: cleanProductId } : {}
+  } else if (effectiveKind === "numeral") {
+    settings = { ip_resolution: normalizeNumeralIPResolution(ipResolution) }
   } else {
-    const cleanEndpoint = endpointUrl.trim()
-    if (!cleanEndpoint || !cleanEndpoint.startsWith("https://")) {
-      return { error: "Endpoint URL must start with https://." }
-    }
     settings = {
       ...(provider?.settings ?? {}),
-      endpoint_url: cleanEndpoint,
+      endpoint_url: endpointUrl.trim(),
     }
-  }
-  if (!isEdit && !apiKey.trim()) {
-    return { error: "API key is required when adding a tax provider." }
   }
   return {
     key: cleanKey,
@@ -614,7 +691,11 @@ export function TaxProviderForm({
     provider?.kind ?? initialKind ?? "http"
   )
   const [environment, setEnvironment] = React.useState<TaxProviderEnvironment>(
-    provider?.environment === "test" ? "test" : "live"
+    () => {
+      if (provider?.environment === "sandbox") return "sandbox"
+      if (provider?.environment === "test") return "test"
+      return "live"
+    }
   )
   const [endpointUrl, setEndpointUrl] = React.useState(
     typeof provider?.settings?.endpoint_url === "string"
@@ -626,10 +707,23 @@ export function TaxProviderForm({
       ? provider.settings.default_product_id
       : ""
   )
+  const [ipResolution, setIPResolution] = React.useState<NumeralIPResolution>(
+    normalizeNumeralIPResolution(provider?.settings?.ip_resolution)
+  )
   const [apiKey, setApiKey] = React.useState("")
   const [active, setActive] = React.useState(provider ? provider.active : true)
   const [archived, setArchived] = React.useState(provider?.archived ?? false)
   const [error, setError] = React.useState<string | null>(null)
+
+  const handleKindChange = (nextKind: TaxProviderKind) => {
+    setKind(nextKind)
+    if (nextKind === "numeral" && environment === "test") {
+      setEnvironment("sandbox")
+    } else if (nextKind !== "numeral" && environment === "sandbox") {
+      setEnvironment("test")
+    }
+    setError(null)
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -643,6 +737,7 @@ export function TaxProviderForm({
       environment,
       endpointUrl,
       defaultProductId,
+      ipResolution,
       apiKey,
       active,
       archived,
@@ -670,6 +765,18 @@ export function TaxProviderForm({
     }
   }
 
+  const envOptions = environmentsForTaxProviderKind(kind)
+  const apiKeyPlaceholder =
+    isEdit && provider && providerApiKeyConfigured(provider)
+      ? text("Leave blank to keep stored API key")
+      : kind === "numeral"
+        ? environment === "sandbox"
+          ? "sk_test_..."
+          : "sk_prod_..."
+        : kind === "sphere"
+          ? "sph_..."
+          : "sk_..."
+
   return (
     <form
       id={adminId("tax-provider-form")}
@@ -685,14 +792,12 @@ export function TaxProviderForm({
           className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60"
           value={kind}
           disabled={isEdit}
-          onChange={(e) => {
-            setKind(e.target.value as TaxProviderKind)
-            setError(null)
-          }}
+          onChange={(e) => handleKindChange(e.target.value as TaxProviderKind)}
         >
           <option value="http">{text("External HTTP")}</option>
           <option value="anrok">{text("Anrok")}</option>
           <option value="sphere">{text("Sphere")}</option>
+          <option value="numeral">{text("Numeral")}</option>
         </select>
       </div>
 
@@ -706,11 +811,13 @@ export function TaxProviderForm({
           onChange={(e) => setProviderKey(e.target.value)}
           disabled={isEdit}
           placeholder={
-            kind === "sphere"
-              ? "sphere-prod"
-              : kind === "anrok"
-                ? "anrok-prod"
-                : "tax-http-prod"
+            kind === "numeral"
+              ? "numeral-prod"
+              : kind === "sphere"
+                ? "sphere-prod"
+                : kind === "anrok"
+                  ? "anrok-prod"
+                  : "tax-http-prod"
           }
           required
         />
@@ -729,8 +836,11 @@ export function TaxProviderForm({
             setEnvironment(e.target.value as TaxProviderEnvironment)
           }
         >
-          <option value="live">{text("Live")}</option>
-          <option value="test">{text("Test")}</option>
+          {envOptions.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {text(opt.label)}
+            </option>
+          ))}
         </select>
       </div>
 
@@ -766,6 +876,26 @@ export function TaxProviderForm({
             <AdminMessage id="Fallback Sphere product ID used when a line has neither a tax code nor product key." />
           </span>
         </div>
+      ) : kind === "numeral" ? (
+        <div className="grid gap-1.5">
+          <Label htmlFor={adminId("tp-ip-resolution")}>
+            <AdminMessage id="IP resolution" />
+          </Label>
+          <select
+            id={adminId("tp-ip-resolution")}
+            className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+            value={ipResolution}
+            onChange={(e) =>
+              setIPResolution(e.target.value as NumeralIPResolution)
+            }
+          >
+            <option value="off">{text("Off (address only)")}</option>
+            <option value="lenient">{text("Lenient (fallback to IP)")}</option>
+            <option value="strict">
+              {text("Strict (IP when incomplete)")}
+            </option>
+          </select>
+        </div>
       ) : (
         <div className="grid gap-1.5">
           <Label htmlFor={adminId("tp-endpoint")}>
@@ -792,13 +922,7 @@ export function TaxProviderForm({
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
           required={!isEdit}
-          placeholder={
-            isEdit && provider && providerApiKeyConfigured(provider)
-              ? text("Leave blank to keep stored API key")
-              : kind === "sphere"
-                ? "sph_..."
-                : "sk_..."
-          }
+          placeholder={apiKeyPlaceholder}
         />
       </div>
 
