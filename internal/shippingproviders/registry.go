@@ -30,7 +30,7 @@ func NewRegistry(drivers ...Driver) *Registry {
 // DefaultRegistry returns a registry containing all built-in external shipping
 // provider drivers.
 func DefaultRegistry() *Registry {
-	return NewRegistry()
+	return NewRegistry(ShippoDriver{})
 }
 
 // Register adds driver to r and registers its descriptor in the schema table.
