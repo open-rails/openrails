@@ -612,11 +612,8 @@ func (h *Handler) resolvePlan(ctx context.Context, row *models.SolanaSubscriptio
 		if err != nil {
 			return err
 		}
-		change, periodStart := locked.Pending, h.now()
-		if locked.CurrentPeriodEndsAt != nil {
-			periodStart = *locked.CurrentPeriodEndsAt
-		}
-		if !change.IsDue(periodStart) || change.FromPriceID != locked.PriceID {
+		change := locked.Pending
+		if !change.IsDue(h.now()) || change.FromPriceID != locked.PriceID {
 			return nil
 		}
 		price, err := catalog.NewPriceService(d).GetByID(ctx, change.PriceID)

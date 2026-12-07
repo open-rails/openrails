@@ -148,15 +148,19 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Len(t, cycles.Items, 1)
 		require.Equal(t, decUSD(20_000_000), cycles.Items[0].Amount)
 	})
-	t.Run("OR-J18-S203/a-change-scheduled-while-the-renewal-is-past-due-starts-at-the-next-period", func(t *testing.T) {
+	t.Run("OR-J18-S203/a-plan-change-is-refused-while-the-renewal-is-due-and-the-due-period-settles-at-its-old-price", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		enableLifecycleMaintenance(t, a)
-		_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("membership-level"), TierRank: catalog.Value(1)})
+		_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("membership-level"), TierRank: catalog.Value(2)})
 		require.NoError(t, err)
-		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "higher-membership", DisplayName: "Higher membership", TierGroup: ptr("membership-level"), TierRank: 2, Entitlements: []string{"membership:higher"}})
-		require.NoError(t, err)
-		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
-		require.NoError(t, err)
+		tier := func(key string, rank int, amount int64) *billing.Price {
+			product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("membership-level"), TierRank: rank, Entitlements: []string{"membership:" + key}})
+			require.NoError(t, err)
+			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(amount), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+			require.NoError(t, err)
+			return price
+		}
+		higher, lower := tier("higher", 3, 20_000_000), tier("lower", 1, 5_000_000)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
 		a.clock.advanceTo(due)
@@ -164,32 +168,46 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "past_due")
 
-		// Staff change the plan while the period already due is unpaid.
+		// While the period already due is unpaid, no change is scheduled
+		// into it: staff, their preview and the customer's downgrade refuse.
 		a.clock.Advance(time.Hour)
-		params := billing.ChangeSubscriptionParams{PriceID: &price.ID, Reason: "Customer requested larger plan"}
-		changed, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "past-due-change", sub.ID, params)
+		refused := func(err error) {
+			t.Helper()
+			var refusal *billing.StatusError
+			require.ErrorAs(t, err, &refusal)
+			require.Equal(t, billing.CodeSubscriptionChangeRenewalDue, refusal.Code)
+		}
+		params := billing.ChangeSubscriptionParams{PriceID: &higher.ID, Reason: "Customer requested larger plan"}
+		_, err = invoke[*billing.SubscriptionChangePreview](t.Context(), a.alpha, "PreviewSubscriptionChange", sub.ID, params)
+		refused(err)
+		_, err = invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "past-due-change", sub.ID, params)
+		refused(err)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": lower.ID}, map[string]string{"Idempotency-Key": "past-due-downgrade"})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), billing.CodeSubscriptionChangeRenewalDue)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, "period_end", changed.Effective)
-		require.Equal(t, decUSD(0), changed.AmountDueNow)
+		require.Nil(t, current.ScheduledChange)
 
 		// The retry collects the due period at the price it began under.
 		p.core.SetDecline("4242", "")
 		a.clock.Advance(23 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
-		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-		require.NoError(t, err)
-		require.Equal(t, sub.PriceID, current.PriceID)
-		require.NotNil(t, current.ScheduledChange)
-		require.Equal(t, price.ID, current.ScheduledChange.PriceID)
 
-		// The change bills from the first period that starts after it.
+		// Settled, the change is scheduled and bills from the next period.
+		changed, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "settled-change", sub.ID, params)
+		require.NoError(t, err)
+		require.Equal(t, "period_end", changed.Effective)
+		current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
 		next := *current.CurrentPeriodEndsAt
+		same(t, &next, changed.NextChargeDate)
 		a.clock.advanceTo(next)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && *current.PriceID == price.ID && current.CurrentPeriodStartsAt.Equal(next)
+			return err == nil && *current.PriceID == higher.ID && current.CurrentPeriodStartsAt.Equal(next)
 		}, 20*time.Second, 20*time.Millisecond)
 		effects := p.effects(t)
 		require.Len(t, effects, 3)

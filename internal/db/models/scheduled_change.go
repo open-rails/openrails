@@ -23,10 +23,10 @@ type ScheduledChange struct {
 	CreatedAt        time.Time
 }
 
-// IsDue reports whether the renewal of the period starting at periodStart
-// applies it: a period already due when it was made keeps its old terms.
-func (c *ScheduledChange) IsDue(periodStart time.Time) bool {
-	return c != nil && !c.EffectiveAt.After(periodStart)
+// IsDue reports whether the renewal happening at now applies it: the
+// subscription's first renewal on or after EffectiveAt.
+func (c *ScheduledChange) IsDue(now time.Time) bool {
+	return c != nil && !c.EffectiveAt.After(now)
 }
 
 // Same reports whether c and o are one change, or both none: a pending

@@ -444,7 +444,7 @@ func scheduleRefusal(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, subscriptions.ErrRebillTermsCommitted):
+	case errors.Is(err, subscriptions.ErrRebillTermsCommitted), errors.Is(err, subscriptions.ErrUpgradeRenewalDue):
 		return errTierChangeRenewalDue
 	case errors.Is(err, subscriptions.ErrUpgradeReplacedChanged):
 		return errTierChangeMoved
@@ -455,12 +455,15 @@ func scheduleRefusal(err error) error {
 }
 
 // engineScheduleAdmissible refuses what the period-end renewal could not
-// honour, and a change to another tier while one is pending: a pending tier
-// change is canceled by changing back.
+// honour, a change once that renewal is due, and a change to another tier
+// while one is pending: a pending tier change is canceled by changing back.
 func (s *Collector) engineScheduleAdmissible(c *changeTarget) error {
 	sub := c.sub
 	if sub.CurrentPeriodEndsAt == nil || sub.CurrentPeriodEndsAt.IsZero() {
 		return ErrTierChangePeriodUnknown
+	}
+	if !sub.CurrentPeriodEndsAt.After(s.now()) {
+		return errTierChangeRenewalDue
 	}
 	if c.sub.Pending != nil && c.tier && c.sub.Pending.PriceID != c.price.ID {
 		return errTierChangeScheduled
