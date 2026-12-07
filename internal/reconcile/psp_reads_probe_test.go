@@ -2,8 +2,11 @@ package reconcile
 
 import (
 	"context"
+	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -12,6 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
 type stubBackoffErr struct {
@@ -197,4 +204,153 @@ func TestUnreadCooldownUsesCurrentClockNotPassStart(t *testing.T) {
 	require.NotNil(t, kept)
 	require.True(t, kept.Equal(later))
 	require.Nil(t, unreadNextDue(nil, clock.Now()))
+}
+
+type stubHTTPStatusErr struct {
+	status int
+}
+
+func (e stubHTTPStatusErr) Error() string   { return fmt.Sprintf("http %d", e.status) }
+func (e stubHTTPStatusErr) HTTPStatus() int { return e.status }
+
+type stubCredentialsRefusedErr struct{}
+
+func (stubCredentialsRefusedErr) Error() string            { return "credentials refused" }
+func (stubCredentialsRefusedErr) CredentialsRefused() bool { return true }
+
+func TestProbePSPReaderVerifyClassifiesOutageVsPermanentPerSubError(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	makeSubs := func(n int) []*models.Subscription {
+		subs := make([]*models.Subscription, n)
+		for i := range n {
+			subs[i] = &models.Subscription{ID: uuid.New(), RailSubscriptionID: uuid.NewString()}
+		}
+		return subs
+	}
+
+	t.Run("proven_permanent_errors_stay_per_subscription", func(t *testing.T) {
+		for _, permErr := range []error{
+			stubHTTPStatusErr{status: http.StatusBadRequest},
+			stubHTTPStatusErr{status: http.StatusUnprocessableEntity},
+			&xml.SyntaxError{Msg: "unexpected EOF", Line: 3},
+			subscriptions.ErrNoCaseInvoice,
+			observed.ErrNoTerms,
+		} {
+			prober := &seqProber{fn: func(int, ProbeSubject) (*RemoteSnapshot, error) {
+				return nil, permErr
+			}}
+			reader := probePSPReader{provider: ProviderStripe, psp: uuid.New(), prober: prober}
+			subs := makeSubs(2)
+
+			reads, err := reader.Verify(t.Context(), subs, now)
+			require.NoError(t, err, "per-subscription permanent error %v must not become provider-wide Verify error", permErr)
+			require.Len(t, reads, 2)
+			for _, s := range subs {
+				require.ErrorIs(t, reads[s.ID].Err, permErr)
+			}
+		}
+	})
+
+	t.Run("fails_closed_on_outage_auth_untyped_or_non_permanent_404_errors", func(t *testing.T) {
+		for _, batchErr := range []error{
+			transient.ErrUnavailable,
+			context.DeadlineExceeded,
+			stubCredentialsRefusedErr{},
+			ErrProviderUnread,
+			errors.New("untyped provider 503 error"),
+			rails.ErrNotFound,
+			stubHTTPStatusErr{status: http.StatusNotFound},
+			&json.SyntaxError{Offset: 1},
+		} {
+			prober := &seqProber{fn: func(int, ProbeSubject) (*RemoteSnapshot, error) {
+				return nil, batchErr
+			}}
+			reader := probePSPReader{provider: ProviderStripe, psp: uuid.New(), prober: prober}
+			subs := makeSubs(2)
+
+			reads, err := reader.Verify(t.Context(), subs, now)
+			require.Nil(t, reads, "must fail closed when no row succeeded and error %v is not proven permanent", batchErr)
+			require.ErrorIs(t, err, batchErr)
+		}
+	})
+
+	t.Run("mixed_permanent_and_untyped_errors_with_zero_successes_fails_closed", func(t *testing.T) {
+		untyped := errors.New("untyped stripe failure")
+		prober := &seqProber{fn: func(call int, _ ProbeSubject) (*RemoteSnapshot, error) {
+			if call == 1 {
+				return nil, &xml.SyntaxError{Msg: "bad xml", Line: 1}
+			}
+			return nil, untyped
+		}}
+		reader := probePSPReader{provider: ProviderStripe, psp: uuid.New(), prober: prober}
+		subs := makeSubs(2)
+
+		reads, err := reader.Verify(t.Context(), subs, now)
+		require.Nil(t, reads)
+		require.Error(t, err)
+	})
+}
+
+func TestIsPermanentPSPReadErrorAndShouldAbandon(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+	permanent := []error{
+		stubHTTPStatusErr{status: http.StatusBadRequest},
+		stubHTTPStatusErr{status: http.StatusUnprocessableEntity},
+		&rails.CardRefusal{StatusCode: http.StatusBadRequest, Code: "E_INVALID_SUBMISSION"},
+		&rails.CardRefusal{StatusCode: http.StatusUnprocessableEntity, Code: "E_UNPROCESSABLE"},
+		&xml.SyntaxError{Msg: "unexpected EOF", Line: 1},
+		fmt.Errorf("decide: %w", subscriptions.ErrNoCaseInvoice),
+		fmt.Errorf("decide: %w", observed.ErrNoTerms),
+	}
+	for _, err := range permanent {
+		require.True(t, isPermanentPSPReadError(err), "expected permanent: %v", err)
+		require.True(t, shouldAbandonPSPRead(err, 0), "permanent error must abandon on first attempt: %v", err)
+	}
+
+	// Route/proxy 404s, non-JSON proxy 400s, and JSON syntax errors (e.g. WAF
+	// HTML-200 maintenance pages) must NOT abandon immediately on attempt 0;
+	// they retry with backoff and only stop if they persist through maxPSPReadAttempts.
+	retryThenCap := []error{
+		rails.ErrNotFound,
+		fmt.Errorf("nmi schedule read: %w", rails.ErrNotFound),
+		stubHTTPStatusErr{status: http.StatusNotFound},
+		&rails.CardRefusal{StatusCode: http.StatusBadRequest, Code: ""},
+		&json.SyntaxError{Offset: 4},
+		errors.New("unclassified deterministic failure"),
+	}
+	for _, err := range retryThenCap {
+		require.False(t, isPermanentPSPReadError(err), "must not be immediately permanent on attempt 0: %v", err)
+		for attempt := range int32(maxPSPReadAttempts - 1) {
+			require.False(t, shouldAbandonPSPRead(err, attempt), "attempt %d should still retry for %v", attempt, err)
+		}
+		require.True(t, shouldAbandonPSPRead(err, maxPSPReadAttempts-1), "attempt %d (10th failure) must abandon for %v", maxPSPReadAttempts-1, err)
+	}
+
+	neverAbandon := []error{
+		nil,
+		transient.ErrUnavailable,
+		fmt.Errorf("503: %w", transient.ErrUnavailable),
+		context.DeadlineExceeded,
+		context.Canceled,
+		stubBackoffErr{until: now.Add(time.Minute)},
+		stubCredentialsBackoffErr{until: now.Add(time.Hour)},
+		stubCredentialsRefusedErr{},
+		stubHTTPStatusErr{status: http.StatusUnauthorized},
+		stubHTTPStatusErr{status: http.StatusForbidden},
+		stubHTTPStatusErr{status: http.StatusRequestTimeout},
+		stubHTTPStatusErr{status: http.StatusTooManyRequests},
+		stubHTTPStatusErr{status: http.StatusServiceUnavailable},
+		ErrProviderUnread,
+	}
+	for _, err := range neverAbandon {
+		require.False(t, isPermanentPSPReadError(err), "must never be permanent: %v", err)
+		require.False(t, shouldAbandonPSPRead(err, 100), "must never be abandoned even after 100 attempts: %v", err)
+	}
+
+	// Canonical reason dedupes distinct XML syntax line numbers onto the same cause string.
+	r1 := canonicalPSPReadUnreadableReason(fmt.Errorf("sched-1: %w", &xml.SyntaxError{Msg: "unexpected EOF", Line: 12}), true)
+	r2 := canonicalPSPReadUnreadableReason(fmt.Errorf("sched-2: %w", &xml.SyntaxError{Msg: "syntax error", Line: 99}), true)
+	require.Equal(t, r1, r2)
+	require.NotContains(t, r1, "sched-")
 }

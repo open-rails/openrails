@@ -3,11 +3,13 @@ package nmi
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1247,5 +1249,308 @@ func TestReadCardsSkipsCompleteCanceledAndStreamCardsBehavior(t *testing.T) {
 		require.True(t, isBackoff, "Backoff must propagate to r.out.Err, got %v", r3.out.Err)
 		_, cachedErr := shared[vRateLimited]
 		require.False(t, cachedErr, "Backoff must never be cached in sharedVaultReads")
+	})
+}
+
+func TestReadRecordsParallelGetSubscriptionPreservesOrderCountsAndAbort(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-30 * 24 * time.Hour).Truncate(24 * time.Hour)
+
+	t.Run("parallel_probes_preserve_order_counts_and_404_semantics", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+
+		var reads []*nmiRead
+		var wantHeldOrder []string
+		for i := range 12 {
+			vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			sched := gateway.AddSchedule(nmimock.Schedule{
+				Vault:       vault,
+				Plan:        "monthly",
+				Amount:      "10.00",
+				Days:        30,
+				Created:     start,
+				NextBilling: now.Add(15 * 24 * time.Hour),
+			})
+			if i%3 == 0 {
+				gateway.DeleteSchedule(sched)
+			}
+			reads = append(reads, &nmiRead{
+				sub:   &models.Subscription{ID: uuid.New(), RailSubscriptionID: sched, Status: models.StatusUnverified},
+				vault: vault,
+				out:   &reconcile.PSPRead{},
+			})
+			wantHeldOrder = append(wantHeldOrder, sched)
+		}
+		// Mix in E_RESOURCE_NOT_FOUND (nmimock default), legacy E_NOT_FOUND, and E_ROUTE_NOT_FOUND.
+		missingLive := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "missing-resource", Status: models.StatusUnverified}, out: &reconcile.PSPRead{}}
+		missingLegacy := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "missing-legacy", Status: models.StatusUnverified}, out: &reconcile.PSPRead{}}
+		badRoute := &nmiRead{sub: &models.Subscription{ID: uuid.New(), RailSubscriptionID: "bad-route", Status: models.StatusUnverified}, out: &reconcile.PSPRead{}}
+		reads = append(reads, missingLive, missingLegacy, badRoute)
+
+		var inFlight, peakInFlight atomic.Int32
+		gateway.Intercept(func(r *http.Request) bool {
+			return strings.Contains(r.URL.Path, "/subscriptions/")
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := peakInFlight.Load()
+				if cur <= prev || peakInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+			time.Sleep(150 * time.Millisecond)
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/missing-legacy"):
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"type":"notFound","error_code":"E_NOT_FOUND","message":"not found"}`)),
+					Request:    r,
+				}, nil
+			case strings.HasSuffix(r.URL.Path, "/bad-route"):
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"type":"notFound","error_code":"E_ROUTE_NOT_FOUND","message":"route not found"}`)),
+					Request:    r,
+				}, nil
+			}
+			return serve(), nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+		var counts nmiReadCounts
+		held, aborted := reader.readRecords(nmiint.Bulk(t.Context()), reads, now, &counts)
+		require.False(t, aborted)
+		require.Equal(t, len(reads), counts.records)
+		require.GreaterOrEqual(t, peakInFlight.Load(), int32(2), "fallback GetSubscription probes must execute concurrently")
+		require.LessOrEqual(t, peakInFlight.Load(), int32(maxConcurrentScheduleReads))
+
+		gotOrder := make([]string, len(held))
+		for i, h := range held {
+			gotOrder[i] = h.schedule()
+		}
+		require.Equal(t, wantHeldOrder, gotOrder, "held order must deterministically match reads order")
+
+		require.NoError(t, missingLive.out.Err)
+		require.True(t, missingLive.out.Unheld)
+		require.NoError(t, missingLegacy.out.Err)
+		require.True(t, missingLegacy.out.Unheld)
+		require.ErrorIs(t, badRoute.out.Err, nmiint.ErrV5NotFound)
+		require.NotErrorIs(t, badRoute.out.Err, nmiint.ErrV5Missing)
+		require.False(t, badRoute.out.Unheld)
+	})
+
+	t.Run("aborts_early_on_401_and_503_marking_all_rows_provider_unread", func(t *testing.T) {
+		for _, status := range []int{http.StatusUnauthorized, http.StatusServiceUnavailable} {
+			name := http.StatusText(status)
+			t.Run(name, func(t *testing.T) {
+				gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+				var reads []*nmiRead
+				for range 10 {
+					vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+					sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(10 * 24 * time.Hour)})
+					reads = append(reads, &nmiRead{
+						sub:   &models.Subscription{ID: uuid.New(), RailSubscriptionID: sched, Status: models.StatusActive},
+						vault: vault,
+						out:   &reconcile.PSPRead{},
+					})
+				}
+				var hits atomic.Int32
+				gateway.Intercept(func(r *http.Request) bool {
+					return strings.Contains(r.URL.Path, "/subscriptions/")
+				}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+					hits.Add(1)
+					return &http.Response{
+						StatusCode: status,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"error_code":"E_FAIL","message":"fail"}`)),
+						Request:    r,
+					}, nil
+				})
+
+				client := newMockNMIClient(t, gateway)
+				reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+				var counts nmiReadCounts
+				held, aborted := reader.readRecords(nmiint.Bulk(t.Context()), reads, now, &counts)
+				require.True(t, aborted)
+				require.Nil(t, held)
+				require.GreaterOrEqual(t, hits.Load(), int32(1))
+				require.LessOrEqual(t, hits.Load(), int32(2), "must abort immediately after first %s without hammering remaining probes", name)
+				require.Less(t, hits.Load(), int32(len(reads)))
+				for _, r := range reads {
+					require.ErrorIs(t, r.out.Err, reconcile.ErrProviderUnread)
+					if status == http.StatusUnauthorized {
+						require.Equal(t, reconcile.PSPCredentialsRefused, reconcile.ReadFailureOf(r.out.Err))
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestBatchXMLSyntaxErrorIsolatesSingleCorruptSchedule(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
+
+	t.Run("searchSchedules_bisects_and_isolates_corrupt_xml", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+
+		var refs []nmiScheduleRef
+		for range 10 {
+			vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(20 * 24 * time.Hour)})
+			gateway.AddScheduleSale(sched, start)
+			refs = append(refs, nmiScheduleRef{ID: sched, Vault: vault})
+		}
+		badID := refs[6].ID
+
+		gateway.Intercept(func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/query.php")
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			form, _ := url.ParseQuery(string(body))
+			if slices.Contains(strings.Split(form.Get("subscription_id"), ","), badID) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/xml"}},
+					Body:       io.NopCloser(strings.NewReader(`<?xml version="1.0"?><nm_response><transaction><transaction_id>truncated`)),
+					Request:    r,
+				}, nil
+			}
+			return serve(), nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		var counts nmiReadCounts
+		txns, failed := searchSchedules(nmiint.Bulk(t.Context()), client, refs, func(string) time.Time { return start.Add(-time.Hour) }, &counts)
+
+		require.Len(t, failed, 1, "only the single corrupt schedule may fail")
+		var syntaxErr *xml.SyntaxError
+		require.ErrorAs(t, failed[badID], &syntaxErr)
+		require.NotErrorIs(t, failed[badID], reconcile.ErrProviderUnread)
+		for _, ref := range refs {
+			if ref.ID == badID {
+				continue
+			}
+			require.NoError(t, failed[ref.ID], "healthy schedule %s must not be poisoned", ref.ID)
+			require.Len(t, txns[ref.ID], 1, "healthy schedule %s must keep its transaction", ref.ID)
+		}
+	})
+
+	t.Run("Verify_isolates_recurring_and_sales_xml_syntax_errors_without_provider_unread", func(t *testing.T) {
+		for _, corruptReport := range []string{"recurring", "transaction"} {
+			t.Run("corrupt_"+corruptReport, func(t *testing.T) {
+				gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+				gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+
+				var subs []*models.Subscription
+				vaults := map[uuid.UUID]string{}
+				for range 6 {
+					vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+					sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(20 * 24 * time.Hour)})
+					gateway.AddScheduleSale(sched, start)
+					id := uuid.New()
+					vaults[id] = vault
+					subs = append(subs, &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusActive})
+				}
+				badSub := subs[4]
+
+				gateway.Intercept(func(r *http.Request) bool {
+					return strings.HasSuffix(r.URL.Path, "/query.php")
+				}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+					body, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					form, _ := url.ParseQuery(string(body))
+					isRecurring := form.Get("report_type") == "recurring"
+					matchesReport := (corruptReport == "recurring" && isRecurring) || (corruptReport == "transaction" && !isRecurring)
+					if matchesReport && slices.Contains(strings.Split(form.Get("subscription_id"), ","), badSub.RailSubscriptionID) {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": {"text/xml"}},
+							Body:       io.NopCloser(strings.NewReader(`<?xml version="1.0"?><nm_response><broken`)),
+							Request:    r,
+						}, nil
+					}
+					return serve(), nil
+				})
+
+				client := newMockNMIClient(t, gateway)
+				reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+				reader.vaultLookup = func(_ context.Context, _ []*models.Subscription) (map[uuid.UUID]string, error) {
+					return vaults, nil
+				}
+
+				got, err := reader.Verify(t.Context(), subs, now)
+				require.NoError(t, err, "deterministic XML syntax error must not surface as provider-wide Verify error")
+				require.Len(t, got, len(subs))
+				var syntaxErr *xml.SyntaxError
+				require.ErrorAs(t, got[badSub.ID].Err, &syntaxErr)
+				require.NotErrorIs(t, got[badSub.ID].Err, reconcile.ErrProviderUnread)
+
+				for _, s := range subs {
+					if s.ID == badSub.ID {
+						continue
+					}
+					require.NoError(t, got[s.ID].Err, "healthy schedule %s must verify cleanly", s.RailSubscriptionID)
+					require.NotNil(t, got[s.ID].Snapshot)
+					require.Len(t, got[s.ID].Snapshot.Subscriptions, 1)
+					require.Len(t, got[s.ID].Snapshot.Transactions, 1)
+				}
+			})
+		}
+	})
+
+	t.Run("Verify_aborts_immediately_on_mid_bisection_503_outage", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+
+		var subs []*models.Subscription
+		vaults := map[uuid.UUID]string{}
+		for range 4 {
+			vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(20 * 24 * time.Hour)})
+			id := uuid.New()
+			vaults[id] = vault
+			subs = append(subs, &models.Subscription{ID: id, RailSubscriptionID: sched, Status: models.StatusActive})
+		}
+
+		var calls atomic.Int32
+		gateway.Intercept(func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/query.php")
+		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			if calls.Add(1) == 1 {
+				// First full batch triggers XML syntax error -> enters bisection.
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/xml"}},
+					Body:       io.NopCloser(strings.NewReader(`<?xml version="1.0"?><nm_response><broken`)),
+					Request:    r,
+				}, nil
+			}
+			// Mid-bisection provider outage (503) must abort Verify immediately.
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Header:     http.Header{"Content-Type": {"text/plain"}},
+				Body:       io.NopCloser(strings.NewReader("service unavailable")),
+				Request:    r,
+			}, nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		reader := NewPSPReader(client, nil, nil, uuid.New(), uuid.New(), false, func() time.Time { return now }).(*nmiPSPReader)
+		reader.vaultLookup = func(_ context.Context, _ []*models.Subscription) (map[uuid.UUID]string, error) {
+			return vaults, nil
+		}
+
+		got, err := reader.Verify(t.Context(), subs, now)
+		require.Nil(t, got)
+		require.Error(t, err)
+		require.Equal(t, int32(2), calls.Load(), "must abort immediately on mid-bisection 503 instead of masking outage as per-schedule failures")
 	})
 }

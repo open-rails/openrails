@@ -30,7 +30,7 @@ func (m *Mock) serveV5(rec *httptest.ResponseRecorder, method, path string, q ur
 }
 
 func v5NotFound() (int, any) {
-	return http.StatusNotFound, obj{"type": "notFound", "error_code": "E_NOT_FOUND", "message": "not found"}
+	return http.StatusNotFound, obj{"type": "inputError", "error_code": "E_RESOURCE_NOT_FOUND", "message": "Resource not found"}
 }
 
 func v5Invalid(message string) (int, any) {

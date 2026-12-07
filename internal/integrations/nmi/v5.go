@@ -47,9 +47,9 @@ const (
 var ErrV5NotFound = rails.Sentinel("nmi: resource not found", rails.ErrNotFound)
 
 // ErrV5Missing marks a 404 whose body is NMI's own answer that the resource
-// is missing (E_NOT_FOUND), not a route or proxy 404. NMI answers it for an
-// id it never held under this key, so it is no evidence of deletion: a
-// deleted schedule answers a tombstone.
+// is missing (E_RESOURCE_NOT_FOUND or E_NOT_FOUND), not a route or proxy 404.
+// NMI answers it for an id it never held under this key, so it is no evidence
+// of deletion: a deleted schedule answers a tombstone.
 var ErrV5Missing = rails.Sentinel("nmi: resource missing", rails.ErrVaultMissing)
 
 // ErrV5Refused marks any other v5 4xx: NMI answered and refused the request.
@@ -65,8 +65,14 @@ type V5Error struct {
 }
 
 func (e *V5Error) Error() string {
+	if e.Code == "" {
+		return fmt.Sprintf("%s: status %d", ErrV5Refused, e.Status)
+	}
 	return fmt.Sprintf("%s: status %d %s", ErrV5Refused, e.Status, e.Code)
 }
+
+// HTTPStatus returns the HTTP status code NMI answered with.
+func (e *V5Error) HTTPStatus() int { return e.Status }
 
 func (e *V5Error) Unwrap() []error {
 	if e.cause == nil {
@@ -76,8 +82,13 @@ func (e *V5Error) Unwrap() []error {
 }
 
 // Is aligns card-refusal v5 responses with Layer-0 rails.ErrCardRefused.
+// Only HTTP 400 card/vault refusals match ErrCardRefused; 404, 405, 422,
+// route errors, and unrecognized/empty codes are never card refusals.
 func (e *V5Error) Is(target error) bool {
-	return e != nil && target == rails.ErrCardRefused && !e.RequestRejected()
+	return e != nil && target == rails.ErrCardRefused &&
+		e.Status == http.StatusBadRequest &&
+		(e.Code == "E_GENERIC_ERROR" || e.Code == "E_INVALID") &&
+		!e.RequestRejected()
 }
 
 // As exposes V5Error as a rail-agnostic *rails.CardRefusal for core callers.
@@ -100,10 +111,20 @@ func (e *V5Error) As(target any) bool {
 }
 
 // RequestRejected reports a refusal of the request itself, not of the card:
-// a submission NMI found invalid (observed as E_INVALID_SUBMISSION), rejected
-// credentials, or a rate limit.
+// any non-400 status (401/403/404/405/408/409/413/415/422/429, etc.), a
+// submission NMI found invalid (observed as E_INVALID_SUBMISSION), a missing
+// route, an empty error code, rejected credentials, or a rate limit.
 func (e *V5Error) RequestRejected() bool {
-	return e.Code == "E_INVALID_SUBMISSION" || errors.Is(e.cause, ErrCredentialsRejected) || errors.Is(e.cause, transient.ErrUnavailable)
+	if e == nil {
+		return false
+	}
+	if e.Status != http.StatusBadRequest {
+		return true
+	}
+	if e.Code == "" || e.Code == "E_INVALID_SUBMISSION" || e.Code == "E_ROUTE_NOT_FOUND" {
+		return true
+	}
+	return errors.Is(e.cause, ErrCredentialsRejected) || errors.Is(e.cause, ErrV5NotFound) || errors.Is(e.cause, transient.ErrUnavailable)
 }
 
 // CardRefused reports a refusal of the card: NMI answers a card it will not
@@ -237,19 +258,21 @@ func (c *NMIClient) v5Once(ctx context.Context, pace *pacer, method, path string
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		// Provider envelopes and raw bodies are internal data, never diagnostics.
 		if resp.StatusCode == http.StatusNotFound {
-			var envelope struct {
-				ErrorCode string `json:"error_code"`
+			refusal := &V5Error{Status: resp.StatusCode, cause: ErrV5NotFound}
+			if json.Unmarshal(raw, refusal) == nil {
+				refusal.Code = strings.TrimSpace(refusal.Code)
+				if refusal.Code == "E_RESOURCE_NOT_FOUND" || refusal.Code == "E_NOT_FOUND" {
+					return nil, fmt.Errorf("%w: %w: status %d", ErrV5NotFound, ErrV5Missing, resp.StatusCode)
+				}
 			}
-			if json.Unmarshal(raw, &envelope) == nil && envelope.ErrorCode == "E_NOT_FOUND" {
-				return nil, fmt.Errorf("%w: %w: status %d", ErrV5NotFound, ErrV5Missing, resp.StatusCode)
-			}
-			return nil, fmt.Errorf("%w: status %d", ErrV5NotFound, resp.StatusCode)
+			return nil, refusal
 		}
 		if resp.StatusCode >= 500 {
 			return nil, classify(fmt.Errorf("nmi v5 request failed: status %d: %w", resp.StatusCode, transient.ErrUnavailable))
 		}
 		refusal := &V5Error{Status: resp.StatusCode}
 		_ = json.Unmarshal(raw, refusal) // a refusal without NMI's envelope keeps only its status
+		refusal.Code = strings.TrimSpace(refusal.Code)
 		switch resp.StatusCode {
 		case http.StatusTooManyRequests:
 			refusal.cause = ErrRateLimited

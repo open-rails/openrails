@@ -16,9 +16,10 @@ RETURNING psp_id;
 -- name: ListDuePSPReads :many
 -- The PSP's subscriptions due by now and blocked by nothing: one read answers
 -- every reason, imported says an import queued it, and preparatory that it
--- waits for more than its verification (a full read). A subscription not
--- ended reads before an ended one, a verification never read before an
--- import's, then oldest due first, so what is live is known first.
+-- waits for more than its verification (a full read). Live subscriptions read
+-- before ended ones (a verification never read before an import's, then oldest
+-- due first), and ended subscriptions drain newest-ended first (undated last)
+-- so recent cancellations settle ahead of older historical backfill.
 SELECT r.subscription_id, r.attempts,
     (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
     (r.reasons <> '{unverified}')::boolean AS preparatory
@@ -27,7 +28,11 @@ JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subsc
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.due_at <= sqlc.arg(now)::timestamptz
   AND r.blocked_by IS NULL
 ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL),
-    ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC, r.due_at, r.subscription_id
+    ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC,
+    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN COALESCE(s.ended_at, s.canceled_at) END DESC NULLS LAST,
+    r.due_at,
+    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN r.subscription_id END DESC NULLS LAST,
+    r.subscription_id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListDuePSPReadsByRailRefs :many

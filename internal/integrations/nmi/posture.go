@@ -138,7 +138,7 @@ func (c *NMIClient) readGatewayTestMode(ctx context.Context) (TestModeProbeResul
 		XMLName       xml.Name `xml:"nm_response"`
 		ErrorResponse string   `xml:"error_response"`
 	}
-	if xml.Unmarshal([]byte(raw), &refused) == nil && strings.TrimSpace(refused.ErrorResponse) != "" {
+	if unmarshalNMIXML(raw, &refused) == nil && strings.TrimSpace(refused.ErrorResponse) != "" {
 		return ProbeIndeterminate, queryError("test_mode_status", strings.TrimSpace(refused.ErrorResponse))
 	}
 	return parseGatewayTestMode(raw)
