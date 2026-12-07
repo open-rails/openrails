@@ -148,6 +148,53 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Len(t, cycles.Items, 1)
 		require.Equal(t, decUSD(20_000_000), cycles.Items[0].Amount)
 	})
+	t.Run("OR-J18-S203/a-change-scheduled-while-the-renewal-is-past-due-starts-at-the-next-period", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t, 7*24)
+		enableLifecycleMaintenance(t, a)
+		_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("membership-level"), TierRank: catalog.Value(1)})
+		require.NoError(t, err)
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "higher-membership", DisplayName: "Higher membership", TierGroup: ptr("membership-level"), TierRank: 2, Entitlements: []string{"membership:higher"}})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+		require.NoError(t, err)
+		due := *sub.CurrentPeriodEndsAt
+		p.core.SetDecline("4242", "insufficient_funds")
+		a.clock.advanceTo(due)
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		subscriptionState(t, a, sub.ID, "past_due")
+
+		// Staff change the plan while the period already due is unpaid.
+		a.clock.Advance(time.Hour)
+		params := billing.ChangeSubscriptionParams{PriceID: &price.ID, Reason: "Customer requested larger plan"}
+		changed, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "past-due-change", sub.ID, params)
+		require.NoError(t, err)
+		require.Equal(t, "period_end", changed.Effective)
+		require.Equal(t, decUSD(0), changed.AmountDueNow)
+
+		// The retry collects the due period at the price it began under.
+		p.core.SetDecline("4242", "")
+		a.clock.Advance(23 * time.Hour)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		renewalSettled(t, a, p, sub, due)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, sub.PriceID, current.PriceID)
+		require.NotNil(t, current.ScheduledChange)
+		require.Equal(t, price.ID, current.ScheduledChange.PriceID)
+
+		// The change bills from the first period that starts after it.
+		next := *current.CurrentPeriodEndsAt
+		a.clock.advanceTo(next)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && *current.PriceID == price.ID && current.CurrentPeriodStartsAt.Equal(next)
+		}, 20*time.Second, 20*time.Millisecond)
+		effects := p.effects(t)
+		require.Len(t, effects, 3)
+		require.EqualValues(t, 2000, effects[2].Amount)
+	})
 	t.Run("OR-J18-S02/unsupported-seats-and-retired-preview-target-refuse-without-charge", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		_, err := invoke[*billing.SubscriptionChangePreview](t.Context(), a.alpha, "PreviewSubscriptionChange", sub.ID, billing.ChangeSubscriptionParams{Quantity: ptr(2)})

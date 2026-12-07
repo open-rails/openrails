@@ -275,7 +275,7 @@ func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 		PSPID: sub.PspID, SubscriptionID: sub.ID, CustomerID: sub.CustomerID, FromPriceID: sub.PriceID, FromProductID: sub.ProductID,
 		PriceID: sub.PriceID, ProductID: sub.ProductID, PeriodStart: sub.CurrentPeriodEndsAt.UTC(), Quantity: CloneQuantity(sub.Quantity),
 	}
-	if change := sub.Pending; change.IsDue(now) {
+	if change := sub.Pending; change.IsDue(terms.PeriodStart) {
 		if change.FromPriceID != sub.PriceID {
 			return terms, nil, nil, errors.New("renewal scheduled change contradicts the current subscription")
 		}
@@ -291,7 +291,7 @@ func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 		if err != nil {
 			return terms, nil, nil, fmt.Errorf("prepare renewal price migration: %w", err)
 		}
-		if move != nil && move.Blocked == "" && !move.EffectiveAt.After(terms.PeriodStart) {
+		if move != nil && move.Blocked == "" && move.Change().IsDue(terms.PeriodStart) {
 			terms.PriceMigrationID = &move.Migration.ID
 			terms.PriceID = move.Migration.ToPriceID
 		}
