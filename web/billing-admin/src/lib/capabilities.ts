@@ -96,6 +96,16 @@ export function useMerchantConfigEdits(): boolean {
   )
 }
 
+// useSolanaRebillingArmed reports whether the deployment has an armed Solana
+// cranker for recurring renewals (GET /v1/config capabilities.features.solana_rebilling).
+// Undefined while /v1/config loads or when the server omits the feature flag.
+export function useSolanaRebillingArmed(): boolean | undefined {
+  const { adminQueries } = useAdminServices()
+  const features = useQuery(adminQueries.config()).data?.capabilities.features
+  if (!features || !("solana_rebilling" in features)) return undefined
+  return Boolean(features.solana_rebilling)
+}
+
 // useCatalogWrites reports whether the caller may edit the catalog here: the
 // catalog area is theirs and the catalog is the dashboard's, not a file's.
 export function useCatalogWrites(): boolean {

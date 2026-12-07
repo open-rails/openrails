@@ -32,6 +32,9 @@ let areaOf
 let firstArea
 let billingNav
 let AdminConsole
+let AdminShell
+let solanaPspCapabilityHint
+let SOLANA_ONE_TIME_ONLY_HINT
 let WARM_ADMIN_ROUTES
 let matchAdminRoute
 let toAdminRelativePath
@@ -78,6 +81,9 @@ before(async () => {
   ;({ firstArea } = await ssr.ssrLoadModule("/src/pages/dashboard/index.tsx"))
   ;({ billingNav } = await ssr.ssrLoadModule("/src/navigation.tsx"))
   ;({ AdminConsole } = await ssr.ssrLoadModule("/src/console.tsx"))
+  ;({ AdminShell } = await ssr.ssrLoadModule("/src/shell/admin-shell.tsx"))
+  ;({ solanaPspCapabilityHint, SOLANA_ONE_TIME_ONLY_HINT } =
+    await ssr.ssrLoadModule("/src/lib/psp-words.ts"))
   ;({ WARM_ADMIN_ROUTES, matchAdminRoute, toAdminRelativePath } =
     await ssr.ssrLoadModule("/src/routes.tsx"))
   ;({ createAdminQueryClient } = await ssr.ssrLoadModule(
@@ -1918,6 +1924,252 @@ describe("billing-admin unit checks (browser-free)", () => {
       ),
       false,
       "Connections must never claim an archived PSP still processes subscriptions/webhooks"
+    )
+  })
+
+  it("renders AdminShell top-left scope switcher for Deployment vs Merchant and hides Deployment when omitted", () => {
+    const deploymentHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminShell,
+        {
+          navigation: {
+            pathname: "/admin/deployment/settings",
+            search: "",
+            navigate: () => {},
+          },
+          deployment: {
+            active: true,
+            onSelect: () => {},
+          },
+          merchants: [],
+          sections: [
+            {
+              label: "Deployment",
+              items: [
+                { title: "Settings", href: "/admin/deployment/settings" },
+                { title: "Operators", href: "/admin/deployment/operators" },
+                { title: "Merchants", href: "/admin/deployment/merchants" },
+              ],
+            },
+          ],
+        },
+        React.createElement("div", null, "Deployment body")
+      )
+    )
+    assert.ok(
+      deploymentHtml.includes('data-scope="deployment"'),
+      "active Deployment scope must mark switcher as deployment"
+    )
+    assert.ok(
+      deploymentHtml.includes("Deployment") &&
+        deploymentHtml.includes("Server-wide"),
+      "active Deployment scope must display Deployment and Server-wide even with 0 merchants"
+    )
+    assert.ok(deploymentHtml.includes("/admin/deployment/settings"))
+    assert.ok(deploymentHtml.includes("/admin/deployment/operators"))
+    assert.ok(deploymentHtml.includes("/admin/deployment/merchants"))
+
+    const merchantOnlyHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminShell,
+        {
+          navigation: {
+            pathname: "/admin/billing",
+            search: "",
+            navigate: () => {},
+          },
+          merchant: { id: "m_1", slug: "acme", display_name: "Acme" },
+          merchants: [{ id: "m_1", slug: "acme", display_name: "Acme" }],
+          sections: [
+            {
+              label: "Billing",
+              items: [{ title: "Overview", href: "/admin/billing" }],
+            },
+          ],
+        },
+        React.createElement("div", null, "Merchant body")
+      )
+    )
+    assert.equal(
+      merchantOnlyHtml.includes('data-scope="deployment"'),
+      false,
+      "merchant-only shell must never activate deployment scope"
+    )
+    assert.equal(
+      merchantOnlyHtml.includes("Server-wide"),
+      false,
+      "merchant-only shell must not display deployment scope subtitle"
+    )
+    assert.ok(merchantOnlyHtml.includes("Acme"))
+  })
+
+  it("shows non-alarming Solana one-time-only capability hint only when solana_rebilling is false", () => {
+    assert.equal(
+      solanaPspCapabilityHint({ rail: "solana", archived: false }, false),
+      SOLANA_ONE_TIME_ONLY_HINT
+    )
+    assert.equal(
+      solanaPspCapabilityHint({ rail: "solana", archived: false }, true),
+      undefined
+    )
+    assert.equal(
+      solanaPspCapabilityHint({ rail: "solana", archived: false }, undefined),
+      undefined
+    )
+    assert.equal(
+      solanaPspCapabilityHint({ rail: "solana", archived: true }, false),
+      undefined
+    )
+    assert.equal(
+      solanaPspCapabilityHint({ rail: "stripe", archived: false }, false),
+      undefined
+    )
+
+    function renderPspsTab(solanaRebilling) {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { gcTime: 0, retry: false } },
+      })
+      const merchant = { id: "m_1", slug: "acme", display_name: "Acme" }
+      const services = createAdminServices({
+        baseUrl: "https://example.test/v1",
+        auth: stubAuth,
+        merchant,
+      })
+      queryClient.setQueryData(services.adminQueries.access().queryKey, {
+        ...emptyAccess,
+        merchant_config: "read",
+      })
+      queryClient.setQueryData(services.adminQueries.config().queryKey, {
+        capabilities: {
+          route_groups: { merchant_config: true },
+          features: {
+            merchant_config_edits: false,
+            solana_rebilling: solanaRebilling,
+          },
+        },
+        currencies: [],
+        rails: [
+          {
+            rail: "solana",
+            environments: ["mainnet", "devnet"],
+            credential_keys: [],
+          },
+          {
+            rail: "stripe",
+            environments: ["live", "test"],
+            credential_keys: ["secret_key"],
+          },
+        ],
+        usage: false,
+      })
+      queryClient.setQueryData(services.adminQueries.rails().queryKey, [
+        {
+          rail: "solana",
+          environments: ["mainnet", "devnet"],
+          credential_keys: [],
+        },
+        {
+          rail: "stripe",
+          environments: ["live", "test"],
+          credential_keys: ["secret_key"],
+        },
+      ])
+      queryClient.setQueryData(services.adminQueries.cardVaults().queryKey, {
+        data: [],
+        has_more: false,
+        next_cursor: null,
+      })
+      queryClient.setQueryData(
+        services.adminQueries.merchantControls().queryKey,
+        {
+          provider_writes_enabled: true,
+          renewal_dispatch_enabled: true,
+        }
+      )
+      queryClient.setQueryData(services.adminQueries.psps().queryKey, {
+        data: [
+          {
+            id: "psp_sol",
+            key: "sol-main",
+            rail: "solana",
+            environment: "mainnet",
+            treasury: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+            status: "active",
+            takes_new_payments: true,
+            archived: false,
+            revision: 1,
+            open_obligations: 0,
+            credentials: {},
+          },
+          {
+            id: "psp_str",
+            key: "stripe-live",
+            rail: "stripe",
+            environment: "live",
+            account_id: "acct_123",
+            status: "active",
+            takes_new_payments: true,
+            archived: false,
+            revision: 1,
+            open_obligations: 0,
+            credentials: {},
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+      try {
+        return renderToStaticMarkup(
+          React.createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            React.createElement(
+              AdminUIContext.Provider,
+              { value: { namespace: "test:" } },
+              React.createElement(
+                AdminContext.Provider,
+                {
+                  value: {
+                    host: {},
+                    services,
+                    activeMerchant: merchant,
+                    basePath: "/admin/billing",
+                  },
+                },
+                React.createElement(
+                  ConfirmProvider,
+                  null,
+                  React.createElement(PSPsTab)
+                )
+              )
+            )
+          )
+        )
+      } finally {
+        queryClient.clear()
+      }
+    }
+
+    const unarmedHtml = renderPspsTab(false)
+    assert.ok(
+      unarmedHtml.includes('data-testid="psp-solana-capability"'),
+      "Solana PSP row should render capability hint when solana_rebilling is false"
+    )
+    assert.ok(
+      unarmedHtml.includes(SOLANA_ONE_TIME_ONLY_HINT),
+      "hint text must match expected wording"
+    )
+    assert.equal(
+      unarmedHtml.split('data-testid="psp-solana-capability"').length - 1,
+      1,
+      "only the Solana PSP row (not Stripe) should show the Solana capability hint"
+    )
+
+    const armedHtml = renderPspsTab(true)
+    assert.equal(
+      armedHtml.includes('data-testid="psp-solana-capability"'),
+      false,
+      "Solana PSP row must not show unarmed hint when solana_rebilling is true"
     )
   })
 })

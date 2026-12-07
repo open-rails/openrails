@@ -139,3 +139,17 @@ export function cardStorageLabel(
   if (custodian === "platform") return VAULT_KINDS.platform
   return `${VAULT_KINDS[vaultKinds[custodian] ?? ""] ?? "Vault"} · ${custodian}`
 }
+
+export const SOLANA_ONE_TIME_ONLY_HINT =
+  "One-time only · recurring off (no deployment cranker configured)"
+
+// solanaPspCapabilityHint returns a non-alarming capability note for active
+// Solana PSP rows when the deployment has no armed Solana cranker.
+export function solanaPspCapabilityHint(
+  psp: Pick<PSP, "rail" | "archived">,
+  solanaRebillingArmed: boolean | undefined
+): string | undefined {
+  if (psp.rail !== "solana" || psp.archived || solanaRebillingArmed !== false)
+    return undefined
+  return SOLANA_ONE_TIME_ONLY_HINT
+}

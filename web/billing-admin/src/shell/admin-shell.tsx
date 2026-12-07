@@ -11,11 +11,15 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react"
 import {
   Add01Icon,
+  Settings01Icon,
   Tick02Icon,
   UnfoldMoreIcon,
 } from "@hugeicons/core-free-icons"
 
-import { appearanceStyle, type BillingAppearance } from "@openrails/billing-ui/react"
+import {
+  appearanceStyle,
+  type BillingAppearance,
+} from "@openrails/billing-ui/react"
 import { AdminContext } from "../context"
 import { preloadAdminPage, toAdminRelativePath } from "../routes"
 import { AdminMessage, PortalContext, useAdminUI } from "../ui-context"
@@ -82,9 +86,21 @@ export interface AdminShellAccount {
   onSignOut(): void
 }
 
+/** Optional deployment-wide scope option offered in the top-left switcher. */
+export interface AdminShellDeploymentScope {
+  /** Whether the Deployment scope is currently active instead of a merchant. */
+  active: boolean
+  /** Subtitle shown under Deployment in the switcher. */
+  detail?: string
+  /** Invoked when the operator chooses Deployment in the switcher. */
+  onSelect(): void
+}
+
 export interface AdminShellProps {
   /** The host's router: links and the active page follow it. */
   navigation: BillingAdminNavigation
+  /** Optional server-wide Deployment scope (offered to root operators only). */
+  deployment?: AdminShellDeploymentScope
   merchants?: BillingAdminMerchant[]
   merchant?: BillingAdminMerchant
   onMerchantChange?(merchant: BillingAdminMerchant): void
@@ -136,7 +152,9 @@ export function AdminShell(props: AdminShellProps) {
           >
             <Sidebar variant="inset" collapsible="icon">
               <SidebarHeader>
-                {props.loading && !props.merchant ? (
+                {props.loading &&
+                !props.merchant &&
+                !props.deployment?.active ? (
                   <div className="flex h-12 items-center gap-2 p-2">
                     <Skeleton className="size-8 shrink-0 rounded-lg" />
                     <Skeleton className="h-4 flex-1" />
@@ -395,27 +413,47 @@ function Trail({
   )
 }
 
-// MerchantSwitcher is the shell's one merchant picker: the merchant and the
-// caller's role there, the others to switch to, and New merchant.
+// MerchantSwitcher is the shell's top-left scope picker: either Deployment
+// (when offered to root operators) or a merchant, the others to switch to,
+// and New merchant.
 function MerchantSwitcher({
+  deployment,
   merchants = [],
   merchant,
   onMerchantChange,
   newMerchantHref,
   navigation,
 }: AdminShellProps) {
-  const label = merchant?.display_name || merchant?.slug || "Billing"
-  const role = merchant?.role || "Merchant console"
+  const { text } = useAdminUI()
+  const deploymentActive = !!deployment?.active
+  const deploymentLabel = text("Deployment")
+  const deploymentDetail = deployment?.detail ?? text("Server-wide")
+  const label = deploymentActive
+    ? deploymentLabel
+    : merchant?.display_name || merchant?.slug || "Billing"
+  const role = deploymentActive
+    ? deploymentDetail
+    : merchant?.role || "Merchant console"
   const initials = merchant?.slug.slice(0, 2) || "µ"
-  const switches = merchants.length > 1 || !!newMerchantHref
+  const switches = !!deployment || merchants.length > 1 || !!newMerchantHref
   const face = (
     <>
       <span className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-xs font-semibold text-primary-foreground uppercase">
-        {initials}
+        {deploymentActive ? (
+          <HugeiconsIcon icon={Settings01Icon} className="size-4" />
+        ) : (
+          initials
+        )}
       </span>
       <span className="grid min-w-0 flex-1 text-left leading-tight">
         <span className="truncate text-sm font-medium">{label}</span>
-        <span className="truncate text-xs text-muted-foreground capitalize">
+        <span
+          className={
+            deploymentActive
+              ? "truncate text-xs text-muted-foreground"
+              : "truncate text-xs text-muted-foreground capitalize"
+          }
+        >
           {role}
         </span>
       </span>
@@ -439,7 +477,10 @@ function MerchantSwitcher({
               <SidebarMenuButton
                 size="lg"
                 tooltip={label}
-                aria-label="Merchant"
+                aria-label={
+                  deploymentActive ? deploymentLabel : text("Merchant")
+                }
+                data-scope={deploymentActive ? "deployment" : "merchant"}
                 className="data-open:bg-sidebar-accent"
               >
                 {face}
@@ -451,37 +492,75 @@ function MerchantSwitcher({
             }
           />
           <DropdownMenuContent side="bottom" align="start" className="min-w-60">
+            {deployment && (
+              <>
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel className="text-xs text-muted-foreground">
+                    <AdminMessage id={"Scope"} />
+                  </DropdownMenuLabel>
+                  <DropdownMenuItem
+                    onClick={() => deployment.onSelect()}
+                    className="gap-2 py-2"
+                  >
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted">
+                      <HugeiconsIcon icon={Settings01Icon} className="size-4" />
+                    </span>
+                    <span className="grid min-w-0 flex-1 leading-tight">
+                      <span className="truncate text-sm">
+                        {deploymentLabel}
+                      </span>
+                      <span className="truncate text-xs text-muted-foreground">
+                        {deploymentDetail}
+                      </span>
+                    </span>
+                    {deploymentActive && (
+                      <HugeiconsIcon
+                        icon={Tick02Icon}
+                        className="ml-auto size-4 shrink-0 text-primary"
+                      />
+                    )}
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+              </>
+            )}
             <DropdownMenuGroup>
               <DropdownMenuLabel className="text-xs text-muted-foreground">
                 <AdminMessage id={"Merchants"} />
               </DropdownMenuLabel>
-              {merchants.map((item) => (
-                <DropdownMenuItem
-                  key={item.id}
-                  onClick={() => onMerchantChange?.(item)}
-                  className="gap-2 py-2"
-                >
-                  <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-[10px] font-semibold uppercase">
-                    {item.slug.slice(0, 2)}
-                  </span>
-                  <span className="grid min-w-0 flex-1 leading-tight">
-                    <span className="truncate text-sm">
-                      {item.display_name || item.slug}
+              {merchants.length > 0 ? (
+                merchants.map((item) => (
+                  <DropdownMenuItem
+                    key={item.id}
+                    onClick={() => onMerchantChange?.(item)}
+                    className="gap-2 py-2"
+                  >
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-[10px] font-semibold uppercase">
+                      {item.slug.slice(0, 2)}
                     </span>
-                    {item.role && (
-                      <span className="truncate text-xs text-muted-foreground capitalize">
-                        {item.role}
+                    <span className="grid min-w-0 flex-1 leading-tight">
+                      <span className="truncate text-sm">
+                        {item.display_name || item.slug}
                       </span>
+                      {item.role && (
+                        <span className="truncate text-xs text-muted-foreground capitalize">
+                          {item.role}
+                        </span>
+                      )}
+                    </span>
+                    {!deploymentActive && item.id === merchant?.id && (
+                      <HugeiconsIcon
+                        icon={Tick02Icon}
+                        className="ml-auto size-4 shrink-0 text-primary"
+                      />
                     )}
-                  </span>
-                  {item.id === merchant?.id && (
-                    <HugeiconsIcon
-                      icon={Tick02Icon}
-                      className="ml-auto size-4 shrink-0 text-primary"
-                    />
-                  )}
-                </DropdownMenuItem>
-              ))}
+                  </DropdownMenuItem>
+                ))
+              ) : (
+                <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                  <AdminMessage id={"No merchants yet"} />
+                </div>
+              )}
             </DropdownMenuGroup>
             {newMerchantHref && (
               <>

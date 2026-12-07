@@ -3,6 +3,10 @@ export const billingAdminMessages = {
   Account: "Account",
   "Account settings": "Account settings",
   Accounts: "Accounts",
+  "Server-wide": "Server-wide",
+  "No merchants yet": "No merchants yet",
+  "One-time only · recurring off (no deployment cranker configured)":
+    "One-time only · recurring off (no deployment cranker configured)",
   "Dark theme": "Dark theme",
   "Light theme": "Light theme",
   "Sign out": "Sign out",

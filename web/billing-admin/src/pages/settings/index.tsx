@@ -66,6 +66,7 @@ import {
   settingsTab,
   useMerchantConfig,
   useMerchantConfigEdits,
+  useSolanaRebillingArmed,
 } from "#orba/lib/capabilities"
 import { useConfigurationEdit } from "./configuration-edit"
 import {
@@ -79,6 +80,7 @@ import {
   pspSubtitle,
   railName,
   selfVaultedLabel,
+  solanaPspCapabilityHint,
   toneClass,
   vaultEnvironmentClass,
 } from "#orba/lib/psp-words"
@@ -542,6 +544,7 @@ export function PSPsTab() {
   const publicConfig = useQuery(adminQueries.config())
   const publicUrl = publicConfig.data?.public_url
   const edits = useMerchantConfigEdits()
+  const solanaRebillingArmed = useSolanaRebillingArmed()
   const error = psps.error ?? rails.error
   const pspsLoading =
     psps.isPending ||
@@ -673,6 +676,7 @@ export function PSPsTab() {
                   edits={edits}
                   publicUrl={publicUrl}
                   publicUrlLoading={publicConfig.isPending}
+                  solanaRebillingArmed={solanaRebillingArmed}
                 />
               ))}
             </TableBody>
@@ -721,6 +725,7 @@ export function PSPRow({
   edits,
   publicUrl,
   publicUrlLoading,
+  solanaRebillingArmed,
 }: {
   psp: PSP
   railDefinitions: RailDefinition[]
@@ -728,6 +733,7 @@ export function PSPRow({
   edits: boolean
   publicUrl?: string
   publicUrlLoading?: boolean
+  solanaRebillingArmed: boolean | undefined
 }) {
   const {
     toast,
@@ -753,6 +759,7 @@ export function PSPRow({
     new Date(psp.webhook_overlap_expires_at).getTime() > now
   const status = pspStatus(psp)
   const account = pspAccount(psp)
+  const solanaHint = solanaPspCapabilityHint(psp, solanaRebillingArmed)
   // New payments on or off: off, its subscriptions still renew, and refunds
   // and webhooks still work. Turning one off asks first.
   const setNewPayments = async (on: boolean) => {
@@ -868,6 +875,14 @@ export function PSPRow({
               {adminText(
                 cardStorageLabel(psp.rail, psp.card_vault, vaultKinds)
               )}
+            </span>
+          )}
+          {solanaHint && (
+            <span
+              className="mt-0.5 block text-xs whitespace-normal text-muted-foreground"
+              data-testid="psp-solana-capability"
+            >
+              <AdminMessage id={solanaHint} />
             </span>
           )}
         </div>
