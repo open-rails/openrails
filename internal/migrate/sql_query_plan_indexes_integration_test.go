@@ -5,20 +5,16 @@ package migrate
 import (
 	"context"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
-
-	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
 )
 
 func testMigrationPostgres(t *testing.T) *pgxpool.Pool {
@@ -36,71 +32,25 @@ func testMigrationPostgres(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-func chainUpTo(t *testing.T, maxPrefix string) fs.FS {
-	t.Helper()
-	names, err := fs.Glob(postgresmigrations.FS, "*.up.sql")
-	require.NoError(t, err)
-	out := fstest.MapFS{}
-	for _, name := range names {
-		if name <= maxPrefix {
-			body, err := fs.ReadFile(postgresmigrations.FS, name)
-			require.NoError(t, err)
-			out[name] = &fstest.MapFile{Data: body}
-		}
-	}
-	require.NotEmpty(t, out)
-	return out
-}
-
-func TestSQLQueryPlanIndexesUpgradeAndPlans(t *testing.T) {
+func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 	pool := testMigrationPostgres(t)
 	ctx := t.Context()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-	upgraded := "mig0022_up_" + suffix
-	fresh := "mig0022_fr_" + suffix
+	upgraded := "mig_plan_" + suffix
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		for _, s := range []string{upgraded, fresh} {
-			_, _ = pool.Exec(cleanup, "DROP SCHEMA IF EXISTS "+pgx.Identifier{s}.Sanitize()+" CASCADE")
-		}
+		_, _ = pool.Exec(cleanup, "DROP SCHEMA IF EXISTS "+pgx.Identifier{upgraded}.Sanitize()+" CASCADE")
 	})
 
-	// 1. Install 0001..0021, then upgrade in place to 0022 and verify parity with a fresh install.
-	pre0022 := chainUpTo(t, "0021_zzzz")
-	require.NoError(t, Apply(ctx, pool, Options{Schema: upgraded, Chain: pre0022, Logger: logger}))
+	// 1. Apply the squashed baseline into a fresh schema and validate the ledger.
 	require.NoError(t, Apply(ctx, pool, Options{Schema: upgraded, Logger: logger}))
 	require.NoError(t, Validate(ctx, pool, Options{Schema: upgraded, Logger: logger}))
-	require.NoError(t, Apply(ctx, pool, Options{Schema: fresh, Logger: logger}))
 
-	// Verify index catalog parity between an in-place upgrade (0001..0021 -> 0022) and a fresh install.
-	listIndexes := func(schema string) []string {
-		t.Helper()
-		rows, err := pool.Query(ctx, `
-			SELECT c.relname || ':' || pg_get_indexdef(x.indexrelid)
-			FROM pg_index x
-			JOIN pg_class c ON c.oid = x.indrelid
-			JOIN pg_class i ON i.oid = x.indexrelid
-			JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname = $1 AND NOT c.relispartition
-			ORDER BY c.relname, i.relname`, schema)
-		require.NoError(t, err)
-		defer rows.Close()
-		var out []string
-		for rows.Next() {
-			var line string
-			require.NoError(t, rows.Scan(&line))
-			out = append(out, strings.ReplaceAll(line, schema+".", "billing."))
-		}
-		require.NoError(t, rows.Err())
-		return out
-	}
-	require.Equal(t, listIndexes(fresh), listIndexes(upgraded), "upgrading 0001..0021 -> 0022 must produce identical indexes to a fresh install")
-
-	// 2. Verify every index created or upgraded by 0022 exists, is valid, and is ready,
-	//    and that retired psp_reads_due_idx was dropped.
+	// 2. Verify every query-plan index exists, is valid, and is ready,
+	//    and that retired psp_reads_due_idx is absent.
 	var retiredCount int
 	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT count(*)
