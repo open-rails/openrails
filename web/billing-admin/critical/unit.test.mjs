@@ -57,6 +57,11 @@ let AREA_FILL_OPACITY
 let MetricTooltip
 let ChartContainer
 let ChartLegendContent
+let PSPWebhookSetup
+let NMI_WEBHOOK_EVENTS
+let buildPSPWebhookUrl
+let webhookPublicUrlIssue
+let PSPCredentialInputs
 
 before(async () => {
   ssr = await createServer({
@@ -110,6 +115,15 @@ before(async () => {
   ))
   ;({ ChartContainer, ChartLegendContent } = await ssr.ssrLoadModule(
     "/src/components/ui/chart.tsx"
+  ))
+  ;({
+    PSPWebhookSetup,
+    NMI_WEBHOOK_EVENTS,
+    buildPSPWebhookUrl,
+    webhookPublicUrlIssue,
+  } = await ssr.ssrLoadModule("/src/pages/settings/psp-webhook-setup.tsx"))
+  ;({ PSPCredentialInputs } = await ssr.ssrLoadModule(
+    "/src/pages/settings/index.tsx"
   ))
 })
 
@@ -1361,5 +1375,294 @@ describe("billing-admin unit checks (browser-free)", () => {
       }
     )
     assert.ok(emptyPlansHtml.includes("No staged subscription names a plan."))
+  })
+
+  it("renders copyable per-rail PSP Webhook URLs, NMI 14 events, and localhost/unset public_url warnings", () => {
+    const nmiHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "nmi",
+        publicUrl: "https://billing.example.com/",
+        account: { gateway_id: "gw_579145" },
+      })
+    )
+    assert.ok(nmiHtml.includes("POST"))
+    assert.ok(
+      nmiHtml.includes("https://billing.example.com/v1/webhooks/nmi/gw_579145")
+    )
+    assert.ok(nmiHtml.includes(">Copy<"))
+    assert.equal(
+      nmiHtml.includes('data-testid="psp-webhook-url-warning"'),
+      false,
+      "valid HTTPS public_url must not show a warning"
+    )
+    assert.equal(NMI_WEBHOOK_EVENTS.length, 14)
+    for (const eventType of NMI_WEBHOOK_EVENTS) {
+      assert.ok(
+        nmiHtml.includes(eventType),
+        `NMI setup must list required event ${eventType}`
+      )
+    }
+
+    const nmiPlaceholderHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "nmi",
+        publicUrl: "https://billing.example.com",
+        account: {},
+      })
+    )
+    assert.ok(
+      nmiPlaceholderHtml.includes(
+        "https://billing.example.com/v1/webhooks/nmi/&lt;gateway_id&gt;"
+      )
+    )
+
+    const ccbillHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "ccbill",
+        publicUrl: "https://billing.example.com",
+        account: { client_accnum: "945280", client_subacc: "0000" },
+      })
+    )
+    assert.ok(
+      ccbillHtml.includes(
+        "https://billing.example.com/v1/webhooks/ccbill/945280-0000/&lt;webhook-token&gt;"
+      )
+    )
+
+    const stripeHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "stripe",
+        publicUrl: "https://billing.example.com",
+        account: { account_id: "acct_123" },
+      })
+    )
+    assert.ok(
+      stripeHtml.includes(
+        "https://billing.example.com/v1/webhooks/stripe/acct_123"
+      )
+    )
+    assert.ok(stripeHtml.includes("Vault mode"))
+
+    const solanaHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "solana",
+        publicUrl: "https://billing.example.com",
+        account: {},
+      })
+    )
+    assert.equal(solanaHtml, "", "Solana has no inbound HTTP webhook URL")
+
+    const unsetHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "nmi",
+        publicUrl: undefined,
+        account: { gateway_id: "gw_1" },
+      })
+    )
+    assert.ok(unsetHtml.includes("{public_url}/v1/webhooks/nmi/gw_1"))
+    assert.ok(unsetHtml.includes('data-warning-kind="unset"'))
+
+    // While /v1/config is still pending, do not flash the unset warning.
+    const loadingHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "nmi",
+        publicUrl: undefined,
+        publicUrlLoading: true,
+        account: { gateway_id: "gw_1" },
+      })
+    )
+    assert.equal(
+      loadingHtml.includes('data-testid="psp-webhook-url-warning"'),
+      false,
+      "unset warning must not flash while publicConfig is pending"
+    )
+
+    for (const loopback of [
+      "http://localhost:8080",
+      "http://127.0.0.1:8080",
+      "http://[::1]:8080",
+      "http://[::]:8080",
+      "http://[::ffff:127.0.0.1]:8080",
+      "http://[::ffff:7f00:1]:8080",
+    ]) {
+      assert.equal(webhookPublicUrlIssue(loopback)?.kind, "loopback")
+      const html = renderToStaticMarkup(
+        React.createElement(PSPWebhookSetup, {
+          rail: "nmi",
+          publicUrl: loopback,
+          account: { gateway_id: "gw_1" },
+        })
+      )
+      assert.ok(
+        html.includes('data-warning-kind="loopback"'),
+        `expected loopback warning for ${loopback}`
+      )
+    }
+
+    // Reject URLs with userinfo, query strings, fragments, or non-http(s) schemes and never echo them.
+    for (const badUrl of [
+      "https://user:pass@billing.example.com",
+      "https://billing.example.com?api_key=secret",
+      "https://billing.example.com#secret",
+      "postgres://app:pass@db.example.com/openrails",
+    ]) {
+      assert.equal(webhookPublicUrlIssue(badUrl)?.kind, "invalid")
+      const built = buildPSPWebhookUrl("nmi", badUrl, { gateway_id: "gw_1" })
+      assert.equal(built, "{public_url}/v1/webhooks/nmi/gw_1")
+    }
+
+    // Encode account path segments while keeping fallback placeholders unencoded.
+    assert.equal(
+      buildPSPWebhookUrl("nmi", "https://billing.example.com", {
+        gateway_id: "gw/1?x=2",
+      }),
+      "https://billing.example.com/v1/webhooks/nmi/gw%2F1%3Fx%3D2"
+    )
+    assert.equal(
+      buildPSPWebhookUrl("ccbill", "https://billing.example.com", {
+        client_accnum: "945/280",
+        client_subacc: "00 00",
+      }),
+      "https://billing.example.com/v1/webhooks/ccbill/945%2F280-00%2000/<webhook-token>"
+    )
+    assert.equal(
+      buildPSPWebhookUrl("stripe", "https://billing.example.com", {
+        account_id: "acct_1/2",
+      }),
+      "https://billing.example.com/v1/webhooks/stripe/acct_1%2F2"
+    )
+
+    assert.equal(
+      webhookPublicUrlIssue("http://billing.example.com")?.kind,
+      "insecure"
+    )
+    assert.equal(webhookPublicUrlIssue("https://billing.example.com"), null)
+  })
+
+  it("renders a single Webhook signing secret input with zero previous-secret inputs and read-only overlap status", () => {
+    const addHtml = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "pv-credential",
+        credentialKeys: [
+          "security_key",
+          "webhook_signing_secret",
+          "webhook_signing_secret_previous",
+        ],
+        values: {},
+        onChange: () => {},
+      })
+    )
+    assert.ok(addHtml.includes('name="webhook_signing_secret"'))
+    assert.ok(addHtml.includes("Webhook signing secret"))
+    assert.equal(
+      addHtml.includes("webhook_signing_secret_previous"),
+      false,
+      "Add PSP must never render webhook_signing_secret_previous input"
+    )
+    assert.equal(
+      addHtml.includes("previous"),
+      false,
+      "Add PSP must not render previous secret label"
+    )
+
+    const futureExpiry = new Date(
+      Date.now() + 12 * 60 * 60 * 1000
+    ).toISOString()
+    const editActiveOverlapHtml = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "edit-psp-1",
+        credentialKeys: [
+          "secret_key",
+          "webhook_signing_secret",
+          "webhook_signing_secret_previous",
+        ],
+        existing: {
+          secret_key: { configured: true, required: true, validated_at: null },
+          webhook_signing_secret: {
+            configured: true,
+            required: true,
+            validated_at: null,
+          },
+        },
+        webhookOverlapExpiresAt: futureExpiry,
+        values: {},
+        onChange: () => {},
+        showNeverShownNote: true,
+      })
+    )
+    assert.equal(
+      (editActiveOverlapHtml.match(/name="webhook_signing_secret"/g) ?? [])
+        .length,
+      1,
+      "Edit PSP must render exactly one webhook_signing_secret input"
+    )
+    assert.equal(
+      editActiveOverlapHtml.includes("webhook_signing_secret_previous"),
+      false,
+      "Edit PSP must never render webhook_signing_secret_previous input"
+    )
+    assert.ok(
+      editActiveOverlapHtml.includes('data-testid="psp-webhook-overlap-status"')
+    )
+    assert.ok(
+      editActiveOverlapHtml.includes(
+        "The previous webhook secret is still accepted until "
+      )
+    )
+
+    const pastExpiry = new Date(Date.now() - 60 * 1000).toISOString()
+    const editExpiredOverlapHtml = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "edit-psp-2",
+        credentialKeys: ["webhook_signing_secret"],
+        existing: {
+          webhook_signing_secret: {
+            configured: true,
+            required: true,
+            validated_at: null,
+          },
+        },
+        webhookOverlapExpiresAt: pastExpiry,
+        values: {},
+        onChange: () => {},
+      })
+    )
+    assert.equal(
+      editExpiredOverlapHtml.includes(
+        'data-testid="psp-webhook-overlap-status"'
+      ),
+      false,
+      "expired overlap must not render active overlap status"
+    )
+
+    // CCBill webhook_token uses "token" wording and never renders webhook_token_previous.
+    const ccbillEditHtml = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "edit-psp-ccbill",
+        credentialKeys: ["salt", "webhook_token", "webhook_token_previous"],
+        existing: {
+          salt: { configured: true, required: true, validated_at: null },
+          webhook_token: {
+            configured: true,
+            required: false,
+            validated_at: null,
+          },
+        },
+        webhookOverlapExpiresAt: futureExpiry,
+        values: {},
+        onChange: () => {},
+      })
+    )
+    assert.equal(ccbillEditHtml.includes("webhook_token_previous"), false)
+    assert.ok(
+      ccbillEditHtml.includes(
+        "Replacing this token automatically keeps the previous one accepted for 24 hours."
+      )
+    )
+    assert.ok(
+      ccbillEditHtml.includes(
+        "The previous webhook token is still accepted until "
+      )
+    )
   })
 })

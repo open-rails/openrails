@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/open-rails/openrails/internal/merchants"
 )
 
 func nmiHeader(secret, nonce string, body []byte) string {
@@ -79,5 +81,36 @@ func TestDeliveryRefusals(t *testing.T) {
 	d, err := verifyDelivery(body, "secret", nmiHeader("secret", "n", body))
 	if err != nil || d.EventID != "evt_1" || d.EventType != "transaction.sale.success" {
 		t.Fatalf("verified %+v: %v", d, err)
+	}
+}
+
+func TestVerifyWithOverlap(t *testing.T) {
+	body := []byte(`{"event_id":"evt_overlap","event_type":"transaction.sale.success"}`)
+	sigCurrent := nmiHeader("nmi_new", "n1", body)
+	sigPrevious := nmiHeader("nmi_old", "n2", body)
+	sigUnknown := nmiHeader("nmi_other", "n3", body)
+
+	// During overlap: both current and previous verify and preserve the verifying key.
+	during := merchants.NMIWebhookSecrets{Current: "nmi_new", Previous: "nmi_old"}
+	got, err := verifyWithOverlap(body, during, sigCurrent)
+	if err != nil || got.key != "nmi_new" {
+		t.Fatalf("current during overlap: key=%q err=%v", got.key, err)
+	}
+	got, err = verifyWithOverlap(body, during, sigPrevious)
+	if err != nil || got.key != "nmi_old" {
+		t.Fatalf("previous during overlap: key=%q err=%v", got.key, err)
+	}
+	if _, err := verifyWithOverlap(body, during, sigUnknown); !errors.Is(err, errSignatureInvalid) {
+		t.Fatalf("unknown during overlap: err=%v, want %v", err, errSignatureInvalid)
+	}
+
+	// After overlap expires (Previous cleared by LoadNMIWebhookSecrets): previous is rejected.
+	after := merchants.NMIWebhookSecrets{Current: "nmi_new"}
+	if _, err := verifyWithOverlap(body, after, sigPrevious); !errors.Is(err, errSignatureInvalid) {
+		t.Fatalf("previous after overlap: err=%v, want %v", err, errSignatureInvalid)
+	}
+	got, err = verifyWithOverlap(body, after, sigCurrent)
+	if err != nil || got.key != "nmi_new" {
+		t.Fatalf("current after overlap: key=%q err=%v", got.key, err)
 	}
 }

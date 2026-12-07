@@ -53,6 +53,20 @@ func (r *Rail) CheckCandidate(ctx context.Context, req rails.WebhookRequest, can
 	if err != nil {
 		return rails.WebhookCheckResult{}, err
 	}
+	secrets := webhookSigningSecrets(creds)
+	if len(secrets) == 0 {
+		return rails.WebhookCheckResult{Err: errWebhookUnkeyed}, nil
+	}
+	verified, err := verifyDeliveryAny(req.Body, secrets, header)
+	return rails.WebhookCheckResult{
+		Verified: signedDelivery{delivery: verified, creds: creds},
+		Keyed:    true,
+		Mismatch: errors.Is(err, errSignatureInvalid),
+		Err:      err,
+	}, nil
+}
+
+func webhookSigningSecrets(creds merchants.StripeCredentials) []string {
 	var secrets []string
 	if s := strings.TrimSpace(creds.WebhookSigningSecret); s != "" {
 		secrets = append(secrets, s)
@@ -65,16 +79,7 @@ func (r *Rail) CheckCandidate(ctx context.Context, req rails.WebhookRequest, can
 	if s := strings.TrimSpace(creds.WebhookSigningPrevious); s != "" {
 		secrets = append(secrets, s)
 	}
-	if len(secrets) == 0 {
-		return rails.WebhookCheckResult{Err: errWebhookUnkeyed}, nil
-	}
-	verified, err := verifyDeliveryAny(req.Body, secrets, header)
-	return rails.WebhookCheckResult{
-		Verified: signedDelivery{delivery: verified, creds: creds},
-		Keyed:    true,
-		Mismatch: errors.Is(err, errSignatureInvalid),
-		Err:      err,
-	}, nil
+	return secrets
 }
 
 // TieBreak attributes a delivery verified by both live and test PSPs of the

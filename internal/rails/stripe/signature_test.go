@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/open-rails/openrails/internal/merchants"
 )
 
 func stripeHeader(secret string, at time.Time, body []byte) string {
@@ -51,5 +53,35 @@ func TestDeliveryRefuses(t *testing.T) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestWebhookSigningSecretsOverlap(t *testing.T) {
+	body := []byte(`{"id":"evt_overlap","type":"invoice.paid"}`)
+	now := time.Now()
+	sigCurrent := stripeHeader("whsec_new", now, body)
+	sigPrevious := stripeHeader("whsec_old", now, body)
+
+	// During overlap: both current and previous verify.
+	during := webhookSigningSecrets(merchants.StripeCredentials{
+		WebhookSigningSecret:   "whsec_new",
+		WebhookSigningPrevious: "whsec_old",
+	})
+	if _, err := verifyDeliveryAny(body, during, sigCurrent); err != nil {
+		t.Fatalf("current during overlap: %v", err)
+	}
+	if _, err := verifyDeliveryAny(body, during, sigPrevious); err != nil {
+		t.Fatalf("previous during overlap: %v", err)
+	}
+
+	// After overlap expires (WebhookSigningPrevious cleared by LoadStripeCredentialsForPSP): previous is rejected.
+	after := webhookSigningSecrets(merchants.StripeCredentials{
+		WebhookSigningSecret: "whsec_new",
+	})
+	if _, err := verifyDeliveryAny(body, after, sigPrevious); !errors.Is(err, errSignatureInvalid) {
+		t.Fatalf("previous after overlap: err=%v, want %v", err, errSignatureInvalid)
+	}
+	if _, err := verifyDeliveryAny(body, after, sigCurrent); err != nil {
+		t.Fatalf("current after overlap: %v", err)
 	}
 }
