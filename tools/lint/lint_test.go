@@ -44,6 +44,12 @@ func TestAnalyzers(t *testing.T) {
 			root + "critical/adaptercheck",
 		}},
 		{boundary, []string{root + "internal/boundary"}},
+		{networkboundary, []string{
+			root + "network",
+			root + "network/badnet",
+			root + "internal/netbridge",
+			root + "internal/modules/netcheck",
+		}},
 		{thinclient, []string{"github.com/open-rails/openrails"}},
 		{directive, []string{root + "internal/marks"}},
 	} {
