@@ -522,6 +522,32 @@ func (c *NMIClient) sendQueryRequest(ctx context.Context, data url.Values) (stri
 
 var errQueryRateLimited = errors.New("query rate limited")
 
+type queryHTTPStatusError struct {
+	Status int
+}
+
+func (e *queryHTTPStatusError) Error() string {
+	return fmt.Sprintf("unexpected status code: %d", e.Status)
+}
+
+func isPermanentPostureRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrCredentialsRejected) {
+		return true
+	}
+	var qErr *queryHTTPStatusError
+	if errors.As(err, &qErr) {
+		return qErr.Status >= 400 && qErr.Status < 500 && qErr.Status != http.StatusRequestTimeout && qErr.Status != http.StatusTooManyRequests
+	}
+	var v5Err *V5Error
+	if errors.As(err, &v5Err) {
+		return v5Err.Status >= 400 && v5Err.Status < 500 && v5Err.Status != http.StatusRequestTimeout && v5Err.Status != http.StatusTooManyRequests
+	}
+	return false
+}
+
 func (c *NMIClient) queryOnce(ctx context.Context, pace *pacer, body string) (_ string, _ http.Header, err error) {
 	release, err := pace.admit(ctx, false)
 	if err != nil {
@@ -556,7 +582,7 @@ func (c *NMIClient) queryOnce(ctx context.Context, pace *pacer, body string) (_ 
 		return "", nil, fmt.Errorf("unexpected status code: %d: %w", resp.StatusCode, transient.ErrUnavailable)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+		return "", nil, &queryHTTPStatusError{Status: resp.StatusCode}
 	}
 
 	raw, err := readBounded(resp.Body, maxQueryResponse)

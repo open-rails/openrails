@@ -2,9 +2,10 @@ package riverjobs
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
@@ -26,7 +27,10 @@ type ContactErasureWorker struct {
 
 func (w *ContactErasureWorker) Work(ctx context.Context, job *river.Job[destructive.DrainErasuresArgs]) error {
 	if w.Eraser.DB == nil || w.Eraser.Admissions == nil {
-		return fmt.Errorf("contact erasure worker is not wired")
+		return river.JobCancel(errors.New("contact erasure worker is not wired"))
+	}
+	if job == nil || job.Args.MerchantID == uuid.Nil {
+		return river.JobCancel(errors.New("contact erasure: merchant_id is required"))
 	}
 	waiting, held, err := w.Eraser.Drain(ctx, billing.MerchantID(job.Args.MerchantID))
 	if err != nil {

@@ -71,12 +71,22 @@ func (h *StripeResumeHandler) Execute(ctx context.Context, intent gen.BillingAct
 	}
 	rec, err := h.probe(ctx, key, psid)
 	if err != nil {
+		if errors.Is(err, stripeapi.ErrKeyRefused) {
+			if intent.Attempts >= stripeCancelDenialMaxAttempts {
+				return intents.Terminal("stripe read before resume refused credentials after bounded retries: " + err.Error())
+			}
+			return intents.Retryable("stripe read before resume refused credentials: " + err.Error())
+		}
 		return intents.Retryable("stripe read before resume failed: " + err.Error())
 	}
 	if outcome, settled := stripeResumeSettled(psid, rec); settled {
 		return outcome
 	}
 	status, _, msg, err := h.write(ctx, key, http.MethodPost, psid, url.Values{"cancel_at_period_end": {"false"}}, intent.IdempotencyKey+":resume")
+	return h.classifyResumeWrite(ctx, intent, key, psid, status, msg, err)
+}
+
+func (h *StripeResumeHandler) classifyResumeWrite(ctx context.Context, intent gen.BillingAction, key, psid string, status int, msg string, err error) intents.Outcome {
 	switch {
 	case errors.Is(err, stripeapi.ErrProviderReadOnly):
 		return intents.ParkedBeforeEffect("stripe provider writes blocked (readonly write posture)")
@@ -93,6 +103,19 @@ func (h *StripeResumeHandler) Execute(ctx context.Context, intent gen.BillingAct
 			return intents.Terminal(fmt.Sprintf("stripe refused the resume after bounded retries (%d): %s", status, msg))
 		}
 		return intents.Retryable(fmt.Sprintf("stripe refused the resume (%d): %s", status, msg))
+	case status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusConflict:
+		// A permanent 4xx refusal may reflect a concurrent state change (ended
+		// or already resumed); re-read once to settle. If the re-read itself
+		// fails, stay Ambiguous; only fail terminally once confirmed unsettled.
+		// HTTP 409 Conflict (idempotency_key_in_use) stays Ambiguous.
+		rec, perr := h.probe(ctx, key, psid)
+		if perr != nil {
+			return intents.Ambiguous(fmt.Sprintf("stripe resume answered %d; status check failed: %v", status, perr))
+		}
+		if outcome, settled := stripeResumeSettled(psid, rec); settled {
+			return outcome
+		}
+		return intents.Terminal(fmt.Sprintf("stripe refused the resume (%d): %s", status, msg))
 	default:
 		return intents.Ambiguous(fmt.Sprintf("stripe resume answered %d: %s", status, msg))
 	}

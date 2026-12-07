@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -27,7 +28,7 @@ import (
 type PSPReadsWorker struct {
 	WorkerDefaults[jobargs.PSPReadsArgs]
 	Verifier *reconcile.Verifier
-	// Rails tells a held NMI PSP.
+	// Rails tells a held PSP across any rail implementing WriteReadinessChecker.
 	Rails *rails.Registry
 }
 
@@ -36,6 +37,9 @@ func (PSPReadsWorker) Kind() string { return jobargs.KindPSPReads }
 func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[jobargs.PSPReadsArgs]) error {
 	if w.Verifier == nil {
 		return river.JobCancel(errors.New("psp reads: verifier not wired"))
+	}
+	if job == nil || job.Args.MerchantID == uuid.Nil || job.Args.PSPID == uuid.Nil {
+		return river.JobCancel(errors.New("psp reads: merchant_id and psp_id are required"))
 	}
 	mid, psp := billing.MerchantID(job.Args.MerchantID), job.Args.PSPID
 	workCtx, release, acquired, err := acquirePSPReadLock(ctx, w.Verifier.DB, mid, psp)
@@ -62,34 +66,7 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[jobargs.PSPRea
 		}
 		return river.JobSnooze(wait)
 	}
-	if checker, ok := rails.As[rails.WriteReadinessChecker](w.Rails, models.RailNMI); ok {
-		var held *psphold.Held
-		if err := w.Verifier.DB.RunInMerchantScope(workCtx, mid, "psp reads", func(ctx context.Context) error {
-			_, err := checker.CheckArmed(ctx, rails.PSPTarget{MerchantID: mid, ID: psp, Rail: models.RailNMI})
-			held, _ = psphold.As(err)
-			return nil
-		}); err != nil {
-			if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
-				logx.Or(w.Verifier.Log).WarnContext(ctx, "psp reads: advisory lock session lost; aborting run",
-					"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
-				return cause
-			}
-			return err
-		}
-		if held != nil {
-			psphold.Note(workCtx, w.Verifier.Log, held)
-			if err := w.Verifier.BlockReads(workCtx, holds.PSPCredentials(mid.UUID(), psp, held.Error())); err != nil {
-				if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
-					logx.Or(w.Verifier.Log).WarnContext(ctx, "psp reads: advisory lock session lost; aborting run",
-						"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
-					return cause
-				}
-				return err
-			}
-			return nil
-		}
-	}
-	wait, err := w.Verifier.ReadQueued(workCtx, mid, psp)
+	held, err := pspCredentialsHeld(workCtx, w.Verifier, w.Rails, mid, psp, "psp reads")
 	if err != nil {
 		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
 			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp reads: advisory lock session lost; aborting run",
@@ -98,10 +75,83 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[jobargs.PSPRea
 		}
 		return err
 	}
+	if held != nil {
+		psphold.Note(workCtx, w.Verifier.Log, held)
+		if err := w.Verifier.BlockReads(workCtx, holds.PSPCredentials(mid.UUID(), psp, held.Error())); err != nil {
+			if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
+				logx.Or(w.Verifier.Log).WarnContext(ctx, "psp reads: advisory lock session lost; aborting run",
+					"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
+				return cause
+			}
+			return err
+		}
+		return nil
+	}
+	wait, err := w.Verifier.ReadQueued(workCtx, mid, psp)
+	if err != nil {
+		if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
+			logx.Or(w.Verifier.Log).WarnContext(ctx, "psp reads: advisory lock session lost; aborting run",
+				"merchant_id", mid.UUID(), "psp_id", psp, logx.Err(cause))
+			return cause
+		}
+		return pspReadsErrorOutcome(err)
+	}
 	if wait == nil {
 		return nil
 	}
 	return sleep(*wait)
+}
+
+func pspReadsErrorOutcome(err error) error {
+	if reconcile.IsCredentialsRefused(err) {
+		return river.JobCancel(err)
+	}
+	return err
+}
+
+// pspCredentialsHeld checks whether psp is held for missing credentials across
+// any rail implementing rails.WriteReadinessChecker (NMI, Stripe, CCBill, etc.).
+func pspCredentialsHeld(ctx context.Context, v *reconcile.Verifier, reg *rails.Registry, mid billing.MerchantID, psp uuid.UUID, scopeName string) (*psphold.Held, error) {
+	if reg == nil || v == nil || v.DB == nil {
+		return nil, nil
+	}
+	var held *psphold.Held
+	err := v.DB.RunInMerchantScope(ctx, mid, scopeName, func(ctx context.Context) error {
+		held = checkPSPHeldInScope(ctx, v, reg, mid, psp)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+func checkPSPHeldInScope(ctx context.Context, v *reconcile.Verifier, reg *rails.Registry, mid billing.MerchantID, psp uuid.UUID) *psphold.Held {
+	if reg == nil {
+		return nil
+	}
+	if v != nil && v.Builder.Merchants != nil {
+		if scope, ok, err := v.Builder.Merchants.PSPScopeByID(ctx, mid, psp); err == nil && ok && scope.Rail != "" {
+			rail := models.Rail(scope.Rail)
+			if checker, ok := rails.As[rails.WriteReadinessChecker](reg, rail); ok {
+				_, err := checker.CheckArmed(ctx, rails.PSPTarget{MerchantID: mid, ID: psp, Rail: rail})
+				held, _ := psphold.As(err)
+				return held
+			}
+			return nil
+		}
+	}
+	for _, r := range reg.All() {
+		checker, ok := r.(rails.WriteReadinessChecker)
+		if !ok {
+			continue
+		}
+		_, err := checker.CheckArmed(ctx, rails.PSPTarget{MerchantID: mid, ID: psp, Rail: r.ID()})
+		if held, ok := psphold.As(err); ok {
+			return held
+		}
+	}
+	return nil
 }
 
 // pspJobs reports another job of job's kind for its merchant and PSP in

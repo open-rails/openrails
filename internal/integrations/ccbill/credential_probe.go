@@ -70,6 +70,10 @@ func (e *AuthLockoutError) Unwrap() error {
 // BackoffUntil reports when the login's auth-failure cooldown opens.
 func (e *AuthLockoutError) BackoffUntil() time.Time { return e.Until }
 
+// CredentialsRefused marks AuthLockoutError as a credentials refusal so
+// background workers record the refusal and stop instead of snoozing forever.
+func (e *AuthLockoutError) CredentialsRefused() bool { return true }
+
 // probeRefusals are the subscription-management answers that refuse the
 // login (CCBill API Guide, "Success and Error Codes").
 var probeRefusals = map[string]string{

@@ -16,6 +16,7 @@ import (
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -97,6 +98,12 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingAction
 	// Verify-then-execute: absent = success.
 	present, err := h.subscriptionPresent(ctx, client, psid)
 	if err != nil {
+		if errors.Is(err, nmiint.ErrCredentialsRejected) {
+			return nmiAuthDenialOutcome(intent.Attempts, "provider read before delete", err)
+		}
+		if isPermanentNMIV5Refusal(err) {
+			return intents.Terminal("provider read before delete refused permanently: " + err.Error())
+		}
 		return intents.Retryable("provider read before delete failed: " + err.Error())
 	}
 	if !present {
@@ -131,12 +138,35 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingAction
 		return intents.ParkedBeforeEffect(err.Error())
 	}
 	if err := client.DeleteRecurringSubscription(ctx, psid); err != nil {
-		if errors.Is(err, nmiint.ErrProviderReadOnly) {
+		switch {
+		case errors.Is(err, nmiint.ErrProviderReadOnly):
 			return intents.ParkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
+		case errors.Is(err, providerposture.ErrDisarmed):
+			return intents.UnprovenBeforeEffect(intent, "nmi delete held by posture gate: "+err.Error())
+		case errors.Is(err, nmiint.ErrCredentialsRejected):
+			return nmiAuthDenialOutcome(intent.Attempts, "delete_subscription", err)
+		case errors.Is(err, nmiint.ErrNotDispatched):
+			return intents.Retryable("delete_subscription not dispatched: " + err.Error())
+		case isPermanentNMIV5Refusal(err):
+			// Deterministic non-404 4xx refusal: re-read once to settle a race.
+			// If the re-read itself fails, stay Ambiguous so the verifier
+			// resolves it; only fail terminally once confirmed still present.
+			present, perr := h.subscriptionPresent(ctx, client, psid)
+			if perr != nil {
+				return intents.Ambiguous("delete_subscription refused; status check failed: " + perr.Error())
+			}
+			if !present {
+				if ferr := h.finalize(ctx, intent); ferr != nil {
+					return intents.Ambiguous("verified absent at provider, but local finalize failed: " + ferr.Error())
+				}
+				return intents.Succeeded(map[string]any{"verified_absent": true, "rail_subscription_id": psid})
+			}
+			return intents.Terminal("delete_subscription refused permanently by NMI: " + err.Error())
+		default:
+			// The delete request may or may not have reached NMI — never assume;
+			// the verifier resolves by reading.
+			return intents.Ambiguous("delete_subscription failed: " + err.Error())
 		}
-		// The delete request may or may not have reached NMI — never assume;
-		// the verifier resolves by reading.
-		return intents.Ambiguous("delete_subscription failed: " + err.Error())
 	}
 
 	if err := h.finalize(ctx, intent); err != nil {

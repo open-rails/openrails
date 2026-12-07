@@ -61,6 +61,9 @@ func (w *PSPCatchUpWorker) Work(ctx context.Context, job *river.Job[reconcile.Ca
 			return cause
 		}
 	}
+	if reconcile.IsCredentialsRefused(err) {
+		return river.JobCancel(err)
+	}
 	if until, ok := reconcile.BackoffUntil(err); ok {
 		return river.JobSnooze(max(time.Until(until), time.Second))
 	}

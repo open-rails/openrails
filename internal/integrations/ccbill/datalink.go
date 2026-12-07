@@ -236,14 +236,17 @@ func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, p
 			return c.recordAndWrapAuthFailure(ctx, authErr, false)
 		}
 
+		if resp.StatusCode != http.StatusRequestTimeout && !transient.Status(resp.StatusCode) {
+			resp.Body.Close()
+			c.log().WarnContext(ctx, "Non-retryable response from CCBill", "status_code", resp.StatusCode, "try", tries)
+			return fmt.Errorf("ccbill datalink: non-retryable status %d", resp.StatusCode)
+		}
+
 		c.log().Log(ctx, retryLevel, "Non-200 response from CCBill", "status_code", resp.StatusCode, "try", tries)
 
 		if tries == maxRetries {
 			resp.Body.Close()
-			if transient.Status(resp.StatusCode) {
-				return fmt.Errorf("failed after %d retries, last status: %d: %w", maxRetries, resp.StatusCode, transient.ErrUnavailable)
-			}
-			return fmt.Errorf("failed after %d retries, last status: %d", maxRetries, resp.StatusCode)
+			return fmt.Errorf("failed after %d retries, last status: %d: %w", maxRetries, resp.StatusCode, transient.ErrUnavailable)
 		}
 		resp.Body.Close()
 		if err := sleepWithContext(ctx, time.Duration(tries)*time.Second); err != nil {

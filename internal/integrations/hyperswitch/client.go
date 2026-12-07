@@ -18,11 +18,13 @@ import (
 )
 
 var (
-	ErrNotFound    = errors.New("hyperswitch resource not found")
-	ErrUnavailable = errors.New("hyperswitch request unavailable or unqualified")
-	ErrUnknown     = errors.New("hyperswitch mutation outcome unknown")
-	ErrBinding     = errors.New("hyperswitch resource binding mismatch")
-	ErrReadOnly    = errors.New("hyperswitch provider writes are disabled")
+	ErrNotFound          = errors.New("hyperswitch resource not found")
+	ErrUnavailable       = errors.New("hyperswitch request unavailable or unqualified")
+	ErrUnknown           = errors.New("hyperswitch mutation outcome unknown")
+	ErrBinding           = errors.New("hyperswitch resource binding mismatch")
+	ErrReadOnly          = errors.New("hyperswitch provider writes are disabled")
+	ErrRefused           = errors.New("hyperswitch request refused")
+	ErrCredentialRefused = errors.New("hyperswitch credentials refused")
 )
 
 // Secret is intentionally redacted from fmt/debug output. JSON decoding is
@@ -86,23 +88,35 @@ func (c *Client) call(ctx context.Context, method, path string, input, output an
 		return ErrNotFound
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		if method != http.MethodGet && response.StatusCode >= 500 {
+		if method != http.MethodGet && (response.StatusCode >= 500 || response.StatusCode == http.StatusRequestTimeout) {
 			return ErrUnknown
 		}
-		return ErrUnavailable
+		if response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500 {
+			return fmt.Errorf("%w: http %d", ErrUnavailable, response.StatusCode)
+		}
+		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("%w: http %d", ErrCredentialRefused, response.StatusCode)
+		}
+		return fmt.Errorf("%w: http %d", ErrRefused, response.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, 65537))
-	if err != nil || len(raw) > 65536 {
+	if err != nil {
 		if method != http.MethodGet {
 			return ErrUnknown
 		}
-		return ErrUnavailable
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	if len(raw) > 65536 {
+		if method != http.MethodGet {
+			return ErrUnknown
+		}
+		return fmt.Errorf("%w: response body too large", ErrBinding)
 	}
 	if err = json.Unmarshal(raw, output); err != nil {
 		if method != http.MethodGet {
 			return ErrUnknown
 		}
-		return ErrUnavailable
+		return fmt.Errorf("%w: decode response: %w", ErrBinding, err)
 	}
 	return nil
 }

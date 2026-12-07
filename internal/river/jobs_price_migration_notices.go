@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
@@ -22,7 +23,10 @@ type PriceMigrationNoticesWorker struct {
 
 func (w *PriceMigrationNoticesWorker) Work(ctx context.Context, job *river.Job[subscriptions.PriceMigrationNoticesArgs]) error {
 	if w.Migrations == nil {
-		return errors.New("price migration notices worker is not wired")
+		return river.JobCancel(errors.New("price migration notices worker is not wired"))
+	}
+	if job == nil || job.Args.MerchantID == uuid.Nil || job.Args.PriceMigrationID == uuid.Nil {
+		return river.JobCancel(errors.New("price migration notices: merchant_id and price_migration_id are required"))
 	}
 	ctx = merchant.WithID(ctx, billing.MerchantID(job.Args.MerchantID))
 	last, done, err := w.Migrations.Notify(ctx, billing.PriceMigrationID(job.Args.PriceMigrationID), job.Args.After)

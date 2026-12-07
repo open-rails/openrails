@@ -50,3 +50,44 @@ func TestWriteDisarmedFollowsTheTransportGate(t *testing.T) {
 		t.Fatalf("a key whose verdict refuses writes: %v", err)
 	}
 }
+
+type stubPostureTransport func(*http.Request) (*http.Response, error)
+
+func (f stubPostureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPostureCheckClassifiesPermanent4xxAsRefused(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		status int
+		want   providerposture.Verdict
+	}{
+		{status: http.StatusUnauthorized, want: providerposture.Refused},
+		{status: http.StatusForbidden, want: providerposture.Refused},
+		{status: http.StatusBadRequest, want: providerposture.Refused},
+		{status: http.StatusNotFound, want: providerposture.Refused},
+		{status: http.StatusUnprocessableEntity, want: providerposture.Refused},
+		{status: http.StatusRequestTimeout, want: providerposture.Unknown},
+		{status: http.StatusTooManyRequests, want: providerposture.Unknown},
+		{status: http.StatusInternalServerError, want: providerposture.Unknown},
+		{status: http.StatusServiceUnavailable, want: providerposture.Unknown},
+	}
+
+	for _, tc := range cases {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			check := PostureCheck(stubPostureTransport(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tc.status,
+					Header:     make(http.Header),
+					Body:       http.NoBody,
+				}, nil
+			}), "sk_live_testkey123456", "acct_123")
+			verdict, err := check(ctx)
+			if err == nil {
+				t.Fatalf("status %d: expected error, got nil", tc.status)
+			}
+			if verdict != tc.want {
+				t.Fatalf("status %d: verdict = %v, want %v (err=%v)", tc.status, verdict, tc.want, err)
+			}
+		})
+	}
+}

@@ -50,6 +50,10 @@ const Hold = time.Minute
 // back.
 var ErrReadOnly = errors.New("event notice: the merchant's writes are readonly")
 
+// ErrInvalidConfig marks a permanent misconfiguration (invalid destination URL,
+// unparseable signing secret, or invalid request URL) that retries cannot fix.
+var ErrInvalidConfig = errors.New("event notice: invalid configuration")
+
 // Args is a merchant's notice job.
 type Args struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
@@ -166,7 +170,7 @@ func destination(ctx context.Context, database *db.DB, mid billing.MerchantID) (
 		return nil, err
 	}
 	if err := config.ValidateEventNotices(dest); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	return dest, nil
 }
@@ -197,7 +201,7 @@ func NewClient() *http.Client {
 func post(ctx context.Context, client *http.Client, dest billing.EventNoticesConfig, mid billing.MerchantID, position int64, now time.Time) error {
 	secret, err := webhook.ParseSecret(dest.Secrets.SigningSecret)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	body, err := json.Marshal(billing.EventNotice{Type: billing.EventLogUpdated, Data: billing.EventNoticeData{MerchantID: mid, Position: position}})
 	if err != nil {
@@ -205,7 +209,7 @@ func post(ctx context.Context, client *http.Client, dest billing.EventNoticesCon
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dest.URL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	webhook.Sign(req.Header, secret, MessageID(mid, position), now, body)
