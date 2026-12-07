@@ -22,6 +22,7 @@ migration 0018_usage_corrections.up.sql sha256:573c8dd0d8c38fa6b5ab01e228e241d65
 migration 0019_usage_rating.up.sql sha256:617029ec5083cb41e2b011e1d71e9dadde2dffcf14f23687974035d20183e69f
 migration 0020_subscription_items.up.sql sha256:4758e8b3ba73cbff1e0dea5c3ab1df468259e5395573de959fe00bcad79defe3
 migration 0021_retire_rebills_held.up.sql sha256:61a5566e44e810ac445dbb3f44a49047e8accd36a61d956c793fd1ac9210b2e5
+migration 0022_sql_query_plan_indexes.up.sql sha256:9ffe33bfd57b3c446f12d33cf4abb6892f437683f0be81da417f9151d02beced
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -108,6 +109,7 @@ table billing.actions
   index CREATE INDEX actions_invoice_id_idx ON billing.actions USING btree (merchant_id, invoice_id) WHERE (invoice_id IS NOT NULL)
   index CREATE INDEX actions_irreversible_idx ON billing.actions USING btree (updated_at, merchant_id) WHERE ((destructive_action_id IS NULL) AND irreversible)
   index CREATE INDEX actions_live_stuck_idx ON billing.actions USING btree (merchant_id, ( CASE WHEN ((status = 'pending'::text) AND (last_failure_reason IS NULL)) THEN next_attempt_at ELSE created_at END)) WHERE (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'failed_retryable'::text, 'unknown_needs_verify'::text]))
+  index CREATE INDEX actions_merchant_created_at_id_idx ON billing.actions USING btree (merchant_id, created_at DESC, id)
   index CREATE INDEX actions_merchant_updated_at_idx ON billing.actions USING btree (merchant_id, updated_at DESC)
   index CREATE INDEX actions_native_vault_delete_idx ON billing.actions USING btree (merchant_id, psp_id, ((payload ->> 'rail_customer_ref'::text))) WHERE ((intent_type = 'method_delete'::text) AND (psp_id IS NOT NULL))
   index CREATE INDEX actions_next_attempt_at_idx ON billing.actions USING btree (next_attempt_at) WHERE (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'failed_retryable'::text, 'unknown_needs_verify'::text]))
@@ -711,6 +713,7 @@ table billing.customers
   constraint customers_tax_id_value_check CHECK (((btrim(tax_id_value) = tax_id_value) AND ((octet_length(tax_id_value) >= 1) AND (octet_length(tax_id_value) <= 128))))
   constraint customers_usage_suspension_check CHECK (((usage_suspended_at IS NULL) = (usage_suspension_reason IS NULL)))
   constraint customers_usage_suspension_reason_check CHECK ((usage_suspension_reason <> ''::text))
+  index CREATE INDEX customers_created_at_id_idx ON billing.customers USING btree (merchant_id, created_at DESC, id DESC)
   index CREATE INDEX customers_id_idx ON billing.customers USING btree (id, merchant_id)
   index CREATE UNIQUE INDEX customers_key_key ON billing.customers USING btree (merchant_id, key)
   index CREATE UNIQUE INDEX customers_pkey ON billing.customers USING btree (merchant_id, id)
@@ -838,6 +841,7 @@ table billing.discount_redemptions
   constraint discount_redemptions_target_check CHECK (((checkout_session_id IS NOT NULL) OR (invoice_id IS NOT NULL)))
   index CREATE UNIQUE INDEX discount_redemptions_active_checkout_key ON billing.discount_redemptions USING btree (merchant_id, checkout_session_id) WHERE ((checkout_session_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
   index CREATE UNIQUE INDEX discount_redemptions_active_invoice_key ON billing.discount_redemptions USING btree (merchant_id, invoice_id) WHERE ((invoice_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
+  index CREATE INDEX discount_redemptions_checkout_session_idx ON billing.discount_redemptions USING btree (merchant_id, checkout_session_id) WHERE (checkout_session_id IS NOT NULL)
   index CREATE INDEX discount_redemptions_code_customer_live_idx ON billing.discount_redemptions USING btree (merchant_id, discount_code_id, customer_id) WHERE ((discount_code_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
   index CREATE INDEX discount_redemptions_code_live_idx ON billing.discount_redemptions USING btree (merchant_id, discount_code_id) WHERE ((discount_code_id IS NOT NULL) AND (status = ANY (ARRAY['reserved'::text, 'redeemed'::text])))
   index CREATE INDEX discount_redemptions_discount_customer_live_idx ON billing.discount_redemptions USING btree (merchant_id, discount_id, customer_id) WHERE (status = ANY (ARRAY['reserved'::text, 'redeemed'::text]))
@@ -1072,13 +1076,18 @@ table billing.import_records
   constraint import_records_state_fields_check CHECK ( CASE state WHEN 'unmatched'::text THEN ((customer_id IS NULL) AND (object_id IS NULL)) WHEN 'linked'::text THEN ((customer_id IS NOT NULL) AND (object_id IS NULL)) WHEN 'conflict'::text THEN true WHEN 'blocked'::text THEN (object_id IS NULL) ELSE ((customer_id IS NOT NULL) AND (object_id IS NOT NULL)) END)
   constraint import_records_subscription_ref_check CHECK ((subscription_ref <> ''::text))
   index CREATE INDEX import_records_cause_idx ON billing.import_records USING btree (merchant_id, psp_id, state, reason) WHERE ((kind = 'subscription'::text) AND (state = ANY (ARRAY['unresolved'::text, 'conflict'::text])))
+  index CREATE INDEX import_records_customer_id_idx ON billing.import_records USING btree (merchant_id, customer_id) WHERE (customer_id IS NOT NULL)
+  index CREATE INDEX import_records_import_customer_idx ON billing.import_records USING btree (merchant_id, import_id, customer_id, kind, id) WHERE (customer_id IS NOT NULL)
   index CREATE INDEX import_records_import_kind_idx ON billing.import_records USING btree (merchant_id, import_id, kind, id)
   index CREATE INDEX import_records_import_state_idx ON billing.import_records USING btree (merchant_id, import_id, state, kind, id)
+  index CREATE INDEX import_records_manual_customer_id_idx ON billing.import_records USING btree (merchant_id, manual_customer_id) WHERE (manual_customer_id IS NOT NULL)
+  index CREATE INDEX import_records_manual_price_id_idx ON billing.import_records USING btree (merchant_id, manual_price_id) WHERE (manual_price_id IS NOT NULL)
   index CREATE INDEX import_records_object_id_idx ON billing.import_records USING btree (merchant_id, object_id) WHERE (object_id IS NOT NULL)
   index CREATE UNIQUE INDEX import_records_pkey ON billing.import_records USING btree (merchant_id, id)
   index CREATE INDEX import_records_plan_idx ON billing.import_records USING btree (merchant_id, psp_id, ((data ->> 'plan'::text))) WHERE (kind = 'subscription'::text)
-  index CREATE INDEX import_records_psp_read_idx ON billing.import_records USING btree (merchant_id, psp_id, state, updated_at) WHERE ((kind = 'subscription'::text) AND (state = ANY (ARRAY['awaiting_schedule'::text, 'awaiting_read'::text, 'read'::text, 'unresolved'::text])))
+  index CREATE INDEX import_records_psp_read_idx ON billing.import_records USING btree (merchant_id, psp_id, object_id) INCLUDE (state, updated_at) WHERE ((kind = 'subscription'::text) AND (state = ANY (ARRAY['awaiting_schedule'::text, 'awaiting_read'::text, 'read'::text, 'unresolved'::text])))
   index CREATE UNIQUE INDEX import_records_source_key ON billing.import_records USING btree (merchant_id, kind, source_id)
+  index CREATE INDEX import_records_unmatched_idx ON billing.import_records USING btree (merchant_id, id) WHERE ((customer_id IS NULL) AND (manual_customer_id IS NULL))
 
 table billing.imports
   column merchant_id uuid NOT NULL
@@ -1493,6 +1502,7 @@ table billing.invoices
   index CREATE INDEX invoices_usage_ends_idx ON billing.invoices USING btree (merchant_id, period_ends_at) WHERE ((origin = 'usage'::text) AND (status <> 'draft'::text) AND (reopens_payment_id IS NULL))
   index CREATE INDEX invoices_usage_open_idx ON billing.invoices USING btree (merchant_id, customer_id, currency, due_at) WHERE ((origin = 'usage'::text) AND (status = ANY (ARRAY['open'::text, 'uncollectible'::text])))
   index CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices USING btree (merchant_id, customer_id, currency, period_starts_at, period_ends_at) WHERE ((origin = 'usage'::text) AND (reopens_payment_id IS NULL))
+  index CREATE INDEX invoices_usage_voided_at_idx ON billing.invoices USING btree (merchant_id, voided_at) WHERE ((origin = 'usage'::text) AND (status = 'void'::text))
   trigger CREATE TRIGGER guard_finalized_invoice_facts BEFORE UPDATE ON billing.invoices FOR EACH ROW EXECUTE FUNCTION billing.guard_finalized_invoice_facts()
 
 table billing.maintenance_runs
@@ -1688,6 +1698,7 @@ table billing.mrr_log
   constraint mrr_log_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, customer_id, id) ON DELETE RESTRICT
   constraint mrr_log_subscription_item_id_fkey FOREIGN KEY (merchant_id, subscription_id, subscription_item_id) REFERENCES billing.subscription_items(merchant_id, subscription_id, id) ON DELETE RESTRICT
   index CREATE INDEX mrr_log_customer_id_idx ON billing.mrr_log USING btree (merchant_id, customer_id, occurred_at) INCLUDE (subscription_id, mrr) WHERE (kind = 'level'::text)
+  index CREATE INDEX mrr_log_imported_level_subscription_idx ON billing.mrr_log USING btree (merchant_id, subscription_id) WHERE ((kind = 'level'::text) AND (imported IS TRUE))
   index CREATE UNIQUE INDEX mrr_log_pkey ON billing.mrr_log USING btree (merchant_id, id)
   index CREATE INDEX mrr_log_subscription_id_idx ON billing.mrr_log USING btree (merchant_id, subscription_id, occurred_at, id) INCLUDE (subscription_item_id, customer_id, kind, change_id, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned, action, cancel_type, decided_at, ends_at, risk_reason)
   trigger CREATE TRIGGER immutable_mrr_log BEFORE DELETE OR UPDATE ON billing.mrr_log FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_log()
@@ -1726,6 +1737,7 @@ table billing.notifier_contacts
   constraint notifier_contacts_user_name_check CHECK (((user_name = btrim(user_name)) AND (user_name <> ''::text) AND (octet_length(user_name) <= 256)))
   index CREATE INDEX notifier_contacts_email_idx ON billing.notifier_contacts USING btree (merchant_id, lower(email)) WHERE (email IS NOT NULL)
   index CREATE UNIQUE INDEX notifier_contacts_pkey ON billing.notifier_contacts USING btree (merchant_id, customer_id)
+  index CREATE INDEX notifier_contacts_user_name_idx ON billing.notifier_contacts USING btree (merchant_id, lower(user_name)) WHERE (user_name IS NOT NULL)
 
 table billing.payment_attempts
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1809,6 +1821,7 @@ table billing.payment_attempts
   index CREATE INDEX payment_attempts_attempted_at_time_idx ON billing.payment_attempts USING btree (merchant_id, attempted_at)
   index CREATE INDEX payment_attempts_customer_id_purchase_target_attempted_at_idx ON billing.payment_attempts USING btree (merchant_id, customer_id, purchase_target, attempted_at) WHERE (purchase_target IS NOT NULL)
   index CREATE INDEX payment_attempts_invoice_id_attempted_at_idx ON billing.payment_attempts USING btree (merchant_id, invoice_id, attempted_at) WHERE (invoice_id IS NOT NULL)
+  index CREATE INDEX payment_attempts_merchant_renewal_due_at_idx ON billing.payment_attempts USING btree (merchant_id, renewal_due_at, subscription_id) WHERE (renewal_due_at IS NOT NULL)
   index CREATE INDEX payment_attempts_payment_id_idx ON billing.payment_attempts USING btree (merchant_id, payment_id) WHERE (payment_id IS NOT NULL)
   index CREATE INDEX payment_attempts_payment_method_id_idx ON billing.payment_attempts USING btree (merchant_id, payment_method_id) WHERE (payment_method_id IS NOT NULL)
   index CREATE UNIQUE INDEX payment_attempts_pkey ON billing.payment_attempts USING btree (merchant_id, id)
@@ -2012,15 +2025,19 @@ table billing.payments
   index CREATE UNIQUE INDEX payments_customer_id_currency_id_key ON billing.payments USING btree (merchant_id, customer_id, currency, id)
   index CREATE UNIQUE INDEX payments_customer_id_id_key ON billing.payments USING btree (merchant_id, customer_id, id)
   index CREATE INDEX payments_destructive_scale_idx ON billing.payments USING btree (merchant_id, customer_id, occurred_at) WHERE ((reversal_kind IS NULL) AND (amount > 0) AND (deleted_at IS NULL))
+  index CREATE INDEX payments_dispute_reversal_receivable_change_at_idx ON billing.payments USING btree (merchant_id, receivable_change_at) WHERE ((reversal_kind = 'dispute_reversal'::text) AND (receivable_change_at IS NOT NULL))
   index CREATE INDEX payments_invoice_id_idx ON billing.payments USING btree (merchant_id, invoice_id) WHERE (invoice_id IS NOT NULL)
   index CREATE INDEX payments_occurred_at_idx ON billing.payments USING btree (occurred_at)
   index CREATE INDEX payments_occurred_at_merchant_idx ON billing.payments USING btree (merchant_id, occurred_at)
+  index CREATE INDEX payments_overpayment_of_idx ON billing.payments USING btree (merchant_id, ((metadata ->> 'overpayment_of'::text))) WHERE ((refund_reason = 'overpayment'::text) AND (deleted_at IS NULL))
   index CREATE INDEX payments_payment_method_id_idx ON billing.payments USING btree (merchant_id, payment_method_id) WHERE (payment_method_id IS NOT NULL)
   index CREATE UNIQUE INDEX payments_pkey ON billing.payments USING btree (merchant_id, id)
   index CREATE INDEX payments_psp_id_idx ON billing.payments USING btree (merchant_id, psp_id) WHERE (psp_id IS NOT NULL)
   index CREATE UNIQUE INDEX payments_psp_id_transaction_id_key ON billing.payments USING btree (merchant_id, psp_id, transaction_id) WHERE ((psp_id IS NOT NULL) AND (deleted_at IS NULL))
+  index CREATE INDEX payments_psp_occurred_at_idx ON billing.payments USING btree (merchant_id, psp_id, occurred_at) WHERE ((psp_id IS NOT NULL) AND (deleted_at IS NULL))
   index CREATE INDEX payments_rail_transaction_id_idx ON billing.payments USING btree (merchant_id, rail, transaction_id)
   index CREATE INDEX payments_refunded_payment_id_idx ON billing.payments USING btree (merchant_id, refunded_payment_id) WHERE (refunded_payment_id IS NOT NULL)
+  index CREATE INDEX payments_reverses_payment_id_idx ON billing.payments USING btree (merchant_id, ((metadata ->> 'reverses_payment_id'::text))) WHERE (reversal_kind = 'dispute_reversal'::text)
   index CREATE INDEX payments_subscription_id_idx ON billing.payments USING btree (merchant_id, subscription_id) WHERE (subscription_id IS NOT NULL)
 
 table billing.price_migrations
@@ -2274,8 +2291,10 @@ table billing.psp_reads
   constraint psp_reads_reasons_check CHECK (((reasons <> '{}'::text[]) AND (reasons <@ ARRAY['import'::text, 'resolve_schedule'::text, 'requested'::text, 'roster'::text, 'unverified'::text])))
   constraint psp_reads_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE CASCADE
   index CREATE INDEX psp_reads_blocked_by_idx ON billing.psp_reads USING btree (blocked_by, merchant_id, psp_id) WHERE (blocked_by IS NOT NULL)
-  index CREATE INDEX psp_reads_due_idx ON billing.psp_reads USING btree (merchant_id, psp_id, due_at, subscription_id)
   index CREATE UNIQUE INDEX psp_reads_pkey ON billing.psp_reads USING btree (merchant_id, subscription_id)
+  index CREATE INDEX psp_reads_preparatory_due_idx ON billing.psp_reads USING btree (merchant_id, psp_id, due_at) WHERE (reasons <> '{unverified}'::text[])
+  index CREATE INDEX psp_reads_psp_id_idx ON billing.psp_reads USING btree (merchant_id, psp_id)
+  index CREATE INDEX psp_reads_unblocked_due_idx ON billing.psp_reads USING btree (merchant_id, psp_id, due_at, subscription_id) WHERE (blocked_by IS NULL)
   index CREATE INDEX psp_reads_verification_due_idx ON billing.psp_reads USING btree (due_at, merchant_id, psp_id) WHERE (('unverified'::text = ANY (reasons)) AND (blocked_by IS NULL))
 
 table billing.psp_refresh_watermarks
@@ -2532,9 +2551,11 @@ table billing.subscription_changes
   index CREATE UNIQUE INDEX subscription_changes_pkey ON billing.subscription_changes USING btree (merchant_id, id)
   index CREATE UNIQUE INDEX subscription_changes_price_migration_blocked_key ON billing.subscription_changes USING btree (merchant_id, price_migration_id, subscription_id) WHERE (kind = 'price_migration_blocked'::text)
   index CREATE INDEX subscription_changes_price_migration_id_idx ON billing.subscription_changes USING btree (merchant_id, price_migration_id, subscription_id) WHERE (price_migration_id IS NOT NULL)
+  index CREATE INDEX subscription_changes_renewal_missed_due_idx ON billing.subscription_changes USING btree (merchant_id, from_current_period_ends_at, subscription_id) WHERE (kind = 'renewal_missed'::text)
   index CREATE UNIQUE INDEX subscription_changes_renewal_missed_key ON billing.subscription_changes USING btree (merchant_id, subscription_id, from_current_period_ends_at) WHERE (kind = 'renewal_missed'::text)
   index CREATE INDEX subscription_changes_subscription_id_occurred_at_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id, occurred_at, id)
   index CREATE INDEX subscription_changes_terms_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id, to_due_at) WHERE (kind = 'terms'::text)
+  index CREATE INDEX subscription_changes_unverified_status_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id) WHERE ((kind = 'status'::text) AND (to_status = 'unverified'::text))
   trigger CREATE TRIGGER immutable_subscription_changes BEFORE UPDATE ON billing.subscription_changes FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
   trigger CREATE TRIGGER retained_subscription_changes BEFORE DELETE ON billing.subscription_changes FOR EACH ROW EXECUTE FUNCTION billing.guard_retention_delete('occurred_at', '761 days')
 
