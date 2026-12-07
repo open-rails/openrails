@@ -100,6 +100,18 @@ type PSPReader interface {
 	ChargeSchedules(ctx context.Context, charges []string) (map[string]string, error)
 }
 
+// A StreamingBootstrapReader pages a provider's live subscription roster
+// incrementally during a bootstrap run so matched preparatory reads settle
+// and commit page-by-page instead of waiting for the entire roster to buffer.
+type StreamingBootstrapReader interface {
+	// StreamBootstrap streams the provider's live subscription roster, calling
+	// onPage for each page with its provider subscription keys and a page-scoped
+	// PSPReader backed by that page's records. It returns handled=true when the
+	// full live roster was streamed to completion; handled=false with err=nil
+	// means the caller should proceed with normal batch reading.
+	StreamBootstrap(ctx context.Context, onPage func(railKeys []string, pageReader PSPReader) error) (handled bool, err error)
+}
+
 // PSPRead is what a provider holds of one subscription.
 type PSPRead struct {
 	// Terms is the provider's record of it, live or ended: its start, plan,
@@ -137,14 +149,19 @@ type PSPCard struct {
 // single-subscription prober reader for rails without a batch reader; nil when
 // the rail supports neither.
 func (v *Verifier) pspReader(provider Provider, armed MerchantPullClients, merchantID, psp uuid.UUID, bootstrap bool) PSPReader {
+	return v.pspReaderWith(provider, armed, merchantID, psp, bootstrap, false)
+}
+
+func (v *Verifier) pspReaderWith(provider Provider, armed MerchantPullClients, merchantID, psp uuid.UUID, bootstrap, reuseCachedRoster bool) PSPReader {
 	if rp, ok := rails.As[ReaderProvider](v.Builder.Rails, models.Rail(provider)); ok {
 		return rp.NewPSPReader(ReaderRequest{
-			Armed:      armed,
-			DB:         v.DB,
-			MerchantID: merchantID,
-			PSPID:      psp,
-			Bootstrap:  bootstrap,
-			Now:        v.Clock.Now,
+			Armed:             armed,
+			DB:                v.DB,
+			MerchantID:        merchantID,
+			PSPID:             psp,
+			Bootstrap:         bootstrap,
+			ReuseCachedRoster: reuseCachedRoster,
+			Now:               v.Clock.Now,
 		})
 	}
 	if prober := armed.Probers[provider]; prober != nil {
@@ -253,33 +270,159 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			// nothing, until their release wakes this job.
 			return v.blockReads(ctx, holds.PSPCredentials(mid.UUID(), psp, "its credentials are missing"))
 		}
+		// The drain that ends an import's reads walks the PSP's roster.
+		hadFull := len(full) > 0
+		imported := slices.ContainsFunc(full, func(r gen.ListDuePSPReadsRow) bool { return r.Imported })
 		// A run of many full reads is a bootstrap's: its reader may read the
 		// provider's rosters whole, once, rather than a record at a time.
-		reader := v.pspReader(provider, armed, mid.UUID(), psp, len(full) > bootstrapRows)
+		reader := v.pspReaderWith(provider, armed, mid.UUID(), psp, len(full) > bootstrapRows, imported)
 		if reader == nil {
 			v.Log.WarnContext(ctx, "psp reads: the PSP's rail has no reader; its rows wait", "psp_id", psp, "rail", provider)
 			at := now.Add(time.Hour)
 			next = &at
 			return nil
 		}
-		// The drain that ends an import's reads walks the PSP's roster.
-		imported := slices.ContainsFunc(full, func(r gen.ListDuePSPReadsRow) bool { return r.Imported })
 		lc := v.lifecycle()
 		var roster []RemoteSubscription
 		unread := false
-	groups:
-		for _, group := range []struct {
-			rows []gen.ListDuePSPReadsRow
-			mode readMode
-		}{{verify, readVerify}, {full, readFull}} {
-			for rows := group.rows; len(rows) > 0; {
-				n := min(len(rows), reader.Batch())
-				read, err := v.readBatch(ctx, lc, reader, provider, psp, rows[:n], now, group.mode)
+		// Decision reads (verify) run first so live verifications never wait on
+		// a large preparatory bootstrap.
+		for rows := verify; len(rows) > 0; {
+			n := min(len(rows), max(reader.Batch(), 1))
+			read, err := v.readBatch(ctx, lc, reader, provider, psp, rows[:n], now, readVerify)
+			if until, ok := BackoffUntil(err); ok {
+				// The provider's pacing holds the account: the run stops, its
+				// rows still due, and sleeps until it may read again.
+				backoff = &until
+				break
+			}
+			if errors.Is(err, ErrProviderUnread) {
+				// The provider could not be read: stop the pass rather than
+				// fail one batch after another, keeping any records already
+				// read by a partially settled batch.
+				roster = append(roster, read...)
+				unread = true
+				break
+			}
+			if err != nil {
+				return err
+			}
+			roster = append(roster, read...)
+			rows = rows[n:]
+		}
+		// Phase 1 (streaming bootstrap): when the reader supports incremental
+		// roster streaming, settle matched live preparatory rows page-by-page
+		// before falling back to batch reads for any remaining rows.
+		runFull := len(full) > 0
+		if !unread && backoff == nil && len(full) > 0 {
+			if streamer, ok := reader.(StreamingBootstrapReader); ok {
+				var (
+					streamed           int
+					streamImported     bool
+					streamBatchUnread  bool
+					streamBatchBackoff bool
+				)
+				handled, err := streamer.StreamBootstrap(ctx, func(railKeys []string, pageReader PSPReader) error {
+					if len(railKeys) == 0 {
+						return nil
+					}
+					matched, err := q.ListDuePSPReadsByRailRefs(ctx, gen.ListDuePSPReadsByRailRefsParams{
+						MerchantID: mid.UUID(),
+						PspID:      psp,
+						RailKeys:   railKeys,
+						Now:        now,
+					})
+					if err != nil {
+						return err
+					}
+					if len(matched) == 0 {
+						return nil
+					}
+					rows := make([]gen.ListDuePSPReadsRow, len(matched))
+					for i, m := range matched {
+						rows[i] = gen.ListDuePSPReadsRow{
+							SubscriptionID: m.SubscriptionID,
+							Attempts:       m.Attempts,
+							Imported:       m.Imported,
+							Preparatory:    m.Preparatory,
+						}
+						streamImported = streamImported || m.Imported
+					}
+					batchSize := pageReader.Batch()
+					if batchSize <= 0 {
+						batchSize = len(rows)
+					}
+					for len(rows) > 0 {
+						n := min(len(rows), batchSize)
+						read, err := v.readBatch(ctx, lc, pageReader, provider, psp, rows[:n], now, readFull)
+						if _, ok := BackoffUntil(err); ok {
+							streamBatchBackoff = true
+							return err
+						}
+						if errors.Is(err, ErrProviderUnread) {
+							roster = append(roster, read...)
+							streamBatchUnread = true
+							return err
+						}
+						if err != nil {
+							return err
+						}
+						roster = append(roster, read...)
+						streamed += n
+						rows = rows[n:]
+					}
+					return nil
+				})
+				imported = imported || streamImported
+				switch {
+				case err != nil:
+					if until, ok := BackoffUntil(err); ok {
+						if !streamBatchBackoff && isCredentialsRefused(err) {
+							recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+						}
+						backoff = &until
+						runFull = false
+					} else if errors.Is(err, ErrProviderUnread) {
+						if !streamBatchUnread {
+							recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+						}
+						unread = true
+						runFull = false
+					} else {
+						return err
+					}
+				case handled && streamed > 0:
+					// Phase 1 streamed the complete live roster and settled
+					// live rows incrementally; skip the stale full slice so
+					// remaining Phase 2 rows read fresh with the warm cache.
+					runFull = false
+				case !handled && streamed > 0:
+					// Mid-stream pagination fallback after settling some pages:
+					// refresh full so already-settled rows are not re-read.
+					refreshed, err := q.ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{MerchantID: mid.UUID(), PspID: psp, Now: now, RowLimit: pspReadsPerRun})
+					if err != nil {
+						return err
+					}
+					full = full[:0]
+					for _, row := range refreshed {
+						if row.Preparatory {
+							full = append(full, row)
+							imported = imported || row.Imported
+						}
+					}
+					runFull = len(full) > 0
+				}
+			}
+		}
+		if !unread && backoff == nil && runFull {
+			for rows := full; len(rows) > 0; {
+				n := min(len(rows), max(reader.Batch(), 1))
+				read, err := v.readBatch(ctx, lc, reader, provider, psp, rows[:n], now, readFull)
 				if until, ok := BackoffUntil(err); ok {
 					// The provider's pacing holds the account: the run stops, its
 					// rows still due, and sleeps until it may read again.
 					backoff = &until
-					break groups
+					break
 				}
 				if errors.Is(err, ErrProviderUnread) {
 					// The provider could not be read: stop the pass rather than
@@ -287,7 +430,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 					// read by a partially settled batch.
 					roster = append(roster, read...)
 					unread = true
-					break groups
+					break
 				}
 				if err != nil {
 					return err
@@ -296,9 +439,6 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 				rows = rows[n:]
 			}
 		}
-		if backoff != nil {
-			return nil
-		}
 		// Terms a read could not accept (its price disagrees) are each a
 		// finding of this pass over the PSP's unresolved schedules.
 		if len(roster) > 0 {
@@ -306,6 +446,9 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			if _, err := w.AcceptProviderSchedules(ctx, psp, &RemoteSnapshot{Provider: provider, FetchedAt: now, Subscriptions: roster}, false, nil); err != nil {
 				v.Log.WarnContext(ctx, "psp reads: provider schedules not accepted", "psp_id", psp, logx.Err(err))
 			}
+		}
+		if backoff != nil {
+			return nil
 		}
 		at, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
 		switch {
@@ -318,7 +461,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			next = unreadNextDue(next, v.Clock.Now())
 			return nil
 		}
-		if len(full) == 0 {
+		if !hadFull {
 			return nil
 		}
 		if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); !errors.Is(err, pgx.ErrNoRows) {

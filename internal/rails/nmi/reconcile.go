@@ -84,7 +84,15 @@ func (r *Rail) NewPSPReader(req reconcile.ReaderRequest) reconcile.PSPReader {
 	if client == nil {
 		return nil
 	}
-	return NewPSPReader(client, req.DB, &r.vaults, req.MerchantID, req.PSPID, req.Bootstrap, req.Now)
+	reader := NewPSPReader(client, req.DB, &r.vaults, req.MerchantID, req.PSPID, req.Bootstrap, req.Now)
+	if nmiR, ok := reader.(*nmiPSPReader); ok && !req.Bootstrap && req.ReuseCachedRoster && nmiR.rosterCache != nil {
+		if cached, warm := nmiR.rosterCache.cachedSubs(req.MerchantID, req.PSPID, nmiR.now()); warm {
+			nmiR.subs = func(context.Context) (map[string]nmiint.V5Subscription, error) {
+				return cached, nil
+			}
+		}
+	}
+	return reader
 }
 
 // StepHistory reads the PSP's next windows of NMI transaction history backward.
