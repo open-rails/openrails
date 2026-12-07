@@ -31,6 +31,7 @@ let ssr
 let areaOf
 let firstArea
 let billingNav
+let settingsTab
 let AdminConsole
 let AdminShell
 let solanaPspCapabilityHint
@@ -59,6 +60,8 @@ let connectionsRedirectTo
 let ImportDetailPage
 let ImportRecordsPage
 let ReadNowForm
+let SettingsPage
+let PSPSettingsPage
 let PSPsTab
 let PSPRow
 let buildUnarchivePSPRequest
@@ -91,6 +94,7 @@ before(async () => {
   ;({ areaOf } = await ssr.ssrLoadModule("/src/admin/billing-admin.tsx"))
   ;({ firstArea } = await ssr.ssrLoadModule("/src/admin/pages/dashboard/index.tsx"))
   ;({ billingNav } = await ssr.ssrLoadModule("/src/admin/navigation.tsx"))
+  ;({ settingsTab } = await ssr.ssrLoadModule("/src/admin/lib/capabilities.ts"))
   ;({ AdminConsole } = await ssr.ssrLoadModule("/src/admin/console.tsx"))
   ;({ AdminShell } = await ssr.ssrLoadModule("/src/admin/shell/admin-shell.tsx"))
   ;({ solanaPspCapabilityHint, SOLANA_ONE_TIME_ONLY_HINT } =
@@ -128,6 +132,8 @@ before(async () => {
   ))
   ;({ ReadNowForm } = await ssr.ssrLoadModule("/src/admin/pages/imports/shared.tsx"))
   ;({
+    SettingsPage,
+    PSPSettingsPage,
     PSPsTab,
     PSPRow,
     buildUnarchivePSPRequest,
@@ -1234,7 +1240,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       emptyConnectionsHtml.includes(
-        "No payment account yet: add one in Settings › PSPs."
+        "No payment account yet: add one in Settings › Payment providers."
       )
     )
     assert.ok(emptyConnectionsHtml.includes("No PSP has been pulled yet."))
@@ -1269,8 +1275,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
 
     // 3. Settings PSPsTab pending: never flashes "No PSPs configured.".
     const pendingPspsHtml = renderWithServices(React.createElement(PSPsTab), {
-      pathname: "/admin/billing/settings",
-      search: "?tab=psps",
+      pathname: "/admin/billing/settings/psps",
       access: { merchant_config: "update" },
     })
     assert.equal(
@@ -1282,8 +1287,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
 
     // Settings PSPsTab resolved empty: renders "No PSPs configured.".
     const emptyPspsHtml = renderWithServices(React.createElement(PSPsTab), {
-      pathname: "/admin/billing/settings",
-      search: "?tab=psps",
+      pathname: "/admin/billing/settings/psps",
       access: { merchant_config: "update" },
       seed: (qc, services) => {
         qc.setQueryData(services.adminQueries.psps().queryKey, { data: [] })
@@ -2496,7 +2500,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     }
 
     const html = renderWithServices(React.createElement(PSPsTab), {
-      pathname: "/admin/billing/settings",
+      pathname: "/admin/billing/settings/psps",
       access: { merchant_config: "update", metrics: true },
       seed: (qc, services) => {
         qc.setQueryData(services.adminQueries.config().queryKey, {
@@ -3747,5 +3751,137 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(dialogHtml.includes('value="avalara"'))
     assert.ok(dialogHtml.includes("Address line 2"))
     assert.ok(dialogHtml.includes("Suite 400"))
+  })
+
+  it("exposes dedicated /settings/psps sidebar item and route, removes psps from General settingsTab, and suppresses SettingsPage render during ?tab=psps redirect", () => {
+    const configNav = billingNav(
+      { ...emptyAccess, merchant_config: "read" },
+      "/admin/billing"
+    )
+    assert.deepEqual(configNav.settings.items, [
+      { title: "General", href: "/admin/billing/settings" },
+      { title: "Payment providers", href: "/admin/billing/settings/psps" },
+      { title: "Tax", href: "/admin/billing/settings/tax" },
+    ])
+
+    const noConfigNav = billingNav(
+      { ...emptyAccess, admin: "read" },
+      "/admin/billing"
+    )
+    assert.equal(noConfigNav.settings.items, undefined)
+
+    assert.ok(matchAdminRoute("/settings/psps"))
+    assert.deepEqual(
+      areaOf("/settings/psps", { ...emptyAccess, merchant_config: "read" }),
+      { name: "merchant configuration", allowed: true }
+    )
+    assert.deepEqual(
+      areaOf("/settings/psps", { ...emptyAccess, merchant_config: "update" }),
+      { name: "merchant configuration", allowed: true }
+    )
+    assert.deepEqual(
+      areaOf("/settings/psps", { ...emptyAccess, admin: "read" }),
+      { name: "merchant configuration", allowed: false }
+    )
+
+    assert.equal(settingsTab("psps", true), "merchant")
+    assert.equal(settingsTab("psps", false, ["custom"]), "custom")
+    assert.equal(settingsTab("usage", true, ["usage"]), "usage")
+
+    const redirectHtml = renderWithServices(React.createElement(SettingsPage), {
+      pathname: "/admin/billing/settings",
+      search: "?tab=psps",
+      access: { merchant_config: "update" },
+    })
+    assert.equal(redirectHtml, "")
+
+    const generalHtml = renderWithServices(React.createElement(SettingsPage), {
+      pathname: "/admin/billing/settings",
+      access: { merchant_config: "update", catalog: "read" },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.config().queryKey, {
+          usage: false,
+          capabilities: { features: { merchant_config_edits: true } },
+        })
+        qc.setQueryData(services.adminQueries.allProducts().queryKey, {
+          data: [],
+        })
+        qc.setQueryData(services.adminQueries.allUsageMeters().queryKey, {
+          data: [],
+        })
+        qc.setQueryData(
+          services.adminQueries.merchantConfiguration("Load settings").queryKey,
+          {
+            display_name: "Acme",
+            profile: {},
+            reprice_notice_window_days: 30,
+            revision: 1,
+          }
+        )
+      },
+    })
+    assert.ok(generalHtml.includes("Merchant profile"))
+    assert.equal(generalHtml.includes("No PSPs configured."), false)
+    assert.equal(generalHtml.includes('role="tab"'), false)
+
+    const generalWithUsageHtml = renderWithServices(
+      React.createElement(SettingsPage),
+      {
+        pathname: "/admin/billing/settings",
+        access: { merchant_config: "update" },
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.merchantConfiguration("Load settings")
+              .queryKey,
+            {
+              display_name: "Acme",
+              profile: {},
+              reprice_notice_window_days: 30,
+              revision: 1,
+            }
+          )
+        },
+      }
+    )
+    assert.ok(generalWithUsageHtml.includes("Merchant profile"))
+    assert.ok(generalWithUsageHtml.includes("Usage billing"))
+    assert.equal(generalWithUsageHtml.includes(">PSPs<"), false)
+
+    const pspPageAllowedHtml = renderWithServices(
+      React.createElement(PSPSettingsPage),
+      {
+        pathname: "/admin/billing/settings/psps",
+        access: { merchant_config: "update" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.psps().queryKey, { data: [] })
+          qc.setQueryData(services.adminQueries.rails().queryKey, [])
+          qc.setQueryData(services.adminQueries.cardVaults().queryKey, {
+            data: [],
+          })
+        },
+      }
+    )
+    assert.ok(pspPageAllowedHtml.includes("No PSPs configured."))
+    assert.ok(pspPageAllowedHtml.includes("Card vaults"))
+
+    const pspPageDeniedHtml = renderWithServices(
+      React.createElement(PSPSettingsPage),
+      {
+        pathname: "/admin/billing/settings/psps",
+        access: { admin: "read" },
+      }
+    )
+    assert.equal(pspPageDeniedHtml, "")
+
+    const consoleAllowedHtml = renderConsole("/admin/billing/settings/psps", {
+      merchant_config: "read",
+    })
+    assert.ok(consoleAllowedHtml.includes('href="/admin/billing/settings/psps"'))
+    assert.ok(consoleAllowedHtml.includes("Payment providers"))
+
+    const consoleDeniedHtml = renderConsole("/admin/billing/settings/psps", {
+      admin: "read",
+    })
+    assert.ok(consoleDeniedHtml.includes("merchant configuration"))
   })
 })

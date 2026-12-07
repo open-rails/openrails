@@ -154,10 +154,10 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
                 {PSP_SETTINGS_CAUSES.has(f.cause) ? (
                   <div className="mt-1">
                     <Link
-                      to="/settings?tab=psps"
+                      to="/settings/psps"
                       className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
                     >
-                      <AdminMessage id={"Settings › PSPs"} />
+                      <AdminMessage id={"Settings › Payment providers"} />
                     </Link>
                   </div>
                 ) : null}

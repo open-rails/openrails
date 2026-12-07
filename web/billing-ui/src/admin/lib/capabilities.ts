@@ -192,7 +192,7 @@ export function useDashboardLayout(): boolean {
 }
 
 // configTabs are the settings tabs that are the merchant's configuration.
-const configTabs = ["merchant", "psps"]
+const configTabs = ["merchant"]
 
 // settingsTab is the settings tab shown for the requested one: the first tab
 // when none is requested, the requested one is not shown, or the tabs are not

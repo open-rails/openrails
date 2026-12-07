@@ -631,10 +631,10 @@ function MetricsDashboard() {
           </Link>
           <AdminMessage id={" and connect a PSP in "} />
           <Link
-            to="/settings?tab=psps"
+            to="/settings/psps"
             className="underline underline-offset-2"
           >
-            <AdminMessage id={"Settings › PSPs"} />
+            <AdminMessage id={"Settings › Payment providers"} />
           </Link>
           <AdminMessage id={" to start taking payments."} />
         </p>

@@ -2,7 +2,7 @@ import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminContext } from "#orba/context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
-import { useSearchParams } from "#orba/router"
+import { Navigate, useSearchParams } from "#orba/router"
 
 import { useForm } from "@tanstack/react-form"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -110,6 +110,13 @@ const LINE_TAB =
   "h-8 flex-none px-0 after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary pointer-coarse:h-10"
 
 export function SettingsPage() {
+  const [params] = useSearchParams()
+  if (params.get("tab") === "psps")
+    return <Navigate to="/settings/psps" replace />
+  return <SettingsPageView />
+}
+
+function SettingsPageView() {
   // The tab lives in the URL so a settings page can be linked to, and so the
   // back button steps through tabs the way it looks like it should.
   const [params, setParams] = useSearchParams()
@@ -130,6 +137,8 @@ export function SettingsPage() {
       </p>
     )
 
+  const showTabs = usage || hosted.length > 0
+
   return (
     <Tabs
       value={tab}
@@ -141,41 +150,33 @@ export function SettingsPage() {
       }}
       className="flex flex-col gap-4"
     >
-      <div className="overflow-x-auto">
-        <TabsList
-          variant="line"
-          className="w-max min-w-full justify-start gap-6 rounded-none p-0"
-        >
-          {config && (
-            <TabsTrigger value="merchant" className={LINE_TAB}>
-              <AdminMessage id={"Merchant"} />
-            </TabsTrigger>
-          )}
-          {config && (
-            <TabsTrigger value="psps" className={LINE_TAB}>
-              <AdminMessage id={"PSPs"} />
-            </TabsTrigger>
-          )}
-          {usage && (
-            <TabsTrigger value="usage" className={LINE_TAB}>
-              <AdminMessage id={"Usage billing"} />
-            </TabsTrigger>
-          )}
-          {hosted.map((h) => (
-            <TabsTrigger key={h.value} value={h.value} className={LINE_TAB}>
-              {h.title}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-      </div>
+      {showTabs && (
+        <div className="overflow-x-auto">
+          <TabsList
+            variant="line"
+            className="w-max min-w-full justify-start gap-6 rounded-none p-0"
+          >
+            {config && (
+              <TabsTrigger value="merchant" className={LINE_TAB}>
+                <AdminMessage id={"Merchant"} />
+              </TabsTrigger>
+            )}
+            {usage && (
+              <TabsTrigger value="usage" className={LINE_TAB}>
+                <AdminMessage id={"Usage billing"} />
+              </TabsTrigger>
+            )}
+            {hosted.map((h) => (
+              <TabsTrigger key={h.value} value={h.value} className={LINE_TAB}>
+                {h.title}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+      )}
       {config && (
         <TabsContent value="merchant">
           <MerchantSettingsTab />
-        </TabsContent>
-      )}
-      {config && (
-        <TabsContent value="psps">
-          <PSPsTab />
         </TabsContent>
       )}
       {usage && (
@@ -190,6 +191,10 @@ export function SettingsPage() {
       ))}
     </Tabs>
   )
+}
+
+export function PSPSettingsPage() {
+  return useMerchantConfig() ? <PSPsTab /> : null
 }
 
 export function MerchantSettingsTab() {

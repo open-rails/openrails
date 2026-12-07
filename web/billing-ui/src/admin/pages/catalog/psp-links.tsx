@@ -386,7 +386,7 @@ export function PSPReadinessCard({ price }: { price: Price }) {
               <p className="text-xs text-muted-foreground">
                 <AdminMessage
                   id={
-                    "Configure or enable a payment provider under Settings › PSPs, or update this price's selling methods."
+                    "Configure or enable a payment provider under Settings › Payment providers, or update this price's selling methods."
                   }
                 />
               </p>

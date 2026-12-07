@@ -77,7 +77,7 @@ export function PaymentSetup() {
         </CardDescription>
         {edits && (
           <CardAction>
-            <Button size="sm" onClick={() => navigate("/settings?tab=psps")}>
+            <Button size="sm" onClick={() => navigate("/settings/psps")}>
               <AdminMessage id={"Connect a payment provider"} />
             </Button>
           </CardAction>
@@ -105,7 +105,7 @@ function NewPaymentsSetup({ edits }: { edits: boolean }) {
           />
           {edits ? (
             <AdminMessage
-              id={"Turn on Takes new payments for one in Settings › PSPs."}
+              id={"Turn on Takes new payments for one in Settings › Payment providers."}
             />
           ) : (
             <>
@@ -125,7 +125,7 @@ function NewPaymentsSetup({ edits }: { edits: boolean }) {
         </CardDescription>
         {edits && (
           <CardAction>
-            <Button size="sm" onClick={() => navigate("/settings?tab=psps")}>
+            <Button size="sm" onClick={() => navigate("/settings/psps")}>
               <AdminMessage id={"Open PSPs"} />
             </Button>
           </CardAction>
@@ -154,7 +154,7 @@ function WritesSetup() {
           />
         </CardDescription>
         <CardAction>
-          <Button size="sm" onClick={() => navigate("/settings?tab=psps")}>
+          <Button size="sm" onClick={() => navigate("/settings/psps")}>
             <AdminMessage id={"Review provider writes"} />
           </Button>
         </CardAction>

@@ -328,7 +328,7 @@ export function areaOf(
         access.merchant_config === "read" ||
         access.merchant_config === "update",
     }
-  if (under("/settings/tax"))
+  if (under("/settings/psps") || under("/settings/tax"))
     return {
       name: "merchant configuration",
       allowed:

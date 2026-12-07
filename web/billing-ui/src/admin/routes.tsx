@@ -78,6 +78,9 @@ const routes = [
   page("/payments", () =>
     import("./pages/payments").then((m) => m.PaymentsPage)
   ),
+  page("/settings/psps", () =>
+    import("./pages/settings").then((m) => m.PSPSettingsPage)
+  ),
   page("/settings/tax", () =>
     import("./pages/settings/tax").then((m) => m.TaxSettingsPage)
   ),
