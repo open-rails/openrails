@@ -97,6 +97,7 @@ type Credentials struct {
 	Environment           string
 	Settings              map[string]any
 	Secrets               map[string]string
+	EndpointOverride      string
 	Transport             http.RoundTripper
 	Policy                httpx.Policy
 	AllowInsecureLoopback bool

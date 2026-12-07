@@ -33,6 +33,7 @@ type ProviderEndpoints struct {
 	StripeAPIURL      string
 	SolanaRPCURL      string
 	CCBillDataLinkURL string
+	SphereAPIURL      string
 	// CCBillWebhookSources are extra CCBill webhook source CIDRs, honored
 	// only for a webhook naming a CCBill account that moves no money.
 	CCBillWebhookSources []string
@@ -67,7 +68,13 @@ func (e ProviderEndpoints) Fakes() []string {
 
 func (e ProviderEndpoints) gateways() map[string]string {
 	out := map[string]string{}
-	for name, raw := range map[string]string{"NMIGatewayURL": e.NMIGatewayURL, "StripeAPIURL": e.StripeAPIURL, "SolanaRPCURL": e.SolanaRPCURL, "CCBillDataLinkURL": e.CCBillDataLinkURL} {
+	for name, raw := range map[string]string{
+		"NMIGatewayURL":     e.NMIGatewayURL,
+		"StripeAPIURL":      e.StripeAPIURL,
+		"SolanaRPCURL":      e.SolanaRPCURL,
+		"CCBillDataLinkURL": e.CCBillDataLinkURL,
+		"SphereAPIURL":      e.SphereAPIURL,
+	} {
 		if raw != "" {
 			out[name] = raw
 		}

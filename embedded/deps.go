@@ -193,6 +193,8 @@ type ProviderEndpoints struct {
 	SolanaRPCURL string
 	// CCBillDataLinkURL replaces CCBill's DataLink endpoint.
 	CCBillDataLinkURL string
+	// SphereAPIURL replaces Sphere's Tax API base URL for non-live tax providers.
+	SphereAPIURL string
 	// CCBillWebhookSources are extra CCBill webhook source CIDRs, accepted
 	// only for a webhook naming a CCBill account that moves no money.
 	CCBillWebhookSources []string

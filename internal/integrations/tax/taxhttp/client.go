@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -160,7 +161,13 @@ func ValidateBaseURL(raw string, policy httpx.Policy, allowInsecureLoopback bool
 
 func isLoopbackHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
-	return h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasSuffix(h, ".localhost")
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
 }
 
 // NewTransport constructs a hardened SSRF-safe TLS 1.2+ HTTP transport for
@@ -364,8 +371,9 @@ func readSanitizedError(r io.Reader) (code, msg string) {
 }
 
 func sanitizeToken(s string, maxLen int) string {
-	// Strip ASCII/Unicode control characters before trimming and length capping,
-	// and never retain bearer/basic credential substrings.
+	// Strip ASCII/Unicode control characters before trimming, reject any
+	// credential-bearing substrings BEFORE truncating, and truncate strictly on
+	// UTF-8 rune boundaries.
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
@@ -373,14 +381,33 @@ func sanitizeToken(s string, maxLen int) string {
 		return r
 	}, s)
 	s = strings.TrimSpace(s)
-	if len(s) > maxLen {
-		s = s[:maxLen]
-	}
 	lower := strings.ToLower(s)
-	if strings.Contains(lower, "bearer ") || strings.Contains(lower, "authorization") || strings.Contains(lower, "api_key") || strings.Contains(lower, "secret") {
+	if strings.Contains(lower, "bearer ") ||
+		strings.Contains(lower, "authorization") ||
+		strings.Contains(lower, "x-api-key") ||
+		strings.Contains(lower, "api-key") ||
+		strings.Contains(lower, "api_key") ||
+		strings.Contains(lower, "secret") {
 		return ""
 	}
-	return s
+	return truncateUTF8Bytes(s, maxLen)
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		n = i
+	}
+	return s[:n]
 }
 
 func parseRetryAfter(raw string) time.Duration {

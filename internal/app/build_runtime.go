@@ -259,8 +259,15 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		Network: solanaRPCResolver.Network,
 	}
 	taxRegistry := taxproviders.DefaultRegistry()
+	var taxEndpoints map[string]string
+	if endpoints.SphereAPIURL != "" {
+		taxEndpoints = map[string]string{
+			string(billing.TaxProviderSphere): endpoints.SphereAPIURL,
+		}
+	}
 	taxRouter := taxproviders.NewRouter(taxproviders.RouterOptions{
-		Registry: taxRegistry,
+		Registry:  taxRegistry,
+		Endpoints: taxEndpoints,
 		Config: func(ctx context.Context, mid billing.MerchantID) (map[string]taxproviders.ProviderDoc, error) {
 			if m := merchantsFn(); m != nil {
 				return m.TaxProviderDocs(ctx, mid)

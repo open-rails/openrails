@@ -90,6 +90,9 @@ func intFromSetting(v any) (int, bool) {
 }
 
 func (HTTPDriver) New(creds Credentials) (billing.TaxCalculator, error) {
+	if strings.TrimSpace(creds.EndpointOverride) != "" {
+		return nil, errors.New("taxproviders/http: endpoint overrides are not supported for http tax providers")
+	}
 	endpoint, _ := creds.Settings[SettingEndpointURL].(string)
 	apiKey := strings.TrimSpace(creds.Secrets[SecretAPIKey])
 	if apiKey == "" {

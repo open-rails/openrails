@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -37,6 +39,7 @@ type RouterOptions struct {
 	Registry              *Registry
 	Config                ConfigSource
 	Fallback              billing.TaxCalculator
+	Endpoints             map[string]string
 	Transport             http.RoundTripper
 	Policy                httpx.Policy
 	AllowInsecureLoopback bool
@@ -66,8 +69,11 @@ type MerchantTaxRouter struct {
 	registry              *Registry
 	config                ConfigSource
 	fallback              billing.TaxCalculator
+	endpoints             map[string]string
 	transport             http.RoundTripper
+	loopbackTransport     http.RoundTripper
 	policy                httpx.Policy
+	loopbackPolicy        httpx.Policy
 	allowInsecureLoopback bool
 	log                   *slog.Logger
 
@@ -87,12 +93,43 @@ func NewRouter(opts RouterOptions) *MerchantTaxRouter {
 	if transport == nil {
 		transport = taxhttp.NewTransport(opts.Policy, taxhttp.DefaultTimeout)
 	}
+	var endpoints map[string]string
+	for kind, raw := range opts.Endpoints {
+		k := Normalize(kind)
+		v := strings.TrimSpace(raw)
+		if k == "" || v == "" {
+			continue
+		}
+		if endpoints == nil {
+			endpoints = make(map[string]string, len(opts.Endpoints))
+		}
+		endpoints[k] = v
+	}
+	var loopbackPolicy httpx.Policy
+	var loopbackTransport http.RoundTripper
+	if len(endpoints) > 0 {
+		baseAllow := opts.Policy.Allow
+		loopbackPolicy = httpx.Policy{
+			Allow: func(ip net.IP) bool {
+				if ip != nil && ip.IsLoopback() {
+					return true
+				}
+				return baseAllow != nil && baseAllow(ip)
+			},
+		}
+		if opts.Transport == nil {
+			loopbackTransport = taxhttp.NewTransport(loopbackPolicy, taxhttp.DefaultTimeout)
+		}
+	}
 	return &MerchantTaxRouter{
 		registry:              reg,
 		config:                opts.Config,
 		fallback:              opts.Fallback,
+		endpoints:             endpoints,
 		transport:             transport,
+		loopbackTransport:     loopbackTransport,
 		policy:                opts.Policy,
+		loopbackPolicy:        loopbackPolicy,
 		allowInsecureLoopback: opts.AllowInsecureLoopback,
 		log:                   opts.Log,
 		cache:                 map[cacheKey]cachedCalculator{},
@@ -255,6 +292,20 @@ func (r *MerchantTaxRouter) pruneStaleCache(mid billing.MerchantID, docs map[str
 }
 
 func (r *MerchantTaxRouter) calculatorFor(mid billing.MerchantID, doc ProviderDoc) (billing.TaxCalculator, error) {
+	kind := Normalize(doc.Kind)
+	override := r.endpoints[kind]
+	if override != "" {
+		env := Normalize(doc.Environment)
+		if env != "test" && env != "sandbox" {
+			if env == "" {
+				env = "live"
+			}
+			return nil, fmt.Errorf("taxproviders: refusing loopback endpoint override for %s %s tax provider %q (only test or sandbox environments may use loopback overrides)", env, kind, doc.Key)
+		}
+		if err := validateLoopbackOverrideURL(override); err != nil {
+			return nil, fmt.Errorf("taxproviders: invalid loopback endpoint override for %s: %w", kind, err)
+		}
+	}
 	ck := cacheKey{merchant: mid, key: doc.Key}
 	// Only reuse cached calculators for Vault-versioned documents (Revision > 0);
 	// file-based documents have Revision 0 and are cheap to build.
@@ -266,7 +317,7 @@ func (r *MerchantTaxRouter) calculatorFor(mid billing.MerchantID, doc ProviderDo
 			return hit.calc, nil
 		}
 	}
-	calc, err := r.registry.Build(Credentials{
+	creds := Credentials{
 		Key:                   doc.Key,
 		Kind:                  doc.Kind,
 		Environment:           doc.Environment,
@@ -275,7 +326,16 @@ func (r *MerchantTaxRouter) calculatorFor(mid billing.MerchantID, doc ProviderDo
 		Transport:             r.transport,
 		Policy:                r.policy,
 		AllowInsecureLoopback: r.allowInsecureLoopback,
-	})
+	}
+	if override != "" {
+		creds.EndpointOverride = override
+		creds.AllowInsecureLoopback = true
+		creds.Policy = r.loopbackPolicy
+		if r.loopbackTransport != nil {
+			creds.Transport = r.loopbackTransport
+		}
+	}
+	calc, err := r.registry.Build(creds)
 	if err != nil {
 		return nil, err
 	}
@@ -285,4 +345,27 @@ func (r *MerchantTaxRouter) calculatorFor(mid billing.MerchantID, doc ProviderDo
 		r.mu.Unlock()
 	}
 	return calc, nil
+}
+
+// validateLoopbackOverrideURL requires an absolute http(s) URL without
+// userinfo, query, or fragment whose host is a literal loopback IP address.
+func validateLoopbackOverrideURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !u.IsAbs() || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("%q is not an absolute http(s) URL", raw)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%q carries userinfo", raw)
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("%q carries query parameters or fragment", raw)
+	}
+	ip := net.ParseIP(u.Hostname())
+	if ip == nil {
+		return fmt.Errorf("host %q must be a loopback IP literal, not a hostname", u.Hostname())
+	}
+	if !ip.IsLoopback() {
+		return fmt.Errorf("host %q is not a loopback address", u.Hostname())
+	}
+	return nil
 }

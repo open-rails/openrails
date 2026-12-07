@@ -51,6 +51,7 @@ import {
 type TaxMode = NonNullable<TaxSettings["mode"]>
 type TaxBehavior = NonNullable<TaxSettings["default_behavior"]>
 type TaxFallback = NonNullable<TaxSettings["fallback_on_error"]>
+type TaxProviderKind = TaxProviderConfig["kind"]
 type TaxProviderEnvironment = "live" | "test"
 
 function taxModeLabel(mode: TaxMode): string {
@@ -62,7 +63,25 @@ function taxModeLabel(mode: TaxMode): string {
   }
 }
 
-function providerEndpoint(provider: TaxProviderConfig): string {
+function providerKindLabel(kind: TaxProviderKind): string {
+  switch (kind) {
+    case "sphere":
+      return "Sphere"
+    case "http":
+      return "HTTP"
+    default:
+      return kind
+  }
+}
+
+function providerConfiguration(provider: TaxProviderConfig): string {
+  if (provider.kind === "sphere") {
+    const productId = provider.settings?.default_product_id
+    if (typeof productId === "string" && productId.trim()) {
+      return `default_product_id: ${productId.trim()}`
+    }
+    return "Sphere API"
+  }
   const val = provider.settings?.endpoint_url
   return typeof val === "string" && val.trim() ? val.trim() : "—"
 }
@@ -114,16 +133,16 @@ function TaxSettingsView() {
             {row.original.key}
           </span>
           <span className="text-xs text-muted-foreground">
-            {row.original.kind} · {row.original.environment}
+            {providerKindLabel(row.original.kind)} · {row.original.environment}
           </span>
         </div>
       ),
     },
     {
-      header: "Endpoint",
+      header: "Configuration",
       cell: ({ row }) => (
         <span className="font-mono text-xs break-all">
-          {providerEndpoint(row.original)}
+          {providerConfiguration(row.original)}
         </span>
       ),
     },
@@ -517,12 +536,20 @@ function TaxProviderDialogContent({
 
   const isEdit = provider !== null
   const [providerKey, setProviderKey] = React.useState(provider?.key ?? "")
+  const [kind, setKind] = React.useState<TaxProviderKind>(
+    provider?.kind ?? "http"
+  )
   const [environment, setEnvironment] = React.useState<TaxProviderEnvironment>(
     provider?.environment === "test" ? "test" : "live"
   )
   const [endpointUrl, setEndpointUrl] = React.useState(
     typeof provider?.settings?.endpoint_url === "string"
       ? provider.settings.endpoint_url
+      : ""
+  )
+  const [defaultProductId, setDefaultProductId] = React.useState(
+    typeof provider?.settings?.default_product_id === "string"
+      ? provider.settings.default_product_id
       : ""
   )
   const [apiKey, setApiKey] = React.useState("")
@@ -543,10 +570,21 @@ function TaxProviderDialogContent({
       )
       return
     }
-    const cleanEndpoint = endpointUrl.trim()
-    if (!cleanEndpoint || !cleanEndpoint.startsWith("https://")) {
-      setError(text("Endpoint URL must start with https://."))
-      return
+    const effectiveKind: TaxProviderKind = provider ? provider.kind : kind
+    let settings: Record<string, unknown>
+    if (effectiveKind === "sphere") {
+      const cleanProductId = defaultProductId.trim()
+      settings = cleanProductId ? { default_product_id: cleanProductId } : {}
+    } else {
+      const cleanEndpoint = endpointUrl.trim()
+      if (!cleanEndpoint || !cleanEndpoint.startsWith("https://")) {
+        setError(text("Endpoint URL must start with https://."))
+        return
+      }
+      settings = {
+        ...(provider?.settings ?? {}),
+        endpoint_url: cleanEndpoint,
+      }
     }
     if (!isEdit && !apiKey.trim()) {
       setError(text("API key is required when adding a tax provider."))
@@ -555,12 +593,9 @@ function TaxProviderDialogContent({
 
     const body: SetTaxProviderParams = {
       expected_revision: provider ? provider.revision : 0,
-      kind: provider ? provider.kind : "http",
+      kind: effectiveKind,
       environment,
-      settings: {
-        ...(provider?.settings ?? {}),
-        endpoint_url: cleanEndpoint,
-      },
+      settings,
       active: archived ? false : active,
       archived,
       ...(apiKey.trim() ? { credentials: { api_key: apiKey.trim() } } : {}),
@@ -604,6 +639,25 @@ function TaxProviderDialogContent({
         className="grid gap-4"
       >
         <div className="grid gap-1.5">
+          <Label htmlFor={adminId("tp-kind")}>
+            <AdminMessage id="Provider" />
+          </Label>
+          <select
+            id={adminId("tp-kind")}
+            className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60"
+            value={kind}
+            disabled={isEdit}
+            onChange={(e) => {
+              setKind(e.target.value as TaxProviderKind)
+              setError(null)
+            }}
+          >
+            <option value="http">{text("External HTTP")}</option>
+            <option value="sphere">{text("Sphere")}</option>
+          </select>
+        </div>
+
+        <div className="grid gap-1.5">
           <Label htmlFor={adminId("tp-key")}>
             <AdminMessage id="Provider key" />
           </Label>
@@ -612,7 +666,7 @@ function TaxProviderDialogContent({
             value={providerKey}
             onChange={(e) => setProviderKey(e.target.value)}
             disabled={isEdit}
-            placeholder="anrok-prod"
+            placeholder={kind === "sphere" ? "sphere-prod" : "anrok-prod"}
             required
           />
         </div>
@@ -635,18 +689,36 @@ function TaxProviderDialogContent({
           </select>
         </div>
 
-        <div className="grid gap-1.5">
-          <Label htmlFor={adminId("tp-endpoint")}>
-            <AdminMessage id="HTTPS endpoint URL" />
-          </Label>
-          <Input
-            id={adminId("tp-endpoint")}
-            value={endpointUrl}
-            onChange={(e) => setEndpointUrl(e.target.value)}
-            placeholder="https://tax-bridge.example.com"
-            required
-          />
-        </div>
+        {kind === "sphere" ? (
+          <div className="grid gap-1.5">
+            <Label htmlFor={adminId("tp-default-product-id")}>
+              <AdminMessage id="Default product ID (optional)" />
+            </Label>
+            <Input
+              id={adminId("tp-default-product-id")}
+              value={defaultProductId}
+              onChange={(e) => setDefaultProductId(e.target.value)}
+              maxLength={255}
+              placeholder="prod_..."
+            />
+            <span className="text-xs text-muted-foreground">
+              <AdminMessage id="Fallback Sphere product ID used when a line has neither a tax code nor product key." />
+            </span>
+          </div>
+        ) : (
+          <div className="grid gap-1.5">
+            <Label htmlFor={adminId("tp-endpoint")}>
+              <AdminMessage id="HTTPS endpoint URL" />
+            </Label>
+            <Input
+              id={adminId("tp-endpoint")}
+              value={endpointUrl}
+              onChange={(e) => setEndpointUrl(e.target.value)}
+              placeholder="https://tax-bridge.example.com"
+              required
+            />
+          </div>
+        )}
 
         <div className="grid gap-1.5">
           <Label htmlFor={adminId("tp-api-key")}>
@@ -662,7 +734,9 @@ function TaxProviderDialogContent({
             placeholder={
               isEdit && provider && providerApiKeyConfigured(provider)
                 ? text("Leave blank to keep stored API key")
-                : "sk_..."
+                : kind === "sphere"
+                  ? "sph_..."
+                  : "sk_..."
             }
           />
         </div>
