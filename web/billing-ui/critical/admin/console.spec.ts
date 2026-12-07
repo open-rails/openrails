@@ -753,7 +753,9 @@ test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {
   await expect(note).toContainText("Out of date: nmi")
   await expect(note).not.toContainText("live")
   await expect(page.locator("[data-unknown-from]").first()).toBeVisible()
-  await expect(page.locator("[data-as-of]").first()).toContainText("As of ")
+  await expect(page.locator("[data-as-of]").first()).toContainText(
+    "Stale as of "
+  )
   await expect(page.getByText(/Incomplete/)).toHaveCount(0)
   await note.click()
   const psp = page.locator('[data-psp="nmi"]')

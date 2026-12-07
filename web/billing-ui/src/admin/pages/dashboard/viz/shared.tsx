@@ -1,6 +1,6 @@
 // Shared visualization primitives: PSP/dimension labels, memoized chart data,
 // tooltips, axis formatting, color/group helpers, and reusable tile/heat cells.
-import { AdminMessage } from "#orba/ui-context"
+import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import * as React from "react"
 import type { ComponentProps, CSSProperties } from "react"
 import { useQuery } from "@tanstack/react-query"
@@ -201,15 +201,60 @@ export function buildChartConfig(
 export function MetricTooltip({
   series,
   swatchFillOpacity,
+  incompleteFrom,
+  staleBucketFromMs,
+  timeZone,
   ...props
 }: ComponentProps<typeof ChartTooltipContent> & {
   series: PivotSeries[]
   swatchFillOpacity?: number
+  incompleteFrom?: string | null
+  staleBucketFromMs?: number | null
+  timeZone?: string
 }) {
+  const { text: adminText } = useAdminUI()
   const units = useUnits()
+  const incompleteMs = incompleteFrom ? Date.parse(incompleteFrom) : NaN
+  const thresholdMs =
+    typeof staleBucketFromMs === "number" && Number.isFinite(staleBucketFromMs)
+      ? staleBucketFromMs
+      : incompleteMs
+  const staleDate = React.useMemo(() => {
+    if (!incompleteFrom) return null
+    const d = new Date(incompleteFrom)
+    if (Number.isNaN(d.getTime())) return null
+    return d.toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      ...(timeZone ? { timeZone } : {}),
+    })
+  }, [incompleteFrom, timeZone])
   return (
     <ChartTooltipContent
       {...props}
+      labelFormatter={
+        Number.isFinite(thresholdMs) && staleDate
+          ? (value, payload) => {
+              const row = payload?.[0]?.payload as
+                | { bucketISO?: unknown }
+                | undefined
+              const iso =
+                typeof row?.bucketISO === "string" ? row.bucketISO : ""
+              const rowMs = iso ? Date.parse(iso) : NaN
+              if (Number.isFinite(rowMs) && rowMs >= thresholdMs) {
+                return (
+                  <div className="flex flex-col gap-0.5">
+                    <span>{value}</span>
+                    <span className="text-[0.6875rem] font-normal text-muted-foreground">
+                      {`${adminText("Stale as of ")}${staleDate}`}
+                    </span>
+                  </div>
+                )
+              }
+              return value
+            }
+          : props.labelFormatter
+      }
       formatter={(value, name, item) => {
         const foundIndex = series.findIndex((s) => s.key === String(name))
         const found = foundIndex >= 0 ? series[foundIndex] : undefined

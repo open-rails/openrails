@@ -31,11 +31,37 @@ type known struct {
 	// held are the stale PSPs holding records in the range.
 	held []billing.PSPKnownThrough
 	// bookThrough maps stale held PSPs with no provider known-through yet to
-	// min(book.as_of, plan.AsOf) when they hold imported MRR levels. Used only
-	// for book-reconstructed MRR measures; list (result.Freshness) remains
-	// strictly provider evidence.
+	// min(book.as_of, plan.AsOf) when they hold imported MRR levels, or
+	// max(plan.To, plan.AsOf) when a catching-up PSP's overlapping window is
+	// fully verified. Used only for book-reconstructed MRR measures; list
+	// (result.Freshness) remains strictly provider evidence.
 	bookThrough map[billing.PSPID]time.Time
+	// bookUnpriced maps stale held undated PSPs from a landed book import that
+	// hold zero priced subscriptions and zero imported MRR (e.g., unpriced
+	// CCBill rows) to min(book.as_of, plan.AsOf). Prevents an unpriced zero-MRR
+	// PSP from blanking another PSP's MRR while still returning null when
+	// queried alone.
+	bookUnpriced map[billing.PSPID]time.Time
+	// bookAsOf maps any stale held undated PSP from a landed book import to
+	// min(book.as_of, plan.AsOf). Used to expose known_through on Members
+	// (shading the projected trailing window grey) without nulling projected
+	// member counts.
+	bookAsOf map[billing.PSPID]time.Time
+	// bookIncomplete marks stale held undated PSPs whose overlapping window has
+	// unread/queued subscriptions missing price_id, started_at, or (for
+	// canceled rows) ended_at. Cohort retention requires complete windows so
+	// incomplete history never introduces survivorship bias.
+	bookIncomplete map[billing.PSPID]bool
 }
+
+type throughMode int
+
+const (
+	throughProvider throughMode = iota
+	throughBookMRR
+	throughBookCohort
+	throughMembers
+)
 
 // heldSQL is the PSPs among $2 holding a subscription live in [$3, $4) or a
 // payment in it. One whose start or canceled end no read has stated may have
@@ -50,26 +76,44 @@ WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND (
                 WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL
                   AND y.occurred_at >= $3 AND y.occurred_at < $4))`
 
-// bookThroughSQL evaluates held undated PSPs ($2) for book-reconstructed MRR
-// history (fromBookMRR) over [$4, $5) as of $3. A PSP is returned only when no
-// unread/queued subscription overlapping [$4, $5) is missing price_id,
-// started_at, or (for canceled rows) ended_at — preventing survivorship bias
-// when historical canceled subscriptions have not yet been provider-read.
-// For each eligible PSP it reports:
+// bookThroughSQL evaluates held undated PSPs ($2) over [$4, $5) as of $3.
+// For each PSP it reports:
 //   - book_as_of: LEAST(latest landed book import as_of, $3), NULL if none
 //   - has_imported_mrr: whether imported MRR level rows exist on the PSP
-//   - window_verified: whether every subscription overlapping [$4, $5) is
-//     already provider-read, not queued in psp_reads, not in a catch-up status
-//     (past_due/awaiting_method/unverified), and not overdue at $3 (used only
-//     for initial-import catching_up PSPs with KnownThrough == nil so ancient
-//     canceled rows still draining in psp_reads do not blank recent MRR windows
-//     while non-MRR cash/payment/health metrics stay held until CatchUp finishes).
+//   - has_priced_sub: whether any non-deleted subscription on the PSP has a price_id
+//   - window_complete: whether no unread/queued subscription overlapping [$4, $5)
+//     is missing price_id, started_at, or (for canceled rows) ended_at — required
+//     for cohort_retention (preventing survivorship bias) and window_verified.
+//   - window_verified: whether window_complete holds AND every subscription
+//     overlapping [$4, $5) is already provider-read, not queued in psp_reads,
+//     not in a catch-up status (past_due/awaiting_method/unverified), and not
+//     overdue at $3 (used only for initial-import catching_up PSPs with
+//     KnownThrough == nil so ancient canceled rows still draining in psp_reads
+//     do not blank recent MRR windows while non-MRR cash/payment/health metrics
+//     stay held until CatchUp finishes).
 const bookThroughSQL = `WITH base AS MATERIALIZED (
-    SELECT p.id, p.merchant_id, bk.as_of AS raw_book_as_of, st.stale_since
+    SELECT p.id, p.merchant_id, bk.as_of AS raw_book_as_of, st.stale_since,
+           (unk.hit IS NULL AND null_end.hit IS NULL) AS window_complete
     FROM billing.psps p
     LEFT JOIN billing.psp_sync_state st ON st.merchant_id = p.merchant_id AND st.psp_id = p.id
     LEFT JOIN LATERAL (
-        SELECT i.as_of
+        SELECT COALESCE(
+            (SELECT max(ir.applied_as_of)
+             FROM billing.import_records ir
+             WHERE ir.merchant_id = p.merchant_id
+               AND ir.import_id = i.id
+               AND ir.kind = 'subscription'
+               AND ir.psp_id = p.id
+               AND ir.applied_as_of IS NOT NULL),
+            CASE WHEN NOT EXISTS (
+                SELECT 1
+                FROM billing.import_records ir2
+                WHERE ir2.merchant_id = p.merchant_id
+                  AND ir2.import_id = i.id
+                  AND ir2.kind = 'subscription'
+                  AND ir2.applied_as_of IS NOT NULL
+            ) THEN i.as_of END
+        ) AS as_of
         FROM billing.imports i
         WHERE i.merchant_id = p.merchant_id AND i.kind = 'book' AND i.status = 'landed'
         ORDER BY i.as_of DESC
@@ -87,16 +131,10 @@ const bookThroughSQL = `WITH base AS MATERIALIZED (
                            WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id))
         LIMIT 1
     ) unk ON true
-    WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[])
-      AND unk.hit IS NULL
-),
-complete AS MATERIALIZED (
-    SELECT b.id, b.merchant_id, b.raw_book_as_of, b.stale_since
-    FROM base b
     LEFT JOIN LATERAL (
         SELECT 1 AS hit
         FROM billing.subscriptions s
-        WHERE s.merchant_id = b.merchant_id AND s.psp_id = b.id AND s.deleted_at IS NULL
+        WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
           AND s.status = 'canceled' AND s.ended_at IS NULL
           AND (s.started_at IS NULL OR s.started_at < $5)
           AND (s.provider_read_at IS NULL
@@ -104,36 +142,45 @@ complete AS MATERIALIZED (
                            WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id))
         LIMIT 1
     ) null_end ON true
-    WHERE null_end.hit IS NULL
+    WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[])
 )
-SELECT c.id,
-       CASE WHEN c.raw_book_as_of IS NOT NULL THEN LEAST(c.raw_book_as_of, $3::timestamptz) END AS book_as_of,
+SELECT b.id,
+       CASE WHEN b.raw_book_as_of IS NOT NULL THEN LEAST(b.raw_book_as_of, $3::timestamptz) END AS book_as_of,
        (imp.hit IS NOT NULL) AS has_imported_mrr,
-       (draining.hit IS NOT NULL AND live_pending.hit IS NULL AND cancel_pending.hit IS NULL) AS window_verified
-FROM complete c
+       (priced.hit IS NOT NULL) AS has_priced_sub,
+       b.window_complete,
+       (b.window_complete AND draining.hit IS NOT NULL AND live_pending.hit IS NULL AND cancel_pending.hit IS NULL) AS window_verified
+FROM base b
 LEFT JOIN LATERAL (
     SELECT 1 AS hit
     FROM billing.mrr_log ml
     JOIN billing.subscriptions s ON s.merchant_id = ml.merchant_id AND s.id = ml.subscription_id
-    WHERE ml.merchant_id = c.merchant_id AND ml.kind = 'level' AND ml.imported IS TRUE
-      AND s.psp_id = c.id AND s.deleted_at IS NULL
+    WHERE ml.merchant_id = b.merchant_id AND ml.kind = 'level' AND ml.imported IS TRUE
+      AND s.psp_id = b.id AND s.deleted_at IS NULL
     LIMIT 1
 ) imp ON true
 LEFT JOIN LATERAL (
     SELECT 1 AS hit
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = b.merchant_id AND s.psp_id = b.id AND s.deleted_at IS NULL
+      AND s.price_id IS NOT NULL
+    LIMIT 1
+) priced ON true
+LEFT JOIN LATERAL (
+    SELECT 1 AS hit
     FROM billing.psp_reads r
-    WHERE r.merchant_id = c.merchant_id AND r.psp_id = c.id
+    WHERE r.merchant_id = b.merchant_id AND r.psp_id = b.id
     ORDER BY r.due_at
     LIMIT 1
 ) draining ON true
 LEFT JOIN LATERAL (
     SELECT 1 AS hit
     FROM billing.subscriptions s
-    WHERE s.merchant_id = c.merchant_id AND s.psp_id = c.id AND s.deleted_at IS NULL
+    WHERE s.merchant_id = b.merchant_id AND s.psp_id = b.id AND s.deleted_at IS NULL
       AND s.status <> 'canceled'
       AND (s.started_at IS NULL OR s.started_at < $5)
       AND (s.provider_read_at IS NULL
-           OR (c.stale_since IS NOT NULL AND s.provider_read_at < c.stale_since)
+           OR (b.stale_since IS NOT NULL AND s.provider_read_at < b.stale_since)
            OR s.status IN ('past_due', 'awaiting_method', 'unverified')
            OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.collection_policy <> 'engine'
                AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at <= $3)
@@ -144,11 +191,11 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
     SELECT 1 AS hit
     FROM billing.subscriptions s
-    WHERE s.merchant_id = c.merchant_id AND s.psp_id = c.id AND s.deleted_at IS NULL
+    WHERE s.merchant_id = b.merchant_id AND s.psp_id = b.id AND s.deleted_at IS NULL
       AND s.ended_at IS NOT NULL AND s.ended_at >= $4
       AND (s.started_at IS NULL OR s.started_at < $5)
       AND (s.provider_read_at IS NULL
-           OR (c.stale_since IS NOT NULL AND s.provider_read_at < c.stale_since)
+           OR (b.stale_since IS NOT NULL AND s.provider_read_at < b.stale_since)
            OR EXISTS (SELECT 1 FROM billing.psp_reads r
                        WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id))
     LIMIT 1
@@ -212,11 +259,23 @@ func (s *Service) knownAt(ctx context.Context, plan *Plan) (*known, error) {
 		for brows.Next() {
 			var pspID uuid.UUID
 			var bookAsOf *time.Time
-			var hasImportedMRR, windowVerified bool
-			if err := brows.Scan(&pspID, &bookAsOf, &hasImportedMRR, &windowVerified); err != nil {
+			var hasImportedMRR, hasPricedSub, windowComplete, windowVerified bool
+			if err := brows.Scan(&pspID, &bookAsOf, &hasImportedMRR, &hasPricedSub, &windowComplete, &windowVerified); err != nil {
 				return fmt.Errorf("known-through: book MRR history: %w", err)
 			}
 			pid := billing.PSPID(pspID)
+			if !windowComplete {
+				if k.bookIncomplete == nil {
+					k.bookIncomplete = map[billing.PSPID]bool{}
+				}
+				k.bookIncomplete[pid] = true
+			}
+			if bookAsOf != nil {
+				if k.bookAsOf == nil {
+					k.bookAsOf = map[billing.PSPID]time.Time{}
+				}
+				k.bookAsOf[pid] = bookAsOf.UTC()
+			}
 			var through *time.Time
 			switch {
 			case catchingUp[pid] && windowVerified:
@@ -228,6 +287,11 @@ func (s *Service) knownAt(ctx context.Context, plan *Plan) (*known, error) {
 			case hasImportedMRR && bookAsOf != nil:
 				at := bookAsOf.UTC()
 				through = &at
+			case !hasPricedSub && bookAsOf != nil:
+				if k.bookUnpriced == nil {
+					k.bookUnpriced = map[billing.PSPID]time.Time{}
+				}
+				k.bookUnpriced[pid] = bookAsOf.UTC()
 			}
 			if through != nil {
 				if k.bookThrough == nil {
@@ -255,27 +319,84 @@ func utcPtr(t *time.Time) *time.Time {
 // through is the earliest known-through of the held PSPs covers takes in;
 // held reports whether one does, at nil when one is undated.
 func (k *known) through(covers func(billing.PSPKnownThrough) bool) (at *time.Time, held bool) {
-	return k.throughFor(covers, false)
+	return k.throughFor(covers, throughProvider)
 }
 
-// bookMRRThrough is like through, falling back to bookThrough for held PSPs
-// with no provider evidence yet. Used strictly for fromBookMRR measures.
+// bookMRRThrough is like through, falling back to bookThrough (and bookUnpriced
+// when another covered PSP has MRR data) for held PSPs with no provider
+// evidence yet. Used strictly for non-cohort fromBookMRR measures.
 func (k *known) bookMRRThrough(covers func(billing.PSPKnownThrough) bool) (at *time.Time, held bool) {
-	return k.throughFor(covers, true)
+	return k.throughFor(covers, throughBookMRR)
 }
 
-func (k *known) throughFor(covers func(billing.PSPKnownThrough) bool, useBook bool) (at *time.Time, held bool) {
+// bookCohortThrough is like bookMRRThrough but requires complete windows
+// (!bookIncomplete) so incomplete historical cancellations never introduce
+// survivorship bias into cohort_retention.
+func (k *known) bookCohortThrough(covers func(billing.PSPKnownThrough) bool) (at *time.Time, held bool) {
+	return k.throughFor(covers, throughBookCohort)
+}
+
+func (k *known) hasOtherMRR(covers func(billing.PSPKnownThrough) bool) bool {
+	if len(k.bookUnpriced) == 0 {
+		return false
+	}
+	for _, f := range k.list {
+		if !covers(f) || !f.HasData {
+			continue
+		}
+		if f.Current || f.KnownThrough != nil {
+			return true
+		}
+		if _, ok := k.bookThrough[f.PSPID]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (k *known) pspThrough(f billing.PSPKnownThrough, mode throughMode, hasOtherMRR bool) *time.Time {
+	if f.KnownThrough != nil {
+		return f.KnownThrough
+	}
+	switch mode {
+	case throughBookMRR:
+		if b, ok := k.bookThrough[f.PSPID]; ok {
+			v := b
+			return &v
+		}
+		if hasOtherMRR {
+			if b, ok := k.bookUnpriced[f.PSPID]; ok {
+				v := b
+				return &v
+			}
+		}
+	case throughBookCohort:
+		if !k.bookIncomplete[f.PSPID] {
+			if b, ok := k.bookThrough[f.PSPID]; ok {
+				v := b
+				return &v
+			}
+		}
+	case throughMembers:
+		if b, ok := k.bookThrough[f.PSPID]; ok {
+			v := b
+			return &v
+		}
+		if b, ok := k.bookAsOf[f.PSPID]; ok {
+			v := b
+			return &v
+		}
+	}
+	return nil
+}
+
+func (k *known) throughFor(covers func(billing.PSPKnownThrough) bool, mode throughMode) (at *time.Time, held bool) {
+	otherMRR := mode == throughBookMRR && k.hasOtherMRR(covers)
 	for _, f := range k.held {
 		if !covers(f) {
 			continue
 		}
-		kt := f.KnownThrough
-		if kt == nil && useBook {
-			if b, ok := k.bookThrough[f.PSPID]; ok {
-				v := b
-				kt = &v
-			}
-		}
+		kt := k.pspThrough(f, mode, otherMRR)
 		if kt == nil {
 			return nil, true
 		}
@@ -309,40 +430,65 @@ func (p *Plan) covers(row []any, offset int) func(billing.PSPKnownThrough) bool 
 
 // knownThrough is the instant the result is incomplete from: the earliest
 // known-through of the held PSPs the plan admits, when before its end.
-// When every PSP-gated measure in the plan is reconstructed from imported MRR
-// history (fromBookMRR), undated held PSPs fall back to bookThrough.
+// Book-reconstructed MRR measures fall back to bookThrough (requiring complete
+// windows for cohort_retention); member measures fall back to bookAsOf so
+// charts shade the projected window grey without nulling projected counts.
 func (k *known) knownThrough(plan *Plan) *time.Time {
-	pspCols, mrrCols := plan.splitPSPColumns(0)
-	useBook := len(mrrCols) > 0 && len(pspCols) == 0
-	if at, held := k.throughFor(plan.admits, useBook); held && at != nil && at.Before(plan.To) {
+	pspCols, mrrCols, cohortCols := plan.splitPSPColumns(0)
+	var mode throughMode
+	switch {
+	case len(pspCols) > 0:
+		mode = throughProvider
+	case len(cohortCols) > 0:
+		mode = throughBookCohort
+	case len(mrrCols) > 0:
+		mode = throughBookMRR
+	case plan.hasMemberMeasure():
+		mode = throughMembers
+	default:
+		return nil
+	}
+	if at, held := k.throughFor(plan.admits, mode); held && at != nil && at.Before(plan.To) {
 		return at
 	}
 	return nil
 }
 
 // splitPSPColumns partitions the row positions of the plan's PSP-gated
-// measures into non-MRR PSP columns and book-reconstructed MRR columns, the
-// row's measures starting at offset.
-func (p *Plan) splitPSPColumns(offset int) (pspCols, mrrCols []int) {
+// measures into non-MRR PSP columns, book-reconstructed MRR columns, and
+// book-reconstructed cohort columns, the row's measures starting at offset.
+func (p *Plan) splitPSPColumns(offset int) (pspCols, mrrCols, cohortCols []int) {
 	for i, m := range p.Measures {
 		if !fromPSPs(m) {
 			continue
 		}
 		col := offset + len(p.Dims) + i
-		if fromBookMRR(m) {
+		switch {
+		case fromBookCohort(m):
+			cohortCols = append(cohortCols, col)
+		case fromBookMRR(m):
 			mrrCols = append(mrrCols, col)
-		} else {
+		default:
 			pspCols = append(pspCols, col)
 		}
 	}
-	return pspCols, mrrCols
+	return pspCols, mrrCols, cohortCols
+}
+
+func (p *Plan) hasMemberMeasure() bool {
+	for _, m := range p.Measures {
+		if isMemberMeasure(m) {
+			return true
+		}
+	}
+	return false
 }
 
 // markSeries nulls each series point at or after the known-through of the
 // held PSPs its row sums, or every one when one of them is undated.
 func (k *known) markSeries(plan *Plan, rows [][]any) {
-	pspCols, mrrCols := plan.splitPSPColumns(1)
-	if (len(pspCols) == 0 && len(mrrCols) == 0) || len(k.held) == 0 {
+	pspCols, mrrCols, cohortCols := plan.splitPSPColumns(1)
+	if (len(pspCols) == 0 && len(mrrCols) == 0 && len(cohortCols) == 0) || len(k.held) == 0 {
 		return
 	}
 	for _, row := range rows {
@@ -365,6 +511,13 @@ func (k *known) markSeries(plan *Plan, rows [][]any) {
 				}
 			}
 		}
+		if len(cohortCols) > 0 {
+			if at, held := k.bookCohortThrough(covers); held && (at == nil || !bucket.Before(*at)) {
+				for _, c := range cohortCols {
+					row[c] = nil
+				}
+			}
+		}
 	}
 }
 
@@ -378,8 +531,8 @@ func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows []
 }
 
 func (s *Service) heldBucketsWith(ctx context.Context, plan *Plan, k *known, rows [][]any, figures func(context.Context, *Plan) (*Result, error)) error {
-	pspCols, mrrCols := plan.splitPSPColumns(1)
-	if (len(pspCols) == 0 && len(mrrCols) == 0) || len(k.held) == 0 {
+	pspCols, mrrCols, cohortCols := plan.splitPSPColumns(1)
+	if (len(pspCols) == 0 && len(mrrCols) == 0 && len(cohortCols) == 0) || len(k.held) == 0 {
 		return nil
 	}
 	ends := map[int64]time.Time{}
@@ -445,6 +598,12 @@ func (s *Service) heldBucketsWith(ctx context.Context, plan *Plan, k *known, row
 				return err
 			}
 		}
+		if len(cohortCols) > 0 {
+			at, held := k.bookCohortThrough(covers)
+			if err := applyCols(row, bucket, cohortCols, at, held); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -457,8 +616,8 @@ func (s *Service) lastKnown(ctx context.Context, plan *Plan, k *known, res *Resu
 }
 
 func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *Result, figures func(context.Context, *Plan) (*Result, error)) (*Result, error) {
-	pspCols, mrrCols := plan.splitPSPColumns(0)
-	if (len(pspCols) == 0 && len(mrrCols) == 0) || len(k.held) == 0 {
+	pspCols, mrrCols, cohortCols := plan.splitPSPColumns(0)
+	if (len(pspCols) == 0 && len(mrrCols) == 0 && len(cohortCols) == 0) || len(k.held) == 0 {
 		return res, nil
 	}
 	// Measures not held back keep the read's values.
@@ -469,17 +628,34 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 		}
 	}
 	// A range starting after the instant holds none of its flows.
-	var pspFlows, mrrFlows []int
+	var pspFlows, mrrFlows, cohortFlows []int
 	for i, m := range plan.Measures {
 		if !fromPSPs(m) || snapshot(m) {
 			continue
 		}
 		c := len(plan.Dims) + i
-		if fromBookMRR(m) {
+		switch {
+		case fromBookCohort(m):
+			cohortFlows = append(cohortFlows, c)
+		case fromBookMRR(m):
 			mrrFlows = append(mrrFlows, c)
-		} else {
+		default:
 			pspFlows = append(pspFlows, c)
 		}
+	}
+	type colGroup struct {
+		cols, flows []int
+		mode        throughMode
+	}
+	var groups []colGroup
+	if len(pspCols) > 0 {
+		groups = append(groups, colGroup{cols: pspCols, flows: pspFlows, mode: throughProvider})
+	}
+	if len(mrrCols) > 0 {
+		groups = append(groups, colGroup{cols: mrrCols, flows: mrrFlows, mode: throughBookMRR})
+	}
+	if len(cohortCols) > 0 {
+		groups = append(groups, colGroup{cols: cohortCols, flows: cohortFlows, mode: throughBookCohort})
 	}
 	cuts := map[time.Time]*Result{}
 	read := func(at time.Time) (*Result, error) {
@@ -504,17 +680,14 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 			}
 			seen[k2] = true
 			covers := plan.covers(row, 0)
-			if len(pspCols) == 0 || len(mrrCols) == 0 {
-				cols, flows, useBook := pspCols, pspFlows, false
-				if len(pspCols) == 0 {
-					cols, flows, useBook = mrrCols, mrrFlows, true
-				}
-				at, held := k.throughFor(covers, useBook)
+			if len(groups) == 1 {
+				g := groups[0]
+				at, held := k.throughFor(covers, g.mode)
 				switch {
 				case !held || at != nil && !at.Before(plan.To):
 					out = append(out, row)
-				case at == nil || (!at.After(plan.From) && len(cols) == len(flows)):
-					for _, c := range cols {
+				case at == nil || (!at.After(plan.From) && len(g.cols) == len(g.flows)):
+					for _, c := range g.cols {
 						row[c] = nil
 					}
 					out = append(out, row)
@@ -528,7 +701,7 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 							continue
 						}
 						if !at.After(plan.From) {
-							for _, c := range flows {
+							for _, c := range g.flows {
 								r[c] = nil
 							}
 						}
@@ -543,13 +716,13 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 			}
 			merged := append([]any(nil), row...)
 			kept := len(others) > 0
-			applyGroup := func(cols, flows []int, useBook bool) error {
-				at, held := k.throughFor(covers, useBook)
+			applyGroup := func(g colGroup) error {
+				at, held := k.throughFor(covers, g.mode)
 				switch {
 				case !held || at != nil && !at.Before(plan.To):
 					kept = true
-				case at == nil || (!at.After(plan.From) && len(cols) == len(flows)):
-					for _, c := range cols {
+				case at == nil || (!at.After(plan.From) && len(g.cols) == len(g.flows)):
+					for _, c := range g.cols {
 						merged[c] = nil
 					}
 					kept = true
@@ -563,11 +736,11 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 						if key(r) != k2 {
 							continue
 						}
-						for _, c := range cols {
+						for _, c := range g.cols {
 							merged[c] = r[c]
 						}
 						if !at.After(plan.From) {
-							for _, c := range flows {
+							for _, c := range g.flows {
 								merged[c] = nil
 							}
 						}
@@ -575,18 +748,17 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 						break
 					}
 					if !found {
-						for _, c := range cols {
+						for _, c := range g.cols {
 							merged[c] = nil
 						}
 					}
 				}
 				return nil
 			}
-			if err := applyGroup(pspCols, pspFlows, false); err != nil {
-				return err
-			}
-			if err := applyGroup(mrrCols, mrrFlows, true); err != nil {
-				return err
+			for _, g := range groups {
+				if err := applyGroup(g); err != nil {
+					return err
+				}
 			}
 			if kept {
 				out = append(out, merged)
@@ -602,40 +774,21 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 		// ended since, is still the last known value. Skip cut reads at or
 		// before plan.From for pure-flow groups (e.g. cohort_retention) so we
 		// never shift From backwards and emit out-of-range rows.
+		otherMRR := k.hasOtherMRR(plan.admits)
 		for _, f := range k.held {
 			if !plan.admits(f) {
 				continue
 			}
-			if len(pspCols) > 0 && f.KnownThrough != nil && f.KnownThrough.Before(plan.To) &&
-				(f.KnownThrough.After(plan.From) || len(pspCols) != len(pspFlows)) {
-				cut, err := read(*f.KnownThrough)
-				if err != nil {
-					return nil, err
-				}
-				for _, r := range rows(cut) {
-					if at, held := k.through(plan.covers(r, 0)); held && at != nil && at.Equal(*f.KnownThrough) {
-						if err := take(r); err != nil {
-							return nil, err
-						}
-					}
-				}
-			}
-			if len(mrrCols) > 0 {
-				mkt := f.KnownThrough
-				if mkt == nil {
-					if b, ok := k.bookThrough[f.PSPID]; ok {
-						v := b
-						mkt = &v
-					}
-				}
-				if mkt != nil && mkt.Before(plan.To) &&
-					(mkt.After(plan.From) || len(mrrCols) != len(mrrFlows)) {
-					cut, err := read(*mkt)
+			for _, g := range groups {
+				gkt := k.pspThrough(f, g.mode, g.mode == throughBookMRR && otherMRR)
+				if gkt != nil && gkt.Before(plan.To) &&
+					(gkt.After(plan.From) || len(g.cols) != len(g.flows)) {
+					cut, err := read(*gkt)
 					if err != nil {
 						return nil, err
 					}
 					for _, r := range rows(cut) {
-						if at, held := k.bookMRRThrough(plan.covers(r, 0)); held && at != nil && at.Equal(*mkt) {
+						if at, held := k.throughFor(plan.covers(r, 0), g.mode); held && at != nil && at.Equal(*gkt) {
 							if err := take(r); err != nil {
 								return nil, err
 							}
@@ -679,8 +832,8 @@ func needsFreshnessCut(plan *Plan, k *known) bool {
 	if k == nil || len(k.held) == 0 {
 		return false
 	}
-	pspCols, mrrCols := plan.splitPSPColumns(0)
-	return len(pspCols) > 0 || len(mrrCols) > 0
+	pspCols, mrrCols, cohortCols := plan.splitPSPColumns(0)
+	return len(pspCols) > 0 || len(mrrCols) > 0 || len(cohortCols) > 0
 }
 
 // plannedCutPlans returns the cutAt plans that heldBuckets or lastKnown will
@@ -694,7 +847,7 @@ func plannedCutPlans(plan *Plan, k *known) []*Plan {
 	if slices.Contains(plan.Dims, "psp") || slices.Contains(plan.Dims, "rail") {
 		return nil
 	}
-	pspCols, mrrCols := plan.splitPSPColumns(0)
+	pspCols, mrrCols, cohortCols := plan.splitPSPColumns(0)
 	var ats []time.Time
 	addAt := func(at *time.Time) {
 		if at == nil {
@@ -717,6 +870,11 @@ func plannedCutPlans(plan *Plan, k *known) []*Plan {
 			addAt(at)
 		}
 	}
+	if len(cohortCols) > 0 {
+		if at, held := k.bookCohortThrough(plan.admits); held {
+			addAt(at)
+		}
+	}
 	if !plan.HasTime {
 		hasSnapshot := false
 		for _, m := range plan.Measures {
@@ -725,23 +883,24 @@ func plannedCutPlans(plan *Plan, k *known) []*Plan {
 				break
 			}
 		}
+		otherMRR := k.hasOtherMRR(plan.admits)
 		for _, f := range k.held {
 			if !plan.admits(f) {
 				continue
 			}
-			if len(pspCols) > 0 && f.KnownThrough != nil && f.KnownThrough.Before(plan.To) {
-				addAt(f.KnownThrough)
+			if len(pspCols) > 0 {
+				if kt := k.pspThrough(f, throughProvider, false); kt != nil && kt.Before(plan.To) {
+					addAt(kt)
+				}
 			}
 			if len(mrrCols) > 0 {
-				mkt := f.KnownThrough
-				if mkt == nil {
-					if b, ok := k.bookThrough[f.PSPID]; ok {
-						v := b
-						mkt = &v
-					}
+				if kt := k.pspThrough(f, throughBookMRR, otherMRR); kt != nil && kt.Before(plan.To) {
+					addAt(kt)
 				}
-				if mkt != nil && mkt.Before(plan.To) {
-					addAt(mkt)
+			}
+			if len(cohortCols) > 0 {
+				if kt := k.pspThrough(f, throughBookCohort, false); kt != nil && kt.Before(plan.To) {
+					addAt(kt)
 				}
 			}
 		}
@@ -828,6 +987,32 @@ func fromBookMRR(m *Measure) bool {
 		}
 	}
 	return true
+}
+
+// fromBookCohort reports a book-reconstructed measure that requires complete
+// historical windows (cohort_retention) to avoid survivorship bias.
+func fromBookCohort(m *Measure) bool {
+	if !fromBookMRR(m) {
+		return false
+	}
+	for _, leaf := range m.components() {
+		if !leaf.Prior && leaf.Family == FamCohort {
+			return true
+		}
+	}
+	return false
+}
+
+// isMemberMeasure reports a membership access measure (members, net_new_members)
+// whose trailing window is projected rather than nulled while still exposing
+// known_through so charts shade the projected window grey.
+func isMemberMeasure(m *Measure) bool {
+	for _, leaf := range m.components() {
+		if !leaf.Prior && (leaf.Family == FamMembers || leaf.Family == FamMemberMoves) {
+			return true
+		}
+	}
+	return false
 }
 
 // pastKnownThrough is SQL true when the row's instant at falls after the

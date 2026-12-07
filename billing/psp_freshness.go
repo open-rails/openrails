@@ -89,6 +89,10 @@ const (
 	// PSPWebhooksSilent: a current PSP whose webhooks went silent while its
 	// reads succeed; its endpoint needs registering again.
 	PSPWebhooksSilent PSPStaleCause = "webhooks_silent"
+	// PSPNoRecentUpdates: an active current PSP with live subscriptions has had
+	// no successful read, pull, or webhook for more than 24 hours; surfaces an
+	// advisory warning without opening a stale episode or blanking metrics.
+	PSPNoRecentUpdates PSPStaleCause = "no_recent_updates"
 )
 
 // PSPStaleSeverity is how much a PSP's cause matters: info while a read gap is

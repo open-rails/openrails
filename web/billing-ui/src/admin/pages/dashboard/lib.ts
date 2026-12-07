@@ -500,6 +500,10 @@ export function undatedPSPs(result: MetricsResult): string[] {
     .map((f) => f.key)
 }
 
+// PROJECTED_MEASURES keep server-projected values past known_through (shading
+// the trailing window grey) rather than nulling trailing buckets.
+const PROJECTED_MEASURES = new Set(["members", "net_new_members"])
+
 // pivotTimeSeries turns tabular rows into recharts rows keyed by bucket, one
 // series per measure × dimension-value combination. Server-zero-filled
 // buckets render as-is; combos absent for a bucket fill 0 so stacks align.
@@ -515,10 +519,16 @@ export function pivotTimeSeries(
   if (idx.time < 0) return { data: [], series: [] }
   const product = productDim(idx.dims)
   const { undated } = result
+  const ktMs = result.known_through ? Date.parse(result.known_through) : NaN
+  const hasKT = Number.isFinite(ktMs)
+  const splitByPSPOrRail = idx.dims.some(
+    (d) => d.name === "psp" || d.name === "rail"
+  )
   const buckets = new Map<string, Record<string, number | string | null>>()
   const series = new Map<string, PivotSeries>()
   for (const row of result.rows) {
     const t = String(row[idx.time])
+    const tMs = Date.parse(t)
     let entry = buckets.get(t)
     if (!entry) {
       entry = {
@@ -553,23 +563,38 @@ export function pivotTimeSeries(
       }
       const cell = row[m.index]
       const missing =
-        undated || (!!result.known_through && t >= result.known_through)
+        (undated && !hasKT) || (hasKT && Number.isFinite(tMs) && tMs >= ktMs)
       const empty = m.unit === "ratio" || missing ? null : 0
       entry[item.key] = cell === null ? empty : Number(cell)
       entry[exactKey(item.key)] = cell ?? empty
     }
   }
   const data = [...buckets.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .sort(([a], [b]) => {
+      const am = Date.parse(a)
+      const bm = Date.parse(b)
+      if (Number.isFinite(am) && Number.isFinite(bm)) return am - bm
+      return a < b ? -1 : a > b ? 1 : 0
+    })
     .map(([, entry]) => entry)
   const keys = ownOrder(
     [...series.values()],
     idx.dims.map((d) => d.name)
   )
   for (const entry of data) {
+    const tMs = Date.parse(String(entry.bucketISO ?? ""))
+    const missing =
+      (undated && !hasKT) || (hasKT && Number.isFinite(tMs) && tMs >= ktMs)
     for (const s of keys)
       if (!(s.key in entry)) {
-        const empty = s.unit === "ratio" ? null : 0
+        const projected =
+          !splitByPSPOrRail &&
+          PROJECTED_MEASURES.has(s.measure) &&
+          keys.some(
+            (o) =>
+              o.measure === s.measure && o.key in entry && entry[o.key] !== null
+          )
+        const empty = s.unit === "ratio" || (missing && !projected) ? null : 0
         entry[s.key] = empty
         entry[exactKey(s.key)] = empty
       }

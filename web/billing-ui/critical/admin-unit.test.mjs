@@ -74,6 +74,11 @@ let kpiBetter
 let CohortViz
 let knownThroughMonthIndex
 let AREA_FILL_OPACITY
+let firstStaleBucketIndex
+let pivotTimeSeries
+let staleAsOf
+let isProjectedMemberFigure
+let FreshnessNote
 let MetricTooltip
 let ChartContainer
 let ChartLegendContent
@@ -151,8 +156,17 @@ before(async () => {
   ;({ CohortViz, knownThroughMonthIndex } = await ssr.ssrLoadModule(
     "/src/admin/pages/dashboard/viz/cohort.tsx"
   ))
-  ;({ AREA_FILL_OPACITY } = await ssr.ssrLoadModule(
+  ;({ AREA_FILL_OPACITY, firstStaleBucketIndex } = await ssr.ssrLoadModule(
     "/src/admin/pages/dashboard/viz/time-series.tsx"
+  ))
+  ;({ pivotTimeSeries } = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/lib.ts"
+  ))
+  ;({ staleAsOf, isProjectedMemberFigure } = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/widget-tile.tsx"
+  ))
+  ;({ FreshnessNote } = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/freshness-note.tsx"
   ))
   ;({ MetricTooltip } = await ssr.ssrLoadModule(
     "/src/admin/pages/dashboard/viz/shared.tsx"
@@ -922,6 +936,244 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(undatedHtml.includes("Awaiting provider history"))
     assert.equal(undatedHtml.includes("<table"), false)
     assert.equal(/Incomplete/.test(undatedHtml), false)
+  })
+
+  it("pivots stale MRR nulls without fake zeros, keeps projected Members across known_through, and dates stale charts/tiles", () => {
+    // Stale MRR: known through Dec 5, null after Dec 5, absent combo on Dec 6 stays null.
+    const mrrPivoted = pivotTimeSeries(
+      {
+        columns: [
+          { name: "time", kind: "time" },
+          { name: "currency", kind: "dimension" },
+          { name: "mrr", kind: "measure", unit: "money" },
+        ],
+        rows: [
+          ["2026-12-04T00:00:00Z", "USD", "70120.00"],
+          ["2026-12-05T00:00:00Z", "USD", null],
+          ["2026-12-06T00:00:00Z", "USD", null],
+        ],
+        grain: "day",
+        timezone: "UTC",
+        range: { from: "2026-12-04T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+        known_through: "2026-12-05T00:00:00Z",
+        undated: true,
+      },
+      "USD"
+    )
+    assert.equal(mrrPivoted.data.length, 3)
+    assert.equal(mrrPivoted.data[0]["series-0"], 70120)
+    assert.equal(mrrPivoted.data[1]["series-0"], null)
+    assert.equal(mrrPivoted.data[2]["series-0"], null)
+
+    // Projected Members: non-null values at/after known_through are preserved while known_through drives the grey band.
+    const membersPivoted = pivotTimeSeries({
+      columns: [
+        { name: "time", kind: "time" },
+        { name: "member_state", kind: "dimension" },
+        { name: "members", kind: "measure", unit: "count" },
+      ],
+      rows: [
+        ["2026-12-04T00:00:00Z", "stable", 1500],
+        ["2026-12-04T00:00:00Z", "leaving", 10],
+        ["2026-12-05T00:00:00Z", "stable", 1498],
+        ["2026-12-06T00:00:00Z", "stable", 1495],
+      ],
+      grain: "day",
+      timezone: "UTC",
+      range: { from: "2026-12-04T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+      known_through: "2026-12-05T00:00:00Z",
+      undated: true,
+    })
+    assert.equal(membersPivoted.data.length, 3)
+    const stableKey = membersPivoted.series.find((s) => s.label === "Stable").key
+    const leavingKey = membersPivoted.series.find(
+      (s) => s.label === "Leaving"
+    ).key
+    assert.equal(membersPivoted.data[0][stableKey], 1500)
+    assert.equal(membersPivoted.data[1][stableKey], 1498)
+    assert.equal(membersPivoted.data[2][stableKey], 1495)
+    assert.equal(
+      membersPivoted.data[2][leavingKey],
+      0,
+      "projected bucket fills 0 for absent member_state so stacked area aligns"
+    )
+
+    // Fractional-second known_through ("2026-12-05T00:00:00.5Z"): numeric Date.parse keeps 00:00:00Z < 00:00:00.5Z.
+    const fractionalPivoted = pivotTimeSeries(
+      {
+        columns: [
+          { name: "time", kind: "time" },
+          { name: "currency", kind: "dimension" },
+          { name: "mrr", kind: "measure", unit: "money" },
+        ],
+        rows: [
+          ["2026-12-05T00:00:00Z", "USD", null],
+          ["2026-12-06T00:00:00Z", "USD", null],
+        ],
+        grain: "day",
+        timezone: "UTC",
+        range: { from: "2026-12-05T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+        known_through: "2026-12-05T00:00:00.5Z",
+        undated: false,
+      },
+      "USD"
+    )
+    assert.equal(
+      fractionalPivoted.data[0]["series-0"],
+      0,
+      "2026-12-05T00:00:00Z is numerically before 2026-12-05T00:00:00.5Z"
+    )
+    assert.equal(fractionalPivoted.data[1]["series-0"], null)
+
+    // Multi-PSP cash chart past known_through: live stripe present, absent stale nmi stays null (never 0).
+    const multiPSPCash = pivotTimeSeries(
+      {
+        columns: [
+          { name: "time", kind: "time" },
+          { name: "psp", kind: "dimension" },
+          { name: "currency", kind: "dimension" },
+          { name: "cash", kind: "measure", unit: "money" },
+        ],
+        rows: [
+          ["2026-12-04T00:00:00Z", "psp_stripe", "USD", "500.00"],
+          ["2026-12-04T00:00:00Z", "psp_nmi", "USD", "300.00"],
+          ["2026-12-06T00:00:00Z", "psp_stripe", "USD", "550.00"],
+        ],
+        grain: "day",
+        timezone: "UTC",
+        range: { from: "2026-12-04T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+        known_through: "2026-12-05T00:00:00Z",
+        undated: false,
+      },
+      "USD"
+    )
+    const stripeKey = multiPSPCash.series.find((s) =>
+      s.dimensions.includes("psp_stripe")
+    ).key
+    const nmiKey = multiPSPCash.series.find((s) =>
+      s.dimensions.includes("psp_nmi")
+    ).key
+    assert.equal(multiPSPCash.data[1][stripeKey], 550)
+    assert.equal(
+      multiPSPCash.data[1][nmiKey],
+      null,
+      "absent stale PSP on multi-PSP cash chart must stay null, never fabricate 0"
+    )
+
+    // firstStaleBucketIndex detects partial final bucket and fractional timestamps.
+    assert.equal(
+      firstStaleBucketIndex(
+        [
+          { bucket: "Dec 4", bucketISO: "2026-12-04T00:00:00Z" },
+          { bucket: "Dec 5", bucketISO: "2026-12-05T00:00:00Z" },
+        ],
+        "2026-12-05T00:00:00.5Z",
+        "2026-12-06T00:00:00Z"
+      ),
+      1,
+      "partial final bucket containing fractional incompleteFrom must be flagged"
+    )
+    assert.equal(
+      firstStaleBucketIndex(
+        [
+          { bucket: "Dec 4", bucketISO: "2026-12-04T00:00:00Z" },
+          { bucket: "Dec 5", bucketISO: "2026-12-05T00:00:00Z" },
+        ],
+        "2026-12-06T00:00:00Z",
+        "2026-12-06T00:00:00Z"
+      ),
+      -1
+    )
+
+    // staleAsOf applies to both KPI figures and time-series charts when known_through is >=24h behind range end,
+    // and never fires on a transient <24h blip even when range.to is in the future.
+    assert.equal(
+      staleAsOf({
+        columns: [
+          { name: "time", kind: "time" },
+          { name: "mrr", kind: "measure", unit: "money" },
+        ],
+        rows: [],
+        range: { from: "2026-12-01T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+        known_through: "2026-12-05T00:00:00Z",
+      }),
+      "2026-12-05T00:00:00Z"
+    )
+    const oneMinAgo = new Date(Date.now() - 60_000).toISOString()
+    const thirtyDaysAhead = new Date(
+      Date.now() + 30 * 86_400_000
+    ).toISOString()
+    assert.equal(
+      staleAsOf({
+        columns: [{ name: "mrr", kind: "measure", unit: "money" }],
+        rows: [],
+        range: { from: oneMinAgo, to: thirtyDaysAhead },
+        known_through: oneMinAgo,
+      }),
+      null,
+      "transient 1-minute blip must not be marked stale due to future range.to"
+    )
+    assert.equal(
+      staleAsOf({
+        columns: [{ name: "mrr", kind: "measure", unit: "money" }],
+        rows: [],
+        range: { from: "2026-12-01T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+        known_through: null,
+      }),
+      null
+    )
+
+    // Projected Members KPI uses distinct copy from rewound MRR KPIs and time series.
+    assert.equal(
+      isProjectedMemberFigure({
+        columns: [{ name: "members", kind: "measure", unit: "count" }],
+        rows: [[1500]],
+        range: { from: "2026-12-01T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+      }),
+      true
+    )
+    assert.equal(
+      isProjectedMemberFigure({
+        columns: [
+          { name: "time", kind: "time" },
+          { name: "members", kind: "measure", unit: "count" },
+        ],
+        rows: [],
+        range: { from: "2026-12-01T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+      }),
+      false
+    )
+    assert.equal(
+      isProjectedMemberFigure({
+        columns: [{ name: "mrr", kind: "measure", unit: "money" }],
+        rows: [],
+        range: { from: "2026-12-01T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+      }),
+      false
+    )
+
+    // FreshnessNote displays current=true advisory no_recent_updates PSPs as out of date.
+    const noteHtml = renderToStaticMarkup(
+      React.createElement(FreshnessNote, {
+        freshness: [
+          {
+            psp_id: "psp_quiet",
+            key: "mobius",
+            rail: "nmi",
+            current: true,
+            has_data: true,
+            known_through: "2026-12-05T00:00:00Z",
+            source: "read",
+            cause: "no_recent_updates",
+            severity: "warning",
+            awaiting: [],
+          },
+        ],
+      })
+    )
+    assert.ok(noteHtml.includes("Out of date: "))
+    assert.ok(noteHtml.includes("mobius"))
+    assert.ok(noteHtml.includes('data-severity="warning"'))
   })
 
   it("renders unified /ops/connections with connection health, provider reads, import runs, actions, and ?psp focus filter", () => {

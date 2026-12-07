@@ -11,6 +11,7 @@ import {
   LabelList,
   Line,
   ReferenceArea,
+  ReferenceLine,
   XAxis,
   YAxis,
 } from "recharts"
@@ -57,6 +58,29 @@ type NetSeries = PivotSeries & { parts: PivotSeries[] }
 // swatches so every band (including Unknown grey) visually matches its key in
 // both light and dark modes.
 export const AREA_FILL_OPACITY = 0.55
+
+// firstStaleBucketIndex returns the index of the first bucket whose interval
+// [bucketStart, bucketEnd) extends past incompleteFrom (using numeric epoch ms
+// so fractional-second timestamps compare accurately), or -1 when none does.
+export function firstStaleBucketIndex(
+  data: Pivoted["data"],
+  incompleteFrom?: string | null,
+  rangeEnd?: string
+): number {
+  if (!incompleteFrom || data.length === 0) return -1
+  const incompleteMs = Date.parse(incompleteFrom)
+  if (!Number.isFinite(incompleteMs)) return -1
+  const endFallback = rangeEnd ? Date.parse(rangeEnd) : NaN
+  for (let i = 0; i < data.length; i++) {
+    const startMs = Date.parse(String(data[i].bucketISO ?? ""))
+    if (!Number.isFinite(startMs)) continue
+    if (startMs >= incompleteMs) return i
+    const nextISO = data[i + 1]?.bucketISO
+    const endMs = nextISO ? Date.parse(String(nextISO)) : endFallback
+    if (Number.isFinite(endMs) && endMs > incompleteMs) return i
+  }
+  return -1
+}
 
 function buildThresholds(
   data: Pivoted["data"],
@@ -261,6 +285,7 @@ export function TimeSeriesViz({
         registry={registry}
         rangeEnd={drawn.range.to}
         incompleteFrom={drawn.known_through}
+        timeZone={drawn.timezone}
       />
     )
   return (
@@ -282,6 +307,7 @@ export function TimeSeriesViz({
               registry={registry}
               rangeEnd={drawn.range.to}
               incompleteFrom={drawn.known_through}
+              timeZone={drawn.timezone}
             />
           </div>
         </section>
@@ -297,11 +323,13 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   registry,
   rangeEnd,
   incompleteFrom,
+  timeZone,
 }: Pivoted & {
   viz: "line" | "area" | "bar"
   registry: Registry
   rangeEnd?: string
   incompleteFrom?: string | null
+  timeZone?: string
 }) {
   const units = useUnits()
   const hatchId = `incomplete-hatch-${React.useId().replace(/[^a-zA-Z0-9_-]/g, "")}`
@@ -332,38 +360,61 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
       bottom: 0,
     },
   }
-  const firstUnknown = incompleteFrom
-    ? data.findLastIndex((row) => String(row.bucketISO) <= incompleteFrom)
-    : -1
+  const firstStale = firstStaleBucketIndex(data, incompleteFrom, rangeEnd)
+  const staleBucketFromMs =
+    firstStale >= 0
+      ? Date.parse(String(data[firstStale].bucketISO ?? ""))
+      : null
+  const singleFinalBucket =
+    firstStale >= 0 && firstStale === data.length - 1 && viz !== "bar"
   const hatch =
-    incompleteFrom && data.length > 0 ? (
-      <>
-        <defs>
-          <pattern
-            id={hatchId}
-            width="6"
-            height="6"
-            patternUnits="userSpaceOnUse"
-            patternTransform="rotate(45)"
-          >
-            <line
-              x1="0"
-              y1="0"
-              x2="0"
-              y2="6"
-              stroke="var(--muted-foreground)"
-              strokeOpacity={0.35}
-            />
-          </pattern>
-        </defs>
-        <ReferenceArea
-          x1={data[Math.max(firstUnknown, 0)].bucket as string}
-          x2={data[data.length - 1].bucket as string}
-          fill={`url(#${hatchId})`}
-          fillOpacity={1}
+    firstStale >= 0 && data.length > 0 ? (
+      singleFinalBucket ? (
+        <ReferenceLine
+          x={data[firstStale].bucket as string}
+          stroke="var(--muted-foreground)"
+          strokeOpacity={0.65}
+          strokeDasharray="3 3"
           ifOverflow="extendDomain"
         />
-      </>
+      ) : (
+        <>
+          <defs>
+            <pattern
+              id={hatchId}
+              width="6"
+              height="6"
+              patternUnits="userSpaceOnUse"
+              patternTransform="rotate(45)"
+            >
+              <rect
+                width="6"
+                height="6"
+                fill="var(--muted-foreground)"
+                fillOpacity={0.12}
+              />
+              <line
+                x1="0"
+                y1="0"
+                x2="0"
+                y2="6"
+                stroke="var(--muted-foreground)"
+                strokeOpacity={0.28}
+              />
+            </pattern>
+          </defs>
+          <ReferenceArea
+            x1={data[firstStale].bucket as string}
+            x2={data[data.length - 1].bucket as string}
+            fill={`url(#${hatchId})`}
+            fillOpacity={1}
+            stroke="var(--muted-foreground)"
+            strokeOpacity={0.35}
+            strokeDasharray="3 3"
+            ifOverflow="extendDomain"
+          />
+        </>
+      )
     ) : null
   const axes = (
     <>
@@ -399,6 +450,9 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
         <MetricTooltip
           series={nets.length ? [...series, ...nets] : series}
           swatchFillOpacity={areaSwatchOpacity}
+          incompleteFrom={incompleteFrom}
+          staleBucketFromMs={staleBucketFromMs}
+          timeZone={timeZone}
         />
       }
     />
