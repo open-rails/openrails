@@ -3,37 +3,42 @@
 package critical_test
 
 import (
-	"context"
+	"maps"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 )
 
 // A merchant's test PSPs' money counts until it has a live PSP, then never:
-// not as cash, revenue, MRR or a subscriber.
+// not as cash, revenue, MRR, credit sold or a fleet tile. Money with no PSP
+// always counts.
 func TestLiveMoneyOnly(t *testing.T) {
 	t.Run("OR-J53-S48/a-test-psps-sale-is-no-cash-revenue-or-mrr-once-the-merchant-has-a-live-psp", liveMoneyOnly)
 }
 
-// The membership ($10) sells on one test NMI account and Gold ($20) on
-// another, three months each: before launch both are the merchant's books.
-// Gold's account then goes live: the membership's MRR leaves the projected
-// rollups, and Gold is all cash, revenue and MRR count.
+// Before launch Alice buys a $20 monthly plan and a $10 credit pack on the
+// merchant's test Stripe account, spends a credit, and pays a $5 invoice by
+// bank transfer (no PSP). The merchant then declares a live CCBill account. From then on
+// only the $5 counts: the plan's MRR leaves the projected rollups, a refund
+// of the pack moves no cash, and the credit it bought earns no revenue when
+// spent. The fleet tiles count live money only, before launch too.
 func liveMoneyOnly(t *testing.T) {
-	c := newNMIAccounts(t, nil, "nmi-two")
-	a := c.a
-	ids := pspIDs(t, a.alpha)
-	testPSP, livePSP := billing.PSPID(ids["nmi"]), billing.PSPID(ids["nmi-two"])
+	s := newCreditShop(t)
+	a := s.a
+	start := a.clock.Now().Add(-time.Hour)
+	testPSP := pspIDs(t, a.alpha)["stripe"]
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
-	// project runs the background projector's passes until none has work.
 	project := func() {
 		for range 20 {
 			n, err := mrrhistory.RunProjectorPass(t.Context(), database.DataPool(), 100, mrrhistory.DefaultProjectorBatchSize)
@@ -44,64 +49,90 @@ func liveMoneyOnly(t *testing.T) {
 		}
 		t.Fatal("the projector never caught up")
 	}
-	// rolled is the PSP's MRR in the hourly rollups, all products together.
-	rolled := func(psp billing.PSPID) int64 {
+	// rolled is the test PSP's MRR in the hourly rollups, all products.
+	rolled := func() int64 {
 		var n int64
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(mrr_delta), 0)::bigint FROM "+pgx.Identifier{a.schema, "mrr_rollup_hourly"}.Sanitize()+
-			" WHERE merchant_id = $1 AND psp_id = $2 AND product_id = $3", a.alpha.MerchantID().UUID(), psp.UUID(), uuid.Nil).Scan(&n)) // uuid.Nil: all products
+			" WHERE merchant_id = $1 AND psp_id = $2 AND product_id = $3", a.alpha.MerchantID().UUID(), testPSP, uuid.Nil).Scan(&n)) // uuid.Nil: all products
 		return n
 	}
-
-	from := c.now.AddDate(0, 0, -70)
-	next := from.AddDate(0, 0, 90)
-	usd := map[string][]string{"currency": {"USD"}}
-	window := &billing.MetricsRange{From: from.AddDate(0, 0, -1).Format(time.RFC3339), To: c.now.Format(time.RFC3339)}
-	sell := func(psp, plan, amount string, price billing.PriceID) {
-		buyer := billing.CustomerID(uuid.New())
-		m := nmiStint(c, buyer, plan, amount, 30, from, next, time.Time{})
-		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: buyer}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "stint-" + plan, Customer: buyer, Price: price, Rail: "nmi", RailSubscriptionID: m.schedule, PSP: billing.PSPRef{Key: psp}}}})
-		require.Len(t, res.Imported, 1, "%v", res.Reasons)
-		readNMI(t, c)
+	fleetUSD := func() int64 {
+		rows, err := database.GenDirectory().FleetRevenueByCurrency(t.Context(), gen.FleetRevenueByCurrencyParams{Since: start})
+		require.NoError(t, err)
+		for _, r := range rows {
+			if r.Currency == "USD" {
+				return r.SettledAmount
+			}
+		}
+		return 0
+	}
+	// money reads measures over the range so far; a different order each
+	// time, as a result is cached for metrics.CacheTTL.
+	money := func(measures ...string) map[string]int64 {
+		out := map[string]int64{}
+		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: measures, Filters: map[string][]string{"currency": {"USD"}},
+			Range: &billing.MetricsRange{From: start.Format(time.RFC3339), To: a.clock.Now().Add(time.Minute).Format(time.RFC3339)}}) {
+			for _, m := range measures {
+				if row[m] != nil {
+					out[m] += whole(t, row[m])
+				}
+			}
+		}
+		return out
+	}
+	span := func() *billing.MetricsRange {
+		return &billing.MetricsRange{From: start.Format(time.RFC3339), To: a.clock.Now().Add(time.Minute).Format(time.RFC3339)}
 	}
 
-	member := nmiPlanPrice(t, c, "nmi", "member", "10.00", 30)
-	sell("nmi", "member", "10.00", member)
-	gold := nmiPlanPrice(t, c, "nmi-two", "gold", "20.00", 30)
-	sell("nmi-two", "gold", "20.00", gold)
-	require.Equal(t, 6, c.count(t, "payments", "reversal_kind IS NULL AND amount > 0"), "both accounts' three sales are recorded")
-	project()
-	require.EqualValues(t, 10_000_000, rolled(testPSP), "before launch the membership's MRR is projected")
-	row := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash", "mrr", "subscribers"}, Filters: usd, Range: window}))
-	require.EqualValues(t, 90_000_000, whole(t, row["cash"]), "with no live PSP the test accounts' sales are the books")
-	require.EqualValues(t, 30_000_000, whole(t, row["mrr"]))
-
-	// A live PSP is refused beside the fake NMI (declared or taking a sale),
-	// so Gold's account goes live in its row, in a transaction that runs the
-	// first live PSP's registration step: test subscriptions project again.
-	require.NoError(t, database.DataPool().MerchantTx(t.Context(), a.alpha.MerchantID(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "UPDATE billing.psps SET environment = 'live', created_at = now() WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), livePSP.UUID()); err != nil {
-			return err
-		}
-		return gen.New(tx).EnqueueTestPSPMRRRecompute(ctx, gen.EnqueueTestPSPMRRRecomputeParams{MerchantID: a.alpha.MerchantID().UUID(), PspID: livePSP.UUID()})
-	}))
-	project()
-	require.Zero(t, rolled(testPSP), "the first live PSP projects the membership's MRR out of the rollups")
-	require.EqualValues(t, 20_000_000, rolled(livePSP))
-
-	// Another plan: a result is cached for metrics.CacheTTL, writes or not.
-	row = only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"subscribers", "mrr", "cash"}, Filters: usd, Range: window}))
-	require.EqualValues(t, 60_000_000, whole(t, row["cash"]), "Gold's three sales, none of the test account's")
-	require.EqualValues(t, 20_000_000, whole(t, row["mrr"]), "Gold's MRR alone")
-	require.EqualValues(t, 1, whole(t, row["subscribers"]), "the test account's subscriber is none")
-
-	goldPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", gold)
+	plan := mrrPlan(t, a.alpha, "live-plan", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(20_000_000), BillingIntervalMonths: ptr(1)}})
+	buyMRRPlan(t, a, s.p, plan, 20_000_000, "live-plan")
+	pack, _ := s.buy(t, s.pack(t, "live-pack", 10_000_000, 10_000_000, 30), 10_000_000, "live-pack")
+	invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: s.customer, Lines: []billing.LineParams{{PriceID: oneTimePrice(t, a, "transfer", 5_000_000)}}},
+		openrails.WithIdempotencyKey("live-transfer"))
 	require.NoError(t, err)
-	products := map[string]bool{}
-	for _, r := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"recognized_revenue"}, By: []string{"product_id"}, Filters: usd, Range: window}) {
-		if whole(t, r["recognized_revenue"]) != 0 {
-			products[r["product_id"].(string)] = true
-		}
-	}
-	require.Equal(t, map[string]bool{goldPrice.ProductID.String(): true}, products, "revenue is Gold's alone")
+	_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: decUSD(5_000_000), TransactionID: "live-transfer"})
+	require.NoError(t, err)
+	s.spend(t, 1_000_000, "live-spend-before")
+	project()
+
+	// Before launch the test account's money is the books.
+	assert.Equal(t, map[string]int64{"cash": 35_000_000, "mrr": 20_000_000, "credits_sold": 10_000_000}, money("cash", "mrr", "credits_sold"))
+	before := revenueIn(t, a.alpha, span(), "USD")
+	assert.EqualValues(t, 5_000_000, before["one_time_revenue"], "the transfer")
+	assert.Positive(t, before["usage_revenue"], "the credit spent: %v", before)
+	assert.EqualValues(t, 20_000_000, rolled(), "the plan's MRR is projected")
+	assert.EqualValues(t, 5_000_000, fleetUSD(), "a fleet tile counts no test money, before launch either")
+
+	// Go live: the declaration registers a live CCBill account. A live PSP
+	// is refused beside a test seam, so the engine boots once without them.
+	seams := a.deps
+	a.deps.Clock, a.deps.StripeTransport, a.deps.NMITransport, a.deps.FXTransport, a.deps.BasisTheoryTransport = nil, nil, nil, nil, nil
+	a.deps.ProviderEndpoints = embedded.ProviderEndpoints{}
+	a.restartWith(t, func(cfg *embedded.Config) {
+		m := cfgMerchant(*cfg, "alpha")
+		m.PSPs = maps.Clone(m.PSPs)
+		m.PSPs["ccbill-live"] = embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt"}.PSPConfig()
+		setCfgMerchant(cfg, "alpha", m)
+	})
+	var live int
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psps"}.Sanitize()+" WHERE merchant_id = $1 AND live", a.alpha.MerchantID().UUID()).Scan(&live))
+	require.Equal(t, 1, live, "the declaration registered the live account")
+	a.deps = seams
+	a.restartWith(t, func(cfg *embedded.Config) {
+		m := cfgMerchant(*cfg, "alpha")
+		m.PSPs = maps.Clone(m.PSPs)
+		delete(m.PSPs, "ccbill-live")
+		setCfgMerchant(cfg, "alpha", m)
+	})
+	project()
+	assert.Zero(t, rolled(), "the first live PSP projects the plan's MRR out of the rollups")
+
+	// After launch: a refund of the pack and a credit it bought spent.
+	_, err = a.alpha.Payments().Refund(t.Context(), pack, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Part of the pack"}, openrails.WithIdempotencyKey("live-pack-refund"))
+	require.NoError(t, err)
+	s.spend(t, 1_000_000, "live-spend-after")
+
+	assert.Equal(t, map[string]int64{"cash": 5_000_000, "mrr": 0, "credits_sold": 0}, money("credits_sold", "mrr", "cash"), "the transfer alone: no test sale, refund, MRR or credit sold")
+	assert.Equal(t, map[string]int64{"one_time_revenue": 5_000_000}, revenueIn(t, a.alpha, span(), "USD"), "the transfer alone: no credit the test money bought earns any")
+	assert.EqualValues(t, 5_000_000, fleetUSD())
 }
