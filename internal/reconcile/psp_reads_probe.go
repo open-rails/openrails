@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
 // probePSPReader reads a rail that looks up subscriptions one at a time.
@@ -53,17 +54,35 @@ func (r probePSPReader) Read(ctx context.Context, subs []*models.Subscription, n
 	return out
 }
 
+// isProviderReadOutage reports whether err represents a provider-wide
+// transport/outage/auth/rate-limit failure rather than a per-subscription error.
+func isProviderReadOutage(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, ok := BackoffUntil(err); ok {
+		return true
+	}
+	if status, ok := httpStatusOf(err); ok && isRetryableHTTPStatus(status) {
+		return true
+	}
+	return transient.Is(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread)
+}
+
 // Verify is Read: a probe is already one subscription's decision read. When
 // any row hits a provider backoff, Verify surfaces that backoff so the batch
-// pauses cleanly without retrying through lockout/pacing. When every row
-// failed, the provider was not read.
+// pauses cleanly without retrying through lockout/pacing. When no row
+// succeeded, Verify fails closed (returning a batch error) unless every failed
+// row is a proven permanent per-subscription error.
 func (r probePSPReader) Verify(ctx context.Context, subs []*models.Subscription, now time.Time) (map[uuid.UUID]*PSPRead, error) {
 	reads := r.Read(ctx, subs, now)
-	var first error
+	var firstErr, firstOutage error
 	succeeded := false
+	allPermanent := true
 	for _, sub := range subs {
 		read := reads[sub.ID]
 		if read == nil {
+			allPermanent = false
 			continue
 		}
 		if read.Err == nil {
@@ -73,17 +92,26 @@ func (r probePSPReader) Verify(ctx context.Context, subs []*models.Subscription,
 		if _, ok := BackoffUntil(read.Err); ok {
 			return nil, read.Err
 		}
-		if first == nil {
-			first = read.Err
+		if firstErr == nil {
+			firstErr = read.Err
+		}
+		if !isPermanentPSPReadError(read.Err) {
+			allPermanent = false
+			if firstOutage == nil && isProviderReadOutage(read.Err) {
+				firstOutage = read.Err
+			}
 		}
 	}
-	if succeeded {
+	if succeeded || firstErr == nil {
 		return reads, nil
 	}
-	if first != nil {
-		return nil, first
+	if allPermanent {
+		return reads, nil
 	}
-	return reads, nil
+	if firstOutage != nil {
+		return nil, firstOutage
+	}
+	return nil, firstErr
 }
 
 func (r probePSPReader) ChargeSchedules(context.Context, []string) (map[string]string, error) {

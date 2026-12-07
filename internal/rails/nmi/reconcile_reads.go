@@ -2,6 +2,7 @@ package nmi
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"maps"
@@ -22,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
 // nmiPSPReader reads NMI schedules for the queue. NMI batches two reads used
@@ -519,13 +521,31 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 	return out
 }
 
+const maxConcurrentScheduleReads = 8
+
+func isXMLSyntaxError(err error) bool {
+	var syntaxErr *xml.SyntaxError
+	return errors.As(err, &syntaxErr)
+}
+
+// shouldAbortScheduleRead reports whether a fallback GetSubscription pool or
+// bisected XML query should stop remaining probes immediately: caller context
+// done, NMI pacing Backoff hold, rejected credentials, or any transient
+// transport/timeout/5xx error.
+func shouldAbortScheduleRead(ctx context.Context, err error) bool {
+	return shouldAbortRead(ctx, err) ||
+		errors.Is(err, nmiint.ErrCredentialsRejected) ||
+		transient.Is(err)
+}
+
 // readRecords resolves each schedule's NMI record. In bootstrap mode it pages
 // GET /v5/subscriptions once and satisfies live rows from memory, skipping
 // per-subscription GETs for already-canceled rows whose price, start date, and
 // vault are already known when the exhaustive live roster is non-empty.
 // Locally non-canceled rows absent from the roster, rows missing price/start/vault,
-// empty rosters, and non-bootstrap runs fall back to GetSubscription so
-// tombstone vs E_NOT_FOUND and metadata-recovery invariants hold.
+// empty rosters, and non-bootstrap runs fall back to bounded concurrent
+// GetSubscription calls so tombstone vs E_RESOURCE_NOT_FOUND/E_NOT_FOUND and
+// metadata-recovery invariants hold without serializing 50 HTTP probes.
 func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now time.Time, counts *nmiReadCounts) ([]*nmiRead, bool) {
 	var subRoster map[string]nmiint.V5Subscription
 	if n.pageSubs != nil {
@@ -551,10 +571,12 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 			}
 		}
 	}
-	var held []*nmiRead
-	for _, r := range reads {
+
+	fetchSlot := make([]int, len(reads))
+	var toFetch []int
+	for i, r := range reads {
 		if ctx.Err() != nil {
-			return held, true
+			return nil, true
 		}
 		if rec, ok := subRoster[r.schedule()]; ok {
 			live := !strings.EqualFold(strings.TrimSpace(rec.DelayedCondition), "inactive")
@@ -563,7 +585,7 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 				r.vault = v
 			}
 			r.out.Terms = nmiTerms(rec, live, now)
-			held = append(held, r)
+			fetchSlot[i] = -1
 			continue
 		}
 		if n.pageSubs == nil && len(subRoster) > 0 && r.sub.Status == models.StatusCanceled && r.sub.PriceID != uuid.Nil && r.sub.StartedAt != nil && r.vault != "" {
@@ -572,28 +594,112 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 				Status:             reconcile.SubscriptionStatusExpired,
 				CustomerID:         r.vault,
 			}
+			fetchSlot[i] = -1
+			continue
+		}
+		fetchSlot[i] = len(toFetch)
+		toFetch = append(toFetch, i)
+	}
+
+	type subFetchResult struct {
+		rec   nmiint.V5Subscription
+		found bool
+		err   error
+	}
+	results := make([]subFetchResult, len(toFetch))
+	var abortErr error
+	if len(toFetch) > 0 {
+		fetchCtx, cancelFetch := context.WithCancel(ctx)
+		defer cancelFetch()
+		jobs := make(chan int, len(toFetch))
+		for j := range toFetch {
+			jobs <- j
+		}
+		close(jobs)
+		var (
+			mu        sync.Mutex
+			wg        sync.WaitGroup
+			callCount int
+		)
+		workers := min(maxConcurrentScheduleReads, len(toFetch))
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range jobs {
+					if fetchCtx.Err() != nil {
+						return
+					}
+					r := reads[toFetch[j]]
+					rec, found, err := n.client.GetSubscription(fetchCtx, r.schedule())
+					mu.Lock()
+					if err != nil {
+						if abortErr != nil && fetchCtx.Err() != nil && ctx.Err() == nil {
+							mu.Unlock()
+							return
+						}
+						callCount++
+						wrapped := fmt.Errorf("nmi schedule read: %w", err)
+						if shouldAbortScheduleRead(ctx, err) {
+							if abortErr == nil {
+								if _, isBackoff := reconcile.BackoffUntil(err); !isBackoff && ctx.Err() == nil {
+									abortErr = markProviderUnread(ctx, wrapped)
+								} else {
+									abortErr = wrapped
+								}
+							}
+							results[j] = subFetchResult{err: abortErr}
+							cancelFetch()
+							mu.Unlock()
+							return
+						}
+						results[j] = subFetchResult{err: wrapped}
+					} else {
+						callCount++
+						results[j] = subFetchResult{rec: rec, found: found}
+					}
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		counts.records += callCount
+	}
+
+	if abortErr != nil {
+		for _, r := range reads {
+			if r.out.Err == nil {
+				r.out.Err = abortErr
+			}
+		}
+		return nil, true
+	}
+	if ctx.Err() != nil {
+		return nil, true
+	}
+
+	held := make([]*nmiRead, 0, len(reads))
+	for i, r := range reads {
+		slot := fetchSlot[i]
+		if slot < 0 {
 			held = append(held, r)
 			continue
 		}
-		counts.records++
-		rec, found, err := n.client.GetSubscription(ctx, r.schedule())
+		res := results[slot]
 		switch {
-		case err != nil:
-			r.out.Err = fmt.Errorf("nmi schedule read: %w", err)
-			if shouldAbortRead(ctx, err) {
-				return held, true
-			}
+		case res.err != nil:
+			r.out.Err = res.err
 			continue
-		case strings.TrimSpace(rec.ID) == "":
-			// E_NOT_FOUND: NMI never held it under this key.
+		case strings.TrimSpace(res.rec.ID) == "":
+			// E_RESOURCE_NOT_FOUND / E_NOT_FOUND: NMI never held it under this key.
 			r.out.Unheld = true
 			continue
 		}
-		r.record = rec
-		if v := strings.TrimSpace(rec.CustomerVaultID); v != "" {
+		r.record = res.rec
+		if v := strings.TrimSpace(res.rec.CustomerVaultID); v != "" {
 			r.vault = v
 		}
-		r.out.Terms = nmiTerms(rec, found, now)
+		r.out.Terms = nmiTerms(res.rec, res.found, now)
 		held = append(held, r)
 	}
 	return held, false
@@ -682,7 +788,22 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 			}
 		}
 	}
-	for _, b := range batches {
+	subBatch := func(ids []string, parentVaults map[string]string) *batch {
+		keep := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			keep[id] = true
+		}
+		sb := &batch{ids: ids, vaults: make(map[string]string, len(ids))}
+		for v, id := range parentVaults {
+			if keep[id] {
+				sb.vaults[v] = id
+			}
+		}
+		return sb
+	}
+	for len(batches) > 0 {
+		b := batches[0]
+		batches = batches[1:]
 		if err := ctx.Err(); err != nil {
 			failRemaining(err)
 			return out, failed
@@ -698,12 +819,32 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 		counts.searches++
 		txns, err := client.ScheduleTransactions(ctx, b.ids, from)
 		if err != nil {
-			for _, id := range b.ids {
-				failed[id] = err
-			}
 			if shouldAbortRead(ctx, err) {
+				for _, id := range b.ids {
+					failed[id] = err
+				}
 				failRemaining(err)
 				return out, failed
+			}
+			if len(b.ids) > 1 && isXMLSyntaxError(err) {
+				mid := len(b.ids) / 2
+				leftIDs, rightIDs := b.ids[:mid], b.ids[mid:]
+				var next []*batch
+				if len(leftIDs) == 1 {
+					alone = append(alone, leftIDs[0])
+				} else {
+					next = append(next, subBatch(leftIDs, b.vaults))
+				}
+				if len(rightIDs) == 1 {
+					alone = append(alone, rightIDs[0])
+				} else {
+					next = append(next, subBatch(rightIDs, b.vaults))
+				}
+				batches = append(next, batches...)
+				continue
+			}
+			for _, id := range b.ids {
+				failed[id] = err
 			}
 			continue
 		}

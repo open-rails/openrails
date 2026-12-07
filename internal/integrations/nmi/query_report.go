@@ -93,7 +93,7 @@ type QueryAction struct {
 // an error.
 func ParseTransactionReport(raw string) (TransactionReport, error) {
 	var report TransactionReport
-	if err := xml.Unmarshal([]byte(raw), &report); err != nil {
+	if err := unmarshalNMIXML(raw, &report); err != nil {
 		return report, fmt.Errorf("parse transaction query response: %w", err)
 	}
 	if msg := strings.TrimSpace(report.ErrorResponse); msg != "" {

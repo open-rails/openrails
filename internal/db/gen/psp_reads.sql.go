@@ -181,7 +181,11 @@ JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subsc
 WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.due_at <= $3::timestamptz
   AND r.blocked_by IS NULL
 ORDER BY (s.status = 'canceled' OR s.deleted_at IS NOT NULL),
-    ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC, r.due_at, r.subscription_id
+    ('unverified' = ANY(r.reasons) AND r.attempts = 0 AND NOT r.reasons && '{import,resolve_schedule,roster}') DESC,
+    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN COALESCE(s.ended_at, s.canceled_at) END DESC NULLS LAST,
+    r.due_at,
+    CASE WHEN s.status = 'canceled' OR s.deleted_at IS NOT NULL THEN r.subscription_id END DESC NULLS LAST,
+    r.subscription_id
 LIMIT $4::int
 `
 
@@ -201,9 +205,10 @@ type ListDuePSPReadsRow struct {
 
 // The PSP's subscriptions due by now and blocked by nothing: one read answers
 // every reason, imported says an import queued it, and preparatory that it
-// waits for more than its verification (a full read). A subscription not
-// ended reads before an ended one, a verification never read before an
-// import's, then oldest due first, so what is live is known first.
+// waits for more than its verification (a full read). Live subscriptions read
+// before ended ones (a verification never read before an import's, then oldest
+// due first), and ended subscriptions drain newest-ended first (undated last)
+// so recent cancellations settle ahead of older historical backfill.
 func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams) ([]ListDuePSPReadsRow, error) {
 	rows, err := q.db.Query(ctx, listDuePSPReads,
 		arg.MerchantID,

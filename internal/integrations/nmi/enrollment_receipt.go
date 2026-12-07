@@ -104,7 +104,7 @@ func (c *NMIClient) ReadEnrollmentEvidence(ctx context.Context, reference string
 			PlanID         string `xml:"plan>plan_id"`
 		} `xml:"subscription"`
 	}
-	if xml.Unmarshal([]byte(raw), &report) != nil || len(report.Subscriptions) != 1 {
+	if unmarshalNMIXML(raw, &report) != nil || len(report.Subscriptions) != 1 {
 		return facts, false, receiptMismatch("exact subscription report is unavailable or ambiguous")
 	}
 	r := report.Subscriptions[0]

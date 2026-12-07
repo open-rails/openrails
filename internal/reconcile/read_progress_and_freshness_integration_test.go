@@ -4,6 +4,7 @@ package reconcile
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -23,8 +24,10 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
+	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
 func testReconcilePostgres(t *testing.T, prefix string) (*db.DB, string) {
@@ -408,6 +411,234 @@ func TestPSPReadsFullModeUpdatesSyncStateWithoutAdvancingCaughtUpAt(t *testing.T
 		require.NotNil(t, pu.StaleSince)
 		require.Nil(t, pu.ReadAt, "partial ErrProviderUnread readFull must not call recordPSPReadProgress")
 		require.Nil(t, pu.CaughtUpAt)
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestPSPReadsAbandonsPermanentAndExhaustedRowsWithDedupedIncident(t *testing.T) {
+	database, schema := testReconcilePostgres(t, "reconcile_abandon")
+	ctx := t.Context()
+
+	mid := billing.MerchantID(uuid.New())
+	custID := uuid.New()
+	prodID := uuid.New()
+	pspID := uuid.New()
+	subPermanent := uuid.New()
+	subExhausted := uuid.New()
+	subTransient := uuid.New()
+	now := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
+
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "aband-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		_, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{
+			ID: pspID, MerchantID: mid.UUID(), Key: "nmi-main", Rail: "nmi", Environment: "test", AccountID: "acct-main",
+		})
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+
+		for _, s := range []struct {
+			id       uuid.UUID
+			status   string
+			unverWhy *string
+			ref      string
+			reasons  []string
+			attempts int32
+		}{
+			{subPermanent, "active", nil, "sched-perm", []string{"import"}, 0},
+			{subExhausted, "unverified", func() *string { v := "awaiting_provider"; return &v }(), "sched-exh", []string{"import", "unverified"}, maxPSPReadAttempts - 1},
+			{subTransient, "active", nil, "sched-trans", []string{"import"}, 15},
+		} {
+			_, err = tx.Exec(ctx,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, unverified_reason, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', true, $6, $7, $8)`,
+				mid.UUID(), s.id, prodID, s.status, s.unverWhy, s.ref, custID, pspID)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx,
+				`INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at, attempts)
+				 VALUES ($1, $2, $3, $4, $5, $6)`,
+				mid.UUID(), s.id, pspID, s.reasons, now, s.attempts)
+			require.NoError(t, err)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	v := &Verifier{DB: database, Clock: clockwork.NewFakeClockAt(now), Log: logger}
+	v.init()
+	lc := v.lifecycle()
+
+	reader := fakeFullPSPReader{fn: func(subs []*models.Subscription) map[uuid.UUID]*PSPRead {
+		out := make(map[uuid.UUID]*PSPRead, len(subs))
+		for _, s := range subs {
+			switch s.ID {
+			case subPermanent:
+				out[s.ID] = &PSPRead{Err: fmt.Errorf("nmi transaction search: %w", &xml.SyntaxError{Msg: "unexpected EOF", Line: 4})}
+			case subExhausted:
+				out[s.ID] = &PSPRead{Err: errors.New("unclassified deterministic read failure")}
+			case subTransient:
+				out[s.ID] = &PSPRead{Err: fmt.Errorf("503: %w", transient.ErrUnavailable)}
+			}
+		}
+		return out
+	}}
+
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		due, err := database.Gen(ctx).ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{
+			MerchantID: mid.UUID(), PspID: pspID, Now: now, RowLimit: 10,
+		})
+		require.NoError(t, err)
+		require.Len(t, due, 3)
+
+		_, err = v.readBatch(ctx, lc, reader, ProviderNMI, pspID, due, now, readFull)
+		require.NoError(t, err)
+
+		// Only subTransient remains in billing.psp_reads (with incremented attempts).
+		var remaining []uuid.UUID
+		var transAttempts int32
+		rows, err := database.DataPool().Query(ctx, `SELECT subscription_id, attempts FROM `+schema+`.psp_reads WHERE merchant_id = $1`, mid.UUID())
+		require.NoError(t, err)
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			var att int32
+			require.NoError(t, rows.Scan(&id, &att))
+			remaining = append(remaining, id)
+			if id == subTransient {
+				transAttempts = att
+			}
+		}
+		require.NoError(t, rows.Err())
+		require.Equal(t, []uuid.UUID{subTransient}, remaining, "permanent and exhausted rows (even unverified) must be cleared from psp_reads; transient stays")
+		require.Equal(t, int32(16), transAttempts, "transient errors must never be capped")
+
+		// Abandoned subscriptions keep their original status (never falsely canceled).
+		var permStatus, exhStatus string
+		require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status FROM `+schema+`.subscriptions WHERE id = $1`, subPermanent).Scan(&permStatus))
+		require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status FROM `+schema+`.subscriptions WHERE id = $1`, subExhausted).Scan(&exhStatus))
+		require.Equal(t, "active", permStatus)
+		require.Equal(t, "unverified", exhStatus)
+
+		// One deduped provider.unapplied incident opened on the PSP with two items.
+		var incidentCount, itemCount int
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT count(*) FROM `+schema+`.incidents WHERE merchant_id = $1 AND psp_id = $2 AND type = $3 AND subject = $4 AND state = 'open'`,
+			mid.UUID(), pspID, incidents.ProviderUnapplied, pspReadUnreadableSubject).Scan(&incidentCount))
+		require.Equal(t, 1, incidentCount)
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT count(*) FROM `+schema+`.incident_items WHERE merchant_id = $1 AND type = $2 AND cleared_at IS NULL`,
+			mid.UUID(), incidents.ProviderUnapplied).Scan(&itemCount))
+		require.Equal(t, 2, itemCount)
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestListDuePSPReadsDrainsLiveThenNewestEndedCanceled(t *testing.T) {
+	database, schema := testReconcilePostgres(t, "reconcile_order")
+	ctx := t.Context()
+
+	mid := billing.MerchantID(uuid.New())
+	custID := uuid.New()
+	prodID := uuid.New()
+	pspID := uuid.New()
+	now := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
+
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "order-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+
+	// Deterministic UUIDs for undated canceled tie-breaker check.
+	subLiveUnverifiedFresh := uuid.MustParse("00000000-0000-0000-0000-000000000001")
+	subLiveOlderDue := uuid.MustParse("00000000-0000-0000-0000-000000000002")
+	subLiveNewerDue := uuid.MustParse("00000000-0000-0000-0000-000000000003")
+	subCanceled2026Ended := uuid.MustParse("00000000-0000-0000-0000-000000000004")
+	subCanceled2026CanceledOnly := uuid.MustParse("00000000-0000-0000-0000-000000000005")
+	subCanceled2021 := uuid.MustParse("00000000-0000-0000-0000-000000000006")
+	subCanceledUndatedLow := uuid.MustParse("00000000-0000-0000-0000-000000000007")
+	subCanceledUndatedHigh := uuid.MustParse("00000000-0000-0000-0000-000000000008")
+
+	t2026Dec := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	t2026Jun := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	t2021Mar := time.Date(2021, 3, 15, 0, 0, 0, 0, time.UTC)
+
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		_, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{
+			ID: pspID, MerchantID: mid.UUID(), Key: "nmi-order", Rail: "nmi", Environment: "test", AccountID: "acct-order",
+		})
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+
+		type rowSpec struct {
+			id         uuid.UUID
+			status     string
+			cancelType *string
+			endedAt    *time.Time
+			canceledAt *time.Time
+			reasons    []string
+			dueAt      time.Time
+		}
+		merchantCancel := "merchant"
+		specs := []rowSpec{
+			// Insert in scrambled order to ensure SQL ORDER BY drives output.
+			{subCanceledUndatedLow, "canceled", &merchantCancel, nil, nil, []string{"import"}, now.Add(-10 * time.Minute)},
+			{subCanceled2021, "canceled", &merchantCancel, &t2021Mar, nil, []string{"import"}, now.Add(-20 * time.Minute)},
+			{subLiveNewerDue, "active", nil, nil, nil, []string{"import"}, now.Add(-5 * time.Minute)},
+			{subCanceled2026CanceledOnly, "canceled", &merchantCancel, nil, &t2026Jun, []string{"import"}, now.Add(-1 * time.Minute)},
+			{subCanceledUndatedHigh, "canceled", &merchantCancel, nil, nil, []string{"import"}, now.Add(-10 * time.Minute)},
+			{subLiveOlderDue, "active", nil, nil, nil, []string{"import"}, now.Add(-15 * time.Minute)},
+			{subCanceled2026Ended, "canceled", &merchantCancel, &t2026Dec, &t2021Mar, []string{"import"}, now.Add(-1 * time.Minute)},
+			{subLiveUnverifiedFresh, "unverified", nil, nil, nil, []string{"unverified"}, now.Add(-1 * time.Minute)},
+		}
+		for i, s := range specs {
+			var unverWhy *string
+			if s.status == "unverified" {
+				v := "awaiting_provider"
+				unverWhy = &v
+			}
+			_, err = tx.Exec(ctx,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, unverified_reason, cancel_type, ended_at, canceled_at, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'nmi', 'nmi_schedule', true, $9, $10, $11)`,
+				mid.UUID(), s.id, prodID, s.status, unverWhy, s.cancelType, s.endedAt, s.canceledAt, fmt.Sprintf("sched-%d", i), custID, pspID)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx,
+				`INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
+				 VALUES ($1, $2, $3, $4, $5)`,
+				mid.UUID(), s.id, pspID, s.reasons, s.dueAt)
+			require.NoError(t, err)
+		}
+
+		due, err := q.ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{
+			MerchantID: mid.UUID(), PspID: pspID, Now: now, RowLimit: 20,
+		})
+		require.NoError(t, err)
+		got := make([]uuid.UUID, len(due))
+		for i, r := range due {
+			got[i] = r.SubscriptionID
+		}
+		want := []uuid.UUID{
+			subLiveUnverifiedFresh,
+			subLiveOlderDue,
+			subLiveNewerDue,
+			subCanceled2026Ended,
+			subCanceled2026CanceledOnly,
+			subCanceled2021,
+			subCanceledUndatedHigh,
+			subCanceledUndatedLow,
+		}
+		require.Equal(t, want, got)
 		return nil
 	})
 	require.NoError(t, err)

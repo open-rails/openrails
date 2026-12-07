@@ -2,9 +2,12 @@ package reconcile
 
 import (
 	"context"
+	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -18,13 +21,16 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/transient"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -168,6 +174,147 @@ func (v *Verifier) pspReaderWith(provider Provider, armed MerchantPullClients, m
 		return probePSPReader{provider: provider, psp: psp, prober: prober, fetcher: armed.Fetchers[provider]}
 	}
 	return nil
+}
+
+// maxPSPReadAttempts caps retries of unclassified non-transient per-subscription
+// read errors so a deterministic failure never blocks psp_reads forever.
+// Genuine transient, rate-limit, provider-wide outage, and credentials-refused
+// errors are never capped.
+const maxPSPReadAttempts = 10
+
+const pspReadUnreadableSubject = "psp_read_unreadable"
+
+// isPermanentPSPReadError classifies deterministic per-subscription read errors
+// that retrying can never fix (domain invariant errors, deterministic XML
+// syntax errors after single-schedule isolation, and explicit 400/422 provider
+// request refusals). Transient failures, auth/rate-limit errors, 404/route/proxy
+// responses, and JSON parse errors (such as WAF HTML maintenance pages) always
+// return false so brief gateway/proxy glitches never abandon rows on attempt 0.
+func isPermanentPSPReadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if transient.Is(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread) {
+		return false
+	}
+	if _, ok := BackoffUntil(err); ok {
+		return false
+	}
+	if errors.Is(err, subscriptions.ErrNoCaseInvoice) || errors.Is(err, observed.ErrNoTerms) {
+		return true
+	}
+	var xmlErr *xml.SyntaxError
+	if errors.As(err, &xmlErr) {
+		return true
+	}
+	if status, ok := httpStatusOf(err); ok && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) {
+		var refusal *rails.CardRefusal
+		if errors.As(err, &refusal) {
+			if refusal.Code == "" {
+				return false
+			}
+			var requestRejecter interface{ RequestRejected() bool }
+			if errors.As(err, &requestRejecter) {
+				return requestRejecter.RequestRejected()
+			}
+			return true
+		}
+		return true
+	}
+	return false
+}
+
+func httpStatusOf(err error) (int, bool) {
+	var httpStatus interface{ HTTPStatus() int }
+	if errors.As(err, &httpStatus) && httpStatus.HTTPStatus() > 0 {
+		return httpStatus.HTTPStatus(), true
+	}
+	var refusal *rails.CardRefusal
+	if errors.As(err, &refusal) && refusal.StatusCode > 0 {
+		return refusal.StatusCode, true
+	}
+	return 0, false
+}
+
+func isRetryableHTTPStatus(status int) bool {
+	return status == http.StatusUnauthorized ||
+		status == http.StatusForbidden ||
+		status == http.StatusRequestTimeout ||
+		status == http.StatusTooManyRequests ||
+		status >= http.StatusInternalServerError
+}
+
+// shouldAbandonPSPRead reports whether a per-subscription read failure should
+// stop retrying, record a deduped operator incident, and clear its psp_reads
+// row instead of deferring forever.
+func shouldAbandonPSPRead(err error, attempts int32) bool {
+	if err == nil {
+		return false
+	}
+	if transient.Is(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread) {
+		return false
+	}
+	if _, ok := BackoffUntil(err); ok {
+		return false
+	}
+	if status, ok := httpStatusOf(err); ok && isRetryableHTTPStatus(status) {
+		return false
+	}
+	return isPermanentPSPReadError(err) || attempts+1 >= maxPSPReadAttempts
+}
+
+// canonicalPSPReadUnreadableReason maps a per-subscription error to a stable
+// cause string (free of schedule IDs or XML line numbers) so import.review
+// incidents coalesce cleanly across affected rows.
+func canonicalPSPReadUnreadableReason(cause error, permanent bool) string {
+	var xmlErr *xml.SyntaxError
+	switch {
+	case errors.As(cause, &xmlErr):
+		return "its provider returned malformed XML for this subscription"
+	case errors.Is(cause, subscriptions.ErrNoCaseInvoice):
+		return "the subscription has no open renewal invoice to settle"
+	case errors.Is(cause, observed.ErrNoTerms):
+		return "the subscription has no accepted terms dating its billing cycle"
+	case permanent:
+		return "its provider refused the read request for this subscription"
+	default:
+		return "provider reads for this subscription failed repeatedly"
+	}
+}
+
+// recordPSPReadUnreadable records a deduped operator incident for a
+// subscription whose provider read failed permanently or exhausted retries,
+// leaving the subscription's status and access untouched.
+func recordPSPReadUnreadable(ctx context.Context, q *gen.Queries, sub *models.Subscription, row gen.ListDuePSPReadsRow, cause error, permanent bool) error {
+	reason := truncate(cause.Error(), 400)
+	if row.Imported {
+		if err := ImportUnreadable(ctx, q, sub.MerchantID, sub.ID, canonicalPSPReadUnreadableReason(cause, permanent)); err != nil {
+			return err
+		}
+	}
+	evidence, err := json.Marshal(map[string]any{
+		"subscription_id":      billing.SubscriptionID(sub.ID).String(),
+		"psp_id":               billing.PSPID(sub.PspID).String(),
+		"rail":                 string(sub.Rail),
+		"rail_subscription_id": sub.RailSubscriptionID,
+		"error":                reason,
+		"attempts":             row.Attempts + 1,
+		"permanent":            permanent,
+	})
+	if err != nil {
+		return err
+	}
+	action := fmt.Sprintf("OpenRails could not read %s subscription %s from its provider after %d attempt(s): %s. The subscription was left unchanged and removed from automatic retry; inspect the record at the provider and trigger a manual read once resolved.",
+		sub.Rail, sub.RailSubscriptionID, row.Attempts+1, reason)
+	_, err = incidents.Raise(ctx, q, incidents.Incident{
+		Merchant: sub.MerchantID,
+		PSP:      &sub.PspID,
+		Type:     incidents.ProviderUnapplied,
+		Subject:  pspReadUnreadableSubject,
+		Action:   action,
+		Evidence: evidence,
+	}, incidents.Item{Key: subscriptionRecord(sub.ID), Body: evidence})
+	return err
 }
 
 // pspReadBackoff is how long a row whose read failed waits: an hour,
@@ -657,6 +804,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	unverified := make(map[uuid.UUID]bool, len(due))
 	repo := subscriptions.NewSubscriptionRepo(v.DB)
 	var subs, charged []*models.Subscription
+	subByID := make(map[uuid.UUID]*models.Subscription, len(due))
 	var gone []gen.ListDuePSPReadsRow
 	for _, row := range due {
 		byID[row.SubscriptionID] = row
@@ -667,6 +815,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		} else if err != nil {
 			return nil, err
 		}
+		subByID[sub.ID] = sub
 		if sub.RailSubscriptionID == "" {
 			// No schedule to read: its book's charge finds it.
 			charged = append(charged, sub)
@@ -800,11 +949,15 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			failed.Add(billing.SubscriptionID(id).String(), fmt.Errorf("decide: %w", err))
 		}
 	}
+	settlementErr := map[uuid.UUID]error{}
 	// The MRR history the facts each settled row's read recorded give: a row
 	// that fails is read again.
 	if err := settleHistory(ctx, v.DB, mid.UUID(), subs, reads, settled, now); err != nil {
 		for _, sub := range subs {
-			delete(settled, sub.ID)
+			if settled[sub.ID] {
+				delete(settled, sub.ID)
+				settlementErr[sub.ID] = fmt.Errorf("history: %w", err)
+			}
 		}
 		failed.Add("history", err)
 	}
@@ -813,7 +966,10 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	if mode == readFull {
 		if unsettled, err := settleReadBookAccess(ctx, v.DB, mid.UUID(), psp, subs, reads, settled, now); err != nil {
 			for _, id := range unsettled {
-				delete(settled, id)
+				if settled[id] {
+					delete(settled, id)
+					settlementErr[id] = fmt.Errorf("book access: %w", err)
+				}
 			}
 			failed.Add("book access", err)
 		}
@@ -829,10 +985,18 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	// A full read answers each of its rows' reasons; a decision read only
 	// their verifications, a reason queued meanwhile waiting for its own.
 	full := mode == readFull
-	var done, inconclusive []uuid.UUID
+	type abandonedRow struct {
+		sub       *models.Subscription
+		row       gen.ListDuePSPReadsRow
+		cause     error
+		permanent bool
+	}
+	var done, inconclusive, abandoned []uuid.UUID
+	var abandonedRows []abandonedRow
 	for _, row := range due {
 		id := row.SubscriptionID
 		cause, charge := resolving[id]
+		settleFail := false
 		switch {
 		case charge && cause == nil:
 			continue // its resolution took it off the queue
@@ -842,17 +1006,48 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 				inconclusive = append(inconclusive, id)
 			}
 			continue
+		case settlementErr[id] != nil:
+			// The provider read succeeded and only post-read DB settlement
+			// failed: preserve the DB error and retry instead of abandoning.
+			cause = settlementErr[id]
+			settleFail = true
 		case charge:
 		case reads[id] != nil && reads[id].Err != nil:
 			cause = reads[id].Err
 		default:
 			cause = errors.New("the provider read failed")
 		}
+		if !settleFail && shouldAbandonPSPRead(cause, row.Attempts) {
+			abandoned = append(abandoned, id)
+			if sub := subByID[id]; sub != nil {
+				abandonedRows = append(abandonedRows, abandonedRow{
+					sub:       sub,
+					row:       row,
+					cause:     cause,
+					permanent: isPermanentPSPReadError(cause),
+				})
+			}
+			continue
+		}
 		reason := truncate(cause.Error(), 400)
 		if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{DueAt: now.Add(pspReadBackoff(row.Attempts)), LastError: &reason, ReadAt: now,
 			MerchantID: mid.UUID(), Ids: []uuid.UUID{id}, FullRead: full}); err != nil {
 			return nil, err
 		}
+	}
+	if len(abandoned) > 0 {
+		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := v.DB.NewWithPgxTx(tx).Gen(ctx)
+			for _, a := range abandonedRows {
+				if err := recordPSPReadUnreadable(ctx, q, a.sub, a.row, a.cause, a.permanent); err != nil {
+					return err
+				}
+			}
+			return q.DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: mid.UUID(), Ids: abandoned})
+		}); err != nil {
+			return nil, err
+		}
+		v.Log.WarnContext(ctx, "psp reads: abandoned non-retryable rows", "psp_id", psp, "rows", len(abandoned))
 	}
 	if len(done) > 0 {
 		// Its customer converges on what the read settled: a duplicate pair
