@@ -424,23 +424,28 @@ func satAdd(a, b int64) int64 {
 // UsageEvents are the raw usage events a filter selects (by occurred_at),
 // deduplicated, summed by invoker and event type in history's buckets or the
 // zone's days, beside what they took of each meter cell: what reads by
-// invoker use, back EventsKept (RequireEventsKept).
+// invoker use, back EventsKept (RequireEventsKept). Emits both the event-level
+// summary row and per-charge rows in a single usage_events FINAL scan.
 func (s *Store) UsageEvents(ctx context.Context, f HistoryFilter) ([]UsageBucket, error) {
 	mid, err := s.merchant(ctx)
 	if err != nil {
 		return nil, err
 	}
 	at := "toDateTime(occurred_at, 'UTC')"
-	sql := `SELECT customer_id, ` + f.bucket(at) + ` AS b, currency, event_type, '' AS meter, '' AS cell, toUUID('00000000-0000-0000-0000-000000000000') AS price_id,
-       toDateTime64(0, 6, 'UTC') AS period, invoker, sum(toInt64(sign)), toInt128(0), sum(toInt128(ifNull(stated, 0)))
-FROM {database}.usage_events FINAL WHERE ` + f.where(mid, "occurred_at") + ` AND outcome != 'refused'
-GROUP BY customer_id, b, currency, event_type, invoker
-HAVING sum(toInt64(sign)) > 0
-UNION ALL
-SELECT customer_id, ` + f.bucket(at) + ` AS b, currency, event_type, charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id,
-       period_starts_at AS period, invoker, sum(toInt64(sign)), sum(toInt128(charges.quantity)), sum(toInt128(charges.stated))
-FROM {database}.usage_events FINAL ARRAY JOIN charges WHERE ` + f.where(mid, "occurred_at") + ` AND outcome != 'refused'
-GROUP BY customer_id, b, currency, event_type, meter, cell, price_id, period, invoker
+	sql := `SELECT customer_id, ` + f.bucket(at) + ` AS b, currency, event_type,
+       meter, cell, price_id, period, invoker,
+       sum(toInt64(sign)), sum(toInt128(qty)), sum(toInt128(st))
+FROM {database}.usage_events FINAL
+ARRAY JOIN
+       arrayConcat([toUInt8(0)], arrayMap(_ -> toUInt8(1), charges.meter)) AS is_charge,
+       arrayConcat([toLowCardinality('')], charges.meter) AS meter,
+       arrayConcat([''], charges.cell) AS cell,
+       arrayConcat([toUUID('00000000-0000-0000-0000-000000000000')], charges.price_id) AS price_id,
+       arrayConcat([toDateTime64(0, 6, 'UTC')], arrayMap(_ -> period_starts_at, charges.meter)) AS period,
+       arrayConcat([toInt64(0)], charges.quantity) AS qty,
+       arrayConcat([ifNull(stated, toInt64(0))], charges.stated) AS st
+WHERE ` + f.where(mid, "occurred_at") + ` AND outcome != 'refused'
+GROUP BY customer_id, b, currency, event_type, is_charge, meter, cell, price_id, period, invoker
 HAVING sum(toInt64(sign)) > 0`
 	return s.buckets(ctx, "read usage events", f, sql)
 }

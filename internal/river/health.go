@@ -59,23 +59,32 @@ func ReadHealth(ctx context.Context, pool *pgxpool.Pool, schema string) (Health,
 	jobs, leader := pgx.Identifier{schema, "river_job"}.Sanitize(), pgx.Identifier{schema, "river_leader"}.Sanitize()
 	rows, err := pool.Query(ctx, `
 WITH k AS (SELECT * FROM unnest($1::text[], $2::float8[], $3::bool[]) AS k(kind, timeout_secs, periodic)),
-unfinished AS (
+stats AS (
     SELECT j.kind,
            count(*) FILTER (WHERE j.state = 'running' AND j.attempted_at < now() - make_interval(secs => k.timeout_secs)) AS overrunning,
            count(*) FILTER (WHERE j.state = 'retryable') AS retryable,
-           count(*) FILTER (WHERE j.state = 'discarded') AS discarded
-    FROM `+jobs+` j JOIN k ON k.kind = j.kind
+           count(*) FILTER (WHERE j.state = 'discarded') AS discarded,
+           max(j.finalized_at) FILTER (WHERE k.periodic AND j.state = 'completed') AS last_completed_at,
+           (array_agg(j.errors[array_upper(j.errors, 1)] ->> 'error' ORDER BY j.attempted_at DESC NULLS LAST, j.id DESC)
+               FILTER (WHERE j.state IN ('retryable', 'discarded') AND cardinality(j.errors) > 0))[1] AS last_error
+    FROM `+jobs+` j
+    JOIN k ON k.kind = j.kind
     WHERE j.state IN ('running', 'retryable', 'discarded')
+       OR (k.periodic AND j.state = 'completed')
     GROUP BY j.kind
+),
+ldr AS (
+    SELECT l.elected_at FROM `+leader+` l WHERE l.expires_at > now() LIMIT 1
 )
-SELECT k.kind, coalesce(u.overrunning, 0), coalesce(u.retryable, 0), coalesce(u.discarded, 0),
-       CASE WHEN k.periodic THEN (SELECT max(j.finalized_at) FROM `+jobs+` j WHERE j.kind = k.kind AND j.state = 'completed') END,
-       (SELECT j.errors[array_upper(j.errors, 1)] ->> 'error' FROM `+jobs+` j
-         WHERE j.kind = k.kind AND j.state IN ('retryable', 'discarded') AND cardinality(j.errors) > 0
-         ORDER BY j.attempted_at DESC NULLS LAST LIMIT 1),
+SELECT k.kind,
+       coalesce(s.overrunning, 0),
+       coalesce(s.retryable, 0),
+       coalesce(s.discarded, 0),
+       s.last_completed_at,
+       s.last_error,
        now(),
-       (SELECT l.elected_at FROM `+leader+` l WHERE l.expires_at > now() LIMIT 1)
-FROM k LEFT JOIN unfinished u ON u.kind = k.kind
+       (SELECT elected_at FROM ldr)
+FROM k LEFT JOIN stats s ON s.kind = k.kind
 ORDER BY k.kind`, names, timeouts, periodic)
 	if err != nil {
 		return Health{}, fmt.Errorf("job health: read %s: %w", jobs, err)
