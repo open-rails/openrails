@@ -15,8 +15,10 @@ import {
 } from "#orba/components/ui/dialog"
 import { Input } from "#orba/components/ui/input"
 import { Label } from "#orba/components/ui/label"
+import { Skeleton } from "#orba/components/ui/skeleton"
 import { Textarea } from "#orba/components/ui/textarea"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
+import { errorText } from "#orba/lib/error-text"
 import { formatDate } from "#orba/lib/format"
 import type {
   PSP,
@@ -69,14 +71,21 @@ export const staged = (state: RecordState) =>
 // The rails a PSP import reads.
 export const IMPORT_RAILS = ["nmi", "stripe", "ccbill"]
 
-// usePSPs is the merchant's PSPs, with a lookup by id.
+// usePSPs is the merchant's PSPs, with a lookup by id and query state.
 export function usePSPs() {
   const { adminQueries } = useAdminServices()
-  const { data } = useQuery(adminQueries.psps())
-  return React.useMemo(() => {
-    const list = data?.data ?? []
-    return { list, byId: new Map(list.map((p) => [p.id, p])) }
-  }, [data])
+  const query = useQuery(adminQueries.psps())
+  const list = React.useMemo(() => query.data?.data ?? [], [query.data])
+  const byId = React.useMemo(() => new Map(list.map((p) => [p.id, p])), [list])
+  return {
+    list,
+    byId,
+    data: query.data,
+    isPending: query.isPending,
+    isLoading: query.isLoading,
+    isFetching: query.isFetching,
+    error: query.error,
+  }
 }
 
 export function ruleText(rule: PSPImportRule) {
@@ -150,7 +159,37 @@ type ReadMode = "account" | "window" | "chosen"
 // the whole account (a new import: it stages what OpenRails does not hold
 // and nothing lands before Apply), a window of its transactions, or chosen
 // subscriptions and customers.
+function historySince(history: string, date: string): string | undefined {
+  if (history === "full") return undefined
+  if (history === "date") return new Date(`${date}T00:00:00Z`).toISOString()
+  return new Date(Date.now() - Number(history) * 86_400_000).toISOString()
+}
+
 export function ReadNowDialog({
+  psp: initial,
+  onClose,
+}: {
+  psp?: string
+  onClose: () => void
+}) {
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className={DIALOG_FORM}>
+        <DialogHeader>
+          <DialogTitle>
+            <AdminMessage id="Read now" />
+          </DialogTitle>
+          <DialogDescription>
+            <AdminMessage id="Reads the provider read-only. Money facts are recorded; anything else a read finds is proposed in Pending actions." />
+          </DialogDescription>
+        </DialogHeader>
+        <ReadNowForm psp={initial} onClose={onClose} />
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function ReadNowForm({
   psp: initial,
   onClose,
 }: {
@@ -163,7 +202,13 @@ export function ReadNowDialog({
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [mode, setMode] = React.useState<ReadMode>("account")
-  const psps = usePSPs().list.filter(
+  const pspsQuery = usePSPs()
+  const pspsLoading =
+    pspsQuery.isPending ||
+    pspsQuery.isLoading ||
+    (!pspsQuery.data && pspsQuery.isFetching) ||
+    (!pspsQuery.data && !pspsQuery.error)
+  const psps = pspsQuery.list.filter(
     (p) =>
       !p.archived &&
       (mode === "account"
@@ -171,7 +216,8 @@ export function ReadNowDialog({
         : READABLE_RAILS.includes(p.rail))
   )
   const [psp, setPSP] = React.useState(initial ?? "")
-  const chosen = psps.some((p) => p.id === psp) ? psp : psps[0]?.id || ""
+  const chosen =
+    psps.find((p) => p.id === psp || p.key === psp)?.id ?? psps[0]?.id ?? ""
   const [history, setHistory] = React.useState("90")
   const [date, setDate] = React.useState("")
   const [from, setFrom] = React.useState("")
@@ -180,11 +226,6 @@ export function ReadNowDialog({
   const latest = useQuery(importQueries.latest(chosen)).data
   const create = useMutation(importMutations.create(queryClient))
   const read = useMutation(importMutations.createProviderRead(queryClient))
-  const since = (): string | undefined => {
-    if (history === "full") return undefined
-    if (history === "date") return new Date(`${date}T00:00:00Z`).toISOString()
-    return new Date(Date.now() - Number(history) * 86_400_000).toISOString()
-  }
   // Subscription ids carry sub_; any other id names a customer.
   const named = ids
     .split(/[\s,]+/)
@@ -204,7 +245,7 @@ export function ReadNowDialog({
       if (mode === "account") {
         const imp = await create.mutateAsync({
           psp: { id: chosen },
-          history_since: since(),
+          history_since: historySince(history, date),
         })
         toast.success(adminText("Pull started"))
         onClose()
@@ -233,156 +274,161 @@ export function ReadNowDialog({
     }
   }
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className={DIALOG_FORM}>
-        <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id="Read now" />
-          </DialogTitle>
-          <DialogDescription>
-            <AdminMessage id="Reads the provider read-only. Money facts are recorded; anything else a read finds is proposed in Pending actions." />
-          </DialogDescription>
-        </DialogHeader>
-        <div className="grid gap-1.5">
-          <Label htmlFor={adminId("read-mode")}>
-            <AdminMessage id="What to read" />
-          </Label>
-          <select
-            id={adminId("read-mode")}
-            className={selectClass}
-            value={mode}
-            onChange={(e) => setMode(e.target.value as ReadMode)}
-          >
-            <option value="account">{adminText("The whole account")}</option>
-            <option value="window">
-              {adminText("A window of transactions")}
-            </option>
-            <option value="chosen">
-              {adminText("Chosen subscriptions or customers")}
-            </option>
-          </select>
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor={adminId("pull-psp")}>
-            <AdminMessage id="PSP" />
-          </Label>
-          <select
-            id={adminId("pull-psp")}
-            className={selectClass}
-            value={chosen}
-            onChange={(e) => setPSP(e.target.value)}
-          >
-            {psps.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.key} ({p.rail})
-              </option>
-            ))}
-          </select>
-          {!psps.length && (
+    <>
+      <div className="grid gap-1.5">
+        <Label htmlFor={adminId("read-mode")}>
+          <AdminMessage id="What to read" />
+        </Label>
+        <select
+          id={adminId("read-mode")}
+          className={selectClass}
+          value={mode}
+          onChange={(e) => setMode(e.target.value as ReadMode)}
+        >
+          <option value="account">{adminText("The whole account")}</option>
+          <option value="window">
+            {adminText("A window of transactions")}
+          </option>
+          <option value="chosen">
+            {adminText("Chosen subscriptions or customers")}
+          </option>
+        </select>
+      </div>
+      <div className="grid gap-1.5">
+        <Label htmlFor={adminId("pull-psp")}>
+          <AdminMessage id="PSP" />
+        </Label>
+        {pspsQuery.error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {adminText(errorText(pspsQuery.error).text)}
+          </p>
+        ) : pspsLoading ? (
+          <div className="grid gap-1.5" role="status" data-skeleton="psps">
+            <Skeleton className="h-8 w-full" />
             <p className="text-sm text-muted-foreground">
-              <AdminMessage id="No PSP of this merchant is read this way yet." />
+              <AdminMessage id="Loading…" />
             </p>
-          )}
-        </div>
-        {mode === "account" && (
+          </div>
+        ) : (
           <>
-            <div className="grid gap-1.5">
-              <Label htmlFor={adminId("pull-history")}>
-                <AdminMessage id="History since" />
-              </Label>
-              <select
-                id={adminId("pull-history")}
-                className={selectClass}
-                value={history}
-                onChange={(e) => setHistory(e.target.value)}
-              >
-                {HISTORY.map((h) => (
-                  <option key={h.value} value={h.value}>
-                    {adminText(h.label)}
-                  </option>
-                ))}
-              </select>
-              {history === "date" && (
-                <Input
-                  type="date"
-                  aria-label={adminText("History start date")}
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                />
-              )}
-            </div>
-            <div className="text-sm">
-              <p className="text-muted-foreground">
-                <AdminMessage id="Links by the rules of this PSP's latest import:" />
+            <select
+              id={adminId("pull-psp")}
+              className={selectClass}
+              value={chosen}
+              onChange={(e) => setPSP(e.target.value)}
+            >
+              {psps.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.key} ({p.rail})
+                </option>
+              ))}
+            </select>
+            {!psps.length && (
+              <p className="text-sm text-muted-foreground">
+                <AdminMessage id="No PSP of this merchant is read this way yet." />
               </p>
-              <ul className="list-disc pl-5">
-                {(latest?.rules ?? [{ fact: "email", via: "directory" }]).map(
-                  (rule, i) => (
-                    <li key={i}>{ruleText(rule)}</li>
-                  )
-                )}
-              </ul>
-            </div>
+            )}
           </>
         )}
-        {mode === "window" && (
-          <div className="grid grid-cols-2 gap-3">
-            <div className="grid gap-1.5">
-              <Label htmlFor={adminId("read-from")}>
-                <AdminMessage id="From" />
-              </Label>
-              <Input
-                id={adminId("read-from")}
-                type="date"
-                value={from}
-                onChange={(e) => setFrom(e.target.value)}
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor={adminId("read-to")}>
-                <AdminMessage id="Through" />
-              </Label>
-              <Input
-                id={adminId("read-to")}
-                type="date"
-                value={to}
-                onChange={(e) => setTo(e.target.value)}
-              />
-            </div>
-            <p className="col-span-2 text-xs text-muted-foreground">
-              <AdminMessage id="At most 92 days; recording what was already recorded changes nothing." />
-            </p>
-          </div>
-        )}
-        {mode === "chosen" && (
+      </div>
+      {mode === "account" && (
+        <>
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("read-ids")}>
-              <AdminMessage id="Subscription or customer ids" />
+            <Label htmlFor={adminId("pull-history")}>
+              <AdminMessage id="History since" />
             </Label>
-            <Textarea
-              id={adminId("read-ids")}
-              value={ids}
-              placeholder="sub_…"
-              onChange={(e) => setIds(e.target.value)}
-            />
-            <p className="text-xs text-muted-foreground">
-              <AdminMessage id="One per line, at most 100. A customer's subscriptions on this PSP are read." />
-            </p>
+            <select
+              id={adminId("pull-history")}
+              className={selectClass}
+              value={history}
+              onChange={(e) => setHistory(e.target.value)}
+            >
+              {HISTORY.map((h) => (
+                <option key={h.value} value={h.value}>
+                  {adminText(h.label)}
+                </option>
+              ))}
+            </select>
+            {history === "date" && (
+              <Input
+                type="date"
+                aria-label={adminText("History start date")}
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+              />
+            )}
           </div>
-        )}
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            <AdminMessage id="Cancel" />
-          </Button>
-          <Button
-            disabled={!ready || create.isPending || read.isPending}
-            onClick={() => void submit()}
-          >
-            <AdminMessage id="Read now" />
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <div className="text-sm">
+            <p className="text-muted-foreground">
+              <AdminMessage id="Links by the rules of this PSP's latest import:" />
+            </p>
+            <ul className="list-disc pl-5">
+              {(latest?.rules ?? [{ fact: "email", via: "directory" }]).map(
+                (rule, i) => (
+                  <li key={i}>{ruleText(rule)}</li>
+                )
+              )}
+            </ul>
+          </div>
+        </>
+      )}
+      {mode === "window" && (
+        <div className="grid grid-cols-2 gap-3">
+          <div className="grid gap-1.5">
+            <Label htmlFor={adminId("read-from")}>
+              <AdminMessage id="From" />
+            </Label>
+            <Input
+              id={adminId("read-from")}
+              type="date"
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
+            />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor={adminId("read-to")}>
+              <AdminMessage id="Through" />
+            </Label>
+            <Input
+              id={adminId("read-to")}
+              type="date"
+              value={to}
+              onChange={(e) => setTo(e.target.value)}
+            />
+          </div>
+          <p className="col-span-2 text-xs text-muted-foreground">
+            <AdminMessage id="At most 92 days; recording what was already recorded changes nothing." />
+          </p>
+        </div>
+      )}
+      {mode === "chosen" && (
+        <div className="grid gap-1.5">
+          <Label htmlFor={adminId("read-ids")}>
+            <AdminMessage id="Subscription or customer ids" />
+          </Label>
+          <Textarea
+            id={adminId("read-ids")}
+            value={ids}
+            placeholder="sub_…"
+            onChange={(e) => setIds(e.target.value)}
+          />
+          <p className="text-xs text-muted-foreground">
+            <AdminMessage id="One per line, at most 100. A customer's subscriptions on this PSP are read." />
+          </p>
+        </div>
+      )}
+      <DialogFooter>
+        <Button variant="outline" onClick={onClose}>
+          <AdminMessage id="Cancel" />
+        </Button>
+        <Button
+          disabled={!ready || create.isPending || read.isPending}
+          onClick={() => void submit()}
+        >
+          <AdminMessage id="Read now" />
+        </Button>
+      </DialogFooter>
+    </>
   )
 }
 
@@ -405,7 +451,7 @@ export function Superseded({ by }: { by: PSPImport }) {
     <p
       role="status"
       data-testid="superseded"
-      className="border-held/40 bg-held-surface text-held rounded-md border p-3 text-sm"
+      className="rounded-md border border-held/40 bg-held-surface p-3 text-sm text-held"
     >
       <AdminMessage id="A newer import of this PSP supersedes this one: link and apply " />
       <Link className="underline" to={`/data/provider-imports/${by.id}`}>

@@ -26,12 +26,10 @@ import {
   useMerchantConfigUpdates,
 } from "#orba/lib/capabilities"
 import { importBusy } from "#orba/lib/import-queries"
+import { errorText } from "#orba/lib/error-text"
 import { formatDate, shortId } from "#orba/lib/format"
 import type { PSP, PSPImport } from "@openrails/billing-ui/wire"
-import {
-  MapButton,
-  MapPriceDialog,
-} from "#orba/pages/catalog/map-dialog"
+import { MapButton, MapPriceDialog } from "#orba/pages/catalog/map-dialog"
 import { importProgress, recordCount } from "./progress"
 import {
   ProgressText,
@@ -72,6 +70,9 @@ function ImportDetail() {
   const psp = psps.byId.get(imp.psp)
   return (
     <div className="flex flex-col gap-5">
+      <Link to="/ops/connections" className="text-sm underline">
+        <AdminMessage id="← Connections" />
+      </Link>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h1 className="flex items-center gap-2 text-xl font-semibold">
@@ -228,11 +229,18 @@ function Plans({ imp, psp }: { imp: PSPImport; psp: PSP }) {
   const canUpdate = useMerchantConfigUpdates()
   const [mapping, setMapping] = React.useState<string>()
   const planned = psp.rail === "nmi" || psp.rail === "stripe"
-  const { data } = useQuery({
+  const plansEnabled = planned && Boolean(imp.pulled_at)
+  const plans = useQuery({
     ...importQueries.plans(imp.id, 500),
-    enabled: planned && Boolean(imp.pulled_at),
+    enabled: plansEnabled,
   })
   if (!planned) return null
+  const plansLoading =
+    plansEnabled &&
+    (plans.isPending ||
+      plans.isLoading ||
+      (!plans.data && plans.isFetching) ||
+      (!plans.data && !plans.error))
   return (
     <Card>
       <CardHeader>
@@ -241,7 +249,15 @@ function Plans({ imp, psp }: { imp: PSPImport; psp: PSP }) {
         </CardTitle>
       </CardHeader>
       <CardContent className="overflow-x-auto">
-        {!data?.data.length ? (
+        {plans.error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {text(errorText(plans.error).text)}
+          </p>
+        ) : plansLoading ? (
+          <p className="text-sm text-muted-foreground" role="status">
+            <AdminMessage id="Loading…" />
+          </p>
+        ) : !plans.data?.data.length ? (
           <p className="text-sm text-muted-foreground">
             <AdminMessage id="No staged subscription names a plan." />
           </p>
@@ -264,7 +280,7 @@ function Plans({ imp, psp }: { imp: PSPImport; psp: PSP }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {data.data.map((o) => (
+              {plans.data.data.map((o) => (
                 <TableRow key={o.ref} data-ref={o.ref}>
                   <TableCell className="font-mono text-xs">{o.ref}</TableCell>
                   <TableCell>{o.name ?? "—"}</TableCell>

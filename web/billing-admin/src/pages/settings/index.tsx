@@ -25,6 +25,7 @@ import {
 import { Input } from "#orba/components/ui/input"
 import { SecretInput } from "#orba/components/secret-input"
 import { Label } from "#orba/components/ui/label"
+import { Skeleton } from "#orba/components/ui/skeleton"
 import { Switch } from "#orba/components/ui/switch"
 import {
   Select,
@@ -109,7 +110,11 @@ export function SettingsPage() {
   if (!config && !hosted.length)
     return (
       <p className="text-sm text-muted-foreground">
-        <AdminMessage id={"Settings are the merchant's configuration; your role does not include it."} />
+        <AdminMessage
+          id={
+            "Settings are the merchant's configuration; your role does not include it."
+          }
+        />
       </p>
     )
 
@@ -535,11 +540,26 @@ export function PSPsTab() {
   const vaults = useQuery(adminQueries.cardVaults())
   const edits = useMerchantConfigEdits()
   const error = psps.error ?? rails.error
-  if ((psps.isPending || rails.isPending) && !error)
+  const pspsLoading =
+    psps.isPending ||
+    psps.isLoading ||
+    (!psps.data && psps.isFetching) ||
+    (!psps.data && !psps.error)
+  const railsLoading =
+    rails.isPending ||
+    rails.isLoading ||
+    (!rails.data && rails.isFetching) ||
+    (!rails.data && !rails.error)
+  if ((pspsLoading || railsLoading) && !error)
     return (
-      <p className="text-sm text-muted-foreground">
-        <AdminMessage id={"Loading…"} />
-      </p>
+      <div className="grid gap-3" role="status" data-skeleton="psps">
+        <span className="sr-only">
+          <AdminMessage id={"Loading…"} />
+        </span>
+        <Skeleton className="h-6 w-32" />
+        <Skeleton className="h-10 w-full" />
+        <Skeleton className="h-10 w-full" />
+      </div>
     )
 
   const railDefinitions = rails.data ?? []
@@ -600,7 +620,15 @@ export function PSPsTab() {
               <AdminMessage id={"Retry"} />
             </Button>
           </div>
-        ) : !psps.data?.data?.length ? (
+        ) : pspsLoading || !psps.data ? (
+          <div className="grid gap-2" role="status" data-skeleton="psps">
+            <span className="sr-only">
+              <AdminMessage id={"Loading…"} />
+            </span>
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+        ) : !psps.data.data.length ? (
           <p className="py-2 text-sm text-muted-foreground">
             <AdminMessage id={"No PSPs configured."} />
           </p>
@@ -780,7 +808,9 @@ function PSPRow({
               data-testid="psp-card-storage"
             >
               <AdminMessage id={"Card vault: "} />
-              {adminText(cardStorageLabel(psp.rail, psp.card_vault, vaultKinds))}
+              {adminText(
+                cardStorageLabel(psp.rail, psp.card_vault, vaultKinds)
+              )}
             </span>
           )}
         </div>
@@ -816,7 +846,9 @@ function PSPRow({
         )}
         {overlap && (
           <p className="mt-1 text-xs text-muted-foreground">
-            <AdminMessage id={"The previous webhook secret is still accepted until "} />
+            <AdminMessage
+              id={"The previous webhook secret is still accepted until "}
+            />
             {formatDate(psp.webhook_overlap_expires_at)}
           </p>
         )}
@@ -868,7 +900,8 @@ function PSPRow({
                 psp={psp}
                 vaultKinds={vaultKinds}
                 credentialKeys={(
-                  definition?.credential_keys ?? Object.keys(psp.credentials ?? {})
+                  definition?.credential_keys ??
+                  Object.keys(psp.credentials ?? {})
                 ).filter((name) => !overlapSlot(name))}
               />
               <Button

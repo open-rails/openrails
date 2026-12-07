@@ -1199,12 +1199,12 @@ describe("billing-admin audit browser component regressions", () => {
       // Hovering a sidebar link not in idle warm-up preloads its page module
       // before clicking.
       await page
-        .getByRole("link", { name: "Provider imports", exact: true })
+        .getByRole("link", { name: "Checkout sessions", exact: true })
         .hover()
       await page.waitForTimeout(150)
       assert.ok(
-        requestedChunks.some((u) => u.includes("/src/pages/imports")),
-        `expected hover to preload imports chunk, saw: ${requestedChunks.join(", ")}`
+        requestedChunks.some((u) => u.includes("/src/pages/checkout-sessions")),
+        `expected hover to preload checkout-sessions chunk, saw: ${requestedChunks.join(", ")}`
       )
 
       // Navigating triggers background bell refresh while keeping cached badge visible.

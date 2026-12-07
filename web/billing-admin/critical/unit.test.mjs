@@ -4,7 +4,7 @@ import path from "node:path"
 import { after, before, describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { QueryClient } from "@tanstack/react-query"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createServer } from "vite"
 
 const root = path.resolve(import.meta.dirname, "..")
@@ -33,9 +33,22 @@ let firstArea
 let billingNav
 let AdminConsole
 let WARM_ADMIN_ROUTES
+let matchAdminRoute
 let toAdminRelativePath
 let createAdminQueryClient
 let createAdminServices
+let AdminContext
+let AdminUIContext
+let AdminRouter
+let RouteParams
+let ConfirmProvider
+let ConnectionsPage
+let ImportsPage
+let connectionsRedirectTo
+let ImportDetailPage
+let ImportRecordsPage
+let ReadNowForm
+let PSPsTab
 let KpiChange
 let kpiBetter
 let CohortViz
@@ -57,12 +70,32 @@ before(async () => {
   ;({ firstArea } = await ssr.ssrLoadModule("/src/pages/dashboard/index.tsx"))
   ;({ billingNav } = await ssr.ssrLoadModule("/src/navigation.tsx"))
   ;({ AdminConsole } = await ssr.ssrLoadModule("/src/console.tsx"))
-  ;({ WARM_ADMIN_ROUTES, toAdminRelativePath } =
+  ;({ WARM_ADMIN_ROUTES, matchAdminRoute, toAdminRelativePath } =
     await ssr.ssrLoadModule("/src/routes.tsx"))
   ;({ createAdminQueryClient } = await ssr.ssrLoadModule(
     "/src/lib/query-client.ts"
   ))
-  ;({ createAdminServices } = await ssr.ssrLoadModule("/src/context.tsx"))
+  ;({ AdminContext, createAdminServices } =
+    await ssr.ssrLoadModule("/src/context.tsx"))
+  ;({ AdminUIContext } = await ssr.ssrLoadModule("/src/ui-context.tsx"))
+  ;({ AdminRouter, RouteParams } = await ssr.ssrLoadModule("/src/router.tsx"))
+  ;({ ConfirmProvider } = await ssr.ssrLoadModule(
+    "/src/components/confirm.tsx"
+  ))
+  ;({ ConnectionsPage } = await ssr.ssrLoadModule(
+    "/src/pages/ops/connections.tsx"
+  ))
+  ;({ ImportsPage, connectionsRedirectTo } = await ssr.ssrLoadModule(
+    "/src/pages/imports/index.tsx"
+  ))
+  ;({ ImportDetailPage } = await ssr.ssrLoadModule(
+    "/src/pages/imports/detail.tsx"
+  ))
+  ;({ ImportRecordsPage } = await ssr.ssrLoadModule(
+    "/src/pages/imports/records.tsx"
+  ))
+  ;({ ReadNowForm } = await ssr.ssrLoadModule("/src/pages/imports/shared.tsx"))
+  ;({ PSPsTab } = await ssr.ssrLoadModule("/src/pages/settings/index.tsx"))
   ;({ Change: KpiChange, better: kpiBetter } = await ssr.ssrLoadModule(
     "/src/pages/dashboard/viz/kpi.tsx"
   ))
@@ -100,6 +133,136 @@ function renderConsole(pathname, access, extraProps = {}) {
         account: { name: "operator@example.test", onSignOut: () => {} },
         ...extraProps,
       })
+    )
+  } finally {
+    queryClient.clear()
+  }
+}
+
+function renderWithServices(
+  element,
+  {
+    pathname = "/admin/billing/ops/connections",
+    search = "",
+    access = {},
+    params = {},
+    seed,
+  } = {}
+) {
+  const merchant = { id: "m_1", slug: "acme", display_name: "Acme" }
+  const services = createAdminServices({
+    namespace: "unit-test",
+    isCurrent: () => true,
+    baseUrl: "https://example.test/v1",
+    auth: stubAuth,
+    merchant,
+  })
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { gcTime: 0, retry: false } },
+  })
+  queryClient.setQueryData(services.adminQueries.access().queryKey, {
+    ...emptyAccess,
+    ...access,
+  })
+  if (seed) seed(queryClient, services)
+  const content = Object.keys(params).length
+    ? React.createElement(RouteParams, { params }, element)
+    : element
+  try {
+    return renderToStaticMarkup(
+      React.createElement(
+        AdminUIContext.Provider,
+        { value: { namespace: "unit-test" } },
+        React.createElement(
+          AdminContext.Provider,
+          {
+            value: {
+              host: {},
+              services,
+              activeMerchant: merchant,
+              basePath: "/admin/billing",
+            },
+          },
+          React.createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            React.createElement(
+              AdminRouter,
+              {
+                basePath: "/admin/billing",
+                navigation: { pathname, search, navigate: () => {} },
+              },
+              React.createElement(ConfirmProvider, null, content)
+            )
+          )
+        )
+      )
+    )
+  } finally {
+    queryClient.clear()
+  }
+}
+
+async function renderWithServicesAsync(
+  element,
+  {
+    pathname = "/admin/billing/ops/connections",
+    search = "",
+    access = {},
+    params = {},
+    seed,
+  } = {}
+) {
+  const merchant = { id: "m_1", slug: "acme", display_name: "Acme" }
+  const services = createAdminServices({
+    namespace: "unit-test",
+    isCurrent: () => true,
+    baseUrl: "https://example.test/v1",
+    auth: stubAuth,
+    merchant,
+  })
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { gcTime: 60_000, retry: false, retryOnMount: false },
+    },
+  })
+  queryClient.setQueryData(services.adminQueries.access().queryKey, {
+    ...emptyAccess,
+    ...access,
+  })
+  if (seed) await seed(queryClient, services)
+  const content = Object.keys(params).length
+    ? React.createElement(RouteParams, { params }, element)
+    : element
+  try {
+    return renderToStaticMarkup(
+      React.createElement(
+        AdminUIContext.Provider,
+        { value: { namespace: "unit-test" } },
+        React.createElement(
+          AdminContext.Provider,
+          {
+            value: {
+              host: {},
+              services,
+              activeMerchant: merchant,
+              basePath: "/admin/billing",
+            },
+          },
+          React.createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            React.createElement(
+              AdminRouter,
+              {
+                basePath: "/admin/billing",
+                navigation: { pathname, search, navigate: () => {} },
+              },
+              React.createElement(ConfirmProvider, null, content)
+            )
+          )
+        )
+      )
     )
   } finally {
     queryClient.clear()
@@ -149,7 +312,7 @@ describe("billing-admin unit checks (browser-free)", () => {
     assert.equal(firstArea(emptyAccess), "/settings")
   })
 
-  it("exposes Provider imports directly and distinct icons for Payments, Checkout sessions, and Invoices", () => {
+  it("combines Provider imports into Ops › Connections and keeps distinct icons for Payments, Checkout sessions, and Invoices", () => {
     const nav = billingNav(
       {
         ...emptyAccess,
@@ -159,12 +322,19 @@ describe("billing-admin unit checks (browser-free)", () => {
       },
       "/admin/billing"
     )
-    const providerImports = nav.items.find(
-      (item) => item.title === "Provider imports"
+    const ops = nav.items.find((item) => item.title === "Ops")
+    assert.ok(ops)
+    assert.ok(
+      ops.items?.some(
+        (item) =>
+          item.title === "Connections" &&
+          item.href === "/admin/billing/ops/connections"
+      )
     )
-    assert.ok(providerImports)
-    assert.equal(providerImports.href, "/admin/billing/data/provider-imports")
-    assert.equal(providerImports.items, undefined)
+    assert.equal(
+      nav.items.some((item) => item.title === "Provider imports"),
+      false
+    )
     assert.equal(
       nav.items.some((item) => item.title === "Data"),
       false
@@ -694,5 +864,502 @@ describe("billing-admin unit checks (browser-free)", () => {
     assert.ok(undatedHtml.includes("Awaiting provider history"))
     assert.equal(undatedHtml.includes("<table"), false)
     assert.equal(/Incomplete/.test(undatedHtml), false)
+  })
+
+  it("renders unified /ops/connections with connection health, provider reads, import runs, actions, and ?psp focus filter", () => {
+    const nmiPsp = {
+      id: "psp_nmi",
+      key: "nmi",
+      rail: "nmi",
+      environment: "live",
+      gateway_id: "gw-123",
+      status: "active",
+      status_reason: null,
+      armed: true,
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      revision: 1,
+      freshness: {
+        current: true,
+        known_through: "2026-12-01T00:00:00Z",
+        last_read_at: "2026-12-06T00:00:00Z",
+        cause: "",
+        failing_since: null,
+      },
+    }
+    const stripePsp = {
+      ...nmiPsp,
+      id: "psp_stripe",
+      key: "stripe_main",
+      rail: "stripe",
+      account_id: "acct_123",
+    }
+    const connectionsData = {
+      data: [
+        {
+          psp: nmiPsp,
+          webhooks: {
+            last_received_at: null,
+            errors: 0,
+            errors_since: "2026-12-01T00:00:00Z",
+          },
+          reads: { queued: 0 },
+        },
+        {
+          psp: stripePsp,
+          webhooks: {
+            last_received_at: "2026-12-06T00:00:00Z",
+            errors: 0,
+            errors_since: "2026-12-01T00:00:00Z",
+          },
+          reads: { queued: 0 },
+        },
+      ],
+    }
+    const readsData = {
+      data: [
+        {
+          psp: nmiPsp,
+          readable: true,
+          catch_up: {
+            total: 40,
+            read: 12,
+            queued: 3,
+            finishes_at: null,
+            next_at: null,
+          },
+          daily_read: {
+            through: "2026-12-05T00:00:00Z",
+            transactions: 7,
+            next_at: null,
+          },
+        },
+        {
+          psp: stripePsp,
+          readable: false,
+          catch_up: {
+            total: 0,
+            read: 0,
+            queued: 0,
+            finishes_at: null,
+            next_at: null,
+          },
+          daily_read: { through: null, transactions: null, next_at: null },
+        },
+      ],
+    }
+    const importsData = {
+      data: [
+        {
+          id: "imp_1",
+          psp: "psp_nmi",
+          rail: "nmi",
+          status: "pulled",
+          created_at: "2026-12-05T12:00:00Z",
+          pulled_at: "2026-12-05T12:05:00Z",
+          applied_at: null,
+          error: null,
+          error_code: null,
+          rules: [],
+          counts: [
+            { kind: "subscription", status: "linked", records: 2 },
+            { kind: "subscription", status: "blocked", records: 1 },
+          ],
+        },
+      ],
+      next_cursor: "",
+    }
+    const seed = (qc, services, filter = {}) => {
+      qc.setQueryData(
+        services.adminQueries.connections().queryKey,
+        connectionsData
+      )
+      qc.setQueryData(
+        services.importQueries.providerReads().queryKey,
+        readsData
+      )
+      qc.setQueryData(services.adminQueries.psps().queryKey, {
+        data: [nmiPsp, stripePsp],
+      })
+      qc.setQueryData(
+        services.importQueries.list(filter, 25, undefined).queryKey,
+        importsData
+      )
+    }
+
+    const html = renderWithServices(React.createElement(ConnectionsPage), {
+      access: { merchant_config: "update" },
+      seed: (qc, services) => seed(qc, services),
+    })
+    assert.ok(html.includes("Connections"))
+    assert.ok(html.includes("Import your data"))
+    assert.ok(html.includes("Read now"))
+    assert.ok(html.includes('data-connection="nmi"'))
+    assert.ok(html.includes('data-psp="nmi"'))
+    assert.ok(html.includes("Connected"))
+    assert.ok(html.includes("Catch-up"))
+    assert.ok(html.includes("12 of 40 subscriptions read"))
+    assert.ok(html.includes("Daily read"))
+    assert.ok(html.includes("3 reads queued"))
+    assert.ok(html.includes("Import runs"))
+    assert.ok(html.includes('data-import="imp_1"'))
+    assert.ok(
+      html.includes('href="/admin/billing/data/provider-imports/imp_1"')
+    )
+    assert.ok(
+      html.includes(
+        'href="/admin/billing/data/provider-imports/imp_1/records?status=blocked"'
+      )
+    )
+    // Header Read now + readable nmi row Read now (non-readable stripe_main omits row Read now).
+    assert.equal(html.match(/Read now/g)?.length, 2)
+
+    // Read-only merchant_config hides write actions while keeping the unified view.
+    const readOnlyHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        access: { merchant_config: "read" },
+        seed: (qc, services) => seed(qc, services),
+      }
+    )
+    assert.ok(readOnlyHtml.includes("Import runs"))
+    assert.equal(readOnlyHtml.includes("Import your data"), false)
+    assert.equal(readOnlyHtml.includes("Read now"), false)
+
+    // Focus filter ?psp=stripe_main (key) shows only stripe_main, keeps query key stable, and omits row Read now.
+    const focusedHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        search: "?psp=stripe_main",
+        access: { merchant_config: "update" },
+        seed: (qc, services) => seed(qc, services, { psp: "stripe_main" }),
+      }
+    )
+    assert.ok(focusedHtml.includes('data-testid="connections-psp-filter"'))
+    assert.ok(focusedHtml.includes("Show all connections"))
+    assert.ok(focusedHtml.includes('data-connection="stripe_main"'))
+    assert.equal(focusedHtml.includes('data-connection="nmi"'), false)
+    assert.ok(focusedHtml.includes('data-import="imp_1"'))
+    // Only the header Read now button renders for non-readable stripe_main.
+    assert.equal(focusedHtml.match(/Read now/g)?.length, 1)
+
+    // Whitespace-only ?psp=%20 is ignored rather than activating a split-brain filter.
+    const blankFocusHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        search: "?psp=%20",
+        access: { merchant_config: "update" },
+        seed: (qc, services) => seed(qc, services),
+      }
+    )
+    assert.equal(
+      blankFocusHtml.includes('data-testid="connections-psp-filter"'),
+      false
+    )
+    assert.ok(blankFocusHtml.includes('data-connection="nmi"'))
+    assert.ok(blankFocusHtml.includes('data-connection="stripe_main"'))
+  })
+
+  it("redirects /data/provider-imports to /ops/connections preserving query params while keeping detail routes working", () => {
+    assert.equal(connectionsRedirectTo(""), "/ops/connections")
+    assert.equal(connectionsRedirectTo("?psp=foo"), "/ops/connections?psp=foo")
+    assert.equal(
+      connectionsRedirectTo("?psp=foo&cursor=c_2"),
+      "/ops/connections?psp=foo&cursor=c_2"
+    )
+
+    assert.ok(matchAdminRoute("/data/provider-imports"))
+    const detailMatch = matchAdminRoute("/data/provider-imports/imp_1")
+    assert.ok(detailMatch)
+    assert.deepEqual(detailMatch.params, { id: "imp_1" })
+    const recordsMatch = matchAdminRoute("/data/provider-imports/imp_1/records")
+    assert.ok(recordsMatch)
+    assert.deepEqual(recordsMatch.params, { id: "imp_1" })
+
+    // ImportsPage renders without throwing and returns null in SSR while queuing Navigate.
+    const redirectHtml = renderWithServices(React.createElement(ImportsPage), {
+      pathname: "/admin/billing/data/provider-imports",
+      search: "?psp=foo",
+      access: { merchant_config: "read" },
+    })
+    assert.equal(redirectHtml, "")
+
+    // ImportDetailPage and ImportRecordsPage link back to /ops/connections.
+    const imp = {
+      id: "imp_1",
+      psp: "psp_nmi",
+      rail: "nmi",
+      status: "pulled",
+      created_at: "2026-12-05T12:00:00Z",
+      pulled_at: "2026-12-05T12:05:00Z",
+      applied_at: null,
+      error: null,
+      error_code: null,
+      rules: [],
+      counts: [],
+    }
+    const detailHtml = renderWithServices(
+      React.createElement(ImportDetailPage),
+      {
+        pathname: "/admin/billing/data/provider-imports/imp_1",
+        params: { id: "imp_1" },
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.importQueries.detail("imp_1").queryKey, imp)
+          qc.setQueryData(services.adminQueries.psps().queryKey, { data: [] })
+        },
+      }
+    )
+    assert.ok(detailHtml.includes('href="/admin/billing/ops/connections"'))
+    assert.ok(detailHtml.includes("← Connections"))
+
+    const recordsHtml = renderWithServices(
+      React.createElement(ImportRecordsPage),
+      {
+        pathname: "/admin/billing/data/provider-imports/imp_1/records",
+        params: { id: "imp_1" },
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.importQueries.detail("imp_1").queryKey, imp)
+          qc.setQueryData(services.adminQueries.psps().queryKey, { data: [] })
+          qc.setQueryData(
+            services.importQueries.records(
+              "imp_1",
+              { status: "unmatched", kind: undefined },
+              50,
+              undefined
+            ).queryKey,
+            { data: [], next_cursor: "" }
+          )
+        },
+      }
+    )
+    assert.ok(recordsHtml.includes('href="/admin/billing/ops/connections"'))
+    assert.ok(recordsHtml.includes("← Connections"))
+    assert.ok(
+      recordsHtml.includes('href="/admin/billing/data/provider-imports/imp_1"')
+    )
+  })
+
+  it("never flashes empty-state messages while Connections, Import runs, ReadNowForm, or Settings PSPs are loading", async () => {
+    // 1. ConnectionsPage pending: never renders empty-state text.
+    const pendingConnectionsHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      { access: { merchant_config: "update" } }
+    )
+    assert.equal(
+      pendingConnectionsHtml.includes("No payment account yet"),
+      false,
+      "Connections must not flash 'No payment account yet' while pending"
+    )
+    assert.equal(
+      pendingConnectionsHtml.includes("No PSP has been pulled yet."),
+      false,
+      "Import runs must not flash 'No PSP has been pulled yet.' while pending"
+    )
+    assert.ok(pendingConnectionsHtml.includes('data-skeleton="connections"'))
+    assert.ok(pendingConnectionsHtml.includes('data-skeleton="imports"'))
+
+    // ConnectionsPage resolved empty: renders true empty states.
+    const emptyConnectionsHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        access: { merchant_config: "update" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.connections().queryKey, {
+            data: [],
+          })
+          qc.setQueryData(services.importQueries.providerReads().queryKey, {
+            data: [],
+          })
+          qc.setQueryData(
+            services.importQueries.list({}, 25, undefined).queryKey,
+            { data: [], next_cursor: "" }
+          )
+        },
+      }
+    )
+    assert.ok(
+      emptyConnectionsHtml.includes(
+        "No payment account yet: add one in Settings › PSPs."
+      )
+    )
+    assert.ok(emptyConnectionsHtml.includes("No PSP has been pulled yet."))
+
+    // 2. ReadNowForm pending: never flashes "No PSP of this merchant is read this way yet.".
+    const pendingReadNowHtml = renderWithServices(
+      React.createElement(ReadNowForm, { onClose: () => {} }),
+      { access: { merchant_config: "update" } }
+    )
+    assert.equal(
+      pendingReadNowHtml.includes(
+        "No PSP of this merchant is read this way yet."
+      ),
+      false,
+      "ReadNowForm must not flash empty PSP message while psps query is pending"
+    )
+    assert.ok(pendingReadNowHtml.includes('data-skeleton="psps"'))
+
+    // ReadNowForm resolved empty: renders empty message.
+    const emptyReadNowHtml = renderWithServices(
+      React.createElement(ReadNowForm, { onClose: () => {} }),
+      {
+        access: { merchant_config: "update" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.psps().queryKey, { data: [] })
+        },
+      }
+    )
+    assert.ok(
+      emptyReadNowHtml.includes("No PSP of this merchant is read this way yet.")
+    )
+
+    // 3. Settings PSPsTab pending: never flashes "No PSPs configured.".
+    const pendingPspsHtml = renderWithServices(React.createElement(PSPsTab), {
+      pathname: "/admin/billing/settings",
+      search: "?tab=psps",
+      access: { merchant_config: "update" },
+    })
+    assert.equal(
+      pendingPspsHtml.includes("No PSPs configured."),
+      false,
+      "Settings PSPs tab must not flash 'No PSPs configured.' while pending"
+    )
+    assert.ok(pendingPspsHtml.includes('data-skeleton="psps"'))
+
+    // Settings PSPsTab resolved empty: renders "No PSPs configured.".
+    const emptyPspsHtml = renderWithServices(React.createElement(PSPsTab), {
+      pathname: "/admin/billing/settings",
+      search: "?tab=psps",
+      access: { merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.psps().queryKey, { data: [] })
+        qc.setQueryData(services.adminQueries.rails().queryKey, [])
+        qc.setQueryData(services.adminQueries.cardVaults().queryKey, {
+          data: [],
+        })
+      },
+    })
+    assert.ok(emptyPspsHtml.includes("No PSPs configured."))
+
+    // 4. ImportDetail Plans card: pending shows Loading…, error shows role="alert", resolved empty shows empty message.
+    const nmiPsp = {
+      id: "psp_nmi",
+      key: "nmi",
+      rail: "nmi",
+      environment: "live",
+      gateway_id: "gw-123",
+      status: "active",
+      status_reason: null,
+      armed: true,
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      revision: 1,
+      freshness: {
+        current: true,
+        known_through: "2026-12-01T00:00:00Z",
+        last_read_at: "2026-12-06T00:00:00Z",
+        cause: "",
+        failing_since: null,
+      },
+    }
+    const pulledImport = {
+      id: "imp_1",
+      psp: "psp_nmi",
+      rail: "nmi",
+      status: "pulled",
+      created_at: "2026-12-05T12:00:00Z",
+      pulled_at: "2026-12-05T12:05:00Z",
+      applied_at: null,
+      error: null,
+      error_code: null,
+      rules: [],
+      counts: [],
+    }
+    const pendingPlansHtml = renderWithServices(
+      React.createElement(ImportDetailPage),
+      {
+        pathname: "/admin/billing/data/provider-imports/imp_1",
+        params: { id: "imp_1" },
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.importQueries.detail("imp_1").queryKey,
+            pulledImport
+          )
+          qc.setQueryData(services.adminQueries.psps().queryKey, {
+            data: [nmiPsp],
+          })
+        },
+      }
+    )
+    assert.ok(pendingPlansHtml.includes("Plans its subscriptions name"))
+    assert.ok(pendingPlansHtml.includes("Loading…"))
+    assert.equal(
+      pendingPlansHtml.includes("No staged subscription names a plan."),
+      false,
+      "ImportDetail Plans must not flash empty message while pending"
+    )
+
+    const errorPlansHtml = await renderWithServicesAsync(
+      React.createElement(ImportDetailPage),
+      {
+        pathname: "/admin/billing/data/provider-imports/imp_1",
+        params: { id: "imp_1" },
+        access: { merchant_config: "read" },
+        seed: async (qc, services) => {
+          qc.setQueryData(
+            services.importQueries.detail("imp_1").queryKey,
+            pulledImport
+          )
+          qc.setQueryData(services.adminQueries.psps().queryKey, {
+            data: [nmiPsp],
+          })
+          const plansQueryKey = services.importQueries.plans(
+            "imp_1",
+            500
+          ).queryKey
+          await qc
+            .fetchQuery({
+              queryKey: plansQueryKey,
+              queryFn: () => Promise.reject(new Error("Plans failed to load")),
+              retry: false,
+            })
+            .catch(() => {})
+        },
+      }
+    )
+    assert.ok(errorPlansHtml.includes('role="alert"'))
+    assert.ok(errorPlansHtml.includes("Plans failed to load"))
+    assert.equal(
+      errorPlansHtml.includes("No staged subscription names a plan."),
+      false,
+      "ImportDetail Plans must not render empty message on error"
+    )
+
+    const emptyPlansHtml = renderWithServices(
+      React.createElement(ImportDetailPage),
+      {
+        pathname: "/admin/billing/data/provider-imports/imp_1",
+        params: { id: "imp_1" },
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.importQueries.detail("imp_1").queryKey,
+            pulledImport
+          )
+          qc.setQueryData(services.adminQueries.psps().queryKey, {
+            data: [nmiPsp],
+          })
+          qc.setQueryData(services.importQueries.plans("imp_1", 500).queryKey, {
+            data: [],
+            next_cursor: "",
+          })
+        },
+      }
+    )
+    assert.ok(emptyPlansHtml.includes("No staged subscription names a plan."))
   })
 })
