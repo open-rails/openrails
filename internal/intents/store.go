@@ -214,7 +214,7 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 			if err != nil {
 				return err
 			}
-			terms, err = subscriptions.SelectEngineRenewalPeriod(terms, payload.AcceptedAt)
+			terms, err = subscriptions.SelectEngineRenewalPeriod(terms, sub.Status, payload.AcceptedAt)
 			if err != nil {
 				return err
 			}

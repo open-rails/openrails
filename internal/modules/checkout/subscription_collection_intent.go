@@ -305,16 +305,9 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 	if h.now().Before(p.AcceptedAt) {
 		return method, intents.CollectionNonexecutionProof{}, false, errors.New("engine admission time has not arrived")
 	}
-	admissionEnd, err := subscriptions.EngineRenewalAdmissionEnd(p.Renewal.PeriodStart, p.Renewal.PeriodEnd)
-	if err != nil {
-		return method, intents.CollectionNonexecutionProof{}, false, err
-	}
-	if intents.EvidenceString(in, "submitted_at") == "" && !h.now().Before(admissionEnd) {
-		return method, intents.CollectionNonexecutionProof{}, false, errors.Join(errEngineObligationChanged, errors.New("the accepted renewal period and its grace elapsed before submission"))
-	}
 	var proof intents.CollectionNonexecutionProof
 	var first bool
-	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := h.DB.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.Renewal.CustomerID}); err != nil {
@@ -335,6 +328,13 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 		}
 		if sub.CollectionPolicy != models.CollectionPolicyEngine || string(sub.Rail) != in.Rail || sub.RailSubscriptionID != "" || sub.CustomerID != p.Renewal.CustomerID || sub.PspID != p.Renewal.PSPID || charged == nil || *charged != p.PaymentMethodID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) || sub.PriceID != p.Renewal.FromPriceID || sub.ProductID != p.Renewal.FromProductID || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod) || sub.CancelAtPeriodEnd || sub.CanceledAt != nil || sub.DeletionScheduledAt != nil || failures != p.FailureCount {
 			return errEngineObligationChanged
+		}
+		admissionEnd, err := subscriptions.EngineRenewalAdmissionEnd(sub.Status, p.Renewal.PeriodStart, p.Renewal.PeriodEnd)
+		if err != nil {
+			return err
+		}
+		if intents.EvidenceString(in, "submitted_at") == "" && !h.now().Before(admissionEnd) {
+			return errors.Join(errEngineObligationChanged, errors.New("the accepted renewal period elapsed before submission"))
 		}
 		if len(p.Renewal.Items) > 0 {
 			liveItems, err := q.ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
@@ -725,7 +725,14 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 			}
 			return intents.RefundChargeAfterCancel(ctx, d, payment, h.Clock)
 		}
-		return h.lifecycle(d).RenewMembership(ctx, params)
+		if err := h.lifecycle(d).RenewMembership(ctx, params); err != nil {
+			return err
+		}
+		// A late renewal's next period may be due already: collect it now.
+		if !p.Renewal.PeriodEnd.After(h.now()) {
+			return controls.QueueDue(ctx, d.Gen(ctx), in.MerchantID)
+		}
+		return nil
 	}
 }
 

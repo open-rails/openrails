@@ -69,14 +69,14 @@ func SubscriptionCollectionKey(id uuid.UUID, previousPeriodEnd time.Time, attemp
 // an explicit decision; a due scan must not silently reset the billing schedule
 // or collect old debt. Already accepted operations retain their frozen terms for
 // receipt recovery.
-func SelectEngineRenewalPeriod(terms RenewalTerms, admittedAt time.Time) (RenewalTerms, error) {
+func SelectEngineRenewalPeriod(terms RenewalTerms, status models.SubscriptionStatus, admittedAt time.Time) (RenewalTerms, error) {
 	if err := terms.Validate(); err != nil {
 		return terms, err
 	}
 	if admittedAt.IsZero() || admittedAt.Before(terms.PeriodStart) {
 		return terms, errors.New("engine renewal is not due")
 	}
-	end, err := EngineRenewalAdmissionEnd(terms.PeriodStart, terms.PeriodEnd)
+	end, err := EngineRenewalAdmissionEnd(status, terms.PeriodStart, terms.PeriodEnd)
 	if err != nil {
 		return terms, err
 	}
@@ -86,10 +86,16 @@ func SelectEngineRenewalPeriod(terms RenewalTerms, admittedAt time.Time) (Renewa
 	return terms, nil
 }
 
-// EngineRenewalAdmissionEnd is when the period from start to end can no longer
-// be collected: its end, or its grace's when longer. A period shorter than its
-// grace is collected late only while the grace kept its member's access.
-func EngineRenewalAdmissionEnd(start, end time.Time) (time.Time, error) {
+// EngineRenewalAdmissionEnd is when the due period from start to end of a
+// subscription in status can no longer be collected: its end, or, for an
+// active subscription, start plus its renewal grace when later. An active
+// member's renewal grace keeps access from start to at least that instant,
+// so a late pass charges only a period its member held. A dunned one's access
+// may have ended at its decline, and its case ends with the period.
+func EngineRenewalAdmissionEnd(status models.SubscriptionStatus, start, end time.Time) (time.Time, error) {
+	if status != models.StatusActive {
+		return end, nil
+	}
 	grace, err := EngineRenewalGrace(end.Sub(start))
 	if err != nil {
 		return time.Time{}, err

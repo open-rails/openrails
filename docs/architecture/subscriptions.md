@@ -43,8 +43,7 @@ stored-card check and a landed subscription's orphan records.
 customer and subscription locks it replays an unresolved
 `subscription_collection`; refuses during an upgrade
 (`ErrRenewalHeldByUpgrade`), before
-`EngineCollectionDue` or for a wholly elapsed period
-(`SelectEngineRenewalPeriod`); takes its renewal terms (`PrepareRenewalTerms`),
+`EngineCollectionDue` or past `EngineRenewalAdmissionEnd` (`SelectEngineRenewalPeriod`: the period's end, or for an active subscription the end of its renewal grace when later, so a late pass still collects an hourly period its member held); takes its renewal terms (`PrepareRenewalTerms`),
 with any due scheduled change; opens the renewal invoice (`invoices.OpenRenewal`); and enqueues
 the operation keyed by `SubscriptionCollectionKey`. The
 `openrails.provider_operation` job charges; payment, invoice and `RenewMembership`
