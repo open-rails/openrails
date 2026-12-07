@@ -174,6 +174,29 @@ func TestRenewalAgreements(t *testing.T) {
 		require.Equal(t, "collected", cycles.Items[0].Outcome)
 		require.Equal(t, decUSD(60_000_000), cycles.Items[0].Amount)
 	})
+
+	t.Run("OR-J14-S205/an-hourly-renewal-a-late-pass-misses-renews-within-its-grace", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t, 1)
+		due := *sub.CurrentPeriodEndsAt
+		fleet := startFleet(t, a.world)
+		// The first pass after the due comes past the hour, inside the 2h grace
+		// that kept the member's access through it: the period is collected.
+		current := renewedAt(t, a, fleet, sub.ID, due.Add(time.Hour+5*time.Minute), due)
+		require.EqualValues(t, 1000, lastCharge(t, p, 2), "one charge for the late period")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, ""))
+
+		// Past its grace a period is old debt: nothing is charged.
+		next := *current.CurrentPeriodEndsAt
+		a.clock.advanceTo(next.Add(2*time.Hour + time.Minute))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		stalled := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, "")
+		require.Len(t, stalled, 1)
+		require.Contains(t, incidentItems(t, a.alpha, stalled[0].ID), sub.ID.UUID().String())
+		require.Len(t, p.effects(t), 2)
+		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		sameInstant(t, next, *after.CurrentPeriodEndsAt)
+	})
 }
 
 // boughtSeats is alice buying seats of a $10-a-seat daily team price in a

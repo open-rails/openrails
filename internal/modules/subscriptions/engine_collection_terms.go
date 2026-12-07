@@ -65,9 +65,10 @@ func SubscriptionCollectionKey(id uuid.UUID, previousPeriodEnd time.Time, attemp
 }
 
 // SelectEngineRenewalPeriod preserves the original due period through a short
-// outage. Missing the entire next period requires an explicit recovery decision;
-// a due scan must not silently reset the billing schedule or collect old debt.
-// Already accepted operations retain their frozen terms for receipt recovery.
+// outage, admitted until EngineRenewalAdmissionEnd. Past it, recovery requires
+// an explicit decision; a due scan must not silently reset the billing schedule
+// or collect old debt. Already accepted operations retain their frozen terms for
+// receipt recovery.
 func SelectEngineRenewalPeriod(terms RenewalTerms, admittedAt time.Time) (RenewalTerms, error) {
 	if err := terms.Validate(); err != nil {
 		return terms, err
@@ -75,10 +76,28 @@ func SelectEngineRenewalPeriod(terms RenewalTerms, admittedAt time.Time) (Renewa
 	if admittedAt.IsZero() || admittedAt.Before(terms.PeriodStart) {
 		return terms, errors.New("engine renewal is not due")
 	}
-	if !terms.PeriodEnd.After(admittedAt) {
-		return terms, errors.New("the entire renewal period elapsed; automatic collection requires operator reconciliation")
+	end, err := EngineRenewalAdmissionEnd(terms.PeriodStart, terms.PeriodEnd)
+	if err != nil {
+		return terms, err
 	}
-	return terms, terms.Validate()
+	if !end.After(admittedAt) {
+		return terms, errors.New("the renewal period and its grace elapsed; automatic collection requires operator reconciliation")
+	}
+	return terms, nil
+}
+
+// EngineRenewalAdmissionEnd is when the period from start to end can no longer
+// be collected: its end, or its grace's when longer. A period shorter than its
+// grace is collected late only while the grace kept its member's access.
+func EngineRenewalAdmissionEnd(start, end time.Time) (time.Time, error) {
+	grace, err := EngineRenewalGrace(end.Sub(start))
+	if err != nil {
+		return time.Time{}, err
+	}
+	if graceEnd := start.Add(grace); graceEnd.After(end) {
+		return graceEnd, nil
+	}
+	return end, nil
 }
 
 func DecodeSubscriptionCollectionPayload(in gen.BillingAction) (SubscriptionCollectionPayload, error) {
@@ -116,13 +135,8 @@ func DecodeSubscriptionCollectionPayload(in gen.BillingAction) (SubscriptionColl
 	if p.PaymentMethodID == uuid.Nil || p.Attempt < 0 || p.FailureCount < 0 || p.AcceptedAt.IsZero() || p.PreviousPeriodEnd.IsZero() || p.AcceptedAt.Before(p.PreviousPeriodEnd) {
 		return p, errors.New("engine renewal lacks recurring custody or admission identity")
 	}
-	cycle := p.Renewal.PeriodEnd.Sub(p.Renewal.PeriodStart)
-	expectedStart := p.PreviousPeriodEnd
-	if !p.PreviousPeriodEnd.Add(cycle).After(p.AcceptedAt) {
-		expectedStart = p.AcceptedAt
-	}
-	if !p.Renewal.PeriodStart.Equal(expectedStart) {
-		return p, errors.New("engine renewal period is not the accepted ordinary or recovery period")
+	if !p.Renewal.PeriodStart.Equal(p.PreviousPeriodEnd) {
+		return p, errors.New("engine renewal period is not the accepted due period")
 	}
 
 	key := SubscriptionCollectionKey(p.Renewal.SubscriptionID, p.PreviousPeriodEnd, p.Attempt)

@@ -305,12 +305,16 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 	if h.now().Before(p.AcceptedAt) {
 		return method, intents.CollectionNonexecutionProof{}, false, errors.New("engine admission time has not arrived")
 	}
-	if intents.EvidenceString(in, "submitted_at") == "" && !h.now().Before(p.Renewal.PeriodEnd) {
-		return method, intents.CollectionNonexecutionProof{}, false, errors.Join(errEngineObligationChanged, errors.New("the entire accepted renewal period elapsed before submission"))
+	admissionEnd, err := subscriptions.EngineRenewalAdmissionEnd(p.Renewal.PeriodStart, p.Renewal.PeriodEnd)
+	if err != nil {
+		return method, intents.CollectionNonexecutionProof{}, false, err
+	}
+	if intents.EvidenceString(in, "submitted_at") == "" && !h.now().Before(admissionEnd) {
+		return method, intents.CollectionNonexecutionProof{}, false, errors.Join(errEngineObligationChanged, errors.New("the accepted renewal period and its grace elapsed before submission"))
 	}
 	var proof intents.CollectionNonexecutionProof
 	var first bool
-	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := h.DB.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.Renewal.CustomerID}); err != nil {
