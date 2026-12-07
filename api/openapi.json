@@ -17263,7 +17263,7 @@
           "merchant_config"
         ],
         "operationId": "UpdatePSP",
-        "description": "UpdatePSP changes a PSP's settings, updates a Solana PSP's treasury wallet address, rotates its credentials (checked with the provider first), or archives/restores it. It needs merchant configuration held in Vault.",
+        "description": "UpdatePSP changes a PSP's settings, updates a Solana PSP's treasury wallet address, rotates its credentials (checked with the provider first), clears stored credentials without archiving it, or archives/restores it. It needs merchant configuration held in Vault.",
         "parameters": [
           {
             "name": "id",
@@ -41850,6 +41850,12 @@
                 "type": "null"
               }
             ]
+          },
+          "clear_credentials": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "card_vault": {
             "type": "string"
