@@ -1067,6 +1067,7 @@ pkg openrails/billing, const TaxFallbackZero TaxFallback = "zero"
 pkg openrails/billing, const TaxModeExternal TaxMode = "external"
 pkg openrails/billing, const TaxModeNone TaxMode = "none"
 pkg openrails/billing, const TaxProviderAnrok TaxProviderKind = "anrok"
+pkg openrails/billing, const TaxProviderAvalara TaxProviderKind = "avalara"
 pkg openrails/billing, const TaxProviderExternal TaxProvider = "external"
 pkg openrails/billing, const TaxProviderHTTP TaxProviderKind = "http"
 pkg openrails/billing, const TaxProviderNone TaxProvider = "none"
@@ -6118,6 +6119,7 @@ pkg openrails/embedded, type Probe struct, Check func(context.Context) error
 pkg openrails/embedded, type Probe struct, Name string
 pkg openrails/embedded, type ProviderEndpoints struct
 pkg openrails/embedded, type ProviderEndpoints struct, AnrokAPIURL string
+pkg openrails/embedded, type ProviderEndpoints struct, AvalaraAPIURL string
 pkg openrails/embedded, type ProviderEndpoints struct, CCBillDataLinkURL string
 pkg openrails/embedded, type ProviderEndpoints struct, CCBillWebhookSources []string
 pkg openrails/embedded, type ProviderEndpoints struct, NMIGatewayURL string

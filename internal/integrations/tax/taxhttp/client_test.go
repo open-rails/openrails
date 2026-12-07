@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -197,6 +198,32 @@ func TestSanitizeTokenStripsControlCharsAndDoJSONRejectsHostHijack(t *testing.T)
 	u, err := ValidateBaseURL("http://127.0.0.2:18080/v1", allowLoopbackPolicy(), true)
 	require.NoError(t, err)
 	require.Equal(t, "http://127.0.0.2:18080/v1", u.String())
+
+	require.Equal(t, "", sanitizeToken("Basic dXNlcjpwYXNz", 64))
+	require.Equal(t, "", sanitizeToken("invalid account_id value", 64))
+	// Secret appearing past maxLen must still trigger redaction before truncation.
+	padded := strings.Repeat("a", 80) + " Basic dXNlcjpwYXNz"
+	require.Equal(t, "", sanitizeToken(padded, 32))
+	// Multi-byte UTF-8 truncation must always stay valid UTF-8.
+	utf8Out := sanitizeToken("ééééé", 5)
+	require.True(t, utf8.ValidString(utf8Out))
+	require.Equal(t, "éé", utf8Out)
+
+	// Preserves distinct AvaTax details[0] code/description alongside top-level message.
+	code, msg := readSanitizedError(strings.NewReader(`{
+		"error": {
+			"code": "DocumentStatusError",
+			"message": "Document cannot be modified",
+			"details": [{
+				"code": "CannotModifyLockedTransaction",
+				"message": "Document cannot be modified",
+				"description": "This document is locked because it has been filed."
+			}]
+		}
+	}`))
+	require.Equal(t, "DocumentStatusError", code)
+	require.Contains(t, msg, "CannotModifyLockedTransaction")
+	require.Contains(t, msg, "locked")
 
 	client, err := NewClient(Config{
 		Provider:              "http",

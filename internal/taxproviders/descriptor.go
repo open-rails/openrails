@@ -22,6 +22,7 @@ const (
 	ValueString ValueKind = "string"
 	ValueBool   ValueKind = "bool"
 	ValueInt    ValueKind = "int"
+	ValueObject ValueKind = "object"
 )
 
 // SecretKey is one write-only credential slot stored in Vault under
@@ -266,6 +267,10 @@ func validateSettingValue(spec SettingKey, v any) error {
 			_ = n
 		default:
 			return fmt.Errorf("setting %q must be an integer", spec.Name)
+		}
+	case ValueObject:
+		if _, ok := v.(map[string]any); !ok {
+			return fmt.Errorf("setting %q must be an object", spec.Name)
 		}
 	}
 	return nil

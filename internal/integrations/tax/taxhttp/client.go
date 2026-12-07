@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
@@ -376,8 +377,52 @@ func readSanitizedError(r io.Reader) (code, msg string) {
 		if d, ok := e["detail"].(string); ok && msg == "" {
 			msg = sanitizeToken(d, maxErrorMessageLen)
 		}
+		if details, ok := e["details"].([]any); ok && len(details) > 0 {
+			if d0, ok := details[0].(map[string]any); ok {
+				var detailCode, detailMsg, detailDesc string
+				if c, ok := d0["code"].(string); ok {
+					detailCode = sanitizeToken(c, 64)
+				}
+				if s, ok := d0["message"].(string); ok {
+					detailMsg = sanitizeToken(s, maxErrorMessageLen)
+				}
+				if s, ok := d0["description"].(string); ok {
+					detailDesc = sanitizeToken(s, maxErrorMessageLen)
+				}
+				if code == "" && detailCode != "" {
+					code = detailCode
+				}
+				msg = appendDistinctParts(msg, detailCode, code, detailMsg, detailDesc)
+			}
+		}
 	}
 	return code, msg
+}
+
+func appendDistinctParts(msg, detailCode, topCode, detailMsg, detailDesc string) string {
+	var parts []string
+	add := func(candidate string) {
+		if candidate == "" {
+			return
+		}
+		lowerCand := strings.ToLower(candidate)
+		for _, p := range parts {
+			if strings.Contains(strings.ToLower(p), lowerCand) {
+				return
+			}
+		}
+		parts = append(parts, candidate)
+	}
+	add(msg)
+	if detailCode != "" && !strings.EqualFold(detailCode, topCode) {
+		add(detailCode)
+	}
+	add(detailMsg)
+	add(detailDesc)
+	if len(parts) == 0 {
+		return ""
+	}
+	return sanitizeToken(strings.Join(parts, ": "), maxErrorMessageLen)
 }
 
 func sanitizeToken(s string, maxLen int) string {
@@ -393,10 +438,13 @@ func sanitizeToken(s string, maxLen int) string {
 	s = strings.TrimSpace(s)
 	lower := strings.ToLower(s)
 	if strings.Contains(lower, "bearer ") ||
+		strings.Contains(lower, "basic ") ||
 		strings.Contains(lower, "authorization") ||
 		strings.Contains(lower, "x-api-key") ||
 		strings.Contains(lower, "api-key") ||
 		strings.Contains(lower, "api_key") ||
+		strings.Contains(lower, "account_id") ||
+		strings.Contains(lower, "license_key") ||
 		strings.Contains(lower, "secret") {
 		return ""
 	}
@@ -416,6 +464,9 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 			break
 		}
 		n = i
+	}
+	for n > 0 && !utf8.ValidString(s[:n]) {
+		n--
 	}
 	return s[:n]
 }

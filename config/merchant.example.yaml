@@ -168,6 +168,24 @@ tax_providers:
     secrets:
       # Required.
       api_key: ""
+  avalara:
+    # Kind is the registered external tax provider driver (for example "http").
+    kind: avalara
+    # Environment is the provider's money class: live (the default) or test.
+    environment: ""
+    # Active selects this provider for new tax calculations when tax.mode is external.
+    active: false
+    # Archived stops new calculations on this key while retaining credentials in Vault so historical Commit and Reverse jobs referencing this key still succeed.
+    archived: false
+    # Required.
+    company_code: ""
+    origin_address: ""
+    # Secrets are the kind's write-only credential slots (for example api_key).
+    secrets:
+      # Required.
+      account_id: ""
+      # Required.
+      license_key: ""
   http:
     # Kind is the registered external tax provider driver (for example "http").
     kind: http
