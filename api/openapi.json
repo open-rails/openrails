@@ -33308,6 +33308,7 @@
             "enum": [
               "catching_up",
               "credentials_refused",
+              "no_recent_updates",
               "not_configured",
               "unreachable",
               "webhooks_silent"
@@ -33862,6 +33863,7 @@
             "enum": [
               "catching_up",
               "credentials_refused",
+              "no_recent_updates",
               "not_configured",
               "unreachable",
               "webhooks_silent"

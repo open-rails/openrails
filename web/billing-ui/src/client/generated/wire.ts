@@ -2352,7 +2352,7 @@ export type PSPFreshness = {
   source: "none" | "now" | "read" | "webhook"
   current: boolean
   stale_since: string | null
-  cause: "catching_up" | "credentials_refused" | "not_configured" | "unreachable" | "webhooks_silent"
+  cause: "catching_up" | "credentials_refused" | "no_recent_updates" | "not_configured" | "unreachable" | "webhooks_silent"
   severity: "critical" | "info" | "warning"
   last_read_at: string | null
   failing_since: string | null
@@ -2439,7 +2439,7 @@ export type PSPKnownThrough = {
   source: "none" | "now" | "read" | "webhook"
   current: boolean
   stale_since: string | null
-  cause: "catching_up" | "credentials_refused" | "not_configured" | "unreachable" | "webhooks_silent"
+  cause: "catching_up" | "credentials_refused" | "no_recent_updates" | "not_configured" | "unreachable" | "webhooks_silent"
   severity: "critical" | "info" | "warning"
   last_read_at: string | null
   failing_since: string | null

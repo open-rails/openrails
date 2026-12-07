@@ -128,3 +128,21 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 		require.Equal(t, subB, got[2].SubscriptionID)
 	})
 }
+
+func TestLandingAccessStartAnchorsToBookAsOf(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	asOfPast := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	asOfFuture := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+
+	lPast := &landing{book: DeclaredBilling{AsOf: asOfPast}, now: now}
+	require.True(t, lPast.accessStart().Equal(asOfPast), "past book.AsOf anchors provisional grace at book.AsOf")
+
+	lSame := &landing{book: DeclaredBilling{AsOf: now}, now: now}
+	require.True(t, lSame.accessStart().Equal(now))
+
+	lFuture := &landing{book: DeclaredBilling{AsOf: asOfFuture}, now: now}
+	require.True(t, lFuture.accessStart().Equal(now), "future book.AsOf caps provisional grace start at now")
+
+	lZero := &landing{now: now}
+	require.True(t, lZero.accessStart().Equal(now))
+}

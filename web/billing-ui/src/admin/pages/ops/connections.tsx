@@ -203,6 +203,12 @@ function state(c: Connection): { label: string; detail?: string; tone: Tone } {
           "Reads work but no webhook arrives: register the webhook endpoint at the provider again.",
         tone: "held",
       }
+    case "no_recent_updates":
+      return {
+        label: "No recent updates",
+        detail: `Last confirmed ${formatDate(f.known_through)}. Check credentials and webhook delivery.`,
+        tone: "held",
+      }
   }
   return { label: "Connected", tone: "settled" }
 }
@@ -941,7 +947,7 @@ function ConnectionRow({
           </span>
         )}
         <span className="block text-xs text-muted-foreground">
-          {f.current
+          {f.current && f.cause !== "no_recent_updates"
             ? text("Up to date")
             : f.known_through
               ? `${text("Complete through ")}${formatDate(f.known_through)}`

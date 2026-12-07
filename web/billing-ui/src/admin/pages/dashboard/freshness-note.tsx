@@ -17,6 +17,7 @@ const PSP_SETTINGS_CAUSES = new Set([
   "not_configured",
   "credentials_refused",
   "webhooks_silent",
+  "no_recent_updates",
 ])
 
 // What a stale PSP's cause means, and what fixes it.
@@ -34,6 +35,10 @@ const CAUSES: Record<string, { what: string; fix: string }> = {
   webhooks_silent: {
     what: "webhooks silent while reads succeed",
     fix: "Register its webhook endpoint again.",
+  },
+  no_recent_updates: {
+    what: "no successful updates in over 24 hours",
+    fix: "Check its credentials and webhook delivery.",
   },
 }
 
@@ -61,7 +66,11 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
   const { text } = useAdminUI()
   const [now] = React.useState(() => Date.now())
   const shown = freshness.filter(
-    (f) => f.has_data && (!f.current || f.cause === "webhooks_silent")
+    (f) =>
+      f.has_data &&
+      (!f.current ||
+        f.cause === "webhooks_silent" ||
+        f.cause === "no_recent_updates")
   )
   if (shown.length === 0) return null
   const worst = shown.some((f) => f.severity === "critical")
@@ -127,7 +136,7 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
                 data-severity={f.severity}
               >
                 <span className="font-medium">{label}</span>
-                {f.current ? (
+                {f.current && f.cause !== "no_recent_updates" ? (
                   ": "
                 ) : f.known_through && age !== null ? (
                   <>
