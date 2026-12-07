@@ -72,6 +72,8 @@ export function providerKindLabel(kind: TaxProviderKind): string {
       return "Sphere"
     case "numeral":
       return "Numeral"
+    case "avalara":
+      return "Avalara AvaTax"
     case "http":
       return "HTTP"
     default:
@@ -82,7 +84,7 @@ export function providerKindLabel(kind: TaxProviderKind): string {
 export function environmentsForTaxProviderKind(
   kind: TaxProviderKind
 ): Array<{ value: TaxProviderEnvironment; label: string }> {
-  if (kind === "numeral") {
+  if (kind === "numeral" || kind === "avalara") {
     return [
       { value: "live", label: "Live" },
       { value: "sandbox", label: "Sandbox" },
@@ -100,6 +102,29 @@ export function normalizeNumeralIPResolution(
   const normalized = typeof raw === "string" ? raw.trim().toLowerCase() : ""
   if (normalized === "lenient" || normalized === "strict") return normalized
   return "off"
+}
+
+function readOriginAddress(
+  settings: Record<string, unknown> | null | undefined
+): Record<string, string> {
+  const raw = settings?.origin_address
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {}
+  const record = raw as Record<string, unknown>
+  const out: Record<string, string> = {}
+  for (const field of [
+    "country",
+    "state",
+    "postal_code",
+    "city",
+    "line1",
+    "line2",
+  ]) {
+    const val = record[field]
+    if (typeof val === "string" && val.trim()) {
+      out[field] = val.trim()
+    }
+  }
+  return out
 }
 
 export function providerConfiguration(provider: TaxProviderConfig): string {
@@ -123,6 +148,17 @@ export function providerConfiguration(provider: TaxProviderConfig): string {
       ? "api.numeralhq.com"
       : `api.numeralhq.com · IP: ${ipRes}`
   }
+  if (provider.kind === "avalara") {
+    const code = provider.settings?.company_code
+    if (typeof code !== "string" || !code.trim()) return "—"
+    const origin = readOriginAddress(provider.settings)
+    const originTag = origin.country
+      ? origin.state
+        ? `${origin.country}-${origin.state}`
+        : origin.country
+      : ""
+    return originTag ? `${code.trim()} (${originTag})` : code.trim()
+  }
   const val = provider.settings?.endpoint_url
   return typeof val === "string" && val.trim() ? val.trim() : "—"
 }
@@ -136,10 +172,43 @@ export function validateTaxProviderDraft(input: {
   environment: TaxProviderEnvironment
   endpointUrl: string
   apiKey: string
+  companyCode?: string
+  accountId?: string
+  licenseKey?: string
+  originCountry?: string
+  originState?: string
+  originPostalCode?: string
+  originCity?: string
+  originLine1?: string
+  originLine2?: string
 }): string | null {
   const cleanKey = input.providerKey.trim().toLowerCase()
   if (!cleanKey || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(cleanKey)) {
     return "Provider key must be 1–63 characters using lowercase letters, digits, hyphens, or underscores."
+  }
+  if (input.kind === "avalara") {
+    if (!(input.companyCode ?? "").trim()) {
+      return "Company code is required for Avalara AvaTax."
+    }
+    if (
+      !input.isEdit &&
+      (!(input.accountId ?? "").trim() || !(input.licenseKey ?? "").trim())
+    ) {
+      return "Account ID and license key are required when adding Avalara AvaTax."
+    }
+    const cleanCountry = (input.originCountry ?? "").trim().toUpperCase()
+    const hasOrigin = Boolean(
+      cleanCountry ||
+      (input.originState ?? "").trim() ||
+      (input.originPostalCode ?? "").trim() ||
+      (input.originCity ?? "").trim() ||
+      (input.originLine1 ?? "").trim() ||
+      (input.originLine2 ?? "").trim()
+    )
+    if (hasOrigin && !/^[A-Z]{2}$/.test(cleanCountry)) {
+      return "Origin country must be a 2-letter ISO code when an origin address is provided."
+    }
+    return null
   }
   if (input.kind === "http") {
     const cleanEndpoint = input.endpointUrl.trim()
@@ -170,7 +239,13 @@ export function validateTaxProviderDraft(input: {
   return null
 }
 
-function providerApiKeyConfigured(provider: TaxProviderConfig): boolean {
+function providerCredentialsConfigured(provider: TaxProviderConfig): boolean {
+  if (provider.kind === "avalara") {
+    return Boolean(
+      provider.credentials?.account_id?.configured &&
+      provider.credentials?.license_key?.configured
+    )
+  }
   return Boolean(provider.credentials?.api_key?.configured)
 }
 
@@ -233,7 +308,7 @@ function TaxSettingsView() {
     {
       header: "Credentials",
       cell: ({ row }) =>
-        providerApiKeyConfigured(row.original) ? (
+        providerCredentialsConfigured(row.original) ? (
           <Badge variant="outline">{text("Configured")}</Badge>
         ) : (
           <Badge variant="secondary">{text("Not set")}</Badge>
@@ -610,6 +685,15 @@ export function buildTaxProviderRequest({
   defaultProductId,
   ipResolution = "off",
   apiKey,
+  companyCode = "",
+  accountId = "",
+  licenseKey = "",
+  originCountry = "",
+  originState = "",
+  originPostalCode = "",
+  originCity = "",
+  originLine1 = "",
+  originLine2 = "",
   active,
   archived,
 }: {
@@ -621,6 +705,15 @@ export function buildTaxProviderRequest({
   defaultProductId: string
   ipResolution?: NumeralIPResolution
   apiKey: string
+  companyCode?: string
+  accountId?: string
+  licenseKey?: string
+  originCountry?: string
+  originState?: string
+  originPostalCode?: string
+  originCity?: string
+  originLine1?: string
+  originLine2?: string
   active: boolean
   archived: boolean
 }): { key: string; body: SetTaxProviderParams } | { error: string } {
@@ -633,21 +726,77 @@ export function buildTaxProviderRequest({
     environment,
     endpointUrl,
     apiKey,
+    companyCode,
+    accountId,
+    licenseKey,
+    originCountry,
+    originState,
+    originPostalCode,
+    originCity,
+    originLine1,
+    originLine2,
   })
   if (validationError) {
     return { error: validationError }
   }
   const cleanKey = providerKey.trim().toLowerCase()
   let settings: Record<string, unknown>
-  if (effectiveKind === "anrok" || effectiveKind === "sphere") {
+  let credentials: Record<string, string> | undefined
+  if (effectiveKind === "avalara") {
+    const cleanCountry = originCountry.trim().toUpperCase()
+    const cleanState = originState.trim()
+    const cleanPostal = originPostalCode.trim()
+    const cleanCity = originCity.trim()
+    const cleanLine1 = originLine1.trim()
+    const cleanLine2 = originLine2.trim()
+    const hasOrigin = Boolean(
+      cleanCountry ||
+      cleanState ||
+      cleanPostal ||
+      cleanCity ||
+      cleanLine1 ||
+      cleanLine2
+    )
+    settings = {
+      ...(provider?.settings ?? {}),
+      company_code: companyCode.trim(),
+    }
+    if (hasOrigin) {
+      settings.origin_address = {
+        country: cleanCountry,
+        ...(cleanState ? { state: cleanState } : {}),
+        ...(cleanPostal ? { postal_code: cleanPostal } : {}),
+        ...(cleanCity ? { city: cleanCity } : {}),
+        ...(cleanLine1 ? { line1: cleanLine1 } : {}),
+        ...(cleanLine2 ? { line2: cleanLine2 } : {}),
+      }
+    } else {
+      delete settings.origin_address
+    }
+    const nextCreds: Record<string, string> = {}
+    if (accountId.trim()) nextCreds.account_id = accountId.trim()
+    if (licenseKey.trim()) nextCreds.license_key = licenseKey.trim()
+    if (Object.keys(nextCreds).length > 0) {
+      credentials = nextCreds
+    }
+  } else if (effectiveKind === "anrok" || effectiveKind === "sphere") {
     const cleanProductId = defaultProductId.trim()
     settings = cleanProductId ? { default_product_id: cleanProductId } : {}
+    if (apiKey.trim()) {
+      credentials = { api_key: apiKey.trim() }
+    }
   } else if (effectiveKind === "numeral") {
     settings = { ip_resolution: normalizeNumeralIPResolution(ipResolution) }
+    if (apiKey.trim()) {
+      credentials = { api_key: apiKey.trim() }
+    }
   } else {
     settings = {
       ...(provider?.settings ?? {}),
       endpoint_url: endpointUrl.trim(),
+    }
+    if (apiKey.trim()) {
+      credentials = { api_key: apiKey.trim() }
     }
   }
   return {
@@ -659,7 +808,7 @@ export function buildTaxProviderRequest({
       settings,
       active: archived ? false : active,
       archived,
-      ...(apiKey.trim() ? { credentials: { api_key: apiKey.trim() } } : {}),
+      ...(credentials ? { credentials } : {}),
     },
   }
 }
@@ -686,6 +835,7 @@ export function TaxProviderForm({
   }, [mutation.isPending, onPendingChange])
 
   const isEdit = provider !== null
+  const initialOrigin = readOriginAddress(provider?.settings)
   const [providerKey, setProviderKey] = React.useState(provider?.key ?? "")
   const [kind, setKind] = React.useState<TaxProviderKind>(
     provider?.kind ?? initialKind ?? "http"
@@ -711,15 +861,39 @@ export function TaxProviderForm({
     normalizeNumeralIPResolution(provider?.settings?.ip_resolution)
   )
   const [apiKey, setApiKey] = React.useState("")
+  const [companyCode, setCompanyCode] = React.useState(
+    typeof provider?.settings?.company_code === "string"
+      ? provider.settings.company_code
+      : ""
+  )
+  const [accountId, setAccountId] = React.useState("")
+  const [licenseKey, setLicenseKey] = React.useState("")
+  const [originCountry, setOriginCountry] = React.useState(
+    initialOrigin.country ?? ""
+  )
+  const [originState, setOriginState] = React.useState(
+    initialOrigin.state ?? ""
+  )
+  const [originPostalCode, setOriginPostalCode] = React.useState(
+    initialOrigin.postal_code ?? ""
+  )
+  const [originCity, setOriginCity] = React.useState(initialOrigin.city ?? "")
+  const [originLine1, setOriginLine1] = React.useState(
+    initialOrigin.line1 ?? ""
+  )
+  const [originLine2, setOriginLine2] = React.useState(
+    initialOrigin.line2 ?? ""
+  )
   const [active, setActive] = React.useState(provider ? provider.active : true)
   const [archived, setArchived] = React.useState(provider?.archived ?? false)
   const [error, setError] = React.useState<string | null>(null)
 
   const handleKindChange = (nextKind: TaxProviderKind) => {
     setKind(nextKind)
-    if (nextKind === "numeral" && environment === "test") {
+    const usesSandbox = nextKind === "numeral" || nextKind === "avalara"
+    if (usesSandbox && environment === "test") {
       setEnvironment("sandbox")
-    } else if (nextKind !== "numeral" && environment === "sandbox") {
+    } else if (!usesSandbox && environment === "sandbox") {
       setEnvironment("test")
     }
     setError(null)
@@ -739,6 +913,15 @@ export function TaxProviderForm({
       defaultProductId,
       ipResolution,
       apiKey,
+      companyCode,
+      accountId,
+      licenseKey,
+      originCountry,
+      originState,
+      originPostalCode,
+      originCity,
+      originLine1,
+      originLine2,
       active,
       archived,
     })
@@ -767,7 +950,7 @@ export function TaxProviderForm({
 
   const envOptions = environmentsForTaxProviderKind(kind)
   const apiKeyPlaceholder =
-    isEdit && provider && providerApiKeyConfigured(provider)
+    isEdit && provider?.credentials?.api_key?.configured
       ? text("Leave blank to keep stored API key")
       : kind === "numeral"
         ? environment === "sandbox"
@@ -798,6 +981,7 @@ export function TaxProviderForm({
           <option value="anrok">{text("Anrok")}</option>
           <option value="sphere">{text("Sphere")}</option>
           <option value="numeral">{text("Numeral")}</option>
+          <option value="avalara">{text("Avalara AvaTax")}</option>
         </select>
       </div>
 
@@ -811,13 +995,15 @@ export function TaxProviderForm({
           onChange={(e) => setProviderKey(e.target.value)}
           disabled={isEdit}
           placeholder={
-            kind === "numeral"
-              ? "numeral-prod"
-              : kind === "sphere"
-                ? "sphere-prod"
-                : kind === "anrok"
-                  ? "anrok-prod"
-                  : "tax-http-prod"
+            kind === "avalara"
+              ? "avalara-prod"
+              : kind === "numeral"
+                ? "numeral-prod"
+                : kind === "sphere"
+                  ? "sphere-prod"
+                  : kind === "anrok"
+                    ? "anrok-prod"
+                    : "tax-http-prod"
           }
           required
         />
@@ -844,87 +1030,223 @@ export function TaxProviderForm({
         </select>
       </div>
 
-      {kind === "anrok" ? (
-        <div className="grid gap-1.5">
-          <Label htmlFor={adminId("tp-default-product-id")}>
-            <AdminMessage id="Default product ID (optional)" />
-          </Label>
-          <Input
-            id={adminId("tp-default-product-id")}
-            value={defaultProductId}
-            onChange={(e) => setDefaultProductId(e.target.value)}
-            maxLength={128}
-            placeholder="saas-default"
-          />
-          <span className="text-xs text-muted-foreground">
-            <AdminMessage id="Optional Anrok productExternalId fallback when a product has no tax code or key." />
-          </span>
-        </div>
-      ) : kind === "sphere" ? (
-        <div className="grid gap-1.5">
-          <Label htmlFor={adminId("tp-default-product-id")}>
-            <AdminMessage id="Default product ID (optional)" />
-          </Label>
-          <Input
-            id={adminId("tp-default-product-id")}
-            value={defaultProductId}
-            onChange={(e) => setDefaultProductId(e.target.value)}
-            maxLength={255}
-            placeholder="prod_..."
-          />
-          <span className="text-xs text-muted-foreground">
-            <AdminMessage id="Fallback Sphere product ID used when a line has neither a tax code nor product key." />
-          </span>
-        </div>
-      ) : kind === "numeral" ? (
-        <div className="grid gap-1.5">
-          <Label htmlFor={adminId("tp-ip-resolution")}>
-            <AdminMessage id="IP resolution" />
-          </Label>
-          <select
-            id={adminId("tp-ip-resolution")}
-            className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-            value={ipResolution}
-            onChange={(e) =>
-              setIPResolution(e.target.value as NumeralIPResolution)
-            }
-          >
-            <option value="off">{text("Off (address only)")}</option>
-            <option value="lenient">{text("Lenient (fallback to IP)")}</option>
-            <option value="strict">
-              {text("Strict (IP when incomplete)")}
-            </option>
-          </select>
-        </div>
-      ) : (
-        <div className="grid gap-1.5">
-          <Label htmlFor={adminId("tp-endpoint")}>
-            <AdminMessage id="HTTPS endpoint URL" />
-          </Label>
-          <Input
-            id={adminId("tp-endpoint")}
-            value={endpointUrl}
-            onChange={(e) => setEndpointUrl(e.target.value)}
-            placeholder="https://tax-bridge.example.com"
-            required
-          />
-        </div>
-      )}
+      {kind === "avalara" ? (
+        <>
+          <div className="grid gap-1.5">
+            <Label htmlFor={adminId("tp-company-code")}>
+              <AdminMessage id="Company code" />
+            </Label>
+            <Input
+              id={adminId("tp-company-code")}
+              value={companyCode}
+              onChange={(e) => setCompanyCode(e.target.value)}
+              placeholder="DEFAULT"
+              required
+            />
+          </div>
 
-      <div className="grid gap-1.5">
-        <Label htmlFor={adminId("tp-api-key")}>
-          <AdminMessage id="API key (write-only)" />
-        </Label>
-        <Input
-          id={adminId("tp-api-key")}
-          type="password"
-          autoComplete="new-password"
-          value={apiKey}
-          onChange={(e) => setApiKey(e.target.value)}
-          required={!isEdit}
-          placeholder={apiKeyPlaceholder}
-        />
-      </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor={adminId("tp-account-id")}>
+              <AdminMessage id="Account ID (write-only)" />
+            </Label>
+            <Input
+              id={adminId("tp-account-id")}
+              type="password"
+              autoComplete="new-password"
+              value={accountId}
+              onChange={(e) => setAccountId(e.target.value)}
+              required={!isEdit}
+              placeholder={
+                isEdit && provider?.credentials?.account_id?.configured
+                  ? text("Leave blank to keep stored Account ID")
+                  : "2000123456"
+              }
+            />
+          </div>
+
+          <div className="grid gap-1.5">
+            <Label htmlFor={adminId("tp-license-key")}>
+              <AdminMessage id="License key (write-only)" />
+            </Label>
+            <Input
+              id={adminId("tp-license-key")}
+              type="password"
+              autoComplete="new-password"
+              value={licenseKey}
+              onChange={(e) => setLicenseKey(e.target.value)}
+              required={!isEdit}
+              placeholder={
+                isEdit && provider?.credentials?.license_key?.configured
+                  ? text("Leave blank to keep stored License key")
+                  : "1A2B3C4D5E6F7G8H"
+              }
+            />
+          </div>
+
+          <fieldset className="grid gap-3 rounded-md border p-3">
+            <legend className="px-1 text-xs font-medium text-muted-foreground">
+              <AdminMessage id="Origin address (optional shipFrom)" />
+            </legend>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-1.5">
+                <Label htmlFor={adminId("tp-origin-country")}>
+                  <AdminMessage id="Country (ISO-2)" />
+                </Label>
+                <Input
+                  id={adminId("tp-origin-country")}
+                  value={originCountry}
+                  onChange={(e) => setOriginCountry(e.target.value)}
+                  placeholder="US"
+                  maxLength={2}
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor={adminId("tp-origin-state")}>
+                  <AdminMessage id="State / region" />
+                </Label>
+                <Input
+                  id={adminId("tp-origin-state")}
+                  value={originState}
+                  onChange={(e) => setOriginState(e.target.value)}
+                  placeholder="CA"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-1.5">
+                <Label htmlFor={adminId("tp-origin-postal")}>
+                  <AdminMessage id="Postal code" />
+                </Label>
+                <Input
+                  id={adminId("tp-origin-postal")}
+                  value={originPostalCode}
+                  onChange={(e) => setOriginPostalCode(e.target.value)}
+                  placeholder="94105"
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor={adminId("tp-origin-city")}>
+                  <AdminMessage id="City" />
+                </Label>
+                <Input
+                  id={adminId("tp-origin-city")}
+                  value={originCity}
+                  onChange={(e) => setOriginCity(e.target.value)}
+                  placeholder="San Francisco"
+                />
+              </div>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor={adminId("tp-origin-line1")}>
+                <AdminMessage id="Address line 1" />
+              </Label>
+              <Input
+                id={adminId("tp-origin-line1")}
+                value={originLine1}
+                onChange={(e) => setOriginLine1(e.target.value)}
+                placeholder="100 Market St"
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor={adminId("tp-origin-line2")}>
+                <AdminMessage id="Address line 2" />
+              </Label>
+              <Input
+                id={adminId("tp-origin-line2")}
+                value={originLine2}
+                onChange={(e) => setOriginLine2(e.target.value)}
+                placeholder="Suite 400"
+              />
+            </div>
+          </fieldset>
+        </>
+      ) : (
+        <>
+          {kind === "anrok" ? (
+            <div className="grid gap-1.5">
+              <Label htmlFor={adminId("tp-default-product-id")}>
+                <AdminMessage id="Default product ID (optional)" />
+              </Label>
+              <Input
+                id={adminId("tp-default-product-id")}
+                value={defaultProductId}
+                onChange={(e) => setDefaultProductId(e.target.value)}
+                maxLength={128}
+                placeholder="saas-default"
+              />
+              <span className="text-xs text-muted-foreground">
+                <AdminMessage id="Optional Anrok productExternalId fallback when a product has no tax code or key." />
+              </span>
+            </div>
+          ) : kind === "sphere" ? (
+            <div className="grid gap-1.5">
+              <Label htmlFor={adminId("tp-default-product-id")}>
+                <AdminMessage id="Default product ID (optional)" />
+              </Label>
+              <Input
+                id={adminId("tp-default-product-id")}
+                value={defaultProductId}
+                onChange={(e) => setDefaultProductId(e.target.value)}
+                maxLength={255}
+                placeholder="prod_..."
+              />
+              <span className="text-xs text-muted-foreground">
+                <AdminMessage id="Fallback Sphere product ID used when a line has neither a tax code nor product key." />
+              </span>
+            </div>
+          ) : kind === "numeral" ? (
+            <div className="grid gap-1.5">
+              <Label htmlFor={adminId("tp-ip-resolution")}>
+                <AdminMessage id="IP resolution" />
+              </Label>
+              <select
+                id={adminId("tp-ip-resolution")}
+                className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                value={ipResolution}
+                onChange={(e) =>
+                  setIPResolution(e.target.value as NumeralIPResolution)
+                }
+              >
+                <option value="off">{text("Off (address only)")}</option>
+                <option value="lenient">
+                  {text("Lenient (fallback to IP)")}
+                </option>
+                <option value="strict">
+                  {text("Strict (IP when incomplete)")}
+                </option>
+              </select>
+            </div>
+          ) : (
+            <div className="grid gap-1.5">
+              <Label htmlFor={adminId("tp-endpoint")}>
+                <AdminMessage id="HTTPS endpoint URL" />
+              </Label>
+              <Input
+                id={adminId("tp-endpoint")}
+                value={endpointUrl}
+                onChange={(e) => setEndpointUrl(e.target.value)}
+                placeholder="https://tax-bridge.example.com"
+                required
+              />
+            </div>
+          )}
+
+          <div className="grid gap-1.5">
+            <Label htmlFor={adminId("tp-api-key")}>
+              <AdminMessage id="API key (write-only)" />
+            </Label>
+            <Input
+              id={adminId("tp-api-key")}
+              type="password"
+              autoComplete="new-password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              required={!isEdit}
+              placeholder={apiKeyPlaceholder}
+            />
+          </div>
+        </>
+      )}
 
       <div className="flex items-center justify-between gap-2">
         <Label htmlFor={adminId("tp-active")}>

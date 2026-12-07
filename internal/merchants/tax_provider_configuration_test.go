@@ -174,6 +174,74 @@ func TestSetTaxProviderNumeralEnvironmentAndKeyPrefixValidation(t *testing.T) {
 	require.NotContains(t, syncErr.Error(), leakedKey)
 }
 
+func TestSetTaxProviderAvalaraConfigurationAndEnvironmentValidation(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cache := merchantdocs.NewCache(logger, &fakeTaxProviderSource{})
+	t.Cleanup(cache.Close)
+	svc := &Service{Log: logger, config: cache}
+	mid := billing.MerchantID(uuid.New())
+	activeTrue := true
+
+	// Unsupported environment ("test") must report Avalara's valid environments.
+	_, err := svc.SetTaxProviderConfiguration(t.Context(), mid, "avalara-sbx", billing.SetTaxProviderParams{
+		Kind:        billing.TaxProviderAvalara,
+		Environment: billing.EnvironmentTest,
+		Settings:    map[string]any{"company_code": "DEFAULT"},
+		Credentials: map[string]string{"account_id": "20001", "license_key": "lic_1"},
+		Active:      &activeTrue,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "live, sandbox")
+
+	// Invalid origin_address country must be refused before any Vault write.
+	_, err = svc.SetTaxProviderConfiguration(t.Context(), mid, "avalara-sbx", billing.SetTaxProviderParams{
+		Kind:        billing.TaxProviderAvalara,
+		Environment: billing.EnvironmentSandbox,
+		Settings: map[string]any{
+			"company_code":   "DEFAULT",
+			"origin_address": map[string]any{"country": "USA"},
+		},
+		Credentials: map[string]string{"account_id": "20001", "license_key": "lic_1"},
+		Active:      &activeTrue,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "origin_address.country")
+
+	// Valid sandbox Avalara document passes sync validation and projects both
+	// write-only credential slots without leaking raw secrets.
+	doc := merchantdocs.TaxProvider{
+		Kind:        string(billing.TaxProviderAvalara),
+		Environment: string(billing.EnvironmentSandbox),
+		Active:      true,
+		Settings: map[string]any{
+			"company_code": "DEFAULT",
+			"origin_address": map[string]any{
+				"country":     "US",
+				"state":       "CA",
+				"postal_code": "94105",
+			},
+		},
+		Secrets: map[string]string{
+			"account_id":  "20001",
+			"license_key": "lic_secret_1",
+		},
+	}
+	require.NoError(t, validateTaxProviderDocument("avalara-sbx", doc))
+
+	cfg := projectTaxProviderConfig("avalara-sbx", merchantdocs.Doc[merchantdocs.TaxProvider]{
+		Value:    doc,
+		Revision: 1,
+	})
+	require.Equal(t, billing.TaxProviderAvalara, cfg.Kind)
+	require.Equal(t, billing.EnvironmentSandbox, cfg.Environment)
+	require.Equal(t, "DEFAULT", cfg.Settings["company_code"])
+	require.True(t, cfg.Credentials["account_id"].Configured)
+	require.True(t, cfg.Credentials["account_id"].Required)
+	require.True(t, cfg.Credentials["license_key"].Configured)
+	require.True(t, cfg.Credentials["license_key"].Required)
+	require.True(t, cfg.Active)
+}
+
 func TestSetTaxProviderRollsBackRejectedConcurrentActiveWrite(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
 	if dsn == "" {

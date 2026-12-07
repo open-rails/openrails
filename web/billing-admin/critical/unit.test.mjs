@@ -3310,6 +3310,41 @@ describe("billing-admin unit checks (browser-free)", () => {
               archived: true,
               revision: 1,
             },
+            {
+              key: "avalara-sbx",
+              kind: "avalara",
+              environment: "sandbox",
+              settings: {
+                company_code: "ACME-US",
+                origin_address: {
+                  country: "US",
+                  state: "WA",
+                  postal_code: "98101",
+                },
+              },
+              credentials: {
+                account_id: { configured: true, required: true },
+                license_key: { configured: true, required: true },
+              },
+              active: false,
+              archived: false,
+              revision: 1,
+            },
+            {
+              key: "avalara-incomplete",
+              kind: "avalara",
+              environment: "live",
+              settings: {
+                company_code: "ACME-EU",
+              },
+              credentials: {
+                account_id: { configured: true, required: true },
+                license_key: { configured: false, required: true },
+              },
+              active: false,
+              archived: false,
+              revision: 1,
+            },
           ],
           has_more: false,
         })
@@ -3320,5 +3355,177 @@ describe("billing-admin unit checks (browser-free)", () => {
     assert.ok(html.includes("api.numeralhq.com · IP: strict"))
     assert.ok(html.includes("legacy-http"))
     assert.ok(html.includes("https://tax.example.com"))
+    assert.ok(html.includes("avalara-sbx"))
+    assert.ok(html.includes("Avalara AvaTax"))
+    assert.ok(html.includes("ACME-US (US-WA)"))
+    assert.ok(html.includes("avalara-incomplete"))
+    assert.ok(html.includes("ACME-EU"))
+    assert.ok(html.includes("Configured"))
+    assert.ok(html.includes("Not set"))
+  })
+
+  it("supports Avalara AvaTax environments, validation, message keys, and origin_address.line2 preservation", async () => {
+    const {
+      TaxProviderForm,
+      buildTaxProviderRequest,
+      environmentsForTaxProviderKind,
+      providerConfiguration,
+      validateTaxProviderDraft,
+    } = await ssr.ssrLoadModule("/src/pages/settings/tax.tsx")
+    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/messages.ts")
+
+    for (const key of [
+      "Avalara AvaTax",
+      "Company code",
+      "Account ID (write-only)",
+      "License key (write-only)",
+      "Leave blank to keep stored Account ID",
+      "Leave blank to keep stored License key",
+      "Origin address (optional shipFrom)",
+      "Country (ISO-2)",
+      "State / region",
+      "Postal code",
+      "City",
+      "Address line 1",
+      "Address line 2",
+      "Company code is required for Avalara AvaTax.",
+      "Account ID and license key are required when adding Avalara AvaTax.",
+      "Origin country must be a 2-letter ISO code when an origin address is provided.",
+    ]) {
+      assert.equal(
+        billingAdminMessages[key],
+        key,
+        `expected message key ${key} in messages.ts`
+      )
+    }
+
+    assert.deepEqual(
+      environmentsForTaxProviderKind("avalara").map((o) => o.value),
+      ["live", "sandbox"]
+    )
+    assert.equal(
+      providerConfiguration({
+        key: "avalara-sbx",
+        kind: "avalara",
+        environment: "sandbox",
+        settings: {
+          company_code: "ACME-US",
+          origin_address: { country: "US", state: "WA" },
+        },
+        credentials: {
+          account_id: { configured: true, required: true },
+          license_key: { configured: true, required: true },
+        },
+        active: true,
+        archived: false,
+        revision: 1,
+      }),
+      "ACME-US (US-WA)"
+    )
+
+    // Validation requires company_code and both secrets on create.
+    assert.equal(
+      validateTaxProviderDraft({
+        isEdit: false,
+        providerKey: "avalara-sbx",
+        kind: "avalara",
+        environment: "sandbox",
+        endpointUrl: "",
+        apiKey: "",
+        companyCode: "ACME-US",
+        accountId: "2000123456",
+        licenseKey: "lic_123",
+      }),
+      null
+    )
+    assert.ok(
+      validateTaxProviderDraft({
+        isEdit: false,
+        providerKey: "avalara-sbx",
+        kind: "avalara",
+        environment: "sandbox",
+        endpointUrl: "",
+        apiKey: "",
+        companyCode: "",
+        accountId: "2000123456",
+        licenseKey: "lic_123",
+      })
+    )
+
+    // Payload builder preserves origin_address.line2 and write-only credentials.
+    const built = buildTaxProviderRequest({
+      provider: null,
+      providerKey: "avalara-sbx",
+      kind: "avalara",
+      environment: "sandbox",
+      endpointUrl: "",
+      defaultProductId: "",
+      apiKey: "",
+      companyCode: "ACME-US",
+      accountId: "2000123456",
+      licenseKey: "lic_123",
+      originCountry: "us",
+      originState: "WA",
+      originPostalCode: "98101",
+      originCity: "Seattle",
+      originLine1: "255 S King St",
+      originLine2: "Suite 400",
+      active: true,
+      archived: false,
+    })
+    assert.ok("body" in built)
+    assert.equal(built.body.kind, "avalara")
+    assert.deepEqual(built.body.settings, {
+      company_code: "ACME-US",
+      origin_address: {
+        country: "US",
+        state: "WA",
+        postal_code: "98101",
+        city: "Seattle",
+        line1: "255 S King St",
+        line2: "Suite 400",
+      },
+    })
+    assert.deepEqual(built.body.credentials, {
+      account_id: "2000123456",
+      license_key: "lic_123",
+    })
+
+    // Form preserves origin_address.line2 when editing an Avalara provider.
+    const dialogHtml = renderWithServices(
+      React.createElement(TaxProviderForm, {
+        provider: {
+          key: "avalara-sbx",
+          kind: "avalara",
+          environment: "sandbox",
+          settings: {
+            company_code: "ACME-US",
+            origin_address: {
+              country: "US",
+              state: "WA",
+              postal_code: "98101",
+              city: "Seattle",
+              line1: "255 S King St",
+              line2: "Suite 400",
+            },
+          },
+          credentials: {
+            account_id: { configured: true, required: true },
+            license_key: { configured: true, required: true },
+          },
+          active: true,
+          archived: false,
+          revision: 3,
+        },
+        onClose: () => {},
+      }),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+      }
+    )
+    assert.ok(dialogHtml.includes('value="avalara"'))
+    assert.ok(dialogHtml.includes("Address line 2"))
+    assert.ok(dialogHtml.includes("Suite 400"))
   })
 })

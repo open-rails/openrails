@@ -38637,6 +38637,7 @@
             "type": "string",
             "enum": [
               "anrok",
+              "avalara",
               "http",
               "numeral",
               "sphere"
@@ -40914,6 +40915,7 @@
             "type": "string",
             "enum": [
               "anrok",
+              "avalara",
               "http",
               "numeral",
               "sphere"

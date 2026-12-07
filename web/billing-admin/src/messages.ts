@@ -1900,6 +1900,27 @@ export const billingAdminMessages = {
     "Numeral live environment requires an API key starting with sk_prod_.",
   "Numeral sandbox environment requires an API key starting with sk_test_.":
     "Numeral sandbox environment requires an API key starting with sk_test_.",
+  "Avalara AvaTax": "Avalara AvaTax",
+  "Company code": "Company code",
+  "Account ID (write-only)": "Account ID (write-only)",
+  "License key (write-only)": "License key (write-only)",
+  "Leave blank to keep stored Account ID":
+    "Leave blank to keep stored Account ID",
+  "Leave blank to keep stored License key":
+    "Leave blank to keep stored License key",
+  "Origin address (optional shipFrom)": "Origin address (optional shipFrom)",
+  "Country (ISO-2)": "Country (ISO-2)",
+  "State / region": "State / region",
+  "Postal code": "Postal code",
+  City: "City",
+  "Address line 1": "Address line 1",
+  "Address line 2": "Address line 2",
+  "Company code is required for Avalara AvaTax.":
+    "Company code is required for Avalara AvaTax.",
+  "Account ID and license key are required when adding Avalara AvaTax.":
+    "Account ID and license key are required when adding Avalara AvaTax.",
+  "Origin country must be a 2-letter ISO code when an origin address is provided.":
+    "Origin country must be a 2-letter ISO code when an origin address is provided.",
   Unarchive: "Unarchive",
   "Archive PSP": "Archive PSP",
   "Unarchive PSP": "Unarchive PSP",

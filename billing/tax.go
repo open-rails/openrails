@@ -138,6 +138,9 @@ const (
 	// TaxProviderNumeral delegates Calculate, Commit, and Reverse to Numeral's
 	// tax calculation and compliance API.
 	TaxProviderNumeral TaxProviderKind = "numeral"
+	// TaxProviderAvalara delegates Calculate, Commit, and Reverse to Avalara
+	// AvaTax REST v2.
+	TaxProviderAvalara TaxProviderKind = "avalara"
 )
 
 // TaxProviderConfig is one merchant-declared external tax provider account
