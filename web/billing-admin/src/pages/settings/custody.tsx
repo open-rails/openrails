@@ -17,6 +17,7 @@ import {
 import { Input } from "#orba/components/ui/input"
 import { SecretInput } from "#orba/components/secret-input"
 import { Label } from "#orba/components/ui/label"
+import { Skeleton } from "#orba/components/ui/skeleton"
 import { Switch } from "#orba/components/ui/switch"
 import {
   Table,
@@ -28,15 +29,20 @@ import {
 } from "#orba/components/ui/table"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { ApiError } from "#orba/lib/api/client"
+import { errorText } from "#orba/lib/error-text"
 import { formatDate } from "#orba/lib/format"
 import {
   credentialLabel,
   environmentLabel,
+  hasBuiltInCardVault,
+  pspAccount,
+  pspStatus,
+  railName,
   toneClass,
   vaultKindLabel,
   type Tone,
 } from "#orba/lib/psp-words"
-import type { CardVault } from "@openrails/billing-ui/wire"
+import type { CardVault, PSP } from "@openrails/billing-ui/wire"
 
 type VaultKind = CardVault["kind"]
 
@@ -159,18 +165,46 @@ function vaultStatus(vault: CardVault): { label: string; tone: Tone } {
   return { label: "Active", tone: "settled" }
 }
 
-// The merchant's own card vaults. Each card PSP names where it stores new
-// cards in its Add and Edit dialogs.
-export function CustodySettings() {
+// The merchant's card vaults: declared external vaults (Basis Theory or
+// HyperSwitch) plus each direct-card PSP's built-in self-scoped vault (NMI or
+// Stripe). Each card PSP chooses where it stores new cards in its Add and Edit
+// dialogs.
+export function CustodySettings({
+  psps: pspsProp,
+  pspsLoading: pspsLoadingProp,
+}: {
+  psps?: PSP[]
+  pspsLoading?: boolean
+} = {}) {
   const services = useAdminServices()
   const { text } = useAdminUI()
   const client = useQueryClient()
   const edits = useMerchantConfigEdits()
   const cardVaults = useQuery(services.adminQueries.cardVaults())
+  const fetchPSPs = pspsProp === undefined && pspsLoadingProp === undefined
+  const pspsQuery = useQuery({
+    ...services.adminQueries.psps(),
+    enabled: fetchPSPs,
+  })
   const [editing, setEditing] = React.useState<CardVault | "new" | null>(null)
   const refresh = () =>
     client.invalidateQueries({ queryKey: services.queryKeys.settings() })
-  if (!cardVaults.data) return null
+  const cardVaultsLoading =
+    cardVaults.isPending ||
+    cardVaults.isLoading ||
+    (!cardVaults.data && cardVaults.isFetching) ||
+    (!cardVaults.data && !cardVaults.error)
+  const pspsLoading =
+    pspsLoadingProp ??
+    (fetchPSPs &&
+      (pspsQuery.isPending ||
+        pspsQuery.isLoading ||
+        (!pspsQuery.data && pspsQuery.isFetching) ||
+        (!pspsQuery.data && !pspsQuery.error)))
+  const externalVaults = cardVaults.data?.data ?? []
+  const builtInVaultPSPs = (pspsProp ?? pspsQuery.data?.data ?? []).filter(
+    hasBuiltInCardVault
+  )
   return (
     <section className="grid gap-5" aria-label={text("Card vaults")}>
       <div>
@@ -180,12 +214,36 @@ export function CustodySettings() {
         <p className="text-sm text-muted-foreground">
           <AdminMessage
             id={
-              "External card vaults (Basis Theory or HyperSwitch) that a card PSP can store its new cards in, chosen in the PSP dialog. Existing cards and subscriptions keep where they are."
+              "External card vaults (Basis Theory or HyperSwitch) and each card PSP's built-in self-scoped vault. Choose where new cards are stored in the PSP dialog; existing cards and subscriptions stay where they are."
             }
           />
         </p>
       </div>
-      {cardVaults.data.data.length > 0 && (
+      {cardVaults.error ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 text-sm text-destructive"
+        >
+          <span>{text(errorText(cardVaults.error).text)}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={cardVaults.isFetching}
+            onClick={() => void cardVaults.refetch()}
+          >
+            <AdminMessage id={"Retry"} />
+          </Button>
+        </div>
+      ) : cardVaultsLoading || pspsLoading ? (
+        <div className="grid gap-2" role="status" data-skeleton="card-vaults">
+          <span className="sr-only">
+            <AdminMessage id={"Loading…"} />
+          </span>
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+        </div>
+      ) : (externalVaults.length > 0 || builtInVaultPSPs.length > 0) && (
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
@@ -199,14 +257,18 @@ export function CustodySettings() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {cardVaults.data.data.map((vault) => {
+            {externalVaults.map((vault) => {
               const status = vaultStatus(vault)
               const providerMeta = CARD_VAULT_PROVIDERS[vault.kind]
               const providerName = vaultKindLabel(vault.kind)
               const accountPrefix =
                 providerMeta?.accountShortPrefix ?? "Account"
               return (
-                <TableRow key={vault.key} data-vault={vault.key}>
+                <TableRow
+                  key={vault.key}
+                  className={vault.archived ? "opacity-60" : undefined}
+                  data-vault={vault.key}
+                >
                   <TableCell className="py-3">
                     <span className="block font-medium">{vault.key}</span>
                     <span className="block text-xs text-muted-foreground">
@@ -263,10 +325,58 @@ export function CustodySettings() {
                 </TableRow>
               )
             })}
+            {builtInVaultPSPs.map((psp) => {
+              const status = pspStatus(psp)
+              const account = pspAccount(psp)
+              return (
+                <TableRow
+                  key={`psp:${psp.id}`}
+                  className={psp.archived ? "opacity-60" : undefined}
+                  data-vault={`psp:${psp.key}`}
+                  data-vault-builtin={psp.rail}
+                >
+                  <TableCell className="py-3">
+                    <span className="flex items-center gap-2 font-medium">
+                      <span>{psp.key}</span>
+                      <Badge variant="outline">
+                        <AdminMessage id={"Built-in"} />
+                      </Badge>
+                    </span>
+                    <span
+                      className="block text-xs text-muted-foreground"
+                      title={account.full}
+                    >
+                      {text(railName(psp.rail))} · {account.text}
+                    </span>
+                  </TableCell>
+                  <TableCell className="py-3">
+                    {environmentLabel(psp.environment)}
+                  </TableCell>
+                  <TableCell className="py-3">
+                    <span className="text-xs text-muted-foreground">
+                      <AdminMessage id={"Uses PSP credentials"} />
+                    </span>
+                  </TableCell>
+                  <TableCell className="py-3">
+                    <Badge
+                      variant="secondary"
+                      className={toneClass[status.tone]}
+                    >
+                      {text(status.label)}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="py-3 text-right">
+                    <span className="text-xs text-muted-foreground">
+                      <AdminMessage id={"Managed on PSP"} />
+                    </span>
+                  </TableCell>
+                </TableRow>
+              )
+            })}
           </TableBody>
         </Table>
       )}
-      {edits && (
+      {edits && !cardVaults.error && !cardVaultsLoading && !pspsLoading && (
         <Button
           className="justify-self-start"
           variant="outline"

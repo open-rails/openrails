@@ -79,7 +79,6 @@ import {
   pspStatus,
   pspSubtitle,
   railName,
-  selfVaultedLabel,
   solanaPspCapabilityHint,
   toneClass,
   vaultEnvironmentClass,
@@ -683,7 +682,10 @@ export function PSPsTab() {
           </Table>
         )}
       </section>
-      <CustodySettings />
+      <CustodySettings
+        psps={psps.data?.data ?? []}
+        pspsLoading={pspsLoading}
+      />
     </div>
   )
 }
@@ -865,8 +867,7 @@ export function PSPRow({
           >
             {pspSubtitle(psp)}
           </span>
-          {(psp.rail === "ccbill" ||
-            (psp.card_storage_options?.length ?? 0) > 0) && (
+          {(psp.card_storage_options?.length ?? 0) > 0 && (
             <span
               className="truncate text-xs text-muted-foreground"
               data-testid="psp-card-storage"
@@ -1197,6 +1198,73 @@ function singleVaultOptionHint(rail: string): string {
   return "Stripe stores saved cards in its own vault. External card vaults (Basis Theory, HyperSwitch) are currently supported on NMI."
 }
 
+export function railSupportsCardVaultSelection(rail: string): boolean {
+  return rail === "nmi" || rail === "stripe"
+}
+
+export function editPSPCardVaultOptions(psp: Pick<PSP, "rail" | "card_storage_options">): string[] {
+  if (!railSupportsCardVaultSelection(psp.rail)) return []
+  const storageOptions = psp.card_storage_options ?? []
+  return storageOptions.length > 0 ? storageOptions : [""]
+}
+
+export function PSPCardVaultSelectField({
+  rail,
+  id,
+  options,
+  value,
+  vaultKinds,
+  onChange,
+  hint,
+  archivedCurrentVault,
+}: {
+  rail: string
+  id: string
+  options: string[]
+  value: string
+  vaultKinds: Record<string, string>
+  onChange: (value: string) => void
+  hint?: string
+  archivedCurrentVault?: string
+}) {
+  const { text: adminText, id: adminId } = useAdminUI()
+  if (!railSupportsCardVaultSelection(rail) || options.length === 0) return null
+  return (
+    <Field
+      label={adminText("Card vault")}
+      id={id}
+      hint={hint}
+      info={<CardVaultInfoContent />}
+    >
+      <select
+        id={adminId(id)}
+        className="w-full rounded-md border bg-background p-2 text-sm"
+        value={
+          archivedCurrentVault || options.includes(value) ? value : ""
+        }
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {archivedCurrentVault && (
+          <option value={archivedCurrentVault}>
+            {adminText(cardStorageLabel(rail, archivedCurrentVault, vaultKinds))}{" "}
+            ({adminText("Archived")})
+          </option>
+        )}
+        {options.map((option) => (
+          <option key={option} value={option}>
+            {adminText(cardStorageLabel(rail, option, vaultKinds))}
+          </option>
+        ))}
+      </select>
+      {options.length === 1 && !archivedCurrentVault && (
+        <p className="text-xs text-muted-foreground">
+          {adminText(singleVaultOptionHint(rail))}
+        </p>
+      )}
+    </Field>
+  )
+}
+
 function addCardVaultOptions(
   rail: string,
   environment: string,
@@ -1265,13 +1333,7 @@ export function EditPSPDialog({
   const currentTreasury = psp.treasury ?? ""
   const setting = PUBLIC_SETTINGS[psp.rail]
   const current = setting ? (psp[setting.key] ?? "") : ""
-  const storageOptions = psp.card_storage_options ?? []
-  const selectableVaultOptions =
-    storageOptions.length > 0
-      ? storageOptions
-      : psp.rail === "nmi" || psp.rail === "stripe"
-        ? [""]
-        : []
+  const selectableVaultOptions = editPSPCardVaultOptions(psp)
   const storage = psp.card_vault ?? ""
   const hasArchivedCurrentVault =
     storage !== "" && !selectableVaultOptions.includes(storage)
@@ -1446,23 +1508,6 @@ export function EditPSPDialog({
                 </Field>
               )}
             </form.Field>
-          )}
-          {isCCBill && (
-            <Field
-              label={text("Card vault")}
-              hint={text("CCBill only supports self-vaulting.")}
-              info={<CardVaultInfoContent />}
-              id={`edit-${psp.id}-storage`}
-            >
-              <select
-                id={adminId(`edit-${psp.id}-storage`)}
-                className="w-full cursor-not-allowed rounded-md border bg-muted p-2 text-sm text-muted-foreground opacity-75"
-                value=""
-                disabled
-              >
-                <option value="">{text(selfVaultedLabel("ccbill"))}</option>
-              </select>
-            </Field>
           )}
           {!isCCBill && selectableVaultOptions.length > 0 && (
             <form.Field name="storage">
@@ -1989,28 +2034,7 @@ function PSPDialog({
               }
             >
               {([rail, environment]) => {
-                if (rail === "ccbill") {
-                  return (
-                    <Field
-                      label={adminText("Card vault")}
-                      id="pv-card-vault"
-                      hint={adminText("CCBill only supports self-vaulting.")}
-                      info={<CardVaultInfoContent />}
-                    >
-                      <select
-                        id={adminId("pv-card-vault")}
-                        className="w-full cursor-not-allowed rounded-md border bg-muted p-2 text-sm text-muted-foreground opacity-75"
-                        value=""
-                        disabled
-                      >
-                        <option value="">
-                          {adminText(selfVaultedLabel("ccbill"))}
-                        </option>
-                      </select>
-                    </Field>
-                  )
-                }
-                if (rail !== "nmi" && rail !== "stripe") return null
+                if (!railSupportsCardVaultSelection(rail)) return null
                 const options = addCardVaultOptions(
                   rail,
                   environment,
@@ -2020,37 +2044,14 @@ function PSPDialog({
                 return (
                   <form.Field name="card_vault">
                     {(field) => (
-                      <Field
-                        label={adminText("Card vault")}
+                      <PSPCardVaultSelectField
+                        rail={rail}
                         id="pv-card-vault"
-                        info={<CardVaultInfoContent />}
-                      >
-                        <select
-                          id={adminId("pv-card-vault")}
-                          className="w-full rounded-md border bg-background p-2 text-sm"
-                          value={
-                            options.includes(field.state.value)
-                              ? field.state.value
-                              : ""
-                          }
-                          onChange={(event) =>
-                            field.handleChange(event.target.value)
-                          }
-                        >
-                          {options.map((option) => (
-                            <option key={option} value={option}>
-                              {adminText(
-                                cardStorageLabel(rail, option, vaultKinds)
-                              )}
-                            </option>
-                          ))}
-                        </select>
-                        {options.length === 1 && (
-                          <p className="text-xs text-muted-foreground">
-                            {adminText(singleVaultOptionHint(rail))}
-                          </p>
-                        )}
-                      </Field>
+                        options={options}
+                        value={field.state.value}
+                        vaultKinds={vaultKinds}
+                        onChange={(next) => field.handleChange(next)}
+                      />
                     )}
                   </form.Field>
                 )

@@ -47,6 +47,13 @@ let RouteParams
 let ConfirmProvider
 let ConfirmContext
 let ConnectionsPage
+let PSP_CHARGES_30D_QUERY
+let PSP_VOLUME_30D_QUERY
+let formatVolumeAmount
+let CustodySettings
+let railSupportsCardVaultSelection
+let editPSPCardVaultOptions
+let PSPCardVaultSelectField
 let ImportsPage
 let connectionsRedirectTo
 let ImportDetailPage
@@ -97,8 +104,14 @@ before(async () => {
     "/src/components/confirm.tsx"
   ))
   ;({ ConfirmContext } = await ssr.ssrLoadModule("/src/lib/confirm.ts"))
-  ;({ ConnectionsPage } = await ssr.ssrLoadModule(
-    "/src/pages/ops/connections.tsx"
+  ;({
+    ConnectionsPage,
+    PSP_CHARGES_30D_QUERY,
+    PSP_VOLUME_30D_QUERY,
+    formatVolumeAmount,
+  } = await ssr.ssrLoadModule("/src/pages/ops/connections.tsx"))
+  ;({ CustodySettings } = await ssr.ssrLoadModule(
+    "/src/pages/settings/custody.tsx"
   ))
   ;({ ImportsPage, connectionsRedirectTo } = await ssr.ssrLoadModule(
     "/src/pages/imports/index.tsx"
@@ -110,9 +123,14 @@ before(async () => {
     "/src/pages/imports/records.tsx"
   ))
   ;({ ReadNowForm } = await ssr.ssrLoadModule("/src/pages/imports/shared.tsx"))
-  ;({ PSPsTab, PSPRow, buildUnarchivePSPRequest } = await ssr.ssrLoadModule(
-    "/src/pages/settings/index.tsx"
-  ))
+  ;({
+    PSPsTab,
+    PSPRow,
+    buildUnarchivePSPRequest,
+    railSupportsCardVaultSelection,
+    editPSPCardVaultOptions,
+    PSPCardVaultSelectField,
+  } = await ssr.ssrLoadModule("/src/pages/settings/index.tsx"))
   ;({ Change: KpiChange, better: kpiBetter } = await ssr.ssrLoadModule(
     "/src/pages/dashboard/viz/kpi.tsx"
   ))
@@ -2170,6 +2188,758 @@ describe("billing-admin unit checks (browser-free)", () => {
       armedHtml.includes('data-testid="psp-solana-capability"'),
       false,
       "Solana PSP row must not show unarmed hint when solana_rebilling is true"
+    )
+  })
+
+  it("shows NMI built-in vaults in CustodySettings, removes Card vault subtitle from CCBill and Solana, and keeps Settings free of operational stats", () => {
+    const nmiPsp = {
+      id: "psp_nmi_live",
+      key: "mobius",
+      rail: "nmi",
+      environment: "live",
+      gateway_id: "579145",
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      card_vault: "",
+      card_storage_options: ["", "bt-live"],
+      freshness: { current: true, cause: "" },
+      credentials: {
+        security_key: { configured: true, required: true, validated_at: null },
+      },
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const nmiArchivedPsp = {
+      ...nmiPsp,
+      id: "psp_nmi_old",
+      key: "mobius-old",
+      gateway_id: "111222",
+      archived: true,
+      takes_new_payments: false,
+      status: "archived",
+    }
+    const ccbillPsp = {
+      id: "psp_ccbill",
+      key: "ccbill-main",
+      rail: "ccbill",
+      environment: "sandbox",
+      client_accnum: "900001",
+      client_subacc: "0000",
+      archived: false,
+      takes_new_payments: false,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      card_storage_options: null,
+      freshness: { current: true, cause: "" },
+      credentials: {},
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const solanaPsp = {
+      id: "psp_solana",
+      key: "solana-dev",
+      rail: "solana",
+      environment: "devnet",
+      treasury: "So11111111111111111111111111111111111111112",
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      card_storage_options: null,
+      freshness: { current: true, cause: "" },
+      credentials: {},
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const btVault = {
+      key: "bt-live",
+      kind: "basis_theory",
+      environment: "live",
+      account_id: "ten_12345",
+      settings: { public_api_key: "key_pub" },
+      credentials: {
+        api_key: { configured: true, required: true, validated_at: null },
+      },
+      archived: false,
+      revision: 1,
+    }
+
+    const html = renderWithServices(React.createElement(PSPsTab), {
+      pathname: "/admin/billing/settings",
+      access: { merchant_config: "update", metrics: true },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.config().queryKey, {
+          capabilities: { features: { merchant_config_edits: true } },
+          public_url: "https://billing.example.com",
+          rails: [],
+        })
+        qc.setQueryData(services.adminQueries.rails().queryKey, [])
+        qc.setQueryData(services.adminQueries.psps().queryKey, {
+          data: [nmiPsp, nmiArchivedPsp, ccbillPsp, solanaPsp],
+        })
+        qc.setQueryData(services.adminQueries.cardVaults().queryKey, {
+          data: [btVault],
+        })
+      },
+    })
+
+    // Built-in NMI vaults appear alongside external Basis Theory vault in CustodySettings.
+    assert.ok(html.includes('data-vault="bt-live"'))
+    assert.ok(html.includes('data-vault="psp:mobius"'))
+    assert.ok(html.includes('data-vault-builtin="nmi"'))
+    assert.ok(html.includes('data-vault="psp:mobius-old"'))
+    assert.ok(html.includes("Built-in"))
+    assert.ok(html.includes("Uses PSP credentials"))
+    assert.ok(html.includes("Managed on PSP"))
+    assert.ok(html.includes("Gateway ID 579145"))
+    assert.ok(html.includes("Gateway ID 111222"))
+
+    // CCBill and Solana never appear as built-in card vaults.
+    assert.equal(html.includes('data-vault="psp:ccbill-main"'), false)
+    assert.equal(html.includes('data-vault="psp:solana-dev"'), false)
+
+    // CCBill and Solana PSP rows must NOT show "Card vault:" subtitle, while NMI does.
+    const ccbillRow = html.match(/<tr[^>]*data-psp="ccbill-main"[\s\S]*?<\/tr>/)?.[0] ?? ""
+    const solanaRow = html.match(/<tr[^>]*data-psp="solana-dev"[\s\S]*?<\/tr>/)?.[0] ?? ""
+    const nmiRow = html.match(/<tr[^>]*data-psp="mobius"[\s\S]*?<\/tr>/)?.[0] ?? ""
+    assert.ok(ccbillRow.length > 0)
+    assert.ok(solanaRow.length > 0)
+    assert.ok(nmiRow.length > 0)
+    assert.equal(
+      ccbillRow.includes('data-testid="psp-card-storage"'),
+      false,
+      "CCBill PSP row must not display Card vault subtitle"
+    )
+    assert.equal(
+      solanaRow.includes('data-testid="psp-card-storage"'),
+      false,
+      "Solana PSP row must not display Card vault subtitle"
+    )
+    assert.ok(
+      nmiRow.includes('data-testid="psp-card-storage"'),
+      "NMI PSP row must display Card vault subtitle"
+    )
+    assert.ok(nmiRow.includes("Self-vaulted (NMI)"))
+
+    // Built-in vault rows are read-only (no Edit button).
+    const builtInRow = html.match(/<tr[^>]*data-vault="psp:mobius"[\s\S]*?<\/tr>/)?.[0] ?? ""
+    assert.ok(builtInRow.length > 0)
+    assert.equal(builtInRow.includes(">Edit<"), false)
+
+    // Settings stays pure config: zero operational stats rendered here.
+    assert.equal(html.includes("Payment providers (30d activity)"), false)
+    assert.equal(html.includes("Card vaults (stored cards)"), false)
+    assert.equal(html.includes("30d charges"), false)
+    assert.equal(html.includes("Vaulted cards"), false)
+
+    // CustodySettings standalone also renders built-in NMI vault when external vaults list is empty.
+    const standaloneHtml = renderWithServices(
+      React.createElement(CustodySettings, {
+        psps: [nmiPsp, ccbillPsp, solanaPsp],
+      }),
+      {
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.cardVaults().queryKey, {
+            data: [],
+          })
+        },
+      }
+    )
+    assert.ok(standaloneHtml.includes('data-vault="psp:mobius"'))
+    assert.equal(standaloneHtml.includes('data-vault="psp:ccbill-main"'), false)
+    assert.equal(standaloneHtml.includes('data-vault="psp:solana-dev"'), false)
+
+    // H1: Neither Add PSP nor Edit PSP renders "Card vault" for CCBill or Solana, while NMI & Stripe do.
+    assert.equal(railSupportsCardVaultSelection("ccbill"), false)
+    assert.equal(railSupportsCardVaultSelection("solana"), false)
+    assert.equal(railSupportsCardVaultSelection("nmi"), true)
+    assert.equal(railSupportsCardVaultSelection("stripe"), true)
+    assert.deepEqual(editPSPCardVaultOptions(ccbillPsp), [])
+    assert.deepEqual(editPSPCardVaultOptions(solanaPsp), [])
+    assert.deepEqual(editPSPCardVaultOptions(nmiPsp), ["", "bt-live"])
+
+    const ccbillVaultFieldHtml = renderWithServices(
+      React.createElement(PSPCardVaultSelectField, {
+        rail: "ccbill",
+        id: "pv-card-vault",
+        options: [""],
+        value: "",
+        vaultKinds: {},
+        onChange: () => {},
+      }),
+      { access: { merchant_config: "update" } }
+    )
+    const solanaVaultFieldHtml = renderWithServices(
+      React.createElement(PSPCardVaultSelectField, {
+        rail: "solana",
+        id: "pv-card-vault",
+        options: [""],
+        value: "",
+        vaultKinds: {},
+        onChange: () => {},
+      }),
+      { access: { merchant_config: "update" } }
+    )
+    const nmiVaultFieldHtml = renderWithServices(
+      React.createElement(PSPCardVaultSelectField, {
+        rail: "nmi",
+        id: "pv-card-vault",
+        options: ["", "bt-live"],
+        value: "",
+        vaultKinds: { "bt-live": "basis_theory" },
+        onChange: () => {},
+      }),
+      { access: { merchant_config: "update" } }
+    )
+    assert.equal(ccbillVaultFieldHtml.includes("Card vault"), false)
+    assert.equal(solanaVaultFieldHtml.includes("Card vault"), false)
+    assert.ok(nmiVaultFieldHtml.includes("Card vault"))
+    assert.ok(nmiVaultFieldHtml.includes("Self-vaulted (NMI)"))
+
+    // M4: CustodySettings shows skeleton while cardVaults is pending (no partial pop-in of built-in rows).
+    const pendingCustodyHtml = renderWithServices(
+      React.createElement(CustodySettings, { psps: [nmiPsp] }),
+      { access: { merchant_config: "read" } }
+    )
+    assert.ok(pendingCustodyHtml.includes('data-skeleton="card-vaults"'))
+    assert.equal(pendingCustodyHtml.includes('data-vault="psp:mobius"'), false)
+  })
+
+  it("renders CustodySettings error alert when cardVaults query fails", async () => {
+    const errorHtml = await renderWithServicesAsync(
+      React.createElement(CustodySettings, { psps: [] }),
+      {
+        access: { merchant_config: "read" },
+        seed: async (qc, services) => {
+          await qc
+            .fetchQuery({
+              queryKey: services.adminQueries.cardVaults().queryKey,
+              queryFn: () => Promise.reject(new Error("Card vaults unavailable")),
+              retry: false,
+            })
+            .catch(() => {})
+        },
+      }
+    )
+    assert.ok(errorHtml.includes('role="alert"'))
+    assert.ok(errorHtml.includes("Card vaults unavailable"))
+    assert.ok(errorHtml.includes("Retry"))
+  })
+
+  it("renders separate PSP 30d activity and Card vault stats on /ops/connections with loading, unused, permission, and error states", async () => {
+    const nmiPsp = {
+      id: "psp_nmi_1",
+      key: "mobius",
+      rail: "nmi",
+      environment: "live",
+      gateway_id: "579145",
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      freshness: { current: true, cause: "" },
+      credentials: {},
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const ccbillPsp = {
+      id: "psp_ccbill_1",
+      key: "ccbill",
+      rail: "ccbill",
+      environment: "sandbox",
+      client_accnum: "900001",
+      client_subacc: "0000",
+      archived: false,
+      takes_new_payments: false,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      freshness: { current: true, cause: "" },
+      credentials: {},
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const connectionsData = {
+      data: [
+        {
+          psp: nmiPsp,
+          webhooks: {
+            last_received_at: "2026-12-06T10:00:00Z",
+            errors: 0,
+            errors_since: "2026-12-05T00:00:00Z",
+          },
+          reads: { queued: 0 },
+          active_subscriptions: 2186,
+        },
+        {
+          psp: ccbillPsp,
+          webhooks: {
+            last_received_at: null,
+            errors: 0,
+            errors_since: "2026-12-05T00:00:00Z",
+          },
+          reads: { queued: 0 },
+          active_subscriptions: 0,
+        },
+      ],
+    }
+    const vaultStatsData = {
+      data: [
+        {
+          key: "bt-live",
+          kind: "basis_theory",
+          built_in: false,
+          psp_id: null,
+          environment: "live",
+          account_id: "ten_bt_live",
+          archived: false,
+          payment_methods_count: 0,
+          unique_customers_count: 0,
+        },
+        {
+          key: "mobius",
+          kind: "nmi",
+          built_in: true,
+          psp_id: "psp_nmi_1",
+          rail: "nmi",
+          environment: "live",
+          account_id: "579145",
+          archived: false,
+          payment_methods_count: 18010,
+          unique_customers_count: 17500,
+        },
+      ],
+    }
+
+    // 1. Populated state with metrics access: shows 30d charges, multi-currency volume, active subs, and vault stats + Unused badge.
+    const fullHtml = renderWithServices(React.createElement(ConnectionsPage), {
+      pathname: "/admin/billing/ops/connections",
+      access: { merchant_config: "read", metrics: true },
+      seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.connections().queryKey,
+          connectionsData
+        )
+        qc.setQueryData(services.importQueries.providerReads().queryKey, {
+          data: [],
+        })
+        qc.setQueryData(services.adminQueries.psps().queryKey, {
+          data: [nmiPsp, ccbillPsp],
+        })
+        qc.setQueryData(
+          services.importQueries.list({}, 25, undefined).queryKey,
+          { data: [], next_cursor: "" }
+        )
+        qc.setQueryData(
+          services.adminQueries.cardVaultStats().queryKey,
+          vaultStatsData
+        )
+        qc.setQueryData(
+          services.adminQueries.widgetMetrics(PSP_CHARGES_30D_QUERY).queryKey,
+          {
+            timezone: "UTC",
+            range: { from: "2026-11-07", to: "2026-12-07" },
+            columns: [
+              { name: "psp", kind: "dimension" },
+              { name: "payments", kind: "measure" },
+            ],
+            rows: [["psp_nmi_1", 2925]],
+            truncated: false,
+            freshness: [],
+            known_through: null,
+          }
+        )
+        qc.setQueryData(
+          services.adminQueries.widgetMetrics(PSP_VOLUME_30D_QUERY).queryKey,
+          {
+            timezone: "UTC",
+            range: { from: "2026-11-07", to: "2026-12-07" },
+            columns: [
+              { name: "psp", kind: "dimension" },
+              { name: "currency", kind: "dimension" },
+              { name: "cash", kind: "measure" },
+            ],
+            rows: [
+              ["psp_nmi_1", "USD", "64883.00"],
+              ["psp_nmi_1", "EUR", "120.50"],
+            ],
+            truncated: false,
+            freshness: [],
+            known_through: null,
+          }
+        )
+      },
+    })
+
+    assert.ok(fullHtml.includes("Payment providers (30d activity)"))
+    assert.ok(fullHtml.includes("Card vaults (stored cards)"))
+    assert.ok(fullHtml.includes('data-psp-activity="mobius"'))
+    assert.ok(fullHtml.includes("2,925"))
+    assert.ok(fullHtml.includes("64,883.00 USD"))
+    assert.ok(fullHtml.includes("120.50 EUR"))
+    assert.ok(fullHtml.includes("2,186"))
+    assert.ok(fullHtml.includes('data-vault-stats="bt-live"'))
+    assert.ok(fullHtml.includes('data-vault-stats="psp:mobius"'))
+    assert.ok(fullHtml.includes("Built-in (NMI)"))
+    assert.ok(fullHtml.includes("Basis Theory"))
+    assert.ok(fullHtml.includes("18,010"))
+    assert.ok(fullHtml.includes("17,500"))
+    assert.ok(
+      fullHtml.includes('data-testid="vault-unused"'),
+      "Idle/empty card vault must render Unused badge"
+    )
+    assert.equal(
+      fullHtml.includes("30-day charge and volume metrics require metrics read access."),
+      false
+    )
+
+    // 2. Without metrics access: gracefully notes permission requirement while keeping active subscriptions & vault stats.
+    const noMetricsHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        pathname: "/admin/billing/ops/connections",
+        access: { merchant_config: "read", metrics: false },
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.connections().queryKey,
+            connectionsData
+          )
+          qc.setQueryData(services.importQueries.providerReads().queryKey, {
+            data: [],
+          })
+          qc.setQueryData(services.adminQueries.psps().queryKey, {
+            data: [nmiPsp, ccbillPsp],
+          })
+          qc.setQueryData(
+            services.importQueries.list({}, 25, undefined).queryKey,
+            { data: [], next_cursor: "" }
+          )
+          qc.setQueryData(
+            services.adminQueries.cardVaultStats().queryKey,
+            vaultStatsData
+          )
+        },
+      }
+    )
+    assert.ok(
+      noMetricsHtml.includes(
+        "30-day charge and volume metrics require metrics read access."
+      )
+    )
+    assert.ok(noMetricsHtml.includes("2,186"))
+    assert.ok(noMetricsHtml.includes("18,010"))
+
+    // 3. Loading state: never flashes empty states for PSP activity or Card vaults.
+    const loadingHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        pathname: "/admin/billing/ops/connections",
+        access: { merchant_config: "read", metrics: true },
+      }
+    )
+    assert.ok(loadingHtml.includes('data-skeleton="psp-activity"'))
+    assert.ok(loadingHtml.includes('data-skeleton="card-vault-stats"'))
+    assert.equal(loadingHtml.includes("No payment account activity yet."), false)
+    assert.equal(loadingHtml.includes("No card vaults configured yet."), false)
+
+    // 4. Error state: renders alert cleanly on card vault stats error and metrics error.
+    const errorHtml = await renderWithServicesAsync(
+      React.createElement(ConnectionsPage),
+      {
+        pathname: "/admin/billing/ops/connections",
+        access: { merchant_config: "read", metrics: true },
+        seed: async (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.connections().queryKey,
+            connectionsData
+          )
+          qc.setQueryData(services.importQueries.providerReads().queryKey, {
+            data: [],
+          })
+          qc.setQueryData(
+            services.importQueries.list({}, 25, undefined).queryKey,
+            { data: [], next_cursor: "" }
+          )
+          await qc
+            .fetchQuery({
+              queryKey: services.adminQueries.cardVaultStats().queryKey,
+              queryFn: () => Promise.reject(new Error("Vault stats unavailable")),
+              retry: false,
+            })
+            .catch(() => {})
+          await qc
+            .fetchQuery({
+              queryKey: services.adminQueries.widgetMetrics(
+                PSP_CHARGES_30D_QUERY
+              ).queryKey,
+              queryFn: () =>
+                Promise.reject(new Error("Metrics backend unavailable")),
+              retry: false,
+            })
+            .catch(() => {})
+        },
+      }
+    )
+    assert.ok(errorHtml.includes('role="alert"'))
+    assert.ok(errorHtml.includes("Vault stats unavailable"))
+    assert.ok(errorHtml.includes("Metrics backend unavailable"))
+    assert.equal(errorHtml.includes("No card vaults configured yet."), false)
+
+    // 5. H2 + L10: Solana 30d gross volume formats USDC and SOL without duplicate currency suffixes
+    //    and defensively sums duplicate (psp, currency) rows.
+    assert.equal(formatVolumeAmount("250.5", "USDC").includes("USDC USDC"), false)
+    assert.ok(formatVolumeAmount("250.5", "USDC").includes("USDC"))
+    assert.equal(formatVolumeAmount("1.5", "SOL").includes("SOL 1.50 SOL"), false)
+    assert.equal((formatVolumeAmount("1.5", "SOL").match(/SOL/g) ?? []).length, 1)
+    assert.ok(formatVolumeAmount("1450.5", "USD").endsWith(" USD"))
+
+    const solanaPsp = {
+      id: "psp_solana_1",
+      key: "solana-main",
+      rail: "solana",
+      environment: "mainnet",
+      treasury: "So11111111111111111111111111111111111111112",
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      freshness: { current: true, cause: "" },
+      credentials: {},
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const solanaHtml = renderWithServices(React.createElement(ConnectionsPage), {
+      pathname: "/admin/billing/ops/connections",
+      access: { merchant_config: "read", metrics: true },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.connections().queryKey, {
+          data: [
+            {
+              psp: solanaPsp,
+              webhooks: {
+                last_received_at: null,
+                errors: 0,
+                errors_since: "2026-12-05T00:00:00Z",
+              },
+              reads: { queued: 0 },
+              active_subscriptions: 12,
+            },
+          ],
+        })
+        qc.setQueryData(services.importQueries.providerReads().queryKey, {
+          data: [],
+        })
+        qc.setQueryData(services.adminQueries.psps().queryKey, {
+          data: [solanaPsp],
+        })
+        qc.setQueryData(
+          services.importQueries.list({}, 25, undefined).queryKey,
+          { data: [], next_cursor: "" }
+        )
+        qc.setQueryData(services.adminQueries.cardVaultStats().queryKey, {
+          data: [],
+        })
+        qc.setQueryData(
+          services.adminQueries.widgetMetrics(PSP_CHARGES_30D_QUERY).queryKey,
+          {
+            timezone: "UTC",
+            range: { from: "2026-11-07", to: "2026-12-07" },
+            columns: [
+              { name: "psp", kind: "dimension" },
+              { name: "payments", kind: "measure" },
+            ],
+            rows: [["psp_solana_1", 19]],
+            truncated: false,
+            freshness: [],
+            known_through: null,
+          }
+        )
+        qc.setQueryData(
+          services.adminQueries.widgetMetrics(PSP_VOLUME_30D_QUERY).queryKey,
+          {
+            timezone: "UTC",
+            range: { from: "2026-11-07", to: "2026-12-07" },
+            columns: [
+              { name: "psp", kind: "dimension" },
+              { name: "currency", kind: "dimension" },
+              { name: "cash", kind: "measure" },
+            ],
+            rows: [
+              ["psp_solana_1", "USDC", "100.25"],
+              ["psp_solana_1", "USDC", "150.25"],
+              ["psp_solana_1", "SOL", "1.5"],
+            ],
+            truncated: false,
+            freshness: [],
+            known_through: null,
+          }
+        )
+      },
+    })
+    assert.ok(solanaHtml.includes("250.5 USDC"))
+    assert.equal(solanaHtml.includes("USDC USDC"), false)
+    assert.equal(solanaHtml.includes("SOL SOL"), false)
+    assert.equal(/SOL[^<]*SOL/.test(solanaHtml), false)
+
+    // 6. L8: Partial metrics failure keeps the healthy column rendered.
+    const partialErrorHtml = await renderWithServicesAsync(
+      React.createElement(ConnectionsPage),
+      {
+        pathname: "/admin/billing/ops/connections",
+        access: { merchant_config: "read", metrics: true },
+        seed: async (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.connections().queryKey,
+            connectionsData
+          )
+          qc.setQueryData(services.importQueries.providerReads().queryKey, {
+            data: [],
+          })
+          qc.setQueryData(
+            services.importQueries.list({}, 25, undefined).queryKey,
+            { data: [], next_cursor: "" }
+          )
+          qc.setQueryData(
+            services.adminQueries.cardVaultStats().queryKey,
+            vaultStatsData
+          )
+          await qc
+            .fetchQuery({
+              queryKey: services.adminQueries.widgetMetrics(
+                PSP_CHARGES_30D_QUERY
+              ).queryKey,
+              queryFn: () => Promise.reject(new Error("Charges query failed")),
+              retry: false,
+            })
+            .catch(() => {})
+          qc.setQueryData(
+            services.adminQueries.widgetMetrics(PSP_VOLUME_30D_QUERY).queryKey,
+            {
+              timezone: "UTC",
+              range: { from: "2026-11-07", to: "2026-12-07" },
+              columns: [
+                { name: "psp", kind: "dimension" },
+                { name: "currency", kind: "dimension" },
+                { name: "cash", kind: "measure" },
+              ],
+              rows: [["psp_nmi_1", "USD", "64883.00"]],
+              truncated: false,
+              freshness: [],
+              known_through: null,
+            }
+          )
+        },
+      }
+    )
+    assert.ok(partialErrorHtml.includes("Charges query failed"))
+    assert.ok(
+      partialErrorHtml.includes("64,883.00 USD"),
+      "Volume column must still render when only charges query failed"
+    )
+
+    // 7. M5: ?psp=<key> and ?psp=<id> focus filtering on both stats sections (case-insensitive vault match, no flash while loading).
+    const nmiWithExtVault = { ...nmiPsp, card_vault: "BT-LIVE" }
+    const otherVault = {
+      key: "hs-other",
+      kind: "hyperswitch",
+      built_in: false,
+      psp_id: null,
+      environment: "live",
+      account_id: "mer_other",
+      archived: false,
+      payment_methods_count: 5,
+      unique_customers_count: 5,
+    }
+    const focusSeed = (qc, services) => {
+      qc.setQueryData(services.adminQueries.connections().queryKey, {
+        data: [
+          { ...connectionsData.data[0], psp: nmiWithExtVault },
+          connectionsData.data[1],
+        ],
+      })
+      qc.setQueryData(services.importQueries.providerReads().queryKey, {
+        data: [],
+      })
+      qc.setQueryData(services.adminQueries.psps().queryKey, {
+        data: [nmiWithExtVault, ccbillPsp],
+      })
+      qc.setQueryData(
+        services.importQueries.list({ psp: "mobius" }, 25, undefined).queryKey,
+        { data: [], next_cursor: "" }
+      )
+      qc.setQueryData(
+        services.importQueries.list({ psp: "psp_nmi_1" }, 25, undefined)
+          .queryKey,
+        { data: [], next_cursor: "" }
+      )
+      qc.setQueryData(services.adminQueries.cardVaultStats().queryKey, {
+        data: [...vaultStatsData.data, otherVault],
+      })
+    }
+    for (const search of ["?psp=mobius", "?psp=psp_nmi_1"]) {
+      const focusedStatsHtml = renderWithServices(
+        React.createElement(ConnectionsPage),
+        {
+          pathname: "/admin/billing/ops/connections",
+          search,
+          access: { merchant_config: "read", metrics: false },
+          seed: focusSeed,
+        }
+      )
+      assert.ok(focusedStatsHtml.includes('data-psp-activity="mobius"'))
+      assert.equal(
+        focusedStatsHtml.includes('data-psp-activity="ccbill"'),
+        false
+      )
+      assert.ok(focusedStatsHtml.includes('data-vault-stats="psp:mobius"'))
+      assert.ok(
+        focusedStatsHtml.includes('data-vault-stats="bt-live"'),
+        `focus ${search} must include selected external vault case-insensitively`
+      )
+      assert.equal(
+        focusedStatsHtml.includes('data-vault-stats="hs-other"'),
+        false,
+        `focus ${search} must exclude unrelated external vaults`
+      )
+    }
+    // Loading connections while ?psp=<id> is set must show skeleton instead of empty-filter flash.
+    const focusLoadingHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        pathname: "/admin/billing/ops/connections",
+        search: "?psp=psp_nmi_1",
+        access: { merchant_config: "read", metrics: false },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.cardVaultStats().queryKey, {
+            data: [otherVault],
+          })
+        },
+      }
+    )
+    assert.ok(focusLoadingHtml.includes('data-skeleton="card-vault-stats"'))
+    assert.equal(
+      focusLoadingHtml.includes("No card vault matches this filter."),
+      false
     )
   })
 })

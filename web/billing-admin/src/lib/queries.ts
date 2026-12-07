@@ -114,6 +114,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listPaymentAttempts,
     listPSPs,
     listCardVaults,
+    listCardVaultStats,
     listConnections,
     listRails,
     previewPSPRouting,
@@ -654,6 +655,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => listCardVaults(signal),
         staleTime: CONFIG_STALE_MS,
         meta: { errorAction: "Load card vaults" },
+      }),
+    cardVaultStats: () =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "card-vault-stats"],
+        queryFn: ({ signal }) => listCardVaultStats(signal),
+        refetchInterval: 60_000,
+        meta: { errorAction: "Load card vault stats" },
       }),
     rails: () =>
       queryOptions({

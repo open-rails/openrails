@@ -50,8 +50,6 @@ export const billingAdminMessages = {
     "Changing this moves no saved card; existing cards and subscriptions keep where they are.",
   "Self-vaulted (NMI)": "Self-vaulted (NMI)",
   "Self-vaulted (Stripe)": "Self-vaulted (Stripe)",
-  "Self-vaulted (CCBill)": "Self-vaulted (CCBill)",
-  "CCBill only supports self-vaulting.": "CCBill only supports self-vaulting.",
   "Platform vault": "Platform vault",
   "Basis Theory": "Basis Theory",
   HyperSwitch: "HyperSwitch",
@@ -1879,4 +1877,29 @@ export const billingAdminMessages = {
     "All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.",
   "Resumes reads and writes to this PSP and automatically catches up from its last known state. New payments stay off until you turn them on.":
     "Resumes reads and writes to this PSP and automatically catches up from its last known state. New payments stay off until you turn them on.",
+  "External card vaults (Basis Theory or HyperSwitch) and each card PSP's built-in self-scoped vault. Choose where new cards are stored in the PSP dialog; existing cards and subscriptions stay where they are.":
+    "External card vaults (Basis Theory or HyperSwitch) and each card PSP's built-in self-scoped vault. Choose where new cards are stored in the PSP dialog; existing cards and subscriptions stay where they are.",
+  "Built-in": "Built-in",
+  "Uses PSP credentials": "Uses PSP credentials",
+  "Managed on PSP": "Managed on PSP",
+  "Payment providers (30d activity)": "Payment providers (30d activity)",
+  "Trailing 30-day settled charges, gross volume, and active subscriptions per payment account.":
+    "Trailing 30-day settled charges, gross volume, and active subscriptions per payment account.",
+  "30-day charge and volume metrics require metrics read access.":
+    "30-day charge and volume metrics require metrics read access.",
+  "30d charges": "30d charges",
+  "30d gross volume": "30d gross volume",
+  "No payment account activity yet.": "No payment account activity yet.",
+  "Card vaults (stored cards)": "Card vaults (stored cards)",
+  "Active vaulted cards and unique customers held in each external vault and built-in card PSP vault.":
+    "Active vaulted cards and unique customers held in each external vault and built-in card PSP vault.",
+  "Vaulted cards": "Vaulted cards",
+  "Unique customers": "Unique customers",
+  "No card vaults configured yet.": "No card vaults configured yet.",
+  "No card vault matches this filter.": "No card vault matches this filter.",
+  Unused: "Unused",
+  "Built-in (NMI)": "Built-in (NMI)",
+  "Built-in (Stripe)": "Built-in (Stripe)",
+  "Hosted vault": "Hosted vault",
+  "Load card vault stats": "Load card vault stats",
 } as const
