@@ -758,7 +758,7 @@ func TestCCBillIdentity(t *testing.T) {
 			require.Equal(t, 1, queued(customer), "CCBill's status read is queued")
 			require.Equal(t, 1, recoveryCount(t, a.world, "subscription_changes", "subscription_id = $2 AND kind = 'status' AND to_status = 'unverified' AND decision = 'notice_disputed'", sub.ID.UUID()),
 				"the held cancel is in the subscription's history, once")
-			require.Zero(t, recoveryCount(t, a.world, "provider_intents", "subscription_id = $2", sub.ID.UUID()), "nothing is canceled at CCBill")
+			require.Zero(t, recoveryCount(t, a.world, "actions", "subscription_id = $2", sub.ID.UUID()), "nothing is canceled at CCBill")
 		}
 		ended := func(customer billing.CustomerID, kind, reason string) billing.Subscription {
 			t.Helper()
@@ -780,7 +780,7 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, carol).Status, "a cancel older than the rebill it arrives after cancels nothing")
 		require.True(t, entitledTo(t, a.alpha, carol, "ccbill:member"))
 		require.Zero(t, queued(carol), "no read is needed")
-		require.Zero(t, recoveryCount(t, a.world, "provider_intents", "subscription_id = $2", subOf(carol)))
+		require.Zero(t, recoveryCount(t, a.world, "actions", "subscription_id = $2", subOf(carol)))
 
 		// Bob cancels and that post fails; his reactivation finds his row live,
 		// and CCBill retries the cancel after it, dated before it on a clock
@@ -855,8 +855,9 @@ func TestCCBillIdentity(t *testing.T) {
 		// A cancel dated after the reactivation is the member's newer word.
 		a.clock.advanceTo(a.clock.Now().Add(time.Minute))
 		cancel("0223344556677889900", "user", a.clock.Now().UTC().Truncate(time.Second))
-		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, a.alpha, bob).Status, "a newer cancel still cancels")
-		require.Equal(t, "user", string(*onlySubscription(t, a.alpha, bob).CancelType))
+		newer := onlySubscription(t, a.alpha, bob)
+		require.True(t, newer.CancelAtPeriodEnd, "a newer cancel still cancels, at the end of the paid period")
+		require.Equal(t, "user", string(*newer.CancelType))
 	})
 
 	t.Run("OR-J38-S48/a-notice-for-a-subscription-openrails-does-not-hold-answers-200-and-a-rebill-retries-until-it-books", func(t *testing.T) {
