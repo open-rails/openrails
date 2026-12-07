@@ -1073,11 +1073,8 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 
 		// Both observed and accepted inputs share one local effect writer.
 		// A payment row alone does not finish an accepted renewal.
-		productName := ""
+		productName := newProduct.DisplayName
 		fromProductName := ""
-		if newProduct != nil {
-			productName = newProduct.DisplayName
-		}
 		if applyingDowngrade {
 			previous, err := productService.GetByID(ctx, fromProductID)
 			if err != nil {
