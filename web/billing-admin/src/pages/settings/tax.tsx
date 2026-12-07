@@ -65,6 +65,8 @@ function taxModeLabel(mode: TaxMode): string {
 
 function providerKindLabel(kind: TaxProviderKind): string {
   switch (kind) {
+    case "anrok":
+      return "Anrok"
     case "sphere":
       return "Sphere"
     case "http":
@@ -75,6 +77,13 @@ function providerKindLabel(kind: TaxProviderKind): string {
 }
 
 function providerConfiguration(provider: TaxProviderConfig): string {
+  if (provider.kind === "anrok") {
+    const productId = provider.settings?.default_product_id
+    if (typeof productId === "string" && productId.trim()) {
+      return `api.anrok.com · ${productId.trim()}`
+    }
+    return "api.anrok.com"
+  }
   if (provider.kind === "sphere") {
     const productId = provider.settings?.default_product_id
     if (typeof productId === "string" && productId.trim()) {
@@ -243,11 +252,7 @@ function TaxSettingsView() {
             </CardDescription>
           </div>
           {canEditConfig && (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setCreateOpen(true)}
-            >
+            <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
               <AdminMessage id="Add tax provider" />
             </Button>
           )}
@@ -521,12 +526,77 @@ function TaxProviderDialog({
   )
 }
 
-function TaxProviderDialogContent({
+export function buildTaxProviderRequest({
   provider,
-  onClose,
+  providerKey,
+  kind,
+  environment,
+  endpointUrl,
+  defaultProductId,
+  apiKey,
+  active,
+  archived,
 }: {
   provider: TaxProviderConfig | null
+  providerKey: string
+  kind: TaxProviderKind
+  environment: TaxProviderEnvironment
+  endpointUrl: string
+  defaultProductId: string
+  apiKey: string
+  active: boolean
+  archived: boolean
+}): { key: string; body: SetTaxProviderParams } | { error: string } {
+  const isEdit = provider !== null
+  const cleanKey = providerKey.trim().toLowerCase()
+  if (!cleanKey || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(cleanKey)) {
+    return {
+      error:
+        "Provider key must be 1–63 characters using lowercase letters, digits, hyphens, or underscores.",
+    }
+  }
+  const effectiveKind: TaxProviderKind = provider ? provider.kind : kind
+  let settings: Record<string, unknown>
+  if (effectiveKind === "anrok" || effectiveKind === "sphere") {
+    const cleanProductId = defaultProductId.trim()
+    settings = cleanProductId ? { default_product_id: cleanProductId } : {}
+  } else {
+    const cleanEndpoint = endpointUrl.trim()
+    if (!cleanEndpoint || !cleanEndpoint.startsWith("https://")) {
+      return { error: "Endpoint URL must start with https://." }
+    }
+    settings = {
+      ...(provider?.settings ?? {}),
+      endpoint_url: cleanEndpoint,
+    }
+  }
+  if (!isEdit && !apiKey.trim()) {
+    return { error: "API key is required when adding a tax provider." }
+  }
+  return {
+    key: cleanKey,
+    body: {
+      expected_revision: provider ? provider.revision : 0,
+      kind: effectiveKind,
+      environment,
+      settings,
+      active: archived ? false : active,
+      archived,
+      ...(apiKey.trim() ? { credentials: { api_key: apiKey.trim() } } : {}),
+    },
+  }
+}
+
+export function TaxProviderForm({
+  provider,
+  initialKind,
+  onClose,
+  onPendingChange,
+}: {
+  provider: TaxProviderConfig | null
+  initialKind?: TaxProviderKind
   onClose: () => void
+  onPendingChange?: (pending: boolean) => void
 }) {
   const { adminMutations, toast, toastApiError, toastStaleEdit } =
     useAdminServices()
@@ -534,10 +604,14 @@ function TaxProviderDialogContent({
   const queryClient = useQueryClient()
   const mutation = useMutation(adminMutations.setTaxProvider(queryClient))
 
+  React.useEffect(() => {
+    onPendingChange?.(mutation.isPending)
+  }, [mutation.isPending, onPendingChange])
+
   const isEdit = provider !== null
   const [providerKey, setProviderKey] = React.useState(provider?.key ?? "")
   const [kind, setKind] = React.useState<TaxProviderKind>(
-    provider?.kind ?? "http"
+    provider?.kind ?? initialKind ?? "http"
   )
   const [environment, setEnvironment] = React.useState<TaxProviderEnvironment>(
     provider?.environment === "test" ? "test" : "live"
@@ -559,54 +633,29 @@ function TaxProviderDialogContent({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (mutation.isPending) return
     setError(null)
 
-    const cleanKey = providerKey.trim().toLowerCase()
-    if (!cleanKey || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(cleanKey)) {
-      setError(
-        text(
-          "Provider key must be 1–63 characters using lowercase letters, digits, hyphens, or underscores."
-        )
-      )
-      return
-    }
-    const effectiveKind: TaxProviderKind = provider ? provider.kind : kind
-    let settings: Record<string, unknown>
-    if (effectiveKind === "sphere") {
-      const cleanProductId = defaultProductId.trim()
-      settings = cleanProductId ? { default_product_id: cleanProductId } : {}
-    } else {
-      const cleanEndpoint = endpointUrl.trim()
-      if (!cleanEndpoint || !cleanEndpoint.startsWith("https://")) {
-        setError(text("Endpoint URL must start with https://."))
-        return
-      }
-      settings = {
-        ...(provider?.settings ?? {}),
-        endpoint_url: cleanEndpoint,
-      }
-    }
-    if (!isEdit && !apiKey.trim()) {
-      setError(text("API key is required when adding a tax provider."))
-      return
-    }
-
-    const body: SetTaxProviderParams = {
-      expected_revision: provider ? provider.revision : 0,
-      kind: effectiveKind,
+    const built = buildTaxProviderRequest({
+      provider,
+      providerKey,
+      kind,
       environment,
-      settings,
-      active: archived ? false : active,
+      endpointUrl,
+      defaultProductId,
+      apiKey,
+      active,
       archived,
-      ...(apiKey.trim() ? { credentials: { api_key: apiKey.trim() } } : {}),
+    })
+    if ("error" in built) {
+      setError(text(built.error))
+      return
     }
 
     try {
-      await mutation.mutateAsync({ key: cleanKey, body })
+      await mutation.mutateAsync(built)
       toast.success(
-        isEdit
-          ? text("Tax provider updated")
-          : text("Tax provider configured")
+        isEdit ? text("Tax provider updated") : text("Tax provider configured")
       )
       onClose()
     } catch (err) {
@@ -622,6 +671,187 @@ function TaxProviderDialogContent({
   }
 
   return (
+    <form
+      id={adminId("tax-provider-form")}
+      onSubmit={handleSubmit}
+      className="grid gap-4"
+    >
+      <div className="grid gap-1.5">
+        <Label htmlFor={adminId("tp-kind")}>
+          <AdminMessage id="Provider" />
+        </Label>
+        <select
+          id={adminId("tp-kind")}
+          className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60"
+          value={kind}
+          disabled={isEdit}
+          onChange={(e) => {
+            setKind(e.target.value as TaxProviderKind)
+            setError(null)
+          }}
+        >
+          <option value="http">{text("External HTTP")}</option>
+          <option value="anrok">{text("Anrok")}</option>
+          <option value="sphere">{text("Sphere")}</option>
+        </select>
+      </div>
+
+      <div className="grid gap-1.5">
+        <Label htmlFor={adminId("tp-key")}>
+          <AdminMessage id="Provider key" />
+        </Label>
+        <Input
+          id={adminId("tp-key")}
+          value={providerKey}
+          onChange={(e) => setProviderKey(e.target.value)}
+          disabled={isEdit}
+          placeholder={
+            kind === "sphere"
+              ? "sphere-prod"
+              : kind === "anrok"
+                ? "anrok-prod"
+                : "tax-http-prod"
+          }
+          required
+        />
+      </div>
+
+      <div className="grid gap-1.5">
+        <Label htmlFor={adminId("tp-env")}>
+          <AdminMessage id="Environment" />
+        </Label>
+        <select
+          id={adminId("tp-env")}
+          className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60"
+          value={environment}
+          disabled={isEdit}
+          onChange={(e) =>
+            setEnvironment(e.target.value as TaxProviderEnvironment)
+          }
+        >
+          <option value="live">{text("Live")}</option>
+          <option value="test">{text("Test")}</option>
+        </select>
+      </div>
+
+      {kind === "anrok" ? (
+        <div className="grid gap-1.5">
+          <Label htmlFor={adminId("tp-default-product-id")}>
+            <AdminMessage id="Default product ID (optional)" />
+          </Label>
+          <Input
+            id={adminId("tp-default-product-id")}
+            value={defaultProductId}
+            onChange={(e) => setDefaultProductId(e.target.value)}
+            maxLength={128}
+            placeholder="saas-default"
+          />
+          <span className="text-xs text-muted-foreground">
+            <AdminMessage id="Optional Anrok productExternalId fallback when a product has no tax code or key." />
+          </span>
+        </div>
+      ) : kind === "sphere" ? (
+        <div className="grid gap-1.5">
+          <Label htmlFor={adminId("tp-default-product-id")}>
+            <AdminMessage id="Default product ID (optional)" />
+          </Label>
+          <Input
+            id={adminId("tp-default-product-id")}
+            value={defaultProductId}
+            onChange={(e) => setDefaultProductId(e.target.value)}
+            maxLength={255}
+            placeholder="prod_..."
+          />
+          <span className="text-xs text-muted-foreground">
+            <AdminMessage id="Fallback Sphere product ID used when a line has neither a tax code nor product key." />
+          </span>
+        </div>
+      ) : (
+        <div className="grid gap-1.5">
+          <Label htmlFor={adminId("tp-endpoint")}>
+            <AdminMessage id="HTTPS endpoint URL" />
+          </Label>
+          <Input
+            id={adminId("tp-endpoint")}
+            value={endpointUrl}
+            onChange={(e) => setEndpointUrl(e.target.value)}
+            placeholder="https://tax-bridge.example.com"
+            required
+          />
+        </div>
+      )}
+
+      <div className="grid gap-1.5">
+        <Label htmlFor={adminId("tp-api-key")}>
+          <AdminMessage id="API key (write-only)" />
+        </Label>
+        <Input
+          id={adminId("tp-api-key")}
+          type="password"
+          autoComplete="new-password"
+          value={apiKey}
+          onChange={(e) => setApiKey(e.target.value)}
+          required={!isEdit}
+          placeholder={
+            isEdit && provider && providerApiKeyConfigured(provider)
+              ? text("Leave blank to keep stored API key")
+              : kind === "sphere"
+                ? "sph_..."
+                : "sk_..."
+          }
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <Label htmlFor={adminId("tp-active")}>
+          <AdminMessage id="Active for new tax calculations" />
+        </Label>
+        <Switch
+          id={adminId("tp-active")}
+          checked={archived ? false : active}
+          disabled={archived}
+          onCheckedChange={setActive}
+        />
+      </div>
+
+      {isEdit && (
+        <div className="flex items-center justify-between gap-2">
+          <div className="grid gap-0.5">
+            <Label htmlFor={adminId("tp-archived")}>
+              <AdminMessage id="Archived" />
+            </Label>
+            <span className="text-xs text-muted-foreground">
+              <AdminMessage id="Stops new calculations while keeping Vault credentials for historical commit and reversal jobs." />
+            </span>
+          </div>
+          <Switch
+            id={adminId("tp-archived")}
+            checked={archived}
+            onCheckedChange={(next) => {
+              setArchived(next)
+              if (next) setActive(false)
+            }}
+          />
+        </div>
+      )}
+
+      {error && <p className="text-sm text-destructive">{error}</p>}
+    </form>
+  )
+}
+
+function TaxProviderDialogContent({
+  provider,
+  onClose,
+}: {
+  provider: TaxProviderConfig | null
+  onClose: () => void
+}) {
+  const { id: adminId } = useAdminUI()
+  const [pending, setPending] = React.useState(false)
+  const isEdit = provider !== null
+
+  return (
     <DialogContent className={DIALOG_FORM}>
       <DialogHeader>
         <DialogTitle>
@@ -633,149 +863,11 @@ function TaxProviderDialogContent({
           <AdminMessage id="Credentials are stored write-only in Vault and never echoed back." />
         </DialogDescription>
       </DialogHeader>
-      <form
-        id={adminId("tax-provider-form")}
-        onSubmit={handleSubmit}
-        className="grid gap-4"
-      >
-        <div className="grid gap-1.5">
-          <Label htmlFor={adminId("tp-kind")}>
-            <AdminMessage id="Provider" />
-          </Label>
-          <select
-            id={adminId("tp-kind")}
-            className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60"
-            value={kind}
-            disabled={isEdit}
-            onChange={(e) => {
-              setKind(e.target.value as TaxProviderKind)
-              setError(null)
-            }}
-          >
-            <option value="http">{text("External HTTP")}</option>
-            <option value="sphere">{text("Sphere")}</option>
-          </select>
-        </div>
-
-        <div className="grid gap-1.5">
-          <Label htmlFor={adminId("tp-key")}>
-            <AdminMessage id="Provider key" />
-          </Label>
-          <Input
-            id={adminId("tp-key")}
-            value={providerKey}
-            onChange={(e) => setProviderKey(e.target.value)}
-            disabled={isEdit}
-            placeholder={kind === "sphere" ? "sphere-prod" : "anrok-prod"}
-            required
-          />
-        </div>
-
-        <div className="grid gap-1.5">
-          <Label htmlFor={adminId("tp-env")}>
-            <AdminMessage id="Environment" />
-          </Label>
-          <select
-            id={adminId("tp-env")}
-            className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60"
-            value={environment}
-            disabled={isEdit}
-            onChange={(e) =>
-              setEnvironment(e.target.value as TaxProviderEnvironment)
-            }
-          >
-            <option value="live">{text("Live")}</option>
-            <option value="test">{text("Test")}</option>
-          </select>
-        </div>
-
-        {kind === "sphere" ? (
-          <div className="grid gap-1.5">
-            <Label htmlFor={adminId("tp-default-product-id")}>
-              <AdminMessage id="Default product ID (optional)" />
-            </Label>
-            <Input
-              id={adminId("tp-default-product-id")}
-              value={defaultProductId}
-              onChange={(e) => setDefaultProductId(e.target.value)}
-              maxLength={255}
-              placeholder="prod_..."
-            />
-            <span className="text-xs text-muted-foreground">
-              <AdminMessage id="Fallback Sphere product ID used when a line has neither a tax code nor product key." />
-            </span>
-          </div>
-        ) : (
-          <div className="grid gap-1.5">
-            <Label htmlFor={adminId("tp-endpoint")}>
-              <AdminMessage id="HTTPS endpoint URL" />
-            </Label>
-            <Input
-              id={adminId("tp-endpoint")}
-              value={endpointUrl}
-              onChange={(e) => setEndpointUrl(e.target.value)}
-              placeholder="https://tax-bridge.example.com"
-              required
-            />
-          </div>
-        )}
-
-        <div className="grid gap-1.5">
-          <Label htmlFor={adminId("tp-api-key")}>
-            <AdminMessage id="API key (write-only)" />
-          </Label>
-          <Input
-            id={adminId("tp-api-key")}
-            type="password"
-            autoComplete="new-password"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            required={!isEdit}
-            placeholder={
-              isEdit && provider && providerApiKeyConfigured(provider)
-                ? text("Leave blank to keep stored API key")
-                : kind === "sphere"
-                  ? "sph_..."
-                  : "sk_..."
-            }
-          />
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
-          <Label htmlFor={adminId("tp-active")}>
-            <AdminMessage id="Active for new tax calculations" />
-          </Label>
-          <Switch
-            id={adminId("tp-active")}
-            checked={archived ? false : active}
-            disabled={archived}
-            onCheckedChange={setActive}
-          />
-        </div>
-
-        {isEdit && (
-          <div className="flex items-center justify-between gap-2">
-            <div className="grid gap-0.5">
-              <Label htmlFor={adminId("tp-archived")}>
-                <AdminMessage id="Archived" />
-              </Label>
-              <span className="text-xs text-muted-foreground">
-                <AdminMessage id="Stops new calculations while keeping Vault credentials for historical commit and reversal jobs." />
-              </span>
-            </div>
-            <Switch
-              id={adminId("tp-archived")}
-              checked={archived}
-              onCheckedChange={(next) => {
-                setArchived(next)
-                if (next) setActive(false)
-              }}
-            />
-          </div>
-        )}
-
-        {error && <p className="text-sm text-destructive">{error}</p>}
-      </form>
+      <TaxProviderForm
+        provider={provider}
+        onClose={onClose}
+        onPendingChange={setPending}
+      />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>
           <AdminMessage id="Cancel" />
@@ -783,7 +875,7 @@ function TaxProviderDialogContent({
         <Button
           type="submit"
           form={adminId("tax-provider-form")}
-          disabled={mutation.isPending}
+          disabled={pending}
         >
           <AdminMessage id={isEdit ? "Save" : "Add tax provider"} />
         </Button>

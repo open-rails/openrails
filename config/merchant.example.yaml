@@ -154,6 +154,20 @@ card_vaults:
       api_key: ""
 # TaxProviders is the operator-declared external tax provider catalog, keyed by tax provider key (for example "primary-tax").
 tax_providers:
+  anrok:
+    # Kind is the registered external tax provider driver (for example "http").
+    kind: anrok
+    # Environment is the provider's money class: live (the default) or test.
+    environment: ""
+    # Active selects this provider for new tax calculations when tax.mode is external.
+    active: false
+    # Archived stops new calculations on this key while retaining credentials in Vault so historical Commit and Reverse jobs referencing this key still succeed.
+    archived: false
+    default_product_id: ""
+    # Secrets are the kind's write-only credential slots (for example api_key).
+    secrets:
+      # Required.
+      api_key: ""
   http:
     # Kind is the registered external tax provider driver (for example "http").
     kind: http

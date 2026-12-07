@@ -195,6 +195,8 @@ type ProviderEndpoints struct {
 	CCBillDataLinkURL string
 	// SphereAPIURL replaces Sphere's Tax API base URL for non-live tax providers.
 	SphereAPIURL string
+	// AnrokAPIURL replaces Anrok's Seller Transactions API endpoint for non-live tax providers.
+	AnrokAPIURL string
 	// CCBillWebhookSources are extra CCBill webhook source CIDRs, accepted
 	// only for a webhook naming a CCBill account that moves no money.
 	CCBillWebhookSources []string

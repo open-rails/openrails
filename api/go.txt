@@ -1066,6 +1066,7 @@ pkg openrails/billing, const TaxFallbackFailClosed TaxFallback = "fail_closed"
 pkg openrails/billing, const TaxFallbackZero TaxFallback = "zero"
 pkg openrails/billing, const TaxModeExternal TaxMode = "external"
 pkg openrails/billing, const TaxModeNone TaxMode = "none"
+pkg openrails/billing, const TaxProviderAnrok TaxProviderKind = "anrok"
 pkg openrails/billing, const TaxProviderExternal TaxProvider = "external"
 pkg openrails/billing, const TaxProviderHTTP TaxProviderKind = "http"
 pkg openrails/billing, const TaxProviderNone TaxProvider = "none"
@@ -5154,6 +5155,7 @@ pkg openrails/billing, type TaxCommitRequest struct, MerchantID MerchantID `json
 pkg openrails/billing, type TaxCommitRequest struct, ProviderKey string `json:"provider_key,omitempty"`
 pkg openrails/billing, type TaxCommitRequest struct, SettlementCurrency catalog.Currency `json:"settlement_currency,omitempty"`
 pkg openrails/billing, type TaxCommitRequest struct, ShippingAmount catalog.Decimal `json:"shipping_amount,omitempty"`
+pkg openrails/billing, type TaxCommitRequest struct, ShippingTaxCode string `json:"shipping_tax_code,omitempty"`
 pkg openrails/billing, type TaxCommitRequest struct, Subtotal catalog.Decimal `json:"subtotal"`
 pkg openrails/billing, type TaxCommitRequest struct, TaxAmount catalog.Decimal `json:"tax_amount"`
 pkg openrails/billing, type TaxCommitRequest struct, TaxExempt TaxExempt `json:"tax_exempt"`
@@ -6114,6 +6116,7 @@ pkg openrails/embedded, type Probe struct
 pkg openrails/embedded, type Probe struct, Check func(context.Context) error
 pkg openrails/embedded, type Probe struct, Name string
 pkg openrails/embedded, type ProviderEndpoints struct
+pkg openrails/embedded, type ProviderEndpoints struct, AnrokAPIURL string
 pkg openrails/embedded, type ProviderEndpoints struct, CCBillDataLinkURL string
 pkg openrails/embedded, type ProviderEndpoints struct, CCBillWebhookSources []string
 pkg openrails/embedded, type ProviderEndpoints struct, NMIGatewayURL string

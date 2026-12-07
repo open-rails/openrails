@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -273,6 +274,9 @@ func (w *TaxCommitWorker) Work(ctx context.Context, job *river.Job[jobargs.TaxCo
 	}
 	if inv.ShippingAmount > 0 {
 		req.ShippingAmount = formatter.formatNative(shipAmt)
+		if cfg, ok, err := merchantconfig.NewStore(w.DB).Get(ctx); err == nil && ok {
+			req.ShippingTaxCode = strings.TrimSpace(cfg.Shipping.TaxCode)
+		}
 	}
 	if inv.TaxCalculationID != nil {
 		req.CalculationID = *inv.TaxCalculationID

@@ -39,6 +39,13 @@ func TestValidateBaseURLRefusesSSRFAndHTTP(t *testing.T) {
 	u, err := ValidateBaseURL("https://tax.example.com/v1/", strict, false)
 	require.NoError(t, err)
 	require.Equal(t, "https://tax.example.com/v1", u.String())
+
+	// Any literal loopback IP (e.g. 127.0.0.2, ::1) is accepted when loopback is permitted.
+	for _, loop := range []string{"http://127.0.0.1:8080", "http://127.0.0.2:8080", "http://[::1]:8080"} {
+		lu, err := ValidateBaseURL(loop, allowLoopbackPolicy(), true)
+		require.NoError(t, err, loop)
+		require.Equal(t, loop, lu.String())
+	}
 }
 
 func TestClientRetryableAndNonRetryableClassificationAndNoSecretLeak(t *testing.T) {

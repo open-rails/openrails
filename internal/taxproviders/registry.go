@@ -29,7 +29,7 @@ func NewRegistry(drivers ...Driver) *Registry {
 // DefaultRegistry returns a registry containing all built-in external tax
 // provider drivers.
 func DefaultRegistry() *Registry {
-	return NewRegistry(HTTPDriver{}, SphereDriver{})
+	return NewRegistry(HTTPDriver{}, SphereDriver{}, AnrokDriver{})
 }
 
 // Register adds driver to r and registers its descriptor in the schema table.
