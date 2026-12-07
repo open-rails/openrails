@@ -23,9 +23,9 @@ importers:
       '@openrails/auth-ui':
         specifier: 1.60.0
         version: 1.60.0(@types/react@19.2.17)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
-      '@openrails/billing-admin':
-        specifier: link:../billing-admin
-        version: link:../billing-admin
+      '@openrails/billing-ui':
+        specifier: link:../billing-ui
+        version: link:../billing-ui
       '@tanstack/react-query':
         specifier: ^5.101.4
         version: 5.101.4(react@19.2.7)

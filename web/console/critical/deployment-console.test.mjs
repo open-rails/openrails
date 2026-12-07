@@ -8,12 +8,12 @@ import { MemoryRouter } from "react-router-dom"
 import { createServer } from "vite"
 
 const root = path.resolve(import.meta.dirname, "..")
-const billingAdminRequire = createRequire(
-  path.resolve(root, "../billing-admin/package.json")
+const billingUiRequire = createRequire(
+  path.resolve(root, "../billing-ui/package.json")
 )
-const BillingAdminReact = billingAdminRequire("react")
+const BillingAdminReact = billingUiRequire("react")
 const { renderToStaticMarkup: renderBillingAdminMarkup } =
-  billingAdminRequire("react-dom/server")
+  billingUiRequire("react-dom/server")
 
 let ssr
 let AdminShell
@@ -125,7 +125,7 @@ before(async () => {
     server: { middlewareMode: true },
     appType: "custom",
   })
-  ;({ AdminShell } = await import("../../billing-admin/dist/index.js"))
+  ;({ AdminShell } = await import("../../billing-ui/dist/admin.js"))
   scopeMod = await ssr.ssrLoadModule("/src/lib/scope.ts")
   clientMod = await ssr.ssrLoadModule("/src/lib/deployment-config.ts")
   ;({

@@ -1,4 +1,4 @@
-import type { BillingAdminMerchant } from "@openrails/billing-admin"
+import type { BillingAdminMerchant } from "@openrails/billing-ui/admin"
 
 export interface BootstrapConfig {
   auth_base_url: string

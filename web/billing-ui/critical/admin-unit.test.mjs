@@ -1,0 +1,3751 @@
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
+import { after, before, describe, it } from "node:test"
+import React from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { createServer } from "vite"
+
+const root = path.resolve(import.meta.dirname, "..")
+
+const emptyAccess = {
+  scope_id: "m_1",
+  admin: "none",
+  catalog: "none",
+  merchant_config: "none",
+  pending_actions: "none",
+  deployment_incidents: "none",
+  metrics: false,
+}
+
+const stubAuth = {
+  authFetch: async () =>
+    new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }),
+}
+
+let ssr
+let areaOf
+let firstArea
+let billingNav
+let AdminConsole
+let AdminShell
+let solanaPspCapabilityHint
+let SOLANA_ONE_TIME_ONLY_HINT
+let WARM_ADMIN_ROUTES
+let matchAdminRoute
+let toAdminRelativePath
+let createAdminQueryClient
+let createAdminServices
+let AdminContext
+let AdminUIContext
+let AdminRouter
+let RouteParams
+let ConfirmProvider
+let ConfirmContext
+let ConnectionsPage
+let PSP_CHARGES_30D_QUERY
+let PSP_VOLUME_30D_QUERY
+let formatVolumeAmount
+let CustodySettings
+let railSupportsCardVaultSelection
+let editPSPCardVaultOptions
+let PSPCardVaultSelectField
+let ImportsPage
+let connectionsRedirectTo
+let ImportDetailPage
+let ImportRecordsPage
+let ReadNowForm
+let PSPsTab
+let PSPRow
+let buildUnarchivePSPRequest
+let configuredClearableCredentialKeys
+let buildClearPSPCredentialsRequest
+let ClearPSPCredentialsDescription
+let EditPSPDialogFooter
+let KpiChange
+let kpiBetter
+let CohortViz
+let knownThroughMonthIndex
+let AREA_FILL_OPACITY
+let MetricTooltip
+let ChartContainer
+let ChartLegendContent
+let PSPWebhookSetup
+let NMI_WEBHOOK_EVENTS
+let buildPSPWebhookUrl
+let webhookPublicUrlIssue
+let PSPCredentialInputs
+
+before(async () => {
+  ssr = await createServer({
+    root,
+    configFile: path.join(root, "vite.config.ts"),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  })
+  ;({ areaOf } = await ssr.ssrLoadModule("/src/admin/billing-admin.tsx"))
+  ;({ firstArea } = await ssr.ssrLoadModule("/src/admin/pages/dashboard/index.tsx"))
+  ;({ billingNav } = await ssr.ssrLoadModule("/src/admin/navigation.tsx"))
+  ;({ AdminConsole } = await ssr.ssrLoadModule("/src/admin/console.tsx"))
+  ;({ AdminShell } = await ssr.ssrLoadModule("/src/admin/shell/admin-shell.tsx"))
+  ;({ solanaPspCapabilityHint, SOLANA_ONE_TIME_ONLY_HINT } =
+    await ssr.ssrLoadModule("/src/admin/lib/psp-words.ts"))
+  ;({ WARM_ADMIN_ROUTES, matchAdminRoute, toAdminRelativePath } =
+    await ssr.ssrLoadModule("/src/admin/routes.tsx"))
+  ;({ createAdminQueryClient } = await ssr.ssrLoadModule(
+    "/src/admin/lib/query-client.ts"
+  ))
+  ;({ AdminContext, createAdminServices } =
+    await ssr.ssrLoadModule("/src/admin/context.tsx"))
+  ;({ AdminUIContext } = await ssr.ssrLoadModule("/src/admin/ui-context.tsx"))
+  ;({ AdminRouter, RouteParams } = await ssr.ssrLoadModule("/src/admin/router.tsx"))
+  ;({ ConfirmProvider } = await ssr.ssrLoadModule(
+    "/src/admin/components/confirm.tsx"
+  ))
+  ;({ ConfirmContext } = await ssr.ssrLoadModule("/src/admin/lib/confirm.ts"))
+  ;({
+    ConnectionsPage,
+    PSP_CHARGES_30D_QUERY,
+    PSP_VOLUME_30D_QUERY,
+    formatVolumeAmount,
+  } = await ssr.ssrLoadModule("/src/admin/pages/ops/connections.tsx"))
+  ;({ CustodySettings } = await ssr.ssrLoadModule(
+    "/src/admin/pages/settings/custody.tsx"
+  ))
+  ;({ ImportsPage, connectionsRedirectTo } = await ssr.ssrLoadModule(
+    "/src/admin/pages/imports/index.tsx"
+  ))
+  ;({ ImportDetailPage } = await ssr.ssrLoadModule(
+    "/src/admin/pages/imports/detail.tsx"
+  ))
+  ;({ ImportRecordsPage } = await ssr.ssrLoadModule(
+    "/src/admin/pages/imports/records.tsx"
+  ))
+  ;({ ReadNowForm } = await ssr.ssrLoadModule("/src/admin/pages/imports/shared.tsx"))
+  ;({
+    PSPsTab,
+    PSPRow,
+    buildUnarchivePSPRequest,
+    configuredClearableCredentialKeys,
+    buildClearPSPCredentialsRequest,
+    ClearPSPCredentialsDescription,
+    EditPSPDialogFooter,
+    railSupportsCardVaultSelection,
+    editPSPCardVaultOptions,
+    PSPCardVaultSelectField,
+  } = await ssr.ssrLoadModule("/src/admin/pages/settings/index.tsx"))
+  ;({ Change: KpiChange, better: kpiBetter } = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/viz/kpi.tsx"
+  ))
+  ;({ CohortViz, knownThroughMonthIndex } = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/viz/cohort.tsx"
+  ))
+  ;({ AREA_FILL_OPACITY } = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/viz/time-series.tsx"
+  ))
+  ;({ MetricTooltip } = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/viz/shared.tsx"
+  ))
+  ;({ ChartContainer, ChartLegendContent } = await ssr.ssrLoadModule(
+    "/src/admin/components/ui/chart.tsx"
+  ))
+  ;({
+    PSPWebhookSetup,
+    NMI_WEBHOOK_EVENTS,
+    buildPSPWebhookUrl,
+    webhookPublicUrlIssue,
+  } = await ssr.ssrLoadModule("/src/admin/pages/settings/psp-webhook-setup.tsx"))
+  ;({ PSPCredentialInputs } = await ssr.ssrLoadModule(
+    "/src/admin/pages/settings/index.tsx"
+  ))
+})
+
+after(async () => {
+  await ssr?.close()
+})
+
+function renderConsole(pathname, access, extraProps = {}) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { gcTime: 0, retry: false } },
+  })
+  try {
+    return renderToStaticMarkup(
+      React.createElement(AdminConsole, {
+        billingBaseUrl: "https://example.test/v1",
+        auth: stubAuth,
+        merchant: { id: "m_1", slug: "acme", display_name: "Acme" },
+        navigation: { pathname, search: "", navigate: () => {} },
+        queryClient,
+        access: { ...emptyAccess, ...access },
+        account: { name: "operator@example.test", onSignOut: () => {} },
+        ...extraProps,
+      })
+    )
+  } finally {
+    queryClient.clear()
+  }
+}
+
+function renderWithServices(
+  element,
+  {
+    pathname = "/admin/billing/ops/connections",
+    search = "",
+    access = {},
+    params = {},
+    seed,
+  } = {}
+) {
+  const merchant = { id: "m_1", slug: "acme", display_name: "Acme" }
+  const services = createAdminServices({
+    namespace: "unit-test",
+    isCurrent: () => true,
+    baseUrl: "https://example.test/v1",
+    auth: stubAuth,
+    merchant,
+  })
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { gcTime: 0, retry: false } },
+  })
+  queryClient.setQueryData(services.adminQueries.access().queryKey, {
+    ...emptyAccess,
+    ...access,
+  })
+  if (seed) seed(queryClient, services)
+  const content = Object.keys(params).length
+    ? React.createElement(RouteParams, { params }, element)
+    : element
+  try {
+    return renderToStaticMarkup(
+      React.createElement(
+        AdminUIContext.Provider,
+        { value: { namespace: "unit-test" } },
+        React.createElement(
+          AdminContext.Provider,
+          {
+            value: {
+              host: {},
+              services,
+              activeMerchant: merchant,
+              basePath: "/admin/billing",
+            },
+          },
+          React.createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            React.createElement(
+              AdminRouter,
+              {
+                basePath: "/admin/billing",
+                navigation: { pathname, search, navigate: () => {} },
+              },
+              React.createElement(ConfirmProvider, null, content)
+            )
+          )
+        )
+      )
+    )
+  } finally {
+    queryClient.clear()
+  }
+}
+
+async function renderWithServicesAsync(
+  element,
+  {
+    pathname = "/admin/billing/ops/connections",
+    search = "",
+    access = {},
+    params = {},
+    seed,
+  } = {}
+) {
+  const merchant = { id: "m_1", slug: "acme", display_name: "Acme" }
+  const services = createAdminServices({
+    namespace: "unit-test",
+    isCurrent: () => true,
+    baseUrl: "https://example.test/v1",
+    auth: stubAuth,
+    merchant,
+  })
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { gcTime: 60_000, retry: false, retryOnMount: false },
+    },
+  })
+  queryClient.setQueryData(services.adminQueries.access().queryKey, {
+    ...emptyAccess,
+    ...access,
+  })
+  if (seed) await seed(queryClient, services)
+  const content = Object.keys(params).length
+    ? React.createElement(RouteParams, { params }, element)
+    : element
+  try {
+    return renderToStaticMarkup(
+      React.createElement(
+        AdminUIContext.Provider,
+        { value: { namespace: "unit-test" } },
+        React.createElement(
+          AdminContext.Provider,
+          {
+            value: {
+              host: {},
+              services,
+              activeMerchant: merchant,
+              basePath: "/admin/billing",
+            },
+          },
+          React.createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            React.createElement(
+              AdminRouter,
+              {
+                basePath: "/admin/billing",
+                navigation: { pathname, search, navigate: () => {} },
+              },
+              React.createElement(ConfirmProvider, null, content)
+            )
+          )
+        )
+      )
+    )
+  } finally {
+    queryClient.clear()
+  }
+}
+
+describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
+  it("maps /data/provider-imports routes to merchant configuration in areaOf", () => {
+    assert.deepEqual(areaOf("/data/provider-imports", emptyAccess), {
+      name: "merchant configuration",
+      allowed: false,
+    })
+    assert.deepEqual(
+      areaOf("/data/provider-imports/imp_1/records", emptyAccess),
+      {
+        name: "merchant configuration",
+        allowed: false,
+      }
+    )
+    assert.deepEqual(
+      areaOf("/data/provider-imports", {
+        ...emptyAccess,
+        merchant_config: "read",
+      }),
+      {
+        name: "merchant configuration",
+        allowed: true,
+      }
+    )
+  })
+
+  it("redirects pending_actions-only callers to /ops/pending-actions in firstArea", () => {
+    assert.equal(
+      firstArea({ ...emptyAccess, pending_actions: "read" }),
+      "/ops/pending-actions"
+    )
+    assert.equal(
+      firstArea({ ...emptyAccess, pending_actions: "update" }),
+      "/ops/pending-actions"
+    )
+    assert.equal(
+      firstArea({ ...emptyAccess, merchant_config: "read" }),
+      "/settings"
+    )
+    assert.equal(firstArea({ ...emptyAccess, admin: "read" }), "/customers")
+    assert.equal(firstArea({ ...emptyAccess, catalog: "read" }), "/catalog")
+    assert.equal(firstArea(emptyAccess), "/settings")
+  })
+
+  it("combines Provider imports into Ops › Connections and keeps distinct icons for Payments, Checkout sessions, and Invoices", () => {
+    const nav = billingNav(
+      {
+        ...emptyAccess,
+        admin: "read",
+        catalog: "read",
+        merchant_config: "read",
+      },
+      "/admin/billing"
+    )
+    const ops = nav.items.find((item) => item.title === "Ops")
+    assert.ok(ops)
+    assert.ok(
+      ops.items?.some(
+        (item) =>
+          item.title === "Connections" &&
+          item.href === "/admin/billing/ops/connections"
+      )
+    )
+    assert.equal(
+      nav.items.some((item) => item.title === "Provider imports"),
+      false
+    )
+    assert.equal(
+      nav.items.some((item) => item.title === "Data"),
+      false
+    )
+
+    const payments = nav.items.find((item) => item.title === "Payments")
+    const checkouts = nav.items.find(
+      (item) => item.title === "Checkout sessions"
+    )
+    const invoices = nav.items.find((item) => item.title === "Invoices")
+    assert.ok(payments?.icon && checkouts?.icon && invoices?.icon)
+    assert.notEqual(payments.icon, checkouts.icon)
+    assert.notEqual(payments.icon, invoices.icon)
+    assert.notEqual(checkouts.icon, invoices.icon)
+  })
+
+  it("gates AdminConsole Settings sidebar on merchant_config or host settingsTabs and renders NoAccess on /data/provider-imports", () => {
+    const deniedHtml = renderConsole("/admin/billing/data/provider-imports", {
+      admin: "read",
+    })
+    assert.ok(deniedHtml.includes("merchant configuration"))
+    assert.equal(deniedHtml.includes('href="/admin/billing/settings"'), false)
+
+    const configHtml = renderConsole("/admin/billing/customers", {
+      admin: "read",
+      merchant_config: "read",
+    })
+    assert.ok(configHtml.includes('href="/admin/billing/settings"'))
+
+    const hostTabsHtml = renderConsole(
+      "/admin/billing/customers",
+      { admin: "read" },
+      {
+        settingsTabs: [
+          {
+            value: "custom",
+            title: "Custom",
+            element: React.createElement("div"),
+          },
+        ],
+      }
+    )
+    assert.ok(hostTabsHtml.includes('href="/admin/billing/settings"'))
+  })
+
+  it("resolves host paths for route preloading and warms core sidebar routes", () => {
+    assert.equal(toAdminRelativePath("/admin/billing", "/admin/billing"), "/")
+    assert.equal(
+      toAdminRelativePath(
+        "/admin/billing/customers?page=2#top",
+        "/admin/billing"
+      ),
+      "/customers"
+    )
+    assert.equal(
+      toAdminRelativePath("/admin/access/members", "/admin/billing"),
+      null
+    )
+    assert.equal(
+      toAdminRelativePath("https://example.test/customers", "/admin/billing"),
+      null
+    )
+    assert.equal(toAdminRelativePath("/payments?status=paid"), "/payments")
+
+    for (const route of [
+      "/",
+      "/customers",
+      "/subscriptions",
+      "/payments",
+      "/invoices",
+      "/catalog",
+      "/settings",
+      "/ops/connections",
+      "/ops/incidents",
+    ]) {
+      assert.ok(
+        WARM_ADMIN_ROUTES.includes(route),
+        `expected ${route} in WARM_ADMIN_ROUTES`
+      )
+    }
+  })
+
+  it("configures tuned TanStack Query staleTime tiers and drops lucide-react", () => {
+    const qc = createAdminQueryClient("unit-test")
+    assert.equal(qc.getDefaultOptions().queries?.staleTime, 30_000)
+
+    const services = createAdminServices({
+      namespace: "unit-test",
+      isCurrent: () => true,
+      baseUrl: "https://example.test/v1",
+      auth: stubAuth,
+      merchant: { id: "m_1", slug: "acme" },
+    })
+    const { adminQueries } = services
+
+    for (const opts of [
+      adminQueries.psps(),
+      adminQueries.cardVaults(),
+      adminQueries.merchantConfiguration(),
+      adminQueries.merchantControls(),
+      adminQueries.dashboard(),
+    ]) {
+      assert.ok(
+        typeof opts.staleTime === "number" && opts.staleTime >= 5 * 60_000,
+        `expected >= 5m staleTime for ${JSON.stringify(opts.queryKey)}`
+      )
+    }
+
+    for (const opts of [
+      adminQueries.allProducts(),
+      adminQueries.allPrices(),
+      adminQueries.allUsageMeters(),
+    ]) {
+      assert.ok(
+        typeof opts.staleTime === "number" && opts.staleTime >= 2 * 60_000,
+        `expected >= 2m staleTime for ${JSON.stringify(opts.queryKey)}`
+      )
+    }
+
+    const bellOpts = adminQueries.notifications(true)
+    assert.ok(
+      typeof bellOpts.staleTime === "number" && bellOpts.staleTime >= 60_000
+    )
+    assert.equal(
+      bellOpts.placeholderData,
+      undefined,
+      "notifications must not use keepPreviousData to prevent cross-merchant incident leaks"
+    )
+
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(root, "package.json"), "utf8")
+    )
+    assert.equal("lucide-react" in (manifest.dependencies ?? {}), false)
+  })
+
+  it("renders KPI delta directional arrows with semantic green/red/muted coloring", () => {
+    const directions = {
+      mrr: "up_is_good",
+      subscriber_churn_rate: "down_is_good",
+      payments: "neutral",
+    }
+    const registry = {
+      direction: (name) => directions[name] ?? "neutral",
+    }
+
+    const renderChange = (measure, change, unit) =>
+      renderToStaticMarkup(
+        React.createElement(KpiChange, {
+          change,
+          unit,
+          currency: unit === "money" ? "USD" : undefined,
+          good: kpiBetter(registry, measure, change.amount),
+          when: "last 30d",
+        })
+      )
+
+    // up_is_good: up -> green up arrow; down -> red down arrow.
+    const mrrUp = renderChange(
+      "mrr",
+      {
+        amount: 250,
+        share: 0.25,
+        before: 1000,
+        exactAmount: "250.00",
+        exactBefore: "1000.00",
+      },
+      "money"
+    )
+    assert.ok(mrrUp.includes("text-settled"), "MRR up must be green")
+    assert.ok(mrrUp.includes('data-change-direction="up"'))
+    assert.ok(mrrUp.includes('aria-label="Up"'))
+
+    const mrrDown = renderChange(
+      "mrr",
+      {
+        amount: -250,
+        share: -0.25,
+        before: 1000,
+        exactAmount: "-250.00",
+        exactBefore: "1000.00",
+      },
+      "money"
+    )
+    assert.ok(mrrDown.includes("text-failed"), "MRR down must be red")
+    assert.ok(mrrDown.includes('data-change-direction="down"'))
+    assert.ok(mrrDown.includes('aria-label="Down"'))
+
+    // down_is_good (voluntary churn): down -> green down arrow; up -> red up arrow.
+    const churnDown = renderChange(
+      "subscriber_churn_rate",
+      { amount: -0.02, share: -0.2, before: 0.1 },
+      "ratio"
+    )
+    assert.ok(churnDown.includes("text-settled"), "churn down must be green")
+    assert.ok(churnDown.includes('data-change-direction="down"'))
+    assert.ok(churnDown.includes('aria-label="Down"'))
+
+    const churnUp = renderChange(
+      "subscriber_churn_rate",
+      { amount: 0.02, share: 0.2, before: 0.1 },
+      "ratio"
+    )
+    assert.ok(churnUp.includes("text-failed"), "churn up must be red")
+    assert.ok(churnUp.includes('data-change-direction="up"'))
+    assert.ok(churnUp.includes('aria-label="Up"'))
+
+    // neutral: keeps muted color while still rendering directional arrow.
+    const neutralUp = renderChange(
+      "payments",
+      { amount: 15, share: 0.15, before: 100 },
+      "count"
+    )
+    assert.ok(neutralUp.includes("text-muted-foreground"))
+    assert.ok(
+      !neutralUp.includes("text-settled") && !neutralUp.includes("text-failed")
+    )
+    assert.ok(neutralUp.includes('data-change-direction="up"'))
+    assert.ok(neutralUp.includes('aria-label="Up"'))
+
+    // negative prior: direction still follows numeric delta and semantic direction.
+    const fromNegUp = renderChange(
+      "mrr",
+      {
+        amount: 50,
+        share: 0.5,
+        before: -100,
+        exactAmount: "50.00",
+        exactBefore: "-100.00",
+      },
+      "money"
+    )
+    assert.ok(
+      fromNegUp.includes("text-settled"),
+      "increase from negative prior must be green for up_is_good"
+    )
+    assert.ok(fromNegUp.includes('data-change-direction="up"'))
+
+    const fromNegDown = renderChange(
+      "mrr",
+      {
+        amount: -50,
+        share: -0.5,
+        before: -100,
+        exactAmount: "-50.00",
+        exactBefore: "-100.00",
+      },
+      "money"
+    )
+    assert.ok(
+      fromNegDown.includes("text-failed"),
+      "decrease from negative prior must be red for up_is_good"
+    )
+    assert.ok(fromNegDown.includes('data-change-direction="down"'))
+
+    // zero/flat: muted color and no arrow.
+    const flat = renderChange(
+      "mrr",
+      {
+        amount: 0,
+        share: 0,
+        before: 1000,
+        exactAmount: "0.00",
+        exactBefore: "1000.00",
+      },
+      "money"
+    )
+    assert.ok(flat.includes("text-muted-foreground"))
+    assert.ok(flat.includes('data-change-direction="flat"'))
+    assert.equal(
+      flat.includes("<svg"),
+      false,
+      "flat change must not render an arrow"
+    )
+  })
+
+  it("matches stacked area legend and tooltip swatches to AREA_FILL_OPACITY including Unknown grey", () => {
+    const config = {
+      "series-0": { label: "Stable", color: "var(--settled)" },
+      "series-1": { label: "Unknown", color: "var(--inactive)" },
+    }
+    const series = [
+      {
+        key: "series-0",
+        label: "Stable",
+        measure: "members",
+        dimensions: ["stable"],
+        unit: "count",
+        color: "var(--settled)",
+      },
+      {
+        key: "series-1",
+        label: "Unknown",
+        measure: "members",
+        dimensions: ["unknown"],
+        unit: "count",
+        color: "var(--inactive)",
+      },
+    ]
+
+    const legendHtml = renderToStaticMarkup(
+      React.createElement(
+        ChartContainer,
+        { config },
+        React.createElement(ChartLegendContent, {
+          swatchFillOpacity: AREA_FILL_OPACITY,
+          payload: [
+            {
+              value: "series-0",
+              dataKey: "series-0",
+              color: "var(--settled)",
+              type: "rect",
+            },
+            {
+              value: "series-1",
+              dataKey: "series-1",
+              color: "var(--inactive)",
+              type: "rect",
+            },
+          ],
+        })
+      )
+    )
+    assert.ok(legendHtml.includes('data-legend-swatch="area"'))
+    assert.ok(legendHtml.includes(`opacity:${AREA_FILL_OPACITY}`))
+    assert.ok(legendHtml.includes("border-color:var(--inactive)"))
+    assert.ok(legendHtml.includes("background-color:var(--inactive)"))
+    assert.ok(legendHtml.includes("Unknown"))
+    assert.ok(legendHtml.includes("Stable"))
+
+    const tooltipHtml = renderToStaticMarkup(
+      React.createElement(
+        ChartContainer,
+        { config },
+        React.createElement(MetricTooltip, {
+          active: true,
+          label: "Dec 5",
+          series,
+          swatchFillOpacity: AREA_FILL_OPACITY,
+          payload: [
+            {
+              name: "series-0",
+              dataKey: "series-0",
+              value: 420,
+              color: "var(--settled)",
+              payload: { "series-0:exact": 420, "series-1:exact": 85 },
+            },
+            {
+              name: "series-1",
+              dataKey: "series-1",
+              value: 85,
+              color: "var(--inactive)",
+              payload: { "series-0:exact": 420, "series-1:exact": 85 },
+            },
+          ],
+        })
+      )
+    )
+    assert.ok(tooltipHtml.includes('data-tooltip-swatch="area"'))
+    assert.ok(tooltipHtml.includes(`opacity:${AREA_FILL_OPACITY}`))
+    assert.ok(tooltipHtml.includes("border-color:var(--inactive)"))
+    assert.ok(tooltipHtml.includes("Unknown"))
+    assert.ok(tooltipHtml.includes("85"))
+    assert.ok(tooltipHtml.includes("Stable"))
+    assert.ok(tooltipHtml.includes("420"))
+  })
+
+  it("gates CohortViz cells extending past known_through and hides all-nulled survivorship grids", () => {
+    assert.equal(
+      knownThroughMonthIndex("2026-09-01T00:00:00Z", "UTC"),
+      2026 * 12 + 8
+    )
+    assert.equal(
+      knownThroughMonthIndex("2026-09-01T03:00:00Z", "America/New_York"),
+      2026 * 12 + 7
+    )
+    assert.equal(
+      knownThroughMonthIndex("2026-11-30T23:59:59Z", "UTC"),
+      2026 * 12 + 10
+    )
+    assert.equal(
+      knownThroughMonthIndex("2026-11-30T23:59:59Z", "America/New_York"),
+      2026 * 12 + 10
+    )
+    assert.equal(
+      knownThroughMonthIndex("2024-02-29T23:59:59Z", "UTC"),
+      2024 * 12 + 1
+    )
+    assert.equal(
+      knownThroughMonthIndex("2024-03-01T00:00:00Z", "UTC"),
+      2024 * 12 + 2
+    )
+
+    const columns = [
+      { name: "cohort", kind: "dimension" },
+      { name: "months_since_start", kind: "dimension" },
+      { name: "basis", kind: "dimension" },
+      { name: "currency", kind: "dimension" },
+      { name: "cohort_retention", kind: "measure", unit: "ratio" },
+    ]
+
+    // Partial known_through (mid-Sep 2026): Aug 2026 complete, Sep 2026 gated with year in tooltip.
+    const partialHtml = renderToStaticMarkup(
+      React.createElement(CohortViz, {
+        result: {
+          timezone: "UTC",
+          range: { from: "2026-07-01T00:00:00Z", to: "2026-10-01T00:00:00Z" },
+          known_through: "2026-09-15T00:00:00Z",
+          columns,
+          rows: [
+            ["2026-07", "0", "subscribers", "USD", 1.0],
+            ["2026-07", "1", "subscribers", "USD", 0.8],
+            ["2026-07", "2", "subscribers", "USD", 0.99],
+            ["2026-08", "0", "subscribers", "USD", 1.0],
+            ["2026-08", "1", "subscribers", "USD", 1.0],
+          ],
+        },
+      })
+    )
+    assert.ok(partialHtml.includes("80%"), "completed Aug cell renders")
+    assert.equal(
+      partialHtml.includes("99%"),
+      false,
+      "partial Sep cell past known_through must be gated"
+    )
+    assert.ok(partialHtml.includes('data-cohort-gated="true"'))
+    assert.ok(partialHtml.includes("2026"), "gated tooltip must include year")
+    assert.ok(partialHtml.includes('data-unknown-from="2026-09-15T00:00:00Z"'))
+    assert.equal(
+      /Incomplete/.test(partialHtml),
+      false,
+      "must never render the word Incomplete"
+    )
+
+    // Dated stale PSP with zero rows (no cohorts before known_through): consistent awaiting empty state.
+    const datedEmptyHtml = renderToStaticMarkup(
+      React.createElement(CohortViz, {
+        result: {
+          timezone: "UTC",
+          range: { from: "2026-07-01T00:00:00Z", to: "2026-10-01T00:00:00Z" },
+          known_through: "2026-06-15T00:00:00Z",
+          columns,
+          rows: [],
+        },
+      })
+    )
+    assert.ok(datedEmptyHtml.includes("Awaiting provider history"))
+    assert.equal(datedEmptyHtml.includes("<table"), false)
+
+    // Multi-PSP with fresh PSP data + an unrelated undated PSP: genuine 0-denom null cell must NOT be falsely gated.
+    const freshWithZeroDenomHtml = renderToStaticMarkup(
+      React.createElement(CohortViz, {
+        result: {
+          timezone: "UTC",
+          range: { from: "2026-07-01T00:00:00Z", to: "2026-10-01T00:00:00Z" },
+          known_through: null,
+          freshness: [
+            {
+              psp_id: "psp_fresh",
+              key: "stripe",
+              rail: "stripe",
+              current: true,
+              has_data: true,
+              known_through: "2026-10-01T00:00:00Z",
+              source: "now",
+              cause: "",
+              severity: "info",
+              awaiting: [],
+            },
+            {
+              psp_id: "psp_old",
+              key: "legacy",
+              rail: "nmi",
+              current: false,
+              has_data: true,
+              known_through: null,
+              source: "none",
+              cause: "not_configured",
+              severity: "info",
+              awaiting: [],
+            },
+          ],
+          columns,
+          rows: [
+            ["2026-07", "0", "subscribers", "USD", 1.0],
+            ["2026-07", "1", "subscribers", "USD", 0.75],
+            ["2026-08", "0", "subscribers", "USD", null],
+          ],
+        },
+      })
+    )
+    assert.ok(freshWithZeroDenomHtml.includes("75%"))
+    assert.equal(
+      freshWithZeroDenomHtml.includes('data-cohort-gated="true"'),
+      false,
+      "genuine 0-denom null cell must not be falsely gated when known_through is null and known cells exist"
+    )
+
+    // Undated stale PSP with nulled rows: renders empty awaiting state, never a blank skeleton grid.
+    const undatedHtml = renderToStaticMarkup(
+      React.createElement(CohortViz, {
+        result: {
+          timezone: "UTC",
+          range: { from: "2025-12-01T00:00:00Z", to: "2026-12-01T00:00:00Z" },
+          known_through: null,
+          freshness: [
+            {
+              psp_id: "psp_1",
+              key: "nmi",
+              rail: "nmi",
+              current: false,
+              has_data: true,
+              known_through: null,
+              source: "none",
+              cause: "catching_up",
+              severity: "info",
+              awaiting: [],
+            },
+          ],
+          columns,
+          rows: [
+            ["2026-01", "0", "subscribers", "USD", null],
+            ["2026-01", "1", "subscribers", "USD", null],
+          ],
+        },
+      })
+    )
+    assert.ok(undatedHtml.includes("Awaiting provider history"))
+    assert.equal(undatedHtml.includes("<table"), false)
+    assert.equal(/Incomplete/.test(undatedHtml), false)
+  })
+
+  it("renders unified /ops/connections with connection health, provider reads, import runs, actions, and ?psp focus filter", () => {
+    const nmiPsp = {
+      id: "psp_nmi",
+      key: "nmi",
+      rail: "nmi",
+      environment: "live",
+      gateway_id: "gw-123",
+      status: "active",
+      status_reason: null,
+      armed: true,
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      revision: 1,
+      freshness: {
+        current: true,
+        known_through: "2026-12-01T00:00:00Z",
+        last_read_at: "2026-12-06T00:00:00Z",
+        cause: "",
+        failing_since: null,
+      },
+    }
+    const stripePsp = {
+      ...nmiPsp,
+      id: "psp_stripe",
+      key: "stripe_main",
+      rail: "stripe",
+      account_id: "acct_123",
+    }
+    const connectionsData = {
+      data: [
+        {
+          psp: nmiPsp,
+          webhooks: {
+            last_received_at: null,
+            errors: 0,
+            errors_since: "2026-12-01T00:00:00Z",
+          },
+          reads: { queued: 0 },
+        },
+        {
+          psp: stripePsp,
+          webhooks: {
+            last_received_at: "2026-12-06T00:00:00Z",
+            errors: 0,
+            errors_since: "2026-12-01T00:00:00Z",
+          },
+          reads: { queued: 0 },
+        },
+      ],
+    }
+    const readsData = {
+      data: [
+        {
+          psp: nmiPsp,
+          readable: true,
+          catch_up: {
+            total: 40,
+            read: 12,
+            queued: 3,
+            finishes_at: null,
+            next_at: null,
+          },
+          daily_read: {
+            through: "2026-12-05T00:00:00Z",
+            transactions: 7,
+            next_at: null,
+          },
+        },
+        {
+          psp: stripePsp,
+          readable: false,
+          catch_up: {
+            total: 0,
+            read: 0,
+            queued: 0,
+            finishes_at: null,
+            next_at: null,
+          },
+          daily_read: { through: null, transactions: null, next_at: null },
+        },
+      ],
+    }
+    const importsData = {
+      data: [
+        {
+          id: "imp_1",
+          psp: "psp_nmi",
+          rail: "nmi",
+          status: "pulled",
+          created_at: "2026-12-05T12:00:00Z",
+          pulled_at: "2026-12-05T12:05:00Z",
+          applied_at: null,
+          error: null,
+          error_code: null,
+          rules: [],
+          counts: [
+            { kind: "subscription", status: "linked", records: 2 },
+            { kind: "subscription", status: "blocked", records: 1 },
+          ],
+        },
+      ],
+      next_cursor: "",
+    }
+    const seed = (qc, services, filter = {}) => {
+      qc.setQueryData(
+        services.adminQueries.connections().queryKey,
+        connectionsData
+      )
+      qc.setQueryData(
+        services.importQueries.providerReads().queryKey,
+        readsData
+      )
+      qc.setQueryData(services.adminQueries.psps().queryKey, {
+        data: [nmiPsp, stripePsp],
+      })
+      qc.setQueryData(
+        services.importQueries.list(filter, 25, undefined).queryKey,
+        importsData
+      )
+    }
+
+    const html = renderWithServices(React.createElement(ConnectionsPage), {
+      access: { merchant_config: "update" },
+      seed: (qc, services) => seed(qc, services),
+    })
+    assert.ok(html.includes("Connections"))
+    assert.ok(html.includes("Import your data"))
+    assert.ok(html.includes("Read now"))
+    assert.ok(html.includes('data-connection="nmi"'))
+    assert.ok(html.includes('data-psp="nmi"'))
+    assert.ok(html.includes("Connected"))
+    assert.ok(html.includes("Catch-up"))
+    assert.ok(html.includes("12 of 40 subscriptions read"))
+    assert.ok(html.includes("Daily read"))
+    assert.ok(html.includes("3 reads queued"))
+    assert.ok(html.includes("Import runs"))
+    assert.ok(html.includes('data-import="imp_1"'))
+    assert.ok(
+      html.includes('href="/admin/billing/data/provider-imports/imp_1"')
+    )
+    assert.ok(
+      html.includes(
+        'href="/admin/billing/data/provider-imports/imp_1/records?status=blocked"'
+      )
+    )
+    // Header Read now + readable nmi row Read now (non-readable stripe_main omits row Read now).
+    assert.equal(html.match(/Read now/g)?.length, 2)
+
+    // Read-only merchant_config hides write actions while keeping the unified view.
+    const readOnlyHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        access: { merchant_config: "read" },
+        seed: (qc, services) => seed(qc, services),
+      }
+    )
+    assert.ok(readOnlyHtml.includes("Import runs"))
+    assert.equal(readOnlyHtml.includes("Import your data"), false)
+    assert.equal(readOnlyHtml.includes("Read now"), false)
+
+    // Focus filter ?psp=stripe_main (key) shows only stripe_main, keeps query key stable, and omits row Read now.
+    const focusedHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        search: "?psp=stripe_main",
+        access: { merchant_config: "update" },
+        seed: (qc, services) => seed(qc, services, { psp: "stripe_main" }),
+      }
+    )
+    assert.ok(focusedHtml.includes('data-testid="connections-psp-filter"'))
+    assert.ok(focusedHtml.includes("Show all connections"))
+    assert.ok(focusedHtml.includes('data-connection="stripe_main"'))
+    assert.equal(focusedHtml.includes('data-connection="nmi"'), false)
+    assert.ok(focusedHtml.includes('data-import="imp_1"'))
+    // Only the header Read now button renders for non-readable stripe_main.
+    assert.equal(focusedHtml.match(/Read now/g)?.length, 1)
+
+    // Whitespace-only ?psp=%20 is ignored rather than activating a split-brain filter.
+    const blankFocusHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        search: "?psp=%20",
+        access: { merchant_config: "update" },
+        seed: (qc, services) => seed(qc, services),
+      }
+    )
+    assert.equal(
+      blankFocusHtml.includes('data-testid="connections-psp-filter"'),
+      false
+    )
+    assert.ok(blankFocusHtml.includes('data-connection="nmi"'))
+    assert.ok(blankFocusHtml.includes('data-connection="stripe_main"'))
+  })
+
+  it("redirects /data/provider-imports to /ops/connections preserving query params while keeping detail routes working", () => {
+    assert.equal(connectionsRedirectTo(""), "/ops/connections")
+    assert.equal(connectionsRedirectTo("?psp=foo"), "/ops/connections?psp=foo")
+    assert.equal(
+      connectionsRedirectTo("?psp=foo&cursor=c_2"),
+      "/ops/connections?psp=foo&cursor=c_2"
+    )
+
+    assert.ok(matchAdminRoute("/data/provider-imports"))
+    const detailMatch = matchAdminRoute("/data/provider-imports/imp_1")
+    assert.ok(detailMatch)
+    assert.deepEqual(detailMatch.params, { id: "imp_1" })
+    const recordsMatch = matchAdminRoute("/data/provider-imports/imp_1/records")
+    assert.ok(recordsMatch)
+    assert.deepEqual(recordsMatch.params, { id: "imp_1" })
+
+    // ImportsPage renders without throwing and returns null in SSR while queuing Navigate.
+    const redirectHtml = renderWithServices(React.createElement(ImportsPage), {
+      pathname: "/admin/billing/data/provider-imports",
+      search: "?psp=foo",
+      access: { merchant_config: "read" },
+    })
+    assert.equal(redirectHtml, "")
+
+    // ImportDetailPage and ImportRecordsPage link back to /ops/connections.
+    const imp = {
+      id: "imp_1",
+      psp: "psp_nmi",
+      rail: "nmi",
+      status: "pulled",
+      created_at: "2026-12-05T12:00:00Z",
+      pulled_at: "2026-12-05T12:05:00Z",
+      applied_at: null,
+      error: null,
+      error_code: null,
+      rules: [],
+      counts: [],
+    }
+    const detailHtml = renderWithServices(
+      React.createElement(ImportDetailPage),
+      {
+        pathname: "/admin/billing/data/provider-imports/imp_1",
+        params: { id: "imp_1" },
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.importQueries.detail("imp_1").queryKey, imp)
+          qc.setQueryData(services.adminQueries.psps().queryKey, { data: [] })
+        },
+      }
+    )
+    assert.ok(detailHtml.includes('href="/admin/billing/ops/connections"'))
+    assert.ok(detailHtml.includes("← Connections"))
+
+    const recordsHtml = renderWithServices(
+      React.createElement(ImportRecordsPage),
+      {
+        pathname: "/admin/billing/data/provider-imports/imp_1/records",
+        params: { id: "imp_1" },
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.importQueries.detail("imp_1").queryKey, imp)
+          qc.setQueryData(services.adminQueries.psps().queryKey, { data: [] })
+          qc.setQueryData(
+            services.importQueries.records(
+              "imp_1",
+              { status: "unmatched", kind: undefined },
+              50,
+              undefined
+            ).queryKey,
+            { data: [], next_cursor: "" }
+          )
+        },
+      }
+    )
+    assert.ok(recordsHtml.includes('href="/admin/billing/ops/connections"'))
+    assert.ok(recordsHtml.includes("← Connections"))
+    assert.ok(
+      recordsHtml.includes('href="/admin/billing/data/provider-imports/imp_1"')
+    )
+  })
+
+  it("never flashes empty-state messages while Connections, Import runs, ReadNowForm, or Settings PSPs are loading", async () => {
+    // 1. ConnectionsPage pending: never renders empty-state text.
+    const pendingConnectionsHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      { access: { merchant_config: "update" } }
+    )
+    assert.equal(
+      pendingConnectionsHtml.includes("No payment account yet"),
+      false,
+      "Connections must not flash 'No payment account yet' while pending"
+    )
+    assert.equal(
+      pendingConnectionsHtml.includes("No PSP has been pulled yet."),
+      false,
+      "Import runs must not flash 'No PSP has been pulled yet.' while pending"
+    )
+    assert.ok(pendingConnectionsHtml.includes('data-skeleton="connections"'))
+    assert.ok(pendingConnectionsHtml.includes('data-skeleton="imports"'))
+
+    // ConnectionsPage resolved empty: renders true empty states.
+    const emptyConnectionsHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        access: { merchant_config: "update" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.connections().queryKey, {
+            data: [],
+          })
+          qc.setQueryData(services.importQueries.providerReads().queryKey, {
+            data: [],
+          })
+          qc.setQueryData(
+            services.importQueries.list({}, 25, undefined).queryKey,
+            { data: [], next_cursor: "" }
+          )
+        },
+      }
+    )
+    assert.ok(
+      emptyConnectionsHtml.includes(
+        "No payment account yet: add one in Settings › PSPs."
+      )
+    )
+    assert.ok(emptyConnectionsHtml.includes("No PSP has been pulled yet."))
+
+    // 2. ReadNowForm pending: never flashes "No PSP of this merchant is read this way yet.".
+    const pendingReadNowHtml = renderWithServices(
+      React.createElement(ReadNowForm, { onClose: () => {} }),
+      { access: { merchant_config: "update" } }
+    )
+    assert.equal(
+      pendingReadNowHtml.includes(
+        "No PSP of this merchant is read this way yet."
+      ),
+      false,
+      "ReadNowForm must not flash empty PSP message while psps query is pending"
+    )
+    assert.ok(pendingReadNowHtml.includes('data-skeleton="psps"'))
+
+    // ReadNowForm resolved empty: renders empty message.
+    const emptyReadNowHtml = renderWithServices(
+      React.createElement(ReadNowForm, { onClose: () => {} }),
+      {
+        access: { merchant_config: "update" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.psps().queryKey, { data: [] })
+        },
+      }
+    )
+    assert.ok(
+      emptyReadNowHtml.includes("No PSP of this merchant is read this way yet.")
+    )
+
+    // 3. Settings PSPsTab pending: never flashes "No PSPs configured.".
+    const pendingPspsHtml = renderWithServices(React.createElement(PSPsTab), {
+      pathname: "/admin/billing/settings",
+      search: "?tab=psps",
+      access: { merchant_config: "update" },
+    })
+    assert.equal(
+      pendingPspsHtml.includes("No PSPs configured."),
+      false,
+      "Settings PSPs tab must not flash 'No PSPs configured.' while pending"
+    )
+    assert.ok(pendingPspsHtml.includes('data-skeleton="psps"'))
+
+    // Settings PSPsTab resolved empty: renders "No PSPs configured.".
+    const emptyPspsHtml = renderWithServices(React.createElement(PSPsTab), {
+      pathname: "/admin/billing/settings",
+      search: "?tab=psps",
+      access: { merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.psps().queryKey, { data: [] })
+        qc.setQueryData(services.adminQueries.rails().queryKey, [])
+        qc.setQueryData(services.adminQueries.cardVaults().queryKey, {
+          data: [],
+        })
+      },
+    })
+    assert.ok(emptyPspsHtml.includes("No PSPs configured."))
+
+    // 4. ImportDetail Plans card: pending shows Loading…, error shows role="alert", resolved empty shows empty message.
+    const nmiPsp = {
+      id: "psp_nmi",
+      key: "nmi",
+      rail: "nmi",
+      environment: "live",
+      gateway_id: "gw-123",
+      status: "active",
+      status_reason: null,
+      armed: true,
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      revision: 1,
+      freshness: {
+        current: true,
+        known_through: "2026-12-01T00:00:00Z",
+        last_read_at: "2026-12-06T00:00:00Z",
+        cause: "",
+        failing_since: null,
+      },
+    }
+    const pulledImport = {
+      id: "imp_1",
+      psp: "psp_nmi",
+      rail: "nmi",
+      status: "pulled",
+      created_at: "2026-12-05T12:00:00Z",
+      pulled_at: "2026-12-05T12:05:00Z",
+      applied_at: null,
+      error: null,
+      error_code: null,
+      rules: [],
+      counts: [],
+    }
+    const pendingPlansHtml = renderWithServices(
+      React.createElement(ImportDetailPage),
+      {
+        pathname: "/admin/billing/data/provider-imports/imp_1",
+        params: { id: "imp_1" },
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.importQueries.detail("imp_1").queryKey,
+            pulledImport
+          )
+          qc.setQueryData(services.adminQueries.psps().queryKey, {
+            data: [nmiPsp],
+          })
+        },
+      }
+    )
+    assert.ok(pendingPlansHtml.includes("Plans its subscriptions name"))
+    assert.ok(pendingPlansHtml.includes("Loading…"))
+    assert.equal(
+      pendingPlansHtml.includes("No staged subscription names a plan."),
+      false,
+      "ImportDetail Plans must not flash empty message while pending"
+    )
+
+    const errorPlansHtml = await renderWithServicesAsync(
+      React.createElement(ImportDetailPage),
+      {
+        pathname: "/admin/billing/data/provider-imports/imp_1",
+        params: { id: "imp_1" },
+        access: { merchant_config: "read" },
+        seed: async (qc, services) => {
+          qc.setQueryData(
+            services.importQueries.detail("imp_1").queryKey,
+            pulledImport
+          )
+          qc.setQueryData(services.adminQueries.psps().queryKey, {
+            data: [nmiPsp],
+          })
+          const plansQueryKey = services.importQueries.plans(
+            "imp_1",
+            500
+          ).queryKey
+          await qc
+            .fetchQuery({
+              queryKey: plansQueryKey,
+              queryFn: () => Promise.reject(new Error("Plans failed to load")),
+              retry: false,
+            })
+            .catch(() => {})
+        },
+      }
+    )
+    assert.ok(errorPlansHtml.includes('role="alert"'))
+    assert.ok(errorPlansHtml.includes("Plans failed to load"))
+    assert.equal(
+      errorPlansHtml.includes("No staged subscription names a plan."),
+      false,
+      "ImportDetail Plans must not render empty message on error"
+    )
+
+    const emptyPlansHtml = renderWithServices(
+      React.createElement(ImportDetailPage),
+      {
+        pathname: "/admin/billing/data/provider-imports/imp_1",
+        params: { id: "imp_1" },
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.importQueries.detail("imp_1").queryKey,
+            pulledImport
+          )
+          qc.setQueryData(services.adminQueries.psps().queryKey, {
+            data: [nmiPsp],
+          })
+          qc.setQueryData(services.importQueries.plans("imp_1", 500).queryKey, {
+            data: [],
+            next_cursor: "",
+          })
+        },
+      }
+    )
+    assert.ok(emptyPlansHtml.includes("No staged subscription names a plan."))
+  })
+
+  it("renders copyable per-rail PSP Webhook URLs, NMI 14 events, and localhost/unset public_url warnings", () => {
+    const nmiHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "nmi",
+        publicUrl: "https://billing.example.com/",
+        account: { gateway_id: "gw_579145" },
+      })
+    )
+    assert.ok(nmiHtml.includes("POST"))
+    assert.ok(
+      nmiHtml.includes("https://billing.example.com/v1/webhooks/nmi/gw_579145")
+    )
+    assert.ok(nmiHtml.includes(">Copy<"))
+    assert.equal(
+      nmiHtml.includes('data-testid="psp-webhook-url-warning"'),
+      false,
+      "valid HTTPS public_url must not show a warning"
+    )
+    assert.equal(NMI_WEBHOOK_EVENTS.length, 14)
+    for (const eventType of NMI_WEBHOOK_EVENTS) {
+      assert.ok(
+        nmiHtml.includes(eventType),
+        `NMI setup must list required event ${eventType}`
+      )
+    }
+
+    const nmiPlaceholderHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "nmi",
+        publicUrl: "https://billing.example.com",
+        account: {},
+      })
+    )
+    assert.ok(
+      nmiPlaceholderHtml.includes(
+        "https://billing.example.com/v1/webhooks/nmi/&lt;gateway_id&gt;"
+      )
+    )
+
+    const ccbillHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "ccbill",
+        publicUrl: "https://billing.example.com",
+        account: { client_accnum: "945280", client_subacc: "0000" },
+      })
+    )
+    assert.ok(
+      ccbillHtml.includes(
+        "https://billing.example.com/v1/webhooks/ccbill/945280-0000/&lt;webhook-token&gt;"
+      )
+    )
+
+    const stripeHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "stripe",
+        publicUrl: "https://billing.example.com",
+        account: { account_id: "acct_123" },
+      })
+    )
+    assert.ok(
+      stripeHtml.includes(
+        "https://billing.example.com/v1/webhooks/stripe/acct_123"
+      )
+    )
+    assert.ok(stripeHtml.includes("Vault mode"))
+
+    const solanaHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "solana",
+        publicUrl: "https://billing.example.com",
+        account: {},
+      })
+    )
+    assert.equal(solanaHtml, "", "Solana has no inbound HTTP webhook URL")
+
+    const unsetHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "nmi",
+        publicUrl: undefined,
+        account: { gateway_id: "gw_1" },
+      })
+    )
+    assert.ok(unsetHtml.includes("{public_url}/v1/webhooks/nmi/gw_1"))
+    assert.ok(unsetHtml.includes('data-warning-kind="unset"'))
+
+    // While /v1/config is still pending, do not flash the unset warning.
+    const loadingHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "nmi",
+        publicUrl: undefined,
+        publicUrlLoading: true,
+        account: { gateway_id: "gw_1" },
+      })
+    )
+    assert.equal(
+      loadingHtml.includes('data-testid="psp-webhook-url-warning"'),
+      false,
+      "unset warning must not flash while publicConfig is pending"
+    )
+
+    for (const loopback of [
+      "http://localhost:8080",
+      "http://127.0.0.1:8080",
+      "http://[::1]:8080",
+      "http://[::]:8080",
+      "http://[::ffff:127.0.0.1]:8080",
+      "http://[::ffff:7f00:1]:8080",
+    ]) {
+      assert.equal(webhookPublicUrlIssue(loopback)?.kind, "loopback")
+      const html = renderToStaticMarkup(
+        React.createElement(PSPWebhookSetup, {
+          rail: "nmi",
+          publicUrl: loopback,
+          account: { gateway_id: "gw_1" },
+        })
+      )
+      assert.ok(
+        html.includes('data-warning-kind="loopback"'),
+        `expected loopback warning for ${loopback}`
+      )
+    }
+
+    // Reject URLs with userinfo, query strings, fragments, or non-http(s) schemes and never echo them.
+    for (const badUrl of [
+      "https://user:pass@billing.example.com",
+      "https://billing.example.com?api_key=secret",
+      "https://billing.example.com#secret",
+      "postgres://app:pass@db.example.com/openrails",
+    ]) {
+      assert.equal(webhookPublicUrlIssue(badUrl)?.kind, "invalid")
+      const built = buildPSPWebhookUrl("nmi", badUrl, { gateway_id: "gw_1" })
+      assert.equal(built, "{public_url}/v1/webhooks/nmi/gw_1")
+    }
+
+    // Encode account path segments while keeping fallback placeholders unencoded.
+    assert.equal(
+      buildPSPWebhookUrl("nmi", "https://billing.example.com", {
+        gateway_id: "gw/1?x=2",
+      }),
+      "https://billing.example.com/v1/webhooks/nmi/gw%2F1%3Fx%3D2"
+    )
+    assert.equal(
+      buildPSPWebhookUrl("ccbill", "https://billing.example.com", {
+        client_accnum: "945/280",
+        client_subacc: "00 00",
+      }),
+      "https://billing.example.com/v1/webhooks/ccbill/945%2F280-00%2000/<webhook-token>"
+    )
+    assert.equal(
+      buildPSPWebhookUrl("stripe", "https://billing.example.com", {
+        account_id: "acct_1/2",
+      }),
+      "https://billing.example.com/v1/webhooks/stripe/acct_1%2F2"
+    )
+
+    assert.equal(
+      webhookPublicUrlIssue("http://billing.example.com")?.kind,
+      "insecure"
+    )
+    assert.equal(webhookPublicUrlIssue("https://billing.example.com"), null)
+  })
+
+  it("renders a single Webhook signing secret input with zero previous-secret inputs and read-only overlap status", () => {
+    const addHtml = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "pv-credential",
+        credentialKeys: [
+          "security_key",
+          "webhook_signing_secret",
+          "webhook_signing_secret_previous",
+        ],
+        values: {},
+        onChange: () => {},
+      })
+    )
+    assert.ok(addHtml.includes('name="webhook_signing_secret"'))
+    assert.ok(addHtml.includes("Webhook signing secret"))
+    assert.equal(
+      addHtml.includes("webhook_signing_secret_previous"),
+      false,
+      "Add PSP must never render webhook_signing_secret_previous input"
+    )
+    assert.equal(
+      addHtml.includes("previous"),
+      false,
+      "Add PSP must not render previous secret label"
+    )
+
+    const futureExpiry = new Date(
+      Date.now() + 12 * 60 * 60 * 1000
+    ).toISOString()
+    const editActiveOverlapHtml = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "edit-psp-1",
+        credentialKeys: [
+          "secret_key",
+          "webhook_signing_secret",
+          "webhook_signing_secret_previous",
+        ],
+        existing: {
+          secret_key: { configured: true, required: true, validated_at: null },
+          webhook_signing_secret: {
+            configured: true,
+            required: true,
+            validated_at: null,
+          },
+        },
+        webhookOverlapExpiresAt: futureExpiry,
+        values: {},
+        onChange: () => {},
+        showNeverShownNote: true,
+      })
+    )
+    assert.equal(
+      (editActiveOverlapHtml.match(/name="webhook_signing_secret"/g) ?? [])
+        .length,
+      1,
+      "Edit PSP must render exactly one webhook_signing_secret input"
+    )
+    assert.equal(
+      editActiveOverlapHtml.includes("webhook_signing_secret_previous"),
+      false,
+      "Edit PSP must never render webhook_signing_secret_previous input"
+    )
+    assert.ok(
+      editActiveOverlapHtml.includes('data-testid="psp-webhook-overlap-status"')
+    )
+    assert.ok(
+      editActiveOverlapHtml.includes(
+        "The previous webhook secret is still accepted until "
+      )
+    )
+
+    const pastExpiry = new Date(Date.now() - 60 * 1000).toISOString()
+    const editExpiredOverlapHtml = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "edit-psp-2",
+        credentialKeys: ["webhook_signing_secret"],
+        existing: {
+          webhook_signing_secret: {
+            configured: true,
+            required: true,
+            validated_at: null,
+          },
+        },
+        webhookOverlapExpiresAt: pastExpiry,
+        values: {},
+        onChange: () => {},
+      })
+    )
+    assert.equal(
+      editExpiredOverlapHtml.includes(
+        'data-testid="psp-webhook-overlap-status"'
+      ),
+      false,
+      "expired overlap must not render active overlap status"
+    )
+
+    // CCBill webhook_token uses "token" wording and never renders webhook_token_previous.
+    const ccbillEditHtml = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "edit-psp-ccbill",
+        credentialKeys: ["salt", "webhook_token", "webhook_token_previous"],
+        existing: {
+          salt: { configured: true, required: true, validated_at: null },
+          webhook_token: {
+            configured: true,
+            required: false,
+            validated_at: null,
+          },
+        },
+        webhookOverlapExpiresAt: futureExpiry,
+        values: {},
+        onChange: () => {},
+      })
+    )
+    assert.equal(ccbillEditHtml.includes("webhook_token_previous"), false)
+    assert.ok(
+      ccbillEditHtml.includes(
+        "Replacing this token automatically keeps the previous one accepted for 24 hours."
+      )
+    )
+    assert.ok(
+      ccbillEditHtml.includes(
+        "The previous webhook token is still accepted until "
+      )
+    )
+  })
+
+  // Owner decision (2026-12-06): Disabled (archived) PSPs stop all reads and
+  // writes immediately and can be re-enabled (unarchived) with automatic catch-up.
+  it("renders Unarchive on archived PSPs when editable and sends { archived: false }", async () => {
+    const requests = []
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: 0, retry: false } },
+    })
+    const services = createAdminServices({
+      baseUrl: "https://example.test/v1",
+      auth: {
+        authFetch: async (url, init) => {
+          requests.push({
+            url: String(url),
+            method: init?.method,
+            body: init?.body ? JSON.parse(String(init.body)) : null,
+          })
+          return new Response(
+            JSON.stringify({
+              id: "psp_arch_1",
+              key: "stripe-legacy",
+              rail: "stripe",
+              environment: "test",
+              archived: false,
+              takes_new_payments: false,
+              open_obligations: 0,
+              armed: true,
+              status: "active",
+              status_reason: null,
+              revision: 8,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        },
+      },
+      merchant: { id: "m_1", slug: "acme", display_name: "Acme" },
+    })
+
+    const basePSP = {
+      id: "psp_arch_1",
+      key: "stripe-legacy",
+      rail: "stripe",
+      environment: "test",
+      archived: true,
+      takes_new_payments: false,
+      open_obligations: 0,
+      armed: false,
+      status: "archived",
+      status_reason: null,
+      freshness: {
+        psp_id: "psp_arch_1",
+        key: "stripe-legacy",
+        rail: "stripe",
+        current: true,
+        has_data: false,
+        known_through: null,
+        source: "none",
+        cause: "",
+        severity: "info",
+        awaiting: [],
+      },
+      account_id: "acct_legacy",
+      card_storage_options: [""],
+      credentials: {
+        secret_key: { configured: true, required: true, validated_at: null },
+      },
+      revision: 7,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-02T00:00:00Z",
+    }
+
+    const renderRow = (psp, edits) =>
+      renderToStaticMarkup(
+        React.createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          React.createElement(
+            AdminContext.Provider,
+            {
+              value: {
+                host: {},
+                services,
+                activeMerchant: {
+                  id: "m_1",
+                  slug: "acme",
+                  display_name: "Acme",
+                },
+                basePath: "/admin/billing",
+              },
+            },
+            React.createElement(
+              ConfirmContext.Provider,
+              { value: async () => true },
+              React.createElement(
+                "table",
+                null,
+                React.createElement(
+                  "tbody",
+                  null,
+                  React.createElement(PSPRow, {
+                    psp,
+                    railDefinitions: [],
+                    vaultKinds: {},
+                    edits,
+                  })
+                )
+              )
+            )
+          )
+        )
+      )
+
+    try {
+      const archivedEditableHtml = renderRow(basePSP, true)
+      assert.ok(
+        archivedEditableHtml.includes(">Unarchive</button>"),
+        "archived PSP with edits enabled must render Unarchive button"
+      )
+      assert.equal(
+        archivedEditableHtml.includes(">Archive</button>"),
+        false,
+        "archived PSP must not render Archive button"
+      )
+
+      const archivedReadOnlyHtml = renderRow(basePSP, false)
+      assert.equal(
+        archivedReadOnlyHtml.includes(">Unarchive</button>"),
+        false,
+        "archived PSP without edits permission must not render Unarchive button"
+      )
+
+      const liveEditableHtml = renderRow(
+        { ...basePSP, archived: false, status: "active" },
+        true
+      )
+      assert.ok(
+        liveEditableHtml.includes(">Archive</button>"),
+        "live PSP with edits enabled must render Archive button"
+      )
+      assert.equal(
+        liveEditableHtml.includes(">Unarchive</button>"),
+        false,
+        "live PSP must not render Unarchive button"
+      )
+
+      const req = buildUnarchivePSPRequest(basePSP)
+      assert.equal(req.confirm.title, "Unarchive stripe-legacy?")
+      assert.equal(req.confirm.confirmLabel, "Unarchive PSP")
+      assert.deepEqual(req.mutation, {
+        id: "psp_arch_1",
+        psp: { archived: false, expected_revision: 7 },
+      })
+
+      const mutation = services.adminMutations.updatePSP(queryClient)
+      await mutation.mutationFn(req.mutation)
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].method, "PATCH")
+      assert.equal(requests[0].url, "https://example.test/v1/psps/psp_arch_1")
+      assert.deepEqual(requests[0].body, {
+        archived: false,
+        expected_revision: 7,
+      })
+    } finally {
+      queryClient.clear()
+    }
+  })
+
+  it("builds guarded clear_credentials confirmation, renders credential labels, hides on archived/credential-less PSPs, and sends PATCH payload", async () => {
+    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
+    for (const key of [
+      "Clear credentials",
+      "Clearing…",
+      "PSP credentials cleared",
+      "Credentials to clear: ",
+      "Removes the stored Vault credentials for this PSP. Reads, writes, and new payments pause until new credentials are saved, and the PSP stays unarchived.",
+    ]) {
+      assert.equal(
+        billingAdminMessages[key],
+        key,
+        `expected message key ${key} in messages.ts`
+      )
+    }
+
+    const nmiPSP = {
+      id: "psp_nmi_clr_1",
+      key: "nmi-main",
+      rail: "nmi",
+      environment: "test",
+      archived: false,
+      revision: 11,
+      credentials: {
+        security_key: { configured: true, required: true, validated_at: null },
+        webhook_signing_secret: {
+          configured: true,
+          required: true,
+          validated_at: null,
+        },
+        webhook_signing_secret_previous: {
+          configured: true,
+          required: false,
+          validated_at: null,
+        },
+      },
+    }
+
+    assert.deepEqual(configuredClearableCredentialKeys(nmiPSP), [
+      "security_key",
+      "webhook_signing_secret",
+    ])
+
+    const req = buildClearPSPCredentialsRequest(nmiPSP, [
+      "security_key",
+      "webhook_signing_secret",
+      "webhook_signing_secret_previous",
+    ])
+    assert.ok(req)
+    assert.equal(req.confirm.title, "Clear credentials for nmi-main?")
+    assert.equal(req.confirm.confirmLabel, "Clear credentials")
+    assert.equal(req.confirm.tone, "destructive")
+    assert.deepEqual(req.confirm.credentialLabels, [
+      "Security key",
+      "Webhook signing secret",
+    ])
+    assert.ok(req.confirm.description.includes("Vault credentials"))
+    assert.ok(req.confirm.description.includes("new payments pause"))
+    assert.ok(req.confirm.description.includes("unarchived"))
+    assert.deepEqual(req.mutation, {
+      id: "psp_nmi_clr_1",
+      psp: {
+        expected_revision: 11,
+        clear_credentials: ["security_key", "webhook_signing_secret"],
+      },
+    })
+
+    // Returns null for archived PSPs and PSPs with no configured merchant-writable credentials.
+    const archivedReq = buildClearPSPCredentialsRequest({
+      ...nmiPSP,
+      archived: true,
+    })
+    assert.equal(archivedReq, null)
+
+    const emptyCredsReq = buildClearPSPCredentialsRequest({
+      ...nmiPSP,
+      credentials: {
+        security_key: {
+          configured: false,
+          required: true,
+          validated_at: null,
+        },
+        webhook_signing_secret: {
+          configured: false,
+          required: true,
+          validated_at: null,
+        },
+      },
+    })
+    assert.equal(emptyCredsReq, null)
+
+    const solanaReq = buildClearPSPCredentialsRequest({
+      id: "psp_sol_1",
+      key: "solana-dev",
+      archived: false,
+      revision: 3,
+      credentials: {},
+    })
+    assert.equal(solanaReq, null)
+
+    // Render confirmation description and verify exact credential labels are shown.
+    const confirmDescHtml = renderWithServices(
+      React.createElement(ClearPSPCredentialsDescription, {
+        confirm: req.confirm,
+      })
+    )
+    assert.ok(
+      confirmDescHtml.includes(
+        "Credentials to clear: Security key, Webhook signing secret."
+      ),
+      `expected credential labels in confirmation copy, got: ${confirmDescHtml}`
+    )
+    assert.ok(confirmDescHtml.includes("new payments pause"))
+
+    // Render dialog footer: visible when clearRequest is present, hidden for archived/credential-less PSPs.
+    const activeFooterHtml = renderWithServices(
+      React.createElement(EditPSPDialogFooter, {
+        showClearCredentials: req !== null,
+        clearDisabled: false,
+        onClearCredentials: () => {},
+        saveDisabled: true,
+        saving: false,
+        hasEditableCredentials: true,
+      })
+    )
+    assert.ok(activeFooterHtml.includes('data-testid="psp-clear-credentials"'))
+    assert.ok(activeFooterHtml.includes("Clear credentials"))
+
+    for (const hiddenReq of [archivedReq, emptyCredsReq, solanaReq]) {
+      const hiddenFooterHtml = renderWithServices(
+        React.createElement(EditPSPDialogFooter, {
+          showClearCredentials: hiddenReq !== null,
+          clearDisabled: false,
+          onClearCredentials: () => {},
+          saveDisabled: true,
+          saving: false,
+          hasEditableCredentials: false,
+        })
+      )
+      assert.equal(
+        hiddenFooterHtml.includes('data-testid="psp-clear-credentials"'),
+        false
+      )
+      assert.equal(hiddenFooterHtml.includes("Clear credentials"), false)
+    }
+
+    // Verify PATCH /v1/psps/{id} wire payload sent by updatePSP mutation.
+    const requests = []
+    const merchant = { id: "m_1", slug: "acme", display_name: "Acme" }
+    const services = createAdminServices({
+      namespace: "unit-test",
+      isCurrent: () => true,
+      baseUrl: "https://example.test/v1",
+      auth: {
+        authFetch: async (url, init = {}) => {
+          requests.push({
+            url: String(url),
+            method: init.method ?? "GET",
+            body: init.body ? JSON.parse(String(init.body)) : undefined,
+          })
+          return new Response(
+            JSON.stringify({
+              ...nmiPSP,
+              revision: 12,
+              status: "not_configured",
+              status_reason: "security_key",
+              armed: false,
+              archived: false,
+              takes_new_payments: false,
+              credentials: {
+                security_key: {
+                  configured: false,
+                  required: true,
+                  validated_at: null,
+                },
+                webhook_signing_secret: {
+                  configured: false,
+                  required: true,
+                  validated_at: null,
+                },
+              },
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
+        },
+      },
+      merchant,
+    })
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: 0, retry: false } },
+    })
+    try {
+      const mutation = services.adminMutations.updatePSP(queryClient)
+      await mutation.mutationFn(req.mutation)
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].method, "PATCH")
+      assert.equal(
+        requests[0].url,
+        "https://example.test/v1/psps/psp_nmi_clr_1"
+      )
+      assert.deepEqual(requests[0].body, {
+        expected_revision: 11,
+        clear_credentials: ["security_key", "webhook_signing_secret"],
+      })
+    } finally {
+      queryClient.clear()
+    }
+  })
+
+  it("renders archived PSPs with open obligations or catching_up freshness as Archived, never Catching up or Draining", () => {
+    const archivedPsp = {
+      id: "psp_arch_conn_1",
+      key: "nmi-archived",
+      rail: "nmi",
+      environment: "test",
+      account: { gateway_id: "gw_arch_conn" },
+      status: "archived",
+      archived: true,
+      takes_new_payments: false,
+      armed: false,
+      open_obligations: 4,
+      freshness: {
+        known_through: "2026-12-01T00:00:00Z",
+        cause: "catching_up",
+        stale_since: "2026-12-01T00:00:00Z",
+      },
+      credentials: {},
+      revision: 3,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+    }
+
+    const html = renderWithServices(React.createElement(ConnectionsPage), {
+      pathname: "/admin/billing/ops/connections",
+      access: { merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.connections().queryKey, {
+          data: [
+            {
+              psp: archivedPsp,
+              webhooks: {
+                last_received_at: null,
+                errors: 0,
+                errors_since: "2026-12-01T00:00:00Z",
+              },
+              reads: { queued: 0 },
+            },
+          ],
+        })
+        qc.setQueryData(services.importQueries.providerReads().queryKey, {
+          data: [],
+        })
+        qc.setQueryData(services.adminQueries.psps().queryKey, {
+          data: [archivedPsp],
+        })
+        qc.setQueryData(
+          services.importQueries.list({}, 25, undefined).queryKey,
+          {
+            data: [],
+            next_cursor: "",
+          }
+        )
+      },
+    })
+
+    assert.ok(
+      html.includes("Archived"),
+      "Connections must label archived PSP as Archived"
+    )
+    assert.ok(
+      html.includes("Historical only: reads and writes are paused."),
+      "Connections must explain that archived PSP reads and writes are paused"
+    )
+    assert.equal(
+      html.includes("Catching up"),
+      false,
+      "Connections must never label an archived PSP as Catching up"
+    )
+    assert.equal(
+      html.includes("Draining"),
+      false,
+      "Connections must never label an archived PSP as Draining"
+    )
+    assert.equal(
+      html.includes(
+        "existing subscriptions, refunds and webhooks still use it"
+      ),
+      false,
+      "Connections must never claim an archived PSP still processes subscriptions/webhooks"
+    )
+  })
+
+  it("renders AdminShell top-left scope switcher for Deployment vs Merchant and hides Deployment when omitted", () => {
+    const deploymentHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminShell,
+        {
+          navigation: {
+            pathname: "/admin/deployment/settings",
+            search: "",
+            navigate: () => {},
+          },
+          deployment: {
+            active: true,
+            onSelect: () => {},
+          },
+          merchants: [],
+          sections: [
+            {
+              label: "Deployment",
+              items: [
+                { title: "Settings", href: "/admin/deployment/settings" },
+                { title: "Operators", href: "/admin/deployment/operators" },
+                { title: "Merchants", href: "/admin/deployment/merchants" },
+              ],
+            },
+          ],
+        },
+        React.createElement("div", null, "Deployment body")
+      )
+    )
+    assert.ok(
+      deploymentHtml.includes('data-scope="deployment"'),
+      "active Deployment scope must mark switcher as deployment"
+    )
+    assert.ok(
+      deploymentHtml.includes("Deployment") &&
+        deploymentHtml.includes("Server-wide"),
+      "active Deployment scope must display Deployment and Server-wide even with 0 merchants"
+    )
+    assert.ok(deploymentHtml.includes("/admin/deployment/settings"))
+    assert.ok(deploymentHtml.includes("/admin/deployment/operators"))
+    assert.ok(deploymentHtml.includes("/admin/deployment/merchants"))
+
+    const merchantOnlyHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminShell,
+        {
+          navigation: {
+            pathname: "/admin/billing",
+            search: "",
+            navigate: () => {},
+          },
+          merchant: { id: "m_1", slug: "acme", display_name: "Acme" },
+          merchants: [{ id: "m_1", slug: "acme", display_name: "Acme" }],
+          sections: [
+            {
+              label: "Billing",
+              items: [{ title: "Overview", href: "/admin/billing" }],
+            },
+          ],
+        },
+        React.createElement("div", null, "Merchant body")
+      )
+    )
+    assert.equal(
+      merchantOnlyHtml.includes('data-scope="deployment"'),
+      false,
+      "merchant-only shell must never activate deployment scope"
+    )
+    assert.equal(
+      merchantOnlyHtml.includes("Server-wide"),
+      false,
+      "merchant-only shell must not display deployment scope subtitle"
+    )
+    assert.ok(merchantOnlyHtml.includes("Acme"))
+  })
+
+  it("shows non-alarming Solana one-time-only capability hint only when solana_rebilling is false", () => {
+    assert.equal(
+      solanaPspCapabilityHint({ rail: "solana", archived: false }, false),
+      SOLANA_ONE_TIME_ONLY_HINT
+    )
+    assert.equal(
+      solanaPspCapabilityHint({ rail: "solana", archived: false }, true),
+      undefined
+    )
+    assert.equal(
+      solanaPspCapabilityHint({ rail: "solana", archived: false }, undefined),
+      undefined
+    )
+    assert.equal(
+      solanaPspCapabilityHint({ rail: "solana", archived: true }, false),
+      undefined
+    )
+    assert.equal(
+      solanaPspCapabilityHint({ rail: "stripe", archived: false }, false),
+      undefined
+    )
+
+    function renderPspsTab(solanaRebilling) {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { gcTime: 0, retry: false } },
+      })
+      const merchant = { id: "m_1", slug: "acme", display_name: "Acme" }
+      const services = createAdminServices({
+        baseUrl: "https://example.test/v1",
+        auth: stubAuth,
+        merchant,
+      })
+      queryClient.setQueryData(services.adminQueries.access().queryKey, {
+        ...emptyAccess,
+        merchant_config: "read",
+      })
+      queryClient.setQueryData(services.adminQueries.config().queryKey, {
+        capabilities: {
+          route_groups: { merchant_config: true },
+          features: {
+            merchant_config_edits: false,
+            solana_rebilling: solanaRebilling,
+          },
+        },
+        currencies: [],
+        rails: [
+          {
+            rail: "solana",
+            environments: ["mainnet", "devnet"],
+            credential_keys: [],
+          },
+          {
+            rail: "stripe",
+            environments: ["live", "test"],
+            credential_keys: ["secret_key"],
+          },
+        ],
+        usage: false,
+      })
+      queryClient.setQueryData(services.adminQueries.rails().queryKey, [
+        {
+          rail: "solana",
+          environments: ["mainnet", "devnet"],
+          credential_keys: [],
+        },
+        {
+          rail: "stripe",
+          environments: ["live", "test"],
+          credential_keys: ["secret_key"],
+        },
+      ])
+      queryClient.setQueryData(services.adminQueries.cardVaults().queryKey, {
+        data: [],
+        has_more: false,
+        next_cursor: null,
+      })
+      queryClient.setQueryData(
+        services.adminQueries.merchantControls().queryKey,
+        {
+          provider_writes_enabled: true,
+          renewal_dispatch_enabled: true,
+        }
+      )
+      queryClient.setQueryData(services.adminQueries.psps().queryKey, {
+        data: [
+          {
+            id: "psp_sol",
+            key: "sol-main",
+            rail: "solana",
+            environment: "mainnet",
+            treasury: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+            status: "active",
+            takes_new_payments: true,
+            archived: false,
+            revision: 1,
+            open_obligations: 0,
+            credentials: {},
+          },
+          {
+            id: "psp_str",
+            key: "stripe-live",
+            rail: "stripe",
+            environment: "live",
+            account_id: "acct_123",
+            status: "active",
+            takes_new_payments: true,
+            archived: false,
+            revision: 1,
+            open_obligations: 0,
+            credentials: {},
+          },
+        ],
+        has_more: false,
+        next_cursor: null,
+      })
+      try {
+        return renderToStaticMarkup(
+          React.createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            React.createElement(
+              AdminUIContext.Provider,
+              { value: { namespace: "test:" } },
+              React.createElement(
+                AdminContext.Provider,
+                {
+                  value: {
+                    host: {},
+                    services,
+                    activeMerchant: merchant,
+                    basePath: "/admin/billing",
+                  },
+                },
+                React.createElement(
+                  ConfirmProvider,
+                  null,
+                  React.createElement(PSPsTab)
+                )
+              )
+            )
+          )
+        )
+      } finally {
+        queryClient.clear()
+      }
+    }
+
+    const unarmedHtml = renderPspsTab(false)
+    assert.ok(
+      unarmedHtml.includes('data-testid="psp-solana-capability"'),
+      "Solana PSP row should render capability hint when solana_rebilling is false"
+    )
+    assert.ok(
+      unarmedHtml.includes(SOLANA_ONE_TIME_ONLY_HINT),
+      "hint text must match expected wording"
+    )
+    assert.equal(
+      unarmedHtml.split('data-testid="psp-solana-capability"').length - 1,
+      1,
+      "only the Solana PSP row (not Stripe) should show the Solana capability hint"
+    )
+
+    const armedHtml = renderPspsTab(true)
+    assert.equal(
+      armedHtml.includes('data-testid="psp-solana-capability"'),
+      false,
+      "Solana PSP row must not show unarmed hint when solana_rebilling is true"
+    )
+  })
+
+  it("shows NMI built-in vaults in CustodySettings, removes Card vault subtitle from CCBill and Solana, and keeps Settings free of operational stats", () => {
+    const nmiPsp = {
+      id: "psp_nmi_live",
+      key: "mobius",
+      rail: "nmi",
+      environment: "live",
+      gateway_id: "579145",
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      card_vault: "",
+      card_storage_options: ["", "bt-live"],
+      freshness: { current: true, cause: "" },
+      credentials: {
+        security_key: { configured: true, required: true, validated_at: null },
+      },
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const nmiArchivedPsp = {
+      ...nmiPsp,
+      id: "psp_nmi_old",
+      key: "mobius-old",
+      gateway_id: "111222",
+      archived: true,
+      takes_new_payments: false,
+      status: "archived",
+    }
+    const ccbillPsp = {
+      id: "psp_ccbill",
+      key: "ccbill-main",
+      rail: "ccbill",
+      environment: "sandbox",
+      client_accnum: "900001",
+      client_subacc: "0000",
+      archived: false,
+      takes_new_payments: false,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      card_storage_options: null,
+      freshness: { current: true, cause: "" },
+      credentials: {},
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const solanaPsp = {
+      id: "psp_solana",
+      key: "solana-dev",
+      rail: "solana",
+      environment: "devnet",
+      treasury: "So11111111111111111111111111111111111111112",
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      card_storage_options: null,
+      freshness: { current: true, cause: "" },
+      credentials: {},
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const btVault = {
+      key: "bt-live",
+      kind: "basis_theory",
+      environment: "live",
+      account_id: "ten_12345",
+      settings: { public_api_key: "key_pub" },
+      credentials: {
+        api_key: { configured: true, required: true, validated_at: null },
+      },
+      archived: false,
+      revision: 1,
+    }
+
+    const html = renderWithServices(React.createElement(PSPsTab), {
+      pathname: "/admin/billing/settings",
+      access: { merchant_config: "update", metrics: true },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.config().queryKey, {
+          capabilities: { features: { merchant_config_edits: true } },
+          public_url: "https://billing.example.com",
+          rails: [],
+        })
+        qc.setQueryData(services.adminQueries.rails().queryKey, [])
+        qc.setQueryData(services.adminQueries.psps().queryKey, {
+          data: [nmiPsp, nmiArchivedPsp, ccbillPsp, solanaPsp],
+        })
+        qc.setQueryData(services.adminQueries.cardVaults().queryKey, {
+          data: [btVault],
+        })
+      },
+    })
+
+    // Built-in NMI vaults appear alongside external Basis Theory vault in CustodySettings.
+    assert.ok(html.includes('data-vault="bt-live"'))
+    assert.ok(html.includes('data-vault="psp:mobius"'))
+    assert.ok(html.includes('data-vault-builtin="nmi"'))
+    assert.ok(html.includes('data-vault="psp:mobius-old"'))
+    assert.ok(html.includes("Built-in"))
+    assert.ok(html.includes("Uses PSP credentials"))
+    assert.ok(html.includes("Managed on PSP"))
+    assert.ok(html.includes("Gateway ID 579145"))
+    assert.ok(html.includes("Gateway ID 111222"))
+
+    // CCBill and Solana never appear as built-in card vaults.
+    assert.equal(html.includes('data-vault="psp:ccbill-main"'), false)
+    assert.equal(html.includes('data-vault="psp:solana-dev"'), false)
+
+    // CCBill and Solana PSP rows must NOT show "Card vault:" subtitle, while NMI does.
+    const ccbillRow = html.match(/<tr[^>]*data-psp="ccbill-main"[\s\S]*?<\/tr>/)?.[0] ?? ""
+    const solanaRow = html.match(/<tr[^>]*data-psp="solana-dev"[\s\S]*?<\/tr>/)?.[0] ?? ""
+    const nmiRow = html.match(/<tr[^>]*data-psp="mobius"[\s\S]*?<\/tr>/)?.[0] ?? ""
+    assert.ok(ccbillRow.length > 0)
+    assert.ok(solanaRow.length > 0)
+    assert.ok(nmiRow.length > 0)
+    assert.equal(
+      ccbillRow.includes('data-testid="psp-card-storage"'),
+      false,
+      "CCBill PSP row must not display Card vault subtitle"
+    )
+    assert.equal(
+      solanaRow.includes('data-testid="psp-card-storage"'),
+      false,
+      "Solana PSP row must not display Card vault subtitle"
+    )
+    assert.ok(
+      nmiRow.includes('data-testid="psp-card-storage"'),
+      "NMI PSP row must display Card vault subtitle"
+    )
+    assert.ok(nmiRow.includes("Self-vaulted (NMI)"))
+
+    // Built-in vault rows are read-only (no Edit button).
+    const builtInRow = html.match(/<tr[^>]*data-vault="psp:mobius"[\s\S]*?<\/tr>/)?.[0] ?? ""
+    assert.ok(builtInRow.length > 0)
+    assert.equal(builtInRow.includes(">Edit<"), false)
+
+    // Settings stays pure config: zero operational stats rendered here.
+    assert.equal(html.includes("Payment providers (30d activity)"), false)
+    assert.equal(html.includes("Card vaults (stored cards)"), false)
+    assert.equal(html.includes("30d charges"), false)
+    assert.equal(html.includes("Vaulted cards"), false)
+
+    // CustodySettings standalone also renders built-in NMI vault when external vaults list is empty.
+    const standaloneHtml = renderWithServices(
+      React.createElement(CustodySettings, {
+        psps: [nmiPsp, ccbillPsp, solanaPsp],
+      }),
+      {
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.cardVaults().queryKey, {
+            data: [],
+          })
+        },
+      }
+    )
+    assert.ok(standaloneHtml.includes('data-vault="psp:mobius"'))
+    assert.equal(standaloneHtml.includes('data-vault="psp:ccbill-main"'), false)
+    assert.equal(standaloneHtml.includes('data-vault="psp:solana-dev"'), false)
+
+    // H1: Neither Add PSP nor Edit PSP renders "Card vault" for CCBill or Solana, while NMI & Stripe do.
+    assert.equal(railSupportsCardVaultSelection("ccbill"), false)
+    assert.equal(railSupportsCardVaultSelection("solana"), false)
+    assert.equal(railSupportsCardVaultSelection("nmi"), true)
+    assert.equal(railSupportsCardVaultSelection("stripe"), true)
+    assert.deepEqual(editPSPCardVaultOptions(ccbillPsp), [])
+    assert.deepEqual(editPSPCardVaultOptions(solanaPsp), [])
+    assert.deepEqual(editPSPCardVaultOptions(nmiPsp), ["", "bt-live"])
+
+    const ccbillVaultFieldHtml = renderWithServices(
+      React.createElement(PSPCardVaultSelectField, {
+        rail: "ccbill",
+        id: "pv-card-vault",
+        options: [""],
+        value: "",
+        vaultKinds: {},
+        onChange: () => {},
+      }),
+      { access: { merchant_config: "update" } }
+    )
+    const solanaVaultFieldHtml = renderWithServices(
+      React.createElement(PSPCardVaultSelectField, {
+        rail: "solana",
+        id: "pv-card-vault",
+        options: [""],
+        value: "",
+        vaultKinds: {},
+        onChange: () => {},
+      }),
+      { access: { merchant_config: "update" } }
+    )
+    const nmiVaultFieldHtml = renderWithServices(
+      React.createElement(PSPCardVaultSelectField, {
+        rail: "nmi",
+        id: "pv-card-vault",
+        options: ["", "bt-live"],
+        value: "",
+        vaultKinds: { "bt-live": "basis_theory" },
+        onChange: () => {},
+      }),
+      { access: { merchant_config: "update" } }
+    )
+    assert.equal(ccbillVaultFieldHtml.includes("Card vault"), false)
+    assert.equal(solanaVaultFieldHtml.includes("Card vault"), false)
+    assert.ok(nmiVaultFieldHtml.includes("Card vault"))
+    assert.ok(nmiVaultFieldHtml.includes("Self-vaulted (NMI)"))
+
+    // M4: CustodySettings shows skeleton while cardVaults is pending (no partial pop-in of built-in rows).
+    const pendingCustodyHtml = renderWithServices(
+      React.createElement(CustodySettings, { psps: [nmiPsp] }),
+      { access: { merchant_config: "read" } }
+    )
+    assert.ok(pendingCustodyHtml.includes('data-skeleton="card-vaults"'))
+    assert.equal(pendingCustodyHtml.includes('data-vault="psp:mobius"'), false)
+  })
+
+  it("renders CustodySettings error alert when cardVaults query fails", async () => {
+    const errorHtml = await renderWithServicesAsync(
+      React.createElement(CustodySettings, { psps: [] }),
+      {
+        access: { merchant_config: "read" },
+        seed: async (qc, services) => {
+          await qc
+            .fetchQuery({
+              queryKey: services.adminQueries.cardVaults().queryKey,
+              queryFn: () => Promise.reject(new Error("Card vaults unavailable")),
+              retry: false,
+            })
+            .catch(() => {})
+        },
+      }
+    )
+    assert.ok(errorHtml.includes('role="alert"'))
+    assert.ok(errorHtml.includes("Card vaults unavailable"))
+    assert.ok(errorHtml.includes("Retry"))
+  })
+
+  it("renders separate PSP 30d activity and Card vault stats on /ops/connections with loading, unused, permission, and error states", async () => {
+    const nmiPsp = {
+      id: "psp_nmi_1",
+      key: "mobius",
+      rail: "nmi",
+      environment: "live",
+      gateway_id: "579145",
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      freshness: { current: true, cause: "" },
+      credentials: {},
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const ccbillPsp = {
+      id: "psp_ccbill_1",
+      key: "ccbill",
+      rail: "ccbill",
+      environment: "sandbox",
+      client_accnum: "900001",
+      client_subacc: "0000",
+      archived: false,
+      takes_new_payments: false,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      freshness: { current: true, cause: "" },
+      credentials: {},
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const connectionsData = {
+      data: [
+        {
+          psp: nmiPsp,
+          webhooks: {
+            last_received_at: "2026-12-06T10:00:00Z",
+            errors: 0,
+            errors_since: "2026-12-05T00:00:00Z",
+          },
+          reads: { queued: 0 },
+          active_subscriptions: 2186,
+        },
+        {
+          psp: ccbillPsp,
+          webhooks: {
+            last_received_at: null,
+            errors: 0,
+            errors_since: "2026-12-05T00:00:00Z",
+          },
+          reads: { queued: 0 },
+          active_subscriptions: 0,
+        },
+      ],
+    }
+    const vaultStatsData = {
+      data: [
+        {
+          key: "bt-live",
+          kind: "basis_theory",
+          built_in: false,
+          psp_id: null,
+          environment: "live",
+          account_id: "ten_bt_live",
+          archived: false,
+          payment_methods_count: 0,
+          unique_customers_count: 0,
+        },
+        {
+          key: "mobius",
+          kind: "nmi",
+          built_in: true,
+          psp_id: "psp_nmi_1",
+          rail: "nmi",
+          environment: "live",
+          account_id: "579145",
+          archived: false,
+          payment_methods_count: 18010,
+          unique_customers_count: 17500,
+        },
+      ],
+    }
+
+    // 1. Populated state with metrics access: shows 30d charges, multi-currency volume, active subs, and vault stats + Unused badge.
+    const fullHtml = renderWithServices(React.createElement(ConnectionsPage), {
+      pathname: "/admin/billing/ops/connections",
+      access: { merchant_config: "read", metrics: true },
+      seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.connections().queryKey,
+          connectionsData
+        )
+        qc.setQueryData(services.importQueries.providerReads().queryKey, {
+          data: [],
+        })
+        qc.setQueryData(services.adminQueries.psps().queryKey, {
+          data: [nmiPsp, ccbillPsp],
+        })
+        qc.setQueryData(
+          services.importQueries.list({}, 25, undefined).queryKey,
+          { data: [], next_cursor: "" }
+        )
+        qc.setQueryData(
+          services.adminQueries.cardVaultStats().queryKey,
+          vaultStatsData
+        )
+        qc.setQueryData(
+          services.adminQueries.widgetMetrics(PSP_CHARGES_30D_QUERY).queryKey,
+          {
+            timezone: "UTC",
+            range: { from: "2026-11-07", to: "2026-12-07" },
+            columns: [
+              { name: "psp", kind: "dimension" },
+              { name: "payments", kind: "measure" },
+            ],
+            rows: [["psp_nmi_1", 2925]],
+            truncated: false,
+            freshness: [],
+            known_through: null,
+          }
+        )
+        qc.setQueryData(
+          services.adminQueries.widgetMetrics(PSP_VOLUME_30D_QUERY).queryKey,
+          {
+            timezone: "UTC",
+            range: { from: "2026-11-07", to: "2026-12-07" },
+            columns: [
+              { name: "psp", kind: "dimension" },
+              { name: "currency", kind: "dimension" },
+              { name: "cash", kind: "measure" },
+            ],
+            rows: [
+              ["psp_nmi_1", "USD", "64883.00"],
+              ["psp_nmi_1", "EUR", "120.50"],
+            ],
+            truncated: false,
+            freshness: [],
+            known_through: null,
+          }
+        )
+      },
+    })
+
+    assert.ok(fullHtml.includes("Payment providers (30d activity)"))
+    assert.ok(fullHtml.includes("Card vaults (stored cards)"))
+    assert.ok(fullHtml.includes('data-psp-activity="mobius"'))
+    assert.ok(fullHtml.includes("2,925"))
+    assert.ok(fullHtml.includes("64,883.00 USD"))
+    assert.ok(fullHtml.includes("120.50 EUR"))
+    assert.ok(fullHtml.includes("2,186"))
+    assert.ok(fullHtml.includes('data-vault-stats="bt-live"'))
+    assert.ok(fullHtml.includes('data-vault-stats="psp:mobius"'))
+    assert.ok(fullHtml.includes("Built-in (NMI)"))
+    assert.ok(fullHtml.includes("Basis Theory"))
+    assert.ok(fullHtml.includes("18,010"))
+    assert.ok(fullHtml.includes("17,500"))
+    assert.ok(
+      fullHtml.includes('data-testid="vault-unused"'),
+      "Idle/empty card vault must render Unused badge"
+    )
+    assert.equal(
+      fullHtml.includes("30-day charge and volume metrics require metrics read access."),
+      false
+    )
+
+    // 2. Without metrics access: gracefully notes permission requirement while keeping active subscriptions & vault stats.
+    const noMetricsHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        pathname: "/admin/billing/ops/connections",
+        access: { merchant_config: "read", metrics: false },
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.connections().queryKey,
+            connectionsData
+          )
+          qc.setQueryData(services.importQueries.providerReads().queryKey, {
+            data: [],
+          })
+          qc.setQueryData(services.adminQueries.psps().queryKey, {
+            data: [nmiPsp, ccbillPsp],
+          })
+          qc.setQueryData(
+            services.importQueries.list({}, 25, undefined).queryKey,
+            { data: [], next_cursor: "" }
+          )
+          qc.setQueryData(
+            services.adminQueries.cardVaultStats().queryKey,
+            vaultStatsData
+          )
+        },
+      }
+    )
+    assert.ok(
+      noMetricsHtml.includes(
+        "30-day charge and volume metrics require metrics read access."
+      )
+    )
+    assert.ok(noMetricsHtml.includes("2,186"))
+    assert.ok(noMetricsHtml.includes("18,010"))
+
+    // 3. Loading state: never flashes empty states for PSP activity or Card vaults.
+    const loadingHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        pathname: "/admin/billing/ops/connections",
+        access: { merchant_config: "read", metrics: true },
+      }
+    )
+    assert.ok(loadingHtml.includes('data-skeleton="psp-activity"'))
+    assert.ok(loadingHtml.includes('data-skeleton="card-vault-stats"'))
+    assert.equal(loadingHtml.includes("No payment account activity yet."), false)
+    assert.equal(loadingHtml.includes("No card vaults configured yet."), false)
+
+    // 4. Error state: renders alert cleanly on card vault stats error and metrics error.
+    const errorHtml = await renderWithServicesAsync(
+      React.createElement(ConnectionsPage),
+      {
+        pathname: "/admin/billing/ops/connections",
+        access: { merchant_config: "read", metrics: true },
+        seed: async (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.connections().queryKey,
+            connectionsData
+          )
+          qc.setQueryData(services.importQueries.providerReads().queryKey, {
+            data: [],
+          })
+          qc.setQueryData(
+            services.importQueries.list({}, 25, undefined).queryKey,
+            { data: [], next_cursor: "" }
+          )
+          await qc
+            .fetchQuery({
+              queryKey: services.adminQueries.cardVaultStats().queryKey,
+              queryFn: () => Promise.reject(new Error("Vault stats unavailable")),
+              retry: false,
+            })
+            .catch(() => {})
+          await qc
+            .fetchQuery({
+              queryKey: services.adminQueries.widgetMetrics(
+                PSP_CHARGES_30D_QUERY
+              ).queryKey,
+              queryFn: () =>
+                Promise.reject(new Error("Metrics backend unavailable")),
+              retry: false,
+            })
+            .catch(() => {})
+        },
+      }
+    )
+    assert.ok(errorHtml.includes('role="alert"'))
+    assert.ok(errorHtml.includes("Vault stats unavailable"))
+    assert.ok(errorHtml.includes("Metrics backend unavailable"))
+    assert.equal(errorHtml.includes("No card vaults configured yet."), false)
+
+    // 5. H2 + L10: Solana 30d gross volume formats USDC and SOL without duplicate currency suffixes
+    //    and defensively sums duplicate (psp, currency) rows.
+    assert.equal(formatVolumeAmount("250.5", "USDC").includes("USDC USDC"), false)
+    assert.ok(formatVolumeAmount("250.5", "USDC").includes("USDC"))
+    assert.equal(formatVolumeAmount("1.5", "SOL").includes("SOL 1.50 SOL"), false)
+    assert.equal((formatVolumeAmount("1.5", "SOL").match(/SOL/g) ?? []).length, 1)
+    assert.ok(formatVolumeAmount("1450.5", "USD").endsWith(" USD"))
+
+    const solanaPsp = {
+      id: "psp_solana_1",
+      key: "solana-main",
+      rail: "solana",
+      environment: "mainnet",
+      treasury: "So11111111111111111111111111111111111111112",
+      archived: false,
+      takes_new_payments: true,
+      open_obligations: 0,
+      armed: true,
+      status: "active",
+      status_reason: null,
+      freshness: { current: true, cause: "" },
+      credentials: {},
+      revision: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+    const solanaHtml = renderWithServices(React.createElement(ConnectionsPage), {
+      pathname: "/admin/billing/ops/connections",
+      access: { merchant_config: "read", metrics: true },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.connections().queryKey, {
+          data: [
+            {
+              psp: solanaPsp,
+              webhooks: {
+                last_received_at: null,
+                errors: 0,
+                errors_since: "2026-12-05T00:00:00Z",
+              },
+              reads: { queued: 0 },
+              active_subscriptions: 12,
+            },
+          ],
+        })
+        qc.setQueryData(services.importQueries.providerReads().queryKey, {
+          data: [],
+        })
+        qc.setQueryData(services.adminQueries.psps().queryKey, {
+          data: [solanaPsp],
+        })
+        qc.setQueryData(
+          services.importQueries.list({}, 25, undefined).queryKey,
+          { data: [], next_cursor: "" }
+        )
+        qc.setQueryData(services.adminQueries.cardVaultStats().queryKey, {
+          data: [],
+        })
+        qc.setQueryData(
+          services.adminQueries.widgetMetrics(PSP_CHARGES_30D_QUERY).queryKey,
+          {
+            timezone: "UTC",
+            range: { from: "2026-11-07", to: "2026-12-07" },
+            columns: [
+              { name: "psp", kind: "dimension" },
+              { name: "payments", kind: "measure" },
+            ],
+            rows: [["psp_solana_1", 19]],
+            truncated: false,
+            freshness: [],
+            known_through: null,
+          }
+        )
+        qc.setQueryData(
+          services.adminQueries.widgetMetrics(PSP_VOLUME_30D_QUERY).queryKey,
+          {
+            timezone: "UTC",
+            range: { from: "2026-11-07", to: "2026-12-07" },
+            columns: [
+              { name: "psp", kind: "dimension" },
+              { name: "currency", kind: "dimension" },
+              { name: "cash", kind: "measure" },
+            ],
+            rows: [
+              ["psp_solana_1", "USDC", "100.25"],
+              ["psp_solana_1", "USDC", "150.25"],
+              ["psp_solana_1", "SOL", "1.5"],
+            ],
+            truncated: false,
+            freshness: [],
+            known_through: null,
+          }
+        )
+      },
+    })
+    assert.ok(solanaHtml.includes("250.5 USDC"))
+    assert.equal(solanaHtml.includes("USDC USDC"), false)
+    assert.equal(solanaHtml.includes("SOL SOL"), false)
+    assert.equal(/SOL[^<]*SOL/.test(solanaHtml), false)
+
+    // 6. L8: Partial metrics failure keeps the healthy column rendered.
+    const partialErrorHtml = await renderWithServicesAsync(
+      React.createElement(ConnectionsPage),
+      {
+        pathname: "/admin/billing/ops/connections",
+        access: { merchant_config: "read", metrics: true },
+        seed: async (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.connections().queryKey,
+            connectionsData
+          )
+          qc.setQueryData(services.importQueries.providerReads().queryKey, {
+            data: [],
+          })
+          qc.setQueryData(
+            services.importQueries.list({}, 25, undefined).queryKey,
+            { data: [], next_cursor: "" }
+          )
+          qc.setQueryData(
+            services.adminQueries.cardVaultStats().queryKey,
+            vaultStatsData
+          )
+          await qc
+            .fetchQuery({
+              queryKey: services.adminQueries.widgetMetrics(
+                PSP_CHARGES_30D_QUERY
+              ).queryKey,
+              queryFn: () => Promise.reject(new Error("Charges query failed")),
+              retry: false,
+            })
+            .catch(() => {})
+          qc.setQueryData(
+            services.adminQueries.widgetMetrics(PSP_VOLUME_30D_QUERY).queryKey,
+            {
+              timezone: "UTC",
+              range: { from: "2026-11-07", to: "2026-12-07" },
+              columns: [
+                { name: "psp", kind: "dimension" },
+                { name: "currency", kind: "dimension" },
+                { name: "cash", kind: "measure" },
+              ],
+              rows: [["psp_nmi_1", "USD", "64883.00"]],
+              truncated: false,
+              freshness: [],
+              known_through: null,
+            }
+          )
+        },
+      }
+    )
+    assert.ok(partialErrorHtml.includes("Charges query failed"))
+    assert.ok(
+      partialErrorHtml.includes("64,883.00 USD"),
+      "Volume column must still render when only charges query failed"
+    )
+
+    // 7. M5: ?psp=<key> and ?psp=<id> focus filtering on both stats sections (case-insensitive vault match, no flash while loading).
+    const nmiWithExtVault = { ...nmiPsp, card_vault: "BT-LIVE" }
+    const otherVault = {
+      key: "hs-other",
+      kind: "hyperswitch",
+      built_in: false,
+      psp_id: null,
+      environment: "live",
+      account_id: "mer_other",
+      archived: false,
+      payment_methods_count: 5,
+      unique_customers_count: 5,
+    }
+    const focusSeed = (qc, services) => {
+      qc.setQueryData(services.adminQueries.connections().queryKey, {
+        data: [
+          { ...connectionsData.data[0], psp: nmiWithExtVault },
+          connectionsData.data[1],
+        ],
+      })
+      qc.setQueryData(services.importQueries.providerReads().queryKey, {
+        data: [],
+      })
+      qc.setQueryData(services.adminQueries.psps().queryKey, {
+        data: [nmiWithExtVault, ccbillPsp],
+      })
+      qc.setQueryData(
+        services.importQueries.list({ psp: "mobius" }, 25, undefined).queryKey,
+        { data: [], next_cursor: "" }
+      )
+      qc.setQueryData(
+        services.importQueries.list({ psp: "psp_nmi_1" }, 25, undefined)
+          .queryKey,
+        { data: [], next_cursor: "" }
+      )
+      qc.setQueryData(services.adminQueries.cardVaultStats().queryKey, {
+        data: [...vaultStatsData.data, otherVault],
+      })
+    }
+    for (const search of ["?psp=mobius", "?psp=psp_nmi_1"]) {
+      const focusedStatsHtml = renderWithServices(
+        React.createElement(ConnectionsPage),
+        {
+          pathname: "/admin/billing/ops/connections",
+          search,
+          access: { merchant_config: "read", metrics: false },
+          seed: focusSeed,
+        }
+      )
+      assert.ok(focusedStatsHtml.includes('data-psp-activity="mobius"'))
+      assert.equal(
+        focusedStatsHtml.includes('data-psp-activity="ccbill"'),
+        false
+      )
+      assert.ok(focusedStatsHtml.includes('data-vault-stats="psp:mobius"'))
+      assert.ok(
+        focusedStatsHtml.includes('data-vault-stats="bt-live"'),
+        `focus ${search} must include selected external vault case-insensitively`
+      )
+      assert.equal(
+        focusedStatsHtml.includes('data-vault-stats="hs-other"'),
+        false,
+        `focus ${search} must exclude unrelated external vaults`
+      )
+    }
+    // Loading connections while ?psp=<id> is set must show skeleton instead of empty-filter flash.
+    const focusLoadingHtml = renderWithServices(
+      React.createElement(ConnectionsPage),
+      {
+        pathname: "/admin/billing/ops/connections",
+        search: "?psp=psp_nmi_1",
+        access: { merchant_config: "read", metrics: false },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.cardVaultStats().queryKey, {
+            data: [otherVault],
+          })
+        },
+      }
+    )
+    assert.ok(focusLoadingHtml.includes('data-skeleton="card-vault-stats"'))
+    assert.equal(
+      focusLoadingHtml.includes("No card vault matches this filter."),
+      false
+    )
+  })
+
+  it("renders TaxSettingsPage skeleton while loading and supports Anrok, Sphere, and HTTP external providers", async () => {
+    const { TaxSettingsPage, TaxProviderForm, buildTaxProviderRequest } =
+      await ssr.ssrLoadModule("/src/admin/pages/settings/tax.tsx")
+    // Pending configuration shows skeleton instead of flashing Disabled (none) copy.
+    const loadingHtml = renderWithServices(
+      React.createElement(TaxSettingsPage),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+      }
+    )
+    assert.ok(loadingHtml.includes('data-skeleton="tax-settings"'))
+    assert.equal(loadingHtml.includes("Manual rates"), false)
+
+    // Loaded external mode shows External provider, Anrok, Sphere, and HTTP rows.
+    const anrokProvider = {
+      key: "anrok-live",
+      kind: "anrok",
+      environment: "live",
+      settings: { default_product_id: "saas-default" },
+      credentials: { api_key: { configured: true, required: true } },
+      active: true,
+      archived: false,
+      revision: 4,
+    }
+    const anrokMinimalProvider = {
+      key: "anrok-test",
+      kind: "anrok",
+      environment: "test",
+      settings: {},
+      credentials: { api_key: { configured: true, required: true } },
+      active: false,
+      archived: false,
+      revision: 1,
+    }
+    const sphereProvider = {
+      key: "sphere-global",
+      kind: "sphere",
+      environment: "live",
+      settings: {
+        default_product_id: "prod_saas_default",
+      },
+      credentials: { api_key: { configured: true, required: true } },
+      active: false,
+      archived: false,
+      revision: 1,
+    }
+    const httpProvider = {
+      key: "http-bridge",
+      kind: "http",
+      environment: "live",
+      settings: {
+        endpoint_url: "https://tax-bridge.example.com",
+        timeout_seconds: 10,
+      },
+      credentials: { api_key: { configured: true, required: true } },
+      active: false,
+      archived: true,
+      revision: 2,
+    }
+    const loadedHtml = renderWithServices(
+      React.createElement(TaxSettingsPage),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.merchantConfiguration("Load tax settings")
+              .queryKey,
+            {
+              display_name: "Shop",
+              revision: 3,
+              tax: {
+                mode: "external",
+                default_behavior: "exclusive",
+                require_address: true,
+                fallback_on_error: "fail_closed",
+              },
+            }
+          )
+          qc.setQueryData(services.adminQueries.taxProviders().queryKey, {
+            data: [
+              anrokProvider,
+              anrokMinimalProvider,
+              sphereProvider,
+              httpProvider,
+            ],
+            has_more: false,
+          })
+        },
+      }
+    )
+    assert.ok(loadedHtml.includes("External provider"))
+    assert.ok(loadedHtml.includes("anrok-live"))
+    assert.ok(loadedHtml.includes("api.anrok.com · saas-default"))
+    assert.ok(loadedHtml.includes("anrok-test"))
+    assert.ok(loadedHtml.includes("api.anrok.com"))
+    assert.ok(loadedHtml.includes("http-bridge"))
+    assert.ok(loadedHtml.includes("https://tax-bridge.example.com"))
+    assert.ok(loadedHtml.includes("sphere-global"))
+    assert.ok(loadedHtml.includes("Sphere"))
+    assert.ok(loadedHtml.includes("prod_saas_default"))
+    assert.equal(loadedHtml.includes("Manual rates"), false)
+    assert.equal(loadedHtml.includes("Manual tax rates"), false)
+
+    // Add form exposes Anrok, Sphere, and External HTTP kinds and shows default_product_id for Anrok.
+    const anrokFormHtml = renderWithServices(
+      React.createElement(TaxProviderForm, {
+        provider: null,
+        initialKind: "anrok",
+        onClose: () => {},
+      }),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+      }
+    )
+    assert.ok(anrokFormHtml.includes('value="anrok"'))
+    assert.ok(anrokFormHtml.includes('value="sphere"'))
+    assert.ok(anrokFormHtml.includes('value="http"'))
+    assert.ok(anrokFormHtml.includes("Default product ID (optional)"))
+    assert.equal(anrokFormHtml.includes("HTTPS endpoint URL"), false)
+
+    // Sphere form also shows default_product_id and sph_ placeholder.
+    const sphereFormHtml = renderWithServices(
+      React.createElement(TaxProviderForm, {
+        provider: sphereProvider,
+        onClose: () => {},
+      }),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+      }
+    )
+    assert.ok(sphereFormHtml.includes("prod_saas_default"))
+    assert.equal(sphereFormHtml.includes("HTTPS endpoint URL"), false)
+
+    // Edit form for HTTP keeps endpoint_url and hides default_product_id.
+    const httpEditHtml = renderWithServices(
+      React.createElement(TaxProviderForm, {
+        provider: httpProvider,
+        onClose: () => {},
+      }),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+      }
+    )
+    assert.ok(httpEditHtml.includes("HTTPS endpoint URL"))
+    assert.ok(httpEditHtml.includes("https://tax-bridge.example.com"))
+    assert.equal(httpEditHtml.includes("Default product ID (optional)"), false)
+
+    // Payload builder: Anrok does not require endpoint_url and persists optional default_product_id.
+    const anrokBuilt = buildTaxProviderRequest({
+      provider: null,
+      providerKey: "anrok-prod",
+      kind: "anrok",
+      environment: "live",
+      endpointUrl: "",
+      defaultProductId: " saas-core ",
+      apiKey: "ak_live_123",
+      active: true,
+      archived: false,
+    })
+    assert.ok("body" in anrokBuilt)
+    assert.equal(anrokBuilt.key, "anrok-prod")
+    assert.equal(anrokBuilt.body.kind, "anrok")
+    assert.deepEqual(anrokBuilt.body.settings, {
+      default_product_id: "saas-core",
+    })
+    assert.deepEqual(anrokBuilt.body.credentials, { api_key: "ak_live_123" })
+
+    const anrokCleared = buildTaxProviderRequest({
+      provider: anrokProvider,
+      providerKey: "anrok-live",
+      kind: "anrok",
+      environment: "live",
+      endpointUrl: "",
+      defaultProductId: "   ",
+      apiKey: "",
+      active: true,
+      archived: false,
+    })
+    assert.ok("body" in anrokCleared)
+    assert.deepEqual(anrokCleared.body.settings, {})
+    assert.equal(anrokCleared.body.credentials, undefined)
+
+    // Payload builder: HTTP still requires https:// endpoint_url.
+    const httpBad = buildTaxProviderRequest({
+      provider: null,
+      providerKey: "http-prod",
+      kind: "http",
+      environment: "live",
+      endpointUrl: "http://insecure.example.com",
+      defaultProductId: "",
+      apiKey: "sk_test",
+      active: true,
+      archived: false,
+    })
+    assert.ok("error" in httpBad)
+    assert.ok(httpBad.error.includes("https://"))
+  })
+
+  it("renders Numeral tax provider rows and enforces Numeral environments and key prefixes", async () => {
+    const {
+      TaxSettingsPage,
+      environmentsForTaxProviderKind,
+      normalizeNumeralIPResolution,
+      providerEndpointSummary,
+      validateTaxProviderDraft,
+    } = await ssr.ssrLoadModule("/src/admin/pages/settings/tax.tsx")
+    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
+
+    assert.equal(normalizeNumeralIPResolution("  LENIENT "), "lenient")
+    assert.equal(normalizeNumeralIPResolution("STRICT"), "strict")
+    assert.equal(normalizeNumeralIPResolution("unknown"), "off")
+
+    for (const key of [
+      "Numeral",
+      "Sandbox",
+      "IP resolution",
+      "Off (address only)",
+      "Lenient (fallback to IP)",
+      "Strict (IP when incomplete)",
+      "Numeral live environment requires an API key starting with sk_prod_.",
+      "Numeral sandbox environment requires an API key starting with sk_test_.",
+    ]) {
+      assert.equal(
+        billingAdminMessages[key],
+        key,
+        `expected message key ${key} in messages.ts`
+      )
+    }
+
+    assert.deepEqual(
+      environmentsForTaxProviderKind("numeral").map((o) => o.value),
+      ["live", "sandbox"]
+    )
+    assert.deepEqual(
+      environmentsForTaxProviderKind("http").map((o) => o.value),
+      ["live", "test"]
+    )
+
+    assert.equal(
+      providerEndpointSummary({
+        key: "numeral-live",
+        kind: "numeral",
+        environment: "live",
+        settings: { ip_resolution: "off" },
+        credentials: { api_key: { configured: true, required: true } },
+        active: true,
+        archived: false,
+        revision: 1,
+      }),
+      "api.numeralhq.com"
+    )
+    assert.equal(
+      providerEndpointSummary({
+        key: "numeral-sbx",
+        kind: "numeral",
+        environment: "sandbox",
+        settings: { ip_resolution: "lenient" },
+        credentials: { api_key: { configured: true, required: true } },
+        active: false,
+        archived: false,
+        revision: 2,
+      }),
+      "api.numeralhq.com · IP: lenient"
+    )
+
+    // Validation enforces sk_prod_ / sk_test_ prefixes for Numeral without requiring endpoint_url
+    assert.equal(
+      validateTaxProviderDraft({
+        isEdit: false,
+        providerKey: "numeral-sbx",
+        kind: "numeral",
+        environment: "sandbox",
+        endpointUrl: "",
+        apiKey: "sk_test_valid_123",
+      }),
+      null
+    )
+    const liveMismatch = validateTaxProviderDraft({
+      isEdit: false,
+      providerKey: "numeral-live",
+      kind: "numeral",
+      environment: "live",
+      endpointUrl: "",
+      apiKey: "sk_test_wrong_secret_999",
+    })
+    assert.ok(liveMismatch && liveMismatch.includes("sk_prod_"))
+    assert.equal(liveMismatch.includes("sk_test_wrong_secret_999"), false)
+
+    // Bare prefix without key body is rejected for both live and sandbox.
+    assert.ok(
+      validateTaxProviderDraft({
+        isEdit: false,
+        providerKey: "numeral-live",
+        kind: "numeral",
+        environment: "live",
+        endpointUrl: "",
+        apiKey: "sk_prod_",
+      })
+    )
+    assert.ok(
+      validateTaxProviderDraft({
+        isEdit: false,
+        providerKey: "numeral-sbx",
+        kind: "numeral",
+        environment: "sandbox",
+        endpointUrl: "",
+        apiKey: "sk_test_",
+      })
+    )
+
+    // HTTP still requires https:// endpoint URL
+    const httpNoUrl = validateTaxProviderDraft({
+      isEdit: false,
+      providerKey: "custom-http",
+      kind: "http",
+      environment: "live",
+      endpointUrl: "http://insecure.example.com",
+      apiKey: "secret",
+    })
+    assert.ok(httpNoUrl && httpNoUrl.includes("https://"))
+
+    // TaxSettingsPage renders both Numeral and HTTP rows cleanly
+    const html = renderWithServices(React.createElement(TaxSettingsPage), {
+      pathname: "/admin/billing/settings/tax",
+      access: { merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.merchantConfiguration("Load tax settings")
+            .queryKey,
+          {
+            display_name: "Shop",
+            revision: 4,
+            tax: {
+              mode: "external",
+              default_behavior: "exclusive",
+              require_address: false,
+              fallback_on_error: "fail_closed",
+            },
+          }
+        )
+        qc.setQueryData(services.adminQueries.taxProviders().queryKey, {
+          data: [
+            {
+              key: "numeral-prod",
+              kind: "numeral",
+              environment: "live",
+              settings: { ip_resolution: "strict" },
+              credentials: { api_key: { configured: true, required: true } },
+              active: true,
+              archived: false,
+              revision: 3,
+            },
+            {
+              key: "legacy-http",
+              kind: "http",
+              environment: "live",
+              settings: { endpoint_url: "https://tax.example.com" },
+              credentials: { api_key: { configured: true, required: true } },
+              active: false,
+              archived: true,
+              revision: 1,
+            },
+            {
+              key: "avalara-sbx",
+              kind: "avalara",
+              environment: "sandbox",
+              settings: {
+                company_code: "ACME-US",
+                origin_address: {
+                  country: "US",
+                  state: "WA",
+                  postal_code: "98101",
+                },
+              },
+              credentials: {
+                account_id: { configured: true, required: true },
+                license_key: { configured: true, required: true },
+              },
+              active: false,
+              archived: false,
+              revision: 1,
+            },
+            {
+              key: "avalara-incomplete",
+              kind: "avalara",
+              environment: "live",
+              settings: {
+                company_code: "ACME-EU",
+              },
+              credentials: {
+                account_id: { configured: true, required: true },
+                license_key: { configured: false, required: true },
+              },
+              active: false,
+              archived: false,
+              revision: 1,
+            },
+          ],
+          has_more: false,
+        })
+      },
+    })
+    assert.ok(html.includes("numeral-prod"))
+    assert.ok(html.includes("Numeral"))
+    assert.ok(html.includes("api.numeralhq.com · IP: strict"))
+    assert.ok(html.includes("legacy-http"))
+    assert.ok(html.includes("https://tax.example.com"))
+    assert.ok(html.includes("avalara-sbx"))
+    assert.ok(html.includes("Avalara AvaTax"))
+    assert.ok(html.includes("ACME-US (US-WA)"))
+    assert.ok(html.includes("avalara-incomplete"))
+    assert.ok(html.includes("ACME-EU"))
+    assert.ok(html.includes("Configured"))
+    assert.ok(html.includes("Not set"))
+  })
+
+  it("supports Avalara AvaTax environments, validation, message keys, and origin_address.line2 preservation", async () => {
+    const {
+      TaxProviderForm,
+      buildTaxProviderRequest,
+      environmentsForTaxProviderKind,
+      providerConfiguration,
+      validateTaxProviderDraft,
+    } = await ssr.ssrLoadModule("/src/admin/pages/settings/tax.tsx")
+    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
+
+    for (const key of [
+      "Avalara AvaTax",
+      "Company code",
+      "Account ID (write-only)",
+      "License key (write-only)",
+      "Leave blank to keep stored Account ID",
+      "Leave blank to keep stored License key",
+      "Origin address (optional shipFrom)",
+      "Country (ISO-2)",
+      "State / region",
+      "Postal code",
+      "City",
+      "Address line 1",
+      "Address line 2",
+      "Company code is required for Avalara AvaTax.",
+      "Account ID and license key are required when adding Avalara AvaTax.",
+      "Origin country must be a 2-letter ISO code when an origin address is provided.",
+    ]) {
+      assert.equal(
+        billingAdminMessages[key],
+        key,
+        `expected message key ${key} in messages.ts`
+      )
+    }
+
+    assert.deepEqual(
+      environmentsForTaxProviderKind("avalara").map((o) => o.value),
+      ["live", "sandbox"]
+    )
+    assert.equal(
+      providerConfiguration({
+        key: "avalara-sbx",
+        kind: "avalara",
+        environment: "sandbox",
+        settings: {
+          company_code: "ACME-US",
+          origin_address: { country: "US", state: "WA" },
+        },
+        credentials: {
+          account_id: { configured: true, required: true },
+          license_key: { configured: true, required: true },
+        },
+        active: true,
+        archived: false,
+        revision: 1,
+      }),
+      "ACME-US (US-WA)"
+    )
+
+    // Validation requires company_code and both secrets on create.
+    assert.equal(
+      validateTaxProviderDraft({
+        isEdit: false,
+        providerKey: "avalara-sbx",
+        kind: "avalara",
+        environment: "sandbox",
+        endpointUrl: "",
+        apiKey: "",
+        companyCode: "ACME-US",
+        accountId: "2000123456",
+        licenseKey: "lic_123",
+      }),
+      null
+    )
+    assert.ok(
+      validateTaxProviderDraft({
+        isEdit: false,
+        providerKey: "avalara-sbx",
+        kind: "avalara",
+        environment: "sandbox",
+        endpointUrl: "",
+        apiKey: "",
+        companyCode: "",
+        accountId: "2000123456",
+        licenseKey: "lic_123",
+      })
+    )
+
+    // Payload builder preserves origin_address.line2 and write-only credentials.
+    const built = buildTaxProviderRequest({
+      provider: null,
+      providerKey: "avalara-sbx",
+      kind: "avalara",
+      environment: "sandbox",
+      endpointUrl: "",
+      defaultProductId: "",
+      apiKey: "",
+      companyCode: "ACME-US",
+      accountId: "2000123456",
+      licenseKey: "lic_123",
+      originCountry: "us",
+      originState: "WA",
+      originPostalCode: "98101",
+      originCity: "Seattle",
+      originLine1: "255 S King St",
+      originLine2: "Suite 400",
+      active: true,
+      archived: false,
+    })
+    assert.ok("body" in built)
+    assert.equal(built.body.kind, "avalara")
+    assert.deepEqual(built.body.settings, {
+      company_code: "ACME-US",
+      origin_address: {
+        country: "US",
+        state: "WA",
+        postal_code: "98101",
+        city: "Seattle",
+        line1: "255 S King St",
+        line2: "Suite 400",
+      },
+    })
+    assert.deepEqual(built.body.credentials, {
+      account_id: "2000123456",
+      license_key: "lic_123",
+    })
+
+    // Form preserves origin_address.line2 when editing an Avalara provider.
+    const dialogHtml = renderWithServices(
+      React.createElement(TaxProviderForm, {
+        provider: {
+          key: "avalara-sbx",
+          kind: "avalara",
+          environment: "sandbox",
+          settings: {
+            company_code: "ACME-US",
+            origin_address: {
+              country: "US",
+              state: "WA",
+              postal_code: "98101",
+              city: "Seattle",
+              line1: "255 S King St",
+              line2: "Suite 400",
+            },
+          },
+          credentials: {
+            account_id: { configured: true, required: true },
+            license_key: { configured: true, required: true },
+          },
+          active: true,
+          archived: false,
+          revision: 3,
+        },
+        onClose: () => {},
+      }),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+      }
+    )
+    assert.ok(dialogHtml.includes('value="avalara"'))
+    assert.ok(dialogHtml.includes("Address line 2"))
+    assert.ok(dialogHtml.includes("Suite 400"))
+  })
+})

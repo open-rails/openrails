@@ -19,9 +19,9 @@ through `host-four`; these are placeholders, not customer or repository names.
   (controlplane, operator, hostconfig, …). It may
   import the root's `internal/` packages; the root never imports it. In the repo it builds
   against the root's source (`replace … => ../`).
-- `web/` is the browser code, in the root module: `web/billing-ui` (the buyer npm library
-  `@openrails/billing-ui`), `web/billing-admin` (the staff admin npm library
-  `@openrails/billing-admin`), and the payment page `web/pay` and admin console `web/console`,
+- `web/` is the browser code, in the root module: `web/billing-ui` (the npm library
+  `@openrails/billing-ui`, including the `./admin` staff administration entry),
+  and the payment page `web/pay` and admin console `web/console`,
   which each `go:embed` their own `dist/` (only `dist/.gitkeep` is committed).
 - `examples/`, `critical/` (the end-to-end suite, test files only, so its
   dependencies stay out of the library's) and `tools/` (the repository's tooling: `lint`, `contracts`,

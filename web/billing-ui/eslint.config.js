@@ -6,7 +6,7 @@ import tseslint from "typescript-eslint"
 import { defineConfig, globalIgnores } from "eslint/config"
 
 export default defineConfig([
-  globalIgnores(["dist", "src/components/ui/**"]),
+  globalIgnores(["dist", "src/components/ui/**", "src/admin/components/ui/**"]),
   {
     files: ["**/*.{ts,tsx}"],
     extends: [
@@ -18,5 +18,10 @@ export default defineConfig([
     languageOptions: {
       globals: globals.browser,
     },
+  },
+  // The admin library entry colocates components and hooks; its host owns refresh boundaries.
+  {
+    files: ["src/admin/**/*.tsx"],
+    rules: { "react-refresh/only-export-components": "off" },
   },
 ])

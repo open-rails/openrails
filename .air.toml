@@ -39,8 +39,6 @@ exclude_dir = [
   "vendor",
   "web/billing-ui/node_modules",
   "web/billing-ui/dist",
-  "web/billing-admin/node_modules",
-  "web/billing-admin/dist",
   "web/console/node_modules",
   "web/console/dist",
   "web/pay/node_modules",

@@ -1,12 +1,13 @@
 import postcss, { type Plugin, type Rule } from "postcss"
 
-// Every styled element is inside a scope root, dialog portals included: the
-// portal element is one.
-const SCOPE_ROOT = ".orck"
+export interface IsolateCssOptions {
+  scopeRoot?: string
+  prefix?: string
+}
 
-function removeCascadeLayers(): Plugin {
+function removeCascadeLayers(prefix: string): Plugin {
   return {
-    postcssPlugin: "billing-ui-remove-layers",
+    postcssPlugin: `${prefix}-remove-layers`,
     Once(root) {
       root.walkAtRules("layer", (rule) => {
         if (rule.nodes) {
@@ -25,46 +26,49 @@ function isKeyframeStep(rule: Rule): boolean {
   return parent?.type === "atrule" && /keyframes$/i.test(parent.name)
 }
 
-function alreadyScoped(selector: string): boolean {
+function alreadyScoped(selector: string, scopeRoot: string): boolean {
   return (
-    selector === SCOPE_ROOT ||
-    selector.startsWith(`${SCOPE_ROOT}.`) ||
-    selector.startsWith(`${SCOPE_ROOT}[`) ||
-    selector.startsWith(`${SCOPE_ROOT}:`) ||
-    selector.startsWith(`${SCOPE_ROOT} `) ||
-    selector.startsWith(`${SCOPE_ROOT}-`)
+    selector === scopeRoot ||
+    selector.startsWith(`${scopeRoot}.`) ||
+    selector.startsWith(`${scopeRoot}[`) ||
+    selector.startsWith(`${scopeRoot}:`) ||
+    selector.startsWith(`${scopeRoot} `) ||
+    selector.startsWith(`${scopeRoot}-`)
   )
 }
 
-function sameElementSelector(selector: string): string | undefined {
-  if (selector === "*") return SCOPE_ROOT
+function sameElementSelector(
+  selector: string,
+  scopeRoot: string
+): string | undefined {
+  if (selector === "*") return scopeRoot
   if (selector.startsWith("*:")) {
-    return `${SCOPE_ROOT}${selector.slice(1)}`
+    return `${scopeRoot}${selector.slice(1)}`
   }
   if (selector.startsWith(".") || selector.startsWith("[")) {
-    return `${SCOPE_ROOT}${selector}`
+    return `${scopeRoot}${selector}`
   }
   if (/^::?(before|after|backdrop)$/.test(selector)) {
-    return `${SCOPE_ROOT}${selector}`
+    return `${scopeRoot}${selector}`
   }
   return undefined
 }
 
-function scopeSelectors(): Plugin {
+function scopeSelectors(scopeRoot: string, prefix: string): Plugin {
   return {
-    postcssPlugin: "billing-ui-scope-selectors",
+    postcssPlugin: `${prefix}-scope-selectors`,
     Once(root) {
       root.walkRules((rule) => {
         if (isKeyframeStep(rule)) return
 
         const scoped = rule.selectors.flatMap((selector) => {
           if ([":root", ":host", "html", "body"].includes(selector)) {
-            return [SCOPE_ROOT]
+            return [scopeRoot]
           }
-          if (alreadyScoped(selector)) return [selector]
+          if (alreadyScoped(selector, scopeRoot)) return [selector]
 
-          const selectors = [`${SCOPE_ROOT} ${selector}`]
-          const sameElement = sameElementSelector(selector)
+          const selectors = [`${scopeRoot} ${selector}`]
+          const sameElement = sameElementSelector(selector, scopeRoot)
           if (sameElement) selectors.push(sameElement)
           return selectors
         })
@@ -75,38 +79,50 @@ function scopeSelectors(): Plugin {
   }
 }
 
-function namespaceTailwindInternals(): Plugin {
+function namespaceTailwindInternals(prefix: string): Plugin {
   return {
-    postcssPlugin: "billing-ui-namespace-tailwind-internals",
+    postcssPlugin: `${prefix}-namespace-tailwind-internals`,
     Once(root) {
       root.walkAtRules((rule) => {
-        if (/keyframes$/i.test(rule.name) && !rule.params.startsWith("orck-")) {
-          rule.params = `orck-${rule.params}`
+        if (
+          /keyframes$/i.test(rule.name) &&
+          !rule.params.startsWith(`${prefix}-`)
+        ) {
+          rule.params = `${prefix}-${rule.params}`
         }
-        rule.params = rule.params.replaceAll("--tw-", "--orck-tw-")
+        rule.params = rule.params.replaceAll("--tw-", `--${prefix}-tw-`)
       })
       root.walkDecls((declaration) => {
-        declaration.prop = declaration.prop.replaceAll("--tw-", "--orck-tw-")
+        declaration.prop = declaration.prop.replaceAll(
+          "--tw-",
+          `--${prefix}-tw-`
+        )
         declaration.value = declaration.value
-          .replaceAll("--tw-", "--orck-tw-")
-          .replace(/\b(spin|pulse|enter|exit)\b/g, "orck-$1")
+          .replaceAll("--tw-", `--${prefix}-tw-`)
+          .replace(/(?<!-)\b(spin|pulse|enter|exit)\b(?!-)/g, `${prefix}-$1`)
       })
     },
   }
 }
 
 /**
- * Turns Tailwind's global library output into purchase-owned CSS.
+ * Turns Tailwind's global library output into scoped CSS (`.orck` for buyer
+ * components, `.orba` for admin components).
  *
  * Layers are removed because a host's later layer can outrank a more specific
- * purchase selector. Selectors, Tailwind variables, and keyframes are then
+ * scoped selector. Selectors, Tailwind variables, and keyframes are then
  * namespaced so neither side can style the other accidentally.
  */
-export async function isolateCss(css: string): Promise<string> {
+export async function isolateCss(
+  css: string,
+  options: IsolateCssOptions = {}
+): Promise<string> {
+  const scopeRoot = options.scopeRoot ?? ".orck"
+  const prefix = options.prefix ?? "orck"
   const result = await postcss([
-    removeCascadeLayers(),
-    scopeSelectors(),
-    namespaceTailwindInternals(),
+    removeCascadeLayers(prefix),
+    scopeSelectors(scopeRoot, prefix),
+    namespaceTailwindInternals(prefix),
   ]).process(css, { from: undefined })
 
   return result.css

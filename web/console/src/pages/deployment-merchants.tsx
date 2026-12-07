@@ -1,5 +1,5 @@
 import { Link, useNavigate } from "react-router-dom"
-import type { BillingAdminMerchant } from "@openrails/billing-admin"
+import type { BillingAdminMerchant } from "@openrails/billing-ui/admin"
 
 export interface DeploymentMerchantsPageProps {
   merchants: BillingAdminMerchant[]
