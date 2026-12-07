@@ -3,7 +3,7 @@ import path from "node:path"
 import react from "@vitejs/plugin-react"
 import type { Plugin } from "vite"
 import { defineConfig } from "vite"
-import { createDevProxyConfig } from "./dev-proxy.ts"
+import { createDevAllowedHosts, createDevProxyConfig } from "./dev-proxy.ts"
 
 const keepGoEmbedPlaceholder: Plugin = {
   name: "keep-go-embed-placeholder",
@@ -57,10 +57,13 @@ export default defineConfig(({ command }) => ({
   },
   build: { outDir: "dist", emptyOutDir: true },
   // `task dev` makes this origin the API's public URL, so the port is fixed.
-  // The API listens on loopback IPv4 only.
+  // Both Vite and the API bind loopback IPv4 only. When `task dev:tunnel` sets
+  // PUBLIC_URL to an HTTPS tunnel origin, allow only that exact hostname.
   server: {
+    host: "127.0.0.1",
     port: 3054,
     strictPort: true,
+    allowedHosts: createDevAllowedHosts(process.env.PUBLIC_URL),
     proxy: createDevProxyConfig(path.resolve(__dirname, "../../tmp/dev.log")),
   },
 }))
