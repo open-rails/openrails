@@ -121,10 +121,15 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 	if err != nil {
 		return gen.BillingInvoice{}, false, err
 	}
+	taxValRaw, err := tax.MarshalOptionalJSON(b.TaxValuation)
+	if err != nil {
+		return gen.BillingInvoice{}, false, err
+	}
 	params := gen.CreateObservedInvoiceParams{
 		MerchantID: merchantID, ID: uuidutil.NewV7(), CustomerID: b.CustomerID, Origin: "subscription", Currency: b.Currency,
 		Subtotal: b.Total + discountTotal - b.TaxAmount, DiscountAmount: discountTotal,
 		TaxAmount: b.TaxAmount, TaxInclusiveAmount: b.TaxInclusiveAmount, TaxProvider: taxProvider,
+		TaxProviderKey: b.TaxProviderKey, TaxBehavior: tax.BehaviorStringPtr(b.TaxBehavior), TaxValuation: taxValRaw,
 		TaxCalculationID: b.TaxCalculationID, TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
 		Total: b.Total, Number: number, PspID: b.PSPID, CollectionOwner: b.Owner, SubscriptionBillKind: &b.Kind,
 		SubscriptionID: b.SubscriptionID, PeriodStartsAt: &b.PeriodStart, PeriodEndsAt: &b.PeriodEnd,
@@ -177,7 +182,6 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 			InvoiceID:        invoice.ID,
 			Position:         position,
 			InvoiceLineID:    invLineID,
-			TaxRateID:        tl.TaxRateID,
 			DisplayName:      tl.DisplayName,
 			Jurisdiction:     tl.Jurisdiction,
 			TaxType:          string(tl.TaxType),

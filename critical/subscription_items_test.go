@@ -112,25 +112,20 @@ func assertStatusErrorCode(t *testing.T, err error, wantStatus int, wantCode bil
 }
 
 func testEngineMultiItemRenewalDiscountTaxAndForecast(t *testing.T) {
+	// Owner decision (2026-12-06): built-in manual tax rates were retired;
+	// preserve the exact 10% US-NY exclusive sales-tax renewal/forecast
+	// invariant via the external TaxCalculator stub.
+	taxCalc := &mockExternalTaxCalculator{ratePPM: 100_000}
 	a, provider := newPaymentWorld(t, func(w *world) {
 		w.cfg.Merchants[0].Tax = &billing.TaxSettings{
-			Mode:           billing.TaxModeManual,
+			Mode:           billing.TaxModeExternal,
 			RequireAddress: true,
 		}
+		w.deps.TaxCalculator = taxCalc
 	})
 	aliceID, err := billing.ParseCustomerID(a.alice.ID)
 	require.NoError(t, err)
 
-	// Configure manual 10% US-NY exclusive sales tax and customer tax address.
-	_, err = a.alpha.TaxRates().Create(t.Context(), billing.CreateTaxRateParams{
-		DisplayName:  "NY 10% Tax",
-		Jurisdiction: ptr("US-NY"),
-		Country:      "US",
-		State:        ptr("NY"),
-		TaxType:      billing.TaxTypeSalesTax,
-		RatePPM:      100_000, // 10%
-	})
-	require.NoError(t, err)
 	_, err = a.alpha.Customers().Update(t.Context(), aliceID, billing.UpdateCustomerParams{
 		TaxAddress: catalog.Value(billing.TaxAddress{Country: "US", State: "NY", PostalCode: "10001"}),
 	})

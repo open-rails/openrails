@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db/gen"
 )
 
 func TestComputeExclusiveAndInclusiveTax(t *testing.T) {
@@ -42,43 +42,23 @@ func TestComputeExclusiveAndInclusiveTax(t *testing.T) {
 	require.Equal(t, int64(20_000_000), ComputeInclusiveTax(120_000_000, 200_000, usdStep))
 }
 
-func TestResolveManualRatesSpecificity(t *testing.T) {
-	strPtr := func(s string) *string { return &s }
-	usCountry := gen.BillingTaxRate{ID: uuid.New(), Country: "US", TaxType: "sales_tax", RatePpm: 50_000, Active: true}
-	usCA := gen.BillingTaxRate{ID: uuid.New(), Country: "US", State: strPtr("CA"), TaxType: "sales_tax", RatePpm: 72_500, Active: true}
-	usCA941 := gen.BillingTaxRate{ID: uuid.New(), Country: "US", State: strPtr("CA"), PostalCodePrefix: strPtr("941"), TaxType: "sales_tax", RatePpm: 86_250, Active: true}
-	usCA94105 := gen.BillingTaxRate{ID: uuid.New(), Country: "US", State: strPtr("CA"), PostalCodePrefix: strPtr("94105"), TaxType: "sales_tax", RatePpm: 88_750, Active: true}
-	usCAInactive := gen.BillingTaxRate{ID: uuid.New(), Country: "US", State: strPtr("CA"), PostalCodePrefix: strPtr("94105"), TaxType: "sales_tax", RatePpm: 99_000, Active: false}
-	caGST := gen.BillingTaxRate{ID: uuid.New(), Country: "CA", TaxType: "gst", RatePpm: 50_000, Active: true}
-	caQCQST := gen.BillingTaxRate{ID: uuid.New(), Country: "CA", State: strPtr("QC"), TaxType: "qst", RatePpm: 99_750, Active: true}
+// Owner decision (2026-12-06): Built-in manual tax rates were retired;
+// tax.mode="manual" must fail loudly rather than silently downgrading.
+func TestRetiredManualTaxModeFailsLoudly(t *testing.T) {
+	in := Input{
+		MerchantID: uuid.New(),
+		CustomerID: uuid.New(),
+		Currency:   "USD",
+		Address:    &billing.TaxAddress{Country: "US", State: "CA"},
+		Lines:      []LineInput{{Position: 0, TaxableAmount: 10_000_000}},
+	}
+	_, err := Calculate(context.Background(), nil, nil, billing.TaxSettings{Mode: billing.TaxMode("manual")}, nil, in)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "retired")
 
-	usCandidates := []gen.BillingTaxRate{usCountry, usCA, usCA941, usCA94105, usCAInactive}
-
-	// Longest postal prefix wins over shorter prefix, state, and country.
-	got := ResolveManualRates(usCandidates, billing.TaxAddress{Country: "US", State: "CA", PostalCode: "94105-1234"})
-	require.Len(t, got, 1)
-	require.Equal(t, usCA94105.ID, got[0].ID)
-
-	// Shorter postal prefix wins over state when 94105 does not match.
-	got = ResolveManualRates(usCandidates, billing.TaxAddress{Country: "US", State: "CA", PostalCode: "94107"})
-	require.Len(t, got, 1)
-	require.Equal(t, usCA941.ID, got[0].ID)
-
-	// State wins over country when no postal matches.
-	got = ResolveManualRates(usCandidates, billing.TaxAddress{Country: "US", State: "CA", PostalCode: "90210"})
-	require.Len(t, got, 1)
-	require.Equal(t, usCA.ID, got[0].ID)
-
-	// Country fallback when state does not match.
-	got = ResolveManualRates(usCandidates, billing.TaxAddress{Country: "US", State: "TX", PostalCode: "73301"})
-	require.Len(t, got, 1)
-	require.Equal(t, usCountry.ID, got[0].ID)
-
-	// Distinct tax types stack cleanly (Canada GST + Quebec QST).
-	got = ResolveManualRates([]gen.BillingTaxRate{caGST, caQCQST}, billing.TaxAddress{Country: "CA", State: "QC"})
-	require.Len(t, got, 2)
-	require.Equal(t, "gst", got[0].TaxType)
-	require.Equal(t, "qst", got[1].TaxType)
+	_, err = CalculateInTx(context.Background(), nil, nil, billing.TaxSettings{Mode: billing.TaxMode("manual")}, in)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "retired")
 }
 
 func TestProRataTaxReversalsZeroPennyDrift(t *testing.T) {
@@ -179,6 +159,84 @@ func TestCalculateModeNoneZeroOverheadAndExternalFallback(t *testing.T) {
 	require.Empty(t, calc.Lines)
 }
 
+func TestCalculateExternalSOLValuationBridgeAndContractFields(t *testing.T) {
+	now := time.Date(2026, 12, 6, 15, 30, 0, 0, time.UTC)
+	var captured billing.TaxCalculationRequest
+	calc := stubCalculator{calcFn: func(_ context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
+		captured = req
+		p0 := 0
+		return billing.TaxCalculationResult{
+			ProviderKey:        "primary-tax",
+			CalculationID:      "sol_calc_1",
+			TaxAmount:          "18.05",
+			TaxInclusiveAmount: "0",
+			Lines: []billing.TaxCalculatedLine{{
+				LinePosition:     &p0,
+				DisplayName:      "NY Sales Tax",
+				Jurisdiction:     "US-NY",
+				TaxType:          billing.TaxTypeSalesTax,
+				RatePPM:          100_000,
+				Inclusive:        false,
+				TaxableAmount:    "180.50",
+				TaxAmount:        "18.05",
+				TaxabilityReason: billing.TaxabilityStandard,
+			}},
+		}, nil
+	}}
+
+	res, err := Calculate(context.Background(), nil, nil, billing.TaxSettings{
+		Mode:            billing.TaxModeExternal,
+		DefaultBehavior: billing.TaxBehaviorExclusive,
+		FallbackOnError: billing.TaxFallbackFailClosed,
+	}, calc, Input{
+		MerchantID:    uuid.New(),
+		CustomerID:    uuid.New(),
+		Currency:      "SOL",
+		CalculatedAt:  now,
+		CustomerIP:    "203.0.113.42",
+		CustomerName:  "Alice Example",
+		CustomerEmail: "alice@example.com",
+		Valuator: staticValuator{quote: ValuationQuote{
+			Symbol: "SOL",
+			USD:    180.50,
+			Source: "pyth",
+			FeedID: "feed_sol_usd",
+		}},
+		Address: &billing.TaxAddress{Country: "US", State: "NY", PostalCode: "10001", Line1: "1 Main St", Line2: "Suite 4B"},
+		Lines: []LineInput{{
+			Position:      0,
+			ProductID:     uuid.New(),
+			ProductKey:    "pro-plan",
+			Description:   "Pro Plan",
+			Quantity:      1,
+			TaxableAmount: 1_000_000_000, // 1.0 SOL
+		}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, catalog.Currency("USD"), captured.Currency)
+	require.Equal(t, catalog.Currency("SOL"), captured.SettlementCurrency)
+	require.True(t, now.Equal(captured.CalculatedAt))
+	require.Equal(t, "203.0.113.42", captured.CustomerIP)
+	require.Equal(t, "Alice Example", captured.CustomerName)
+	require.Equal(t, "alice@example.com", captured.CustomerEmail)
+	require.Equal(t, "Suite 4B", captured.Address.Line2)
+	require.Equal(t, "pro-plan", captured.Lines[0].ProductKey)
+	require.Equal(t, catalog.Decimal("180.5"), captured.Lines[0].Amount)
+	require.NotNil(t, captured.Valuation)
+	require.Equal(t, catalog.Decimal("180.5"), captured.Valuation.Rate)
+
+	require.NotNil(t, res.ProviderKey)
+	require.Equal(t, "primary-tax", *res.ProviderKey)
+	require.NotNil(t, res.Behavior)
+	require.Equal(t, billing.TaxBehaviorExclusive, *res.Behavior)
+	require.NotNil(t, res.Valuation)
+	// $18.05 / $180.50 = 0.1 SOL = 100_000_000 lamports exact.
+	require.Equal(t, int64(100_000_000), res.TaxAmount)
+	require.Equal(t, int64(100_000_000), res.LineTaxAmounts[0])
+	require.Equal(t, int64(1_000_000_000), res.Lines[0].TaxableAmount)
+	require.Equal(t, int64(100_000_000), res.Lines[0].TaxAmount)
+}
+
 func TestStackedInclusiveTaxAndExternalValidation(t *testing.T) {
 	// H3: 5% GST + 7% PST stacked inclusive on $112.00 -> $5.00 + $7.00 = $12.00 exact.
 	step := MinorUnitStep("CAD")
@@ -216,4 +274,42 @@ func TestStackedInclusiveTaxAndExternalValidation(t *testing.T) {
 	expands := strings.Repeat("a", 30) + "\u0240"
 	_, err = NormalizeAddress(&billing.TaxAddress{Country: "US", State: expands}, "tax_address")
 	require.Error(t, err)
+
+	// Line2 normalization preserves valid text and rejects oversized text.
+	norm, err := NormalizeAddress(&billing.TaxAddress{Country: "us", State: "ca", Line1: "123 Main", Line2: "  Apt 5  "}, "tax_address")
+	require.NoError(t, err)
+	require.Equal(t, "Apt 5", norm.Line2)
+}
+
+func TestFallbackZeroClearsValuation(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	pub := now.Add(-5 * time.Second)
+	failing := stubCalculator{
+		calcFn: func(_ context.Context, _ billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
+			return billing.TaxCalculationResult{}, errors.New("provider unavailable")
+		},
+	}
+	res, err := Calculate(context.Background(), nil, nil, billing.TaxSettings{
+		Mode:            billing.TaxModeExternal,
+		FallbackOnError: billing.TaxFallbackZero,
+	}, failing, Input{
+		MerchantID:   uuid.New(),
+		CustomerID:   uuid.New(),
+		Currency:     "SOL",
+		CalculatedAt: now,
+		Valuator: staticValuator{
+			quote: ValuationQuote{Symbol: "SOL", USD: 180.5, Source: "pyth", PublishedAt: &pub},
+		},
+		Address: &billing.TaxAddress{Country: "US", State: "NY"},
+		Lines: []LineInput{{
+			Position:      0,
+			ProductID:     uuid.New(),
+			Description:   "SOL Plan",
+			Quantity:      1,
+			TaxableAmount: 1_000_000_000,
+		}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(0), res.TaxAmount)
+	require.Nil(t, res.Valuation, "fallback_on_error=zero must clear tax_valuation")
 }

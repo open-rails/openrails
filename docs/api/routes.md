@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (289), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (287), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -228,10 +228,8 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 
 | Method | Path | Tier | Permission | Request | Response | Notes |
 |---|---|---|---|---|---|---|
-| POST | `/v1/tax-rates` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreateTaxRateParams` | 201 `TaxRate` |  |
-| GET | `/v1/tax-rates` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<TaxRate>` |  |
-| GET | `/v1/tax-rates/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `TaxRate` |  |
-| PATCH | `/v1/tax-rates/{id}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `UpdateTaxRateParams` | 200 `TaxRate` |  |
+| GET | `/v1/tax-providers` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<TaxProviderConfig>` |  |
+| PUT | `/v1/tax-providers/{key}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetTaxProviderParams` | 200 `TaxProviderConfig` | when `merchant_config_edits` |
 | POST | `/v1/shipping-rates` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreateShippingRateParams` | 201 `ShippingRate` |  |
 | GET | `/v1/shipping-rates` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<ShippingRate>` |  |
 | GET | `/v1/shipping-rates/{id}` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ShippingRate` |  |

@@ -78,10 +78,15 @@ func (w *TaxCommitWorker) Work(ctx context.Context, job *river.Job[jobargs.TaxCo
 	now := timeutil.FirstClock(w.Clock).Now().UTC()
 
 	var (
-		inv      gen.BillingInvoice
-		taxLines []gen.BillingInvoiceTaxLine
-		readonly bool
-		missing  bool
+		inv       gen.BillingInvoice
+		invLines  []gen.BillingInvoiceLine
+		taxLines  []gen.BillingInvoiceTaxLine
+		prodInfo  = map[uuid.UUID]taxProductMeta{}
+		priceRefs = map[uuid.UUID]billing.PriceID{}
+		custName  string
+		custEmail string
+		readonly  bool
+		missing   bool
 	)
 	if err := w.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := w.DB.Gen(ctx)
@@ -111,6 +116,42 @@ func (w *TaxCommitWorker) Work(ctx context.Context, job *river.Job[jobargs.TaxCo
 			return err
 		}
 		taxLines = lines
+		ilines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: mid.UUID(), InvoiceIds: []uuid.UUID{inv.ID}})
+		if err != nil {
+			return err
+		}
+		invLines = ilines
+		var priceIDs []uuid.UUID
+		for _, il := range invLines {
+			if il.ProductID != nil {
+				if _, seen := prodInfo[*il.ProductID]; !seen {
+					if prod, perr := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: mid.UUID(), ID: *il.ProductID}); perr == nil {
+						meta := taxProductMeta{key: prod.Key}
+						if prod.TaxCode != nil {
+							meta.taxCode = *prod.TaxCode
+						}
+						prodInfo[*il.ProductID] = meta
+					} else if !errors.Is(perr, pgx.ErrNoRows) {
+						return perr
+					}
+				}
+			}
+			if il.PriceID != nil {
+				priceIDs = append(priceIDs, *il.PriceID)
+			}
+		}
+		if len(priceIDs) > 0 {
+			refs, rerr := q.ListPriceReferences(ctx, gen.ListPriceReferencesParams{MerchantID: mid.UUID(), Ids: priceIDs})
+			if rerr != nil {
+				return rerr
+			}
+			for _, ref := range refs {
+				if pid, perr := billing.ParsePriceID(ref.PublicID); perr == nil {
+					priceRefs[ref.ID] = pid
+				}
+			}
+		}
+		custName, custEmail = tax.LoadCustomerContact(ctx, q, mid.UUID(), inv.CustomerID)
 		return nil
 	}); err != nil {
 		return err
@@ -129,37 +170,115 @@ func (w *TaxCommitWorker) Work(ctx context.Context, job *river.Job[jobargs.TaxCo
 		return errors.New("tax commit: external TaxCalculator is not wired")
 	}
 
-	money := moneyutil.Wire{}
-	wireLines := tax.WireInvoiceTaxLines(&money, inv.Currency, taxLines)
+	valuation := tax.ParseStoredValuation(inv.TaxValuation)
+	formatter := newTaxMoneyFormatter(inv.Currency, valuation)
+	wireLines := make([]billing.TaxLine, 0, len(taxLines))
+	for _, r := range taxLines {
+		id := billing.InvoiceTaxLineID(r.ID)
+		var ilID *billing.InvoiceLineID
+		if r.InvoiceLineID != nil {
+			v := billing.InvoiceLineID(*r.InvoiceLineID)
+			ilID = &v
+		}
+		wireLines = append(wireLines, billing.TaxLine{
+			ID:               &id,
+			Position:         int(r.Position),
+			InvoiceLineID:    ilID,
+			DisplayName:      r.DisplayName,
+			Jurisdiction:     r.Jurisdiction,
+			TaxType:          billing.TaxType(r.TaxType),
+			RatePPM:          int(r.RatePpm),
+			Inclusive:        r.Inclusive,
+			TaxableAmount:    formatter.amount(r.TaxableAmount),
+			TaxAmount:        formatter.amount(r.TaxAmount),
+			TaxabilityReason: billing.TaxabilityReason(r.TaxabilityReason),
+			ProviderRef:      r.ProviderRef,
+		})
+	}
+	commitLines := make([]billing.TaxCommitLine, 0, len(invLines))
+	for _, il := range invLines {
+		qty := 1
+		if il.Quantity != nil && *il.Quantity > 0 {
+			qty = int(*il.Quantity)
+		}
+		taxable := max(il.Amount-il.DiscountAmount, 0)
+		cl := billing.TaxCommitLine{
+			Position:           int(il.Position),
+			InvoiceLineID:      billing.InvoiceLineID(il.ID),
+			Description:        il.Description,
+			Quantity:           qty,
+			Subtotal:           formatter.amount(il.Amount),
+			DiscountAmount:     formatter.amount(il.DiscountAmount),
+			TaxableAmount:      formatter.amount(taxable),
+			TaxAmount:          formatter.amount(il.TaxAmount),
+			TaxInclusiveAmount: formatter.amount(il.TaxInclusiveAmount),
+		}
+		if il.ProductID != nil {
+			pid := billing.ProductID(*il.ProductID)
+			cl.ProductID = &pid
+			if meta, ok := prodInfo[*il.ProductID]; ok {
+				cl.ProductKey = meta.key
+				cl.TaxCode = meta.taxCode
+			}
+		}
+		if il.PriceID != nil {
+			if ref, ok := priceRefs[*il.PriceID]; ok {
+				refCopy := ref
+				cl.PriceID = &refCopy
+			}
+		}
+		commitLines = append(commitLines, cl)
+	}
 	committedAt := now
 	if inv.FinalizedAt != nil {
 		committedAt = inv.FinalizedAt.UTC()
+	}
+	subAmt := formatter.native(inv.Subtotal)
+	discAmt := formatter.native(inv.DiscountAmount)
+	shipAmt := formatter.native(inv.ShippingAmount)
+	taxAmt := formatter.native(inv.TaxAmount)
+	inclAmt := formatter.native(inv.TaxInclusiveAmount)
+	totalAmt := formatter.native(inv.Total)
+	// When converting non-fiat settlement units (e.g. SOL) to USD, keep the
+	// committed header total arithmetically consistent with its converted
+	// components so independent half-even rounding never introduces $0.01 drift.
+	if valuation != nil && formatter.err == nil {
+		totalAmt = max(subAmt-discAmt+shipAmt+taxAmt, 0)
 	}
 	req := billing.TaxCommitRequest{
 		MerchantID:         mid,
 		InvoiceID:          billing.InvoiceID(inv.ID),
 		InvoiceNumber:      *inv.Number,
 		CustomerID:         billing.CustomerID(inv.CustomerID),
-		Currency:           catalog.Currency(inv.Currency),
-		Subtotal:           money.Amount(inv.Subtotal, inv.Currency),
-		DiscountAmount:     money.Amount(inv.DiscountAmount, inv.Currency),
-		TaxAmount:          money.Amount(inv.TaxAmount, inv.Currency),
-		TaxInclusiveAmount: money.Amount(inv.TaxInclusiveAmount, inv.Currency),
-		Total:              money.Amount(inv.Total, inv.Currency),
+		CustomerName:       custName,
+		CustomerEmail:      custEmail,
+		Behavior:           invoiceTaxBehavior(inv),
+		Currency:           catalog.Currency(formatter.reportCurrency),
+		SettlementCurrency: catalog.Currency(inv.Currency),
+		Valuation:          valuation,
+		Subtotal:           formatter.formatNative(subAmt),
+		DiscountAmount:     formatter.formatNative(discAmt),
+		TaxAmount:          formatter.formatNative(taxAmt),
+		TaxInclusiveAmount: formatter.formatNative(inclAmt),
+		Total:              formatter.formatNative(totalAmt),
 		Address:            tax.ParseStoredAddress(inv.TaxAddress),
 		CustomerTaxID:      tax.ParseStoredTaxID(inv.CustomerTaxID),
 		TaxExempt:          billing.TaxExempt(inv.TaxExempt),
+		Lines:              commitLines,
 		TaxLines:           wireLines,
 		CommittedAt:        committedAt,
 	}
+	if inv.TaxProviderKey != nil {
+		req.ProviderKey = *inv.TaxProviderKey
+	}
 	if inv.ShippingAmount > 0 {
-		req.ShippingAmount = money.Amount(inv.ShippingAmount, inv.Currency)
+		req.ShippingAmount = formatter.formatNative(shipAmt)
 	}
 	if inv.TaxCalculationID != nil {
 		req.CalculationID = *inv.TaxCalculationID
 	}
-	if money.Err != nil {
-		return river.JobCancel(fmt.Errorf("tax commit: format money: %w", money.Err))
+	if formatter.err != nil {
+		return river.JobCancel(fmt.Errorf("tax commit: format money: %w", formatter.err))
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, taxExternalJobTimeout)
@@ -216,10 +335,80 @@ type TaxReverseWorker struct {
 	Log        *slog.Logger
 }
 
+type taxProductMeta struct {
+	key     string
+	taxCode string
+}
+
+type taxMoneyFormatter struct {
+	sourceCurrency string
+	reportCurrency string
+	valuation      *billing.TaxValuation
+	wire           moneyutil.Wire
+	err            error
+}
+
+func newTaxMoneyFormatter(sourceCurrency string, val *billing.TaxValuation) *taxMoneyFormatter {
+	report := sourceCurrency
+	if val != nil && strings.TrimSpace(string(val.TargetCurrency)) != "" {
+		report = string(val.TargetCurrency)
+	}
+	return &taxMoneyFormatter{
+		sourceCurrency: sourceCurrency,
+		reportCurrency: report,
+		valuation:      val,
+	}
+}
+
+func (f *taxMoneyFormatter) native(amt int64) int64 {
+	if f.err != nil {
+		return 0
+	}
+	if f.valuation != nil {
+		converted, err := tax.ConvertNativeToUSD(amt, f.sourceCurrency, f.valuation)
+		if err != nil {
+			f.err = err
+			return 0
+		}
+		return converted
+	}
+	return amt
+}
+
+func (f *taxMoneyFormatter) formatNative(amt int64) catalog.Decimal {
+	if f.err != nil {
+		return "0"
+	}
+	d := f.wire.Amount(amt, f.reportCurrency)
+	if f.wire.Err != nil && f.err == nil {
+		f.err = f.wire.Err
+	}
+	return d
+}
+
+func (f *taxMoneyFormatter) amount(native int64) catalog.Decimal {
+	return f.formatNative(f.native(native))
+}
+
+func invoiceTaxBehavior(inv gen.BillingInvoice) billing.TaxBehavior {
+	if inv.TaxBehavior != nil {
+		if b := billing.TaxBehavior(*inv.TaxBehavior); b.Valid() {
+			return b
+		}
+	}
+	if inv.TaxInclusiveAmount > 0 && inv.TaxAmount == 0 {
+		return billing.TaxBehaviorInclusive
+	}
+	return billing.TaxBehaviorExclusive
+}
+
 type taxReverseLoadResult struct {
 	inv        gen.BillingInvoice
+	invLines   []gen.BillingInvoiceLine
 	cn         *gen.BillingCreditNote
+	cnLines    []gen.BillingCreditNoteLine
 	pmt        *gen.BillingPayment
+	prodInfo   map[uuid.UUID]taxProductMeta
 	voidInv    bool
 	readonly   bool
 	missing    bool
@@ -228,7 +417,7 @@ type taxReverseLoadResult struct {
 }
 
 func (w *TaxReverseWorker) loadReverseTarget(ctx context.Context, mid billing.MerchantID, args jobargs.TaxReverseArgs) (taxReverseLoadResult, error) {
-	var res taxReverseLoadResult
+	res := taxReverseLoadResult{prodInfo: map[uuid.UUID]taxProductMeta{}}
 	err := w.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := w.DB.Gen(ctx)
 		ro, err := readOnlyWrites(ctx, q, mid.UUID())
@@ -261,13 +450,38 @@ func (w *TaxReverseWorker) loadReverseTarget(ctx context.Context, mid billing.Me
 			res.waitCommit = true
 			return nil
 		}
+		loadInvoiceLinesAndProducts := func() error {
+			ilines, err := q.ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: mid.UUID(), InvoiceIds: []uuid.UUID{res.inv.ID}})
+			if err != nil {
+				return err
+			}
+			res.invLines = ilines
+			for _, il := range ilines {
+				if il.ProductID == nil {
+					continue
+				}
+				if _, seen := res.prodInfo[*il.ProductID]; seen {
+					continue
+				}
+				if prod, perr := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: mid.UUID(), ID: *il.ProductID}); perr == nil {
+					meta := taxProductMeta{key: prod.Key}
+					if prod.TaxCode != nil {
+						meta.taxCode = *prod.TaxCode
+					}
+					res.prodInfo[*il.ProductID] = meta
+				} else if !errors.Is(perr, pgx.ErrNoRows) {
+					return perr
+				}
+			}
+			return nil
+		}
 		if args.InvoiceVoid {
 			if res.inv.Status != string(billing.InvoiceVoid) || res.inv.ExternalTaxVoidReversalID != nil {
 				res.alreadySet = true
 				return nil
 			}
 			res.voidInv = true
-			return nil
+			return loadInvoiceLinesAndProducts()
 		}
 		if args.CreditNoteID != nil {
 			c, err := q.GetCreditNote(ctx, gen.GetCreditNoteParams{MerchantID: mid.UUID(), ID: *args.CreditNoteID})
@@ -283,7 +497,12 @@ func (w *TaxReverseWorker) loadReverseTarget(ctx context.Context, mid billing.Me
 				return nil
 			}
 			res.cn = &c
-			return nil
+			cnLines, err := q.ListCreditNoteLines(ctx, gen.ListCreditNoteLinesParams{MerchantID: mid.UUID(), CreditNoteIds: []uuid.UUID{c.ID}})
+			if err != nil {
+				return err
+			}
+			res.cnLines = cnLines
+			return loadInvoiceLinesAndProducts()
 		}
 		p, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid.UUID(), ID: *args.PaymentID})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -298,7 +517,7 @@ func (w *TaxReverseWorker) loadReverseTarget(ctx context.Context, mid billing.Me
 			return nil
 		}
 		res.pmt = &p
-		return nil
+		return loadInvoiceLinesAndProducts()
 	})
 	return res, err
 }
@@ -367,34 +586,141 @@ func (w *TaxReverseWorker) Work(ctx context.Context, job *river.Job[jobargs.TaxR
 
 	inv, cn, pmt, voidInv := loaded.inv, loaded.cn, loaded.pmt, loaded.voidInv
 
-	money := moneyutil.Wire{}
+	valuation := tax.ParseStoredValuation(inv.TaxValuation)
+	formatter := newTaxMoneyFormatter(inv.Currency, valuation)
+	origDate := inv.CreatedAt.UTC()
+	if inv.FinalizedAt != nil {
+		origDate = inv.FinalizedAt.UTC()
+	}
 	req := billing.TaxReversalRequest{
 		MerchantID:            mid,
 		InvoiceID:             billing.InvoiceID(inv.ID),
+		CustomerID:            billing.CustomerID(inv.CustomerID),
+		Behavior:              invoiceTaxBehavior(inv),
 		ExternalTransactionID: *inv.ExternalTaxTransactionID,
-		Currency:              catalog.Currency(inv.Currency),
+		Currency:              catalog.Currency(formatter.reportCurrency),
+		SettlementCurrency:    catalog.Currency(inv.Currency),
+		Valuation:             valuation,
+		OriginalInvoiceDate:   origDate,
+		OriginalTotal:         formatter.amount(inv.Total),
+		OriginalTaxAmount:     formatter.amount(inv.TaxAmount + inv.TaxInclusiveAmount),
+		Address:               tax.ParseStoredAddress(inv.TaxAddress),
+		CustomerTaxID:         tax.ParseStoredTaxID(inv.CustomerTaxID),
+		TaxExempt:             billing.TaxExempt(inv.TaxExempt),
 		ReversedAt:            now,
 	}
+	if inv.Number != nil {
+		req.InvoiceNumber = *inv.Number
+	}
+	if inv.TaxProviderKey != nil {
+		req.ProviderKey = *inv.TaxProviderKey
+	}
+
+	invLineByID := make(map[uuid.UUID]gen.BillingInvoiceLine, len(loaded.invLines))
+	for _, il := range loaded.invLines {
+		invLineByID[il.ID] = il
+	}
+
 	if voidInv {
+		req.IsVoid = true
+		req.IsFull = true
 		if inv.Number != nil {
 			req.Reference = fmt.Sprintf("void:%d", *inv.Number)
 		} else {
 			req.Reference = "void:" + inv.ID.String()
 		}
 		req.Reason = "invoice_void"
-		req.Amount = money.Amount(inv.Total, inv.Currency)
-		req.TaxAmount = money.Amount(inv.TaxAmount+inv.TaxInclusiveAmount, inv.Currency)
+		// Include shipping on void reversals so Subtotal + TaxAmount == Amount
+		// holds when the voided invoice carried a shipping charge.
+		voidSub := formatter.native(max(inv.Subtotal-inv.DiscountAmount, 0)) + formatter.native(inv.ShippingAmount)
+		voidTax := formatter.native(inv.TaxAmount)
+		voidIncl := formatter.native(inv.TaxInclusiveAmount)
+		voidTotal := formatter.native(inv.Total)
+		if valuation != nil && formatter.err == nil {
+			voidTotal = max(voidSub+voidTax, 0)
+		}
+		req.Subtotal = formatter.formatNative(voidSub)
+		req.Amount = formatter.formatNative(voidTotal)
+		req.TaxAmount = formatter.formatNative(voidTax)
+		req.TaxInclusiveAmount = formatter.formatNative(voidIncl)
 		if inv.VoidedAt != nil {
 			req.ReversedAt = inv.VoidedAt.UTC()
+		}
+		req.Lines = make([]billing.TaxReversalLine, 0, len(loaded.invLines)+1)
+		for _, il := range loaded.invLines {
+			qty := 1
+			if il.Quantity != nil && *il.Quantity > 0 {
+				qty = int(*il.Quantity)
+			}
+			ilID := billing.InvoiceLineID(il.ID)
+			rl := billing.TaxReversalLine{
+				Position:           int(il.Position),
+				InvoiceLineID:      &ilID,
+				Description:        il.Description,
+				Quantity:           qty,
+				Subtotal:           formatter.amount(max(il.Amount-il.DiscountAmount, 0)),
+				TaxAmount:          formatter.amount(il.TaxAmount),
+				TaxInclusiveAmount: formatter.amount(il.TaxInclusiveAmount),
+			}
+			if il.ProductID != nil {
+				pid := billing.ProductID(*il.ProductID)
+				rl.ProductID = &pid
+				if meta, ok := loaded.prodInfo[*il.ProductID]; ok {
+					rl.ProductKey = meta.key
+					rl.TaxCode = meta.taxCode
+				}
+			}
+			req.Lines = append(req.Lines, rl)
+		}
+		if inv.ShippingAmount > 0 {
+			req.Lines = append(req.Lines, billing.TaxReversalLine{
+				Position:           len(req.Lines),
+				Description:        "Shipping",
+				Quantity:           1,
+				Subtotal:           formatter.amount(inv.ShippingAmount),
+				TaxAmount:          "0",
+				TaxInclusiveAmount: "0",
+			})
 		}
 	} else if cn != nil {
 		id := billing.CreditNoteID(cn.ID)
 		req.CreditNoteID = &id
 		req.Reference = cn.Number
 		req.Reason = cn.Reason
-		req.Amount = money.Amount(cn.Total, inv.Currency)
-		req.TaxAmount = money.Amount(cn.TaxAmount+cn.TaxInclusiveAmount, inv.Currency)
+		req.IsFull = cn.Total >= inv.Total && (cn.TaxAmount+cn.TaxInclusiveAmount) >= (inv.TaxAmount+inv.TaxInclusiveAmount)
+		req.Subtotal = formatter.amount(cn.Subtotal)
+		req.Amount = formatter.amount(cn.Total)
+		req.TaxAmount = formatter.amount(cn.TaxAmount)
+		req.TaxInclusiveAmount = formatter.amount(cn.TaxInclusiveAmount)
 		req.ReversedAt = cn.IssuedAt.UTC()
+		req.Lines = make([]billing.TaxReversalLine, 0, len(loaded.cnLines))
+		for _, cl := range loaded.cnLines {
+			qty := 1
+			if cl.Quantity != nil && *cl.Quantity > 0 {
+				qty = int(*cl.Quantity)
+			}
+			rl := billing.TaxReversalLine{
+				Position:           int(cl.Position),
+				Description:        cl.Description,
+				Quantity:           qty,
+				Subtotal:           formatter.amount(cl.Amount),
+				TaxAmount:          formatter.amount(cl.TaxAmount),
+				TaxInclusiveAmount: formatter.amount(cl.TaxInclusiveAmount),
+			}
+			if cl.InvoiceLineID != nil {
+				ilID := billing.InvoiceLineID(*cl.InvoiceLineID)
+				rl.InvoiceLineID = &ilID
+				if il, ok := invLineByID[*cl.InvoiceLineID]; ok && il.ProductID != nil {
+					pid := billing.ProductID(*il.ProductID)
+					rl.ProductID = &pid
+					if meta, ok := loaded.prodInfo[*il.ProductID]; ok {
+						rl.ProductKey = meta.key
+						rl.TaxCode = meta.taxCode
+					}
+				}
+			}
+			req.Lines = append(req.Lines, rl)
+		}
 	} else if pmt != nil {
 		id := billing.PaymentID(pmt.ID)
 		req.PaymentID = &id
@@ -402,20 +728,26 @@ func (w *TaxReverseWorker) Work(ctx context.Context, job *river.Job[jobargs.TaxR
 		if pmt.RefundReason != nil {
 			req.Reason = *pmt.RefundReason
 		}
-		gross := -pmt.Amount
-		if gross < 0 {
-			gross = 0
-		}
+		gross := max(-pmt.Amount, 0)
 		var taxAmt int64
 		if pmt.TaxReversedAmount != nil {
 			taxAmt = *pmt.TaxReversedAmount
 		}
-		req.Amount = money.Amount(gross, inv.Currency)
-		req.TaxAmount = money.Amount(taxAmt, inv.Currency)
+		req.IsFull = gross >= inv.Total
+		req.Amount = formatter.amount(gross)
+		if inv.TaxInclusiveAmount > 0 && inv.TaxAmount == 0 {
+			req.Subtotal = formatter.amount(gross)
+			req.TaxAmount = formatter.amount(0)
+			req.TaxInclusiveAmount = formatter.amount(taxAmt)
+		} else {
+			req.Subtotal = formatter.amount(max(gross-taxAmt, 0))
+			req.TaxAmount = formatter.amount(taxAmt)
+			req.TaxInclusiveAmount = formatter.amount(0)
+		}
 		req.ReversedAt = pmt.OccurredAt.UTC()
 	}
-	if money.Err != nil {
-		return river.JobCancel(fmt.Errorf("tax reverse: format money: %w", money.Err))
+	if formatter.err != nil {
+		return river.JobCancel(fmt.Errorf("tax reverse: format money: %w", formatter.err))
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, taxExternalJobTimeout)

@@ -21,8 +21,11 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/embedded"
+	internalconfig "github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
+	"github.com/open-rails/openrails/internal/taxproviders"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
+	"gopkg.in/yaml.v3"
 )
 
 var update = flag.Bool("update", false, "rewrite .env.example and config/merchant.example.yaml")
@@ -255,10 +258,11 @@ type yamlWriter struct {
 }
 
 var (
-	pspsType       = reflect.TypeFor[billing.PSPs]()
-	custodiansType = reflect.TypeFor[billing.CardVaults]()
-	decimalType    = reflect.TypeFor[catalog.Decimal]()
-	textUnmarshal  = reflect.TypeFor[encoding.TextUnmarshaler]()
+	pspsType         = reflect.TypeFor[billing.PSPs]()
+	custodiansType   = reflect.TypeFor[billing.CardVaults]()
+	taxProvidersType = reflect.TypeFor[billing.TaxProviders]()
+	decimalType      = reflect.TypeFor[catalog.Decimal]()
+	textUnmarshal    = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
 // key is a field's document key: its yaml tag, else its json tag.
@@ -363,6 +367,9 @@ func (w *yamlWriter) value(name, doc string, t reflect.Type, depth int, seen map
 	case t == custodiansType:
 		w.line(depth, name+":", doc)
 		w.custodians(depth + 1)
+	case t == taxProvidersType:
+		w.line(depth, name+":", doc)
+		w.taxProviders(depth + 1)
 	case scalar(t):
 		w.line(depth, name+": "+zero(t), doc)
 	case t.Kind() == reflect.Struct:
@@ -503,6 +510,85 @@ func (w *yamlWriter) custodians(depth int) {
 			default:
 				w.line(depth+1, name+": "+zero(f.Type), doc)
 			}
+		}
+	}
+}
+
+// taxProviders writes one flat tax provider document of each registered kind,
+// keyed by the kind, matching config.DecodeTaxProviderDocument.
+func (w *yamlWriter) taxProviders(depth int) {
+	t := reflect.TypeFor[billing.TaxProviderDeclaration]()
+	for _, desc := range taxproviders.AllDescriptors() {
+		w.line(depth, desc.Kind+":", "")
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			name, _ := key(f)
+			doc := w.d.of(t, f.Name)
+			switch name {
+			case "kind":
+				w.line(depth+1, "kind: "+desc.Kind, doc)
+			case "settings":
+				for _, s := range desc.Settings {
+					value := `""`
+					switch s.Kind {
+					case taxproviders.ValueBool:
+						value = "false"
+					case taxproviders.ValueInt:
+						value = "0"
+					}
+					note := ""
+					if s.Required {
+						note = "Required."
+					}
+					w.line(depth+1, s.Name+": "+value, note)
+				}
+			case "secrets":
+				w.line(depth+1, "secrets:", doc)
+				for _, s := range desc.Secrets {
+					note := ""
+					if s.Required {
+						note = "Required."
+					}
+					w.line(depth+2, s.Name+": \"\"", note)
+				}
+			default:
+				w.line(depth+1, name+": "+zero(f.Type), doc)
+			}
+		}
+	}
+}
+
+// TestMerchantExampleTaxProvidersDecode checks that every tax_providers entry
+// in the generated merchant.example.yaml passes DecodeTaxProviderDocument.
+func TestMerchantExampleTaxProvidersDecode(t *testing.T) {
+	settings, err := hostconfig.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := loadDocs(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := merchantExample(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		TaxProviders map[string]map[string]any `yaml:"tax_providers"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal merchant.example.yaml: %v", err)
+	}
+	if len(doc.TaxProviders) == 0 {
+		t.Fatal("expected at least one tax_providers example entry")
+	}
+	for k, fields := range doc.TaxProviders {
+		parsed, err := internalconfig.DecodeTaxProviderDocument(fields)
+		if err != nil {
+			t.Fatalf("tax_providers.%s failed DecodeTaxProviderDocument: %v", k, err)
+		}
+		if parsed.Kind != k {
+			t.Fatalf("tax_providers.%s decoded kind=%q, want %q", k, parsed.Kind, k)
 		}
 	}
 }

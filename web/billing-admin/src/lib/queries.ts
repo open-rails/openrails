@@ -18,7 +18,6 @@ import type {
   DiscountFilters,
 } from "#orba/lib/api/discount-endpoints"
 import type { CreditNoteFilters } from "#orba/lib/api/credit-note-endpoints"
-import type { TaxRateFilters } from "#orba/lib/api/tax-rate-endpoints"
 import {
   type MetricsPage,
   type QueryMetricsParams,
@@ -73,7 +72,7 @@ const buildQueryKeys = (root: () => MerchantRoot) => ({
   creditNotes: () => [...root(), "credit-notes"] as const,
   invoices: () => [...root(), "invoices"] as const,
   settings: () => [...root(), "settings"] as const,
-  taxRates: () => [...root(), "settings", "tax-rates"] as const,
+  taxProviders: () => [...root(), "settings", "tax-providers"] as const,
   ops: () => [...root(), "ops"] as const,
   dashboard: () => [...root(), "dashboard"] as const,
   notifications: () => [...root(), "notifications"] as const,
@@ -139,7 +138,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listDiscountCodes,
     listCreditNotes,
     getCreditNote,
-    listTaxRates,
+    listTaxProviders,
   } = api
   // A page's metrics reads asked together go in one batch.
   const metricsBatcher = createMetricsBatcher((params, answer) =>
@@ -815,13 +814,11 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         enabled: Boolean(id),
         meta: { errorAction: "Load credit note" },
       }),
-    taxRates: (filters: TaxRateFilters, limit: number, cursor?: string) =>
+    taxProviders: () =>
       queryOptions({
-        queryKey: [...queryKeys.taxRates(), "list", filters, limit, cursor],
-        queryFn: ({ signal }) =>
-          listTaxRates(filters, { limit, cursor: cursor || undefined }, signal),
-        placeholderData: keepPreviousData,
-        meta: { errorAction: "Load tax rates" },
+        queryKey: [...queryKeys.taxProviders(), "list"],
+        queryFn: ({ signal }) => listTaxProviders(signal),
+        meta: { errorAction: "Load tax providers" },
       }),
   }
   return { queryKeys, merchantQueryKeys, adminQueries }

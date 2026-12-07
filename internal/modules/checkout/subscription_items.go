@@ -282,16 +282,22 @@ func (s *Collector) computeItemAdjustmentTax(ctx context.Context, sub *models.Su
 			return nil, err
 		}
 	}
+	custName, custEmail := tax.LoadCustomerContact(ctx, q, sub.MerchantID, sub.CustomerID)
 	taxInput := tax.Input{
 		MerchantID:    sub.MerchantID,
 		CustomerID:    sub.CustomerID,
 		Currency:      price.Currency,
+		CustomerIP:    tax.CustomerIPFromContext(ctx),
+		CustomerName:  custName,
+		CustomerEmail: custEmail,
+		Valuator:      tax.ValuatorFrom(s.deps.db.TaxValuator()),
 		Address:       custAddr,
 		CustomerTaxID: custTaxID,
 		TaxExempt:     exempt,
 		Lines: []tax.LineInput{{
 			Position:      0,
 			ProductID:     product.ID,
+			ProductKey:    product.Key,
 			PriceID:       price.PublicID,
 			TaxCode:       models.DerefStr(product.TaxCode),
 			Description:   product.DisplayName,
@@ -792,6 +798,9 @@ func (s *Collector) AddSubscriptionItem(ctx context.Context, req SubscriptionIte
 	}
 	if taxCalc != nil {
 		mut.TaxProvider = taxCalc.Provider
+		mut.TaxProviderKey = taxCalc.ProviderKey
+		mut.TaxBehavior = taxCalc.Behavior
+		mut.TaxValuation = taxCalc.Valuation
 		mut.TaxCalculationID = taxCalc.CalculationID
 		mut.TaxAddress = taxCalc.Address
 		mut.TaxExempt = taxCalc.TaxExempt
@@ -1203,6 +1212,9 @@ func (s *Collector) UpdateSubscriptionItem(ctx context.Context, req Subscription
 	}
 	if taxCalc != nil {
 		mut.TaxProvider = taxCalc.Provider
+		mut.TaxProviderKey = taxCalc.ProviderKey
+		mut.TaxBehavior = taxCalc.Behavior
+		mut.TaxValuation = taxCalc.Valuation
 		mut.TaxCalculationID = taxCalc.CalculationID
 		mut.TaxAddress = taxCalc.Address
 		mut.TaxExempt = taxCalc.TaxExempt

@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/taxproviders"
 )
 
 // SyncConfig reconciles a freshly loaded configuration with the identities
@@ -63,6 +64,21 @@ func (s *Service) SyncConfig(ctx context.Context, id billing.MerchantID, previou
 				return err
 			} else if why != "" {
 				reject(merchantdocs.CustodianDoc(key), why)
+			}
+		}
+		var activeTaxKey string
+		for _, key := range set.TaxProviderKeys() {
+			tp := set.TaxProviders[key].Value
+			if err := validateTaxProviderDocument(key, tp); err != nil {
+				reject(merchantdocs.TaxProviderDoc(key), err.Error())
+				continue
+			}
+			if tp.Active && !tp.Archived {
+				if activeTaxKey != "" {
+					reject(merchantdocs.TaxProviderDoc(key), fmt.Sprintf("tax provider %q is already active; only one tax provider may be active at a time", activeTaxKey))
+					continue
+				}
+				activeTaxKey = key
 			}
 		}
 		if err := s.syncPlatformCustody(ctx, q, id, set, reject); err != nil {
@@ -363,6 +379,9 @@ func stillRefused(previous, loaded merchantdocs.Set) map[string]string {
 // isDocument reports whether a refused name is a whole document, not part of
 // one (merchantconfig.UnitsDoc).
 func isDocument(name string) bool {
+	if _, ok := merchantdocs.ParseTaxProviderDoc(name); ok {
+		return true
+	}
 	psp, custodian := merchantdocs.ParseDoc(name)
 	return name == merchantdocs.MerchantDoc || name == merchantdocs.MessagesDoc || psp != "" || custodian != ""
 }
@@ -371,6 +390,14 @@ func isDocument(name string) bool {
 // document.
 func keepServed(previous, set merchantdocs.Set) merchantdocs.Set {
 	for path := range set.Rejected {
+		if tpKey, ok := merchantdocs.ParseTaxProviderDoc(path); ok {
+			if doc, ok := previous.TaxProviders[tpKey]; ok {
+				set.TaxProviders[tpKey] = doc
+			} else {
+				delete(set.TaxProviders, tpKey)
+			}
+			continue
+		}
 		psp, custodian := merchantdocs.ParseDoc(path)
 		switch {
 		case path == merchantdocs.MerchantDoc:
@@ -570,5 +597,17 @@ func validateCustodianDocument(key string, c merchantdocs.Custodian) error {
 	return config.ValidateCustodianEntry(config.CustodianEntry{
 		Key: key, Kind: custodians.Normalize(c.Kind), AccountID: strings.TrimSpace(c.AccountID),
 		Settings: c.Settings, Archived: c.Archived, SecretKeys: slices.Sorted(maps.Keys(c.Secrets)),
+	})
+}
+
+func validateTaxProviderDocument(key string, tp merchantdocs.TaxProvider) error {
+	return taxproviders.ValidateEntry(taxproviders.Entry{
+		Key:         key,
+		Kind:        taxproviders.Normalize(tp.Kind),
+		Environment: tp.Environment,
+		Settings:    tp.Settings,
+		SecretKeys:  slices.Sorted(maps.Keys(tp.Secrets)),
+		Active:      tp.Active,
+		Archived:    tp.Archived,
 	})
 }

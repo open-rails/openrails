@@ -62,8 +62,8 @@ type MerchantConfiguration struct {
 	// primaries they stand in for are absent or hit their failure threshold.
 	CheckoutFallbacks map[string]billing.CheckoutFallback `json:"checkout_fallbacks,omitempty"`
 
-	// Tax configures tax calculation (none, manual tax_rates, or external
-	// TaxCalculator), defaults filled in.
+	// Tax configures tax calculation (none or external TaxCalculator), defaults
+	// filled in.
 	Tax billing.TaxSettings `json:"tax"`
 
 	// Shipping configures shipping calculation (none, manual shipping_rates, or

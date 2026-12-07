@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/network"
 	"github.com/open-rails/openrails/openrailstest/nmimock"
 )
@@ -305,8 +306,10 @@ func TestNetworkShopPayEndToEndAndLifecycleHygiene(t *testing.T) {
 					PSPs:        billing.PSPs{"nmi": makeNMI("gw-alpha")},
 					MerchantSettings: billing.MerchantSettings{
 						CustomerAccountMode: billing.CustomerAccountModeShared,
+						// Owner decision (2026-12-06): built-in manual tax rates were retired;
+						// exercise external TaxCalculator on Shop A with the same 10% US/CA rate.
 						Tax: &billing.TaxSettings{
-							Mode:            billing.TaxModeManual,
+							Mode:            billing.TaxModeExternal,
 							DefaultBehavior: billing.TaxBehaviorExclusive,
 						},
 						Shipping: &billing.ShippingSettings{
@@ -345,6 +348,7 @@ func TestNetworkShopPayEndToEndAndLifecycleHygiene(t *testing.T) {
 		Postgres:          pool,
 		Logger:            logger,
 		Clock:             clk,
+		TaxCalculator:     networkCA10PctTaxCalculator{},
 		ProviderEndpoints: embedded.ProviderEndpoints{NMIGatewayURL: gw.URL()},
 		Network: embedded.NetworkDeps{
 			Auth:  authStub,
@@ -403,7 +407,7 @@ func TestNetworkShopPayEndToEndAndLifecycleHygiene(t *testing.T) {
 	require.False(t, hasNetEnabled, "isolated merchant must omit network_enabled")
 	require.False(t, hasAcctMode, "isolated merchant must omit customer_account_mode")
 
-	// Seed catalog + manual shipping + manual 10% US/CA tax on Shop A, and digital products on Shop B & Shop C.
+	// Seed catalog + manual shipping + external 10% US/CA tax on Shop A, and digital products on Shop B & Shop C.
 	applyYAML := func(client *openrails.Client, raw string) billing.PriceID {
 		t.Helper()
 		appDoc, err := catalog.ParseApplicationYAML([]byte(raw))
@@ -431,7 +435,6 @@ products:
           amount: 20.00 USD
 `)
 	parcel := "parcel"
-	caState := "CA"
 	hMin1, hMax2, tMin3, tMax5 := 1, 2, 3, 5
 	hMin0, hMax1, tMin1, tMax2 := 0, 1, 1, 2
 	_, err = shopA.ShippingRates().Create(ctx, billing.CreateShippingRateParams{
@@ -458,14 +461,6 @@ products:
 		HandlingDaysMax: &hMax1,
 		TransitDaysMin:  &tMin1,
 		TransitDaysMax:  &tMax2,
-	})
-	require.NoError(t, err)
-	_, err = shopA.TaxRates().Create(ctx, billing.CreateTaxRateParams{
-		DisplayName: "CA Sales Tax",
-		Country:     "US",
-		State:       &caState,
-		RatePPM:     100000, // 10%
-		TaxType:     billing.TaxTypeSalesTax,
 	})
 	require.NoError(t, err)
 
@@ -737,4 +732,66 @@ products:
 
 	delProfRec := doJSON(t, mux, http.MethodDelete, "/v1/network/profile", shopperToken, "", nil)
 	require.Equal(t, http.StatusOK, delProfRec.Code, delProfRec.Body.String())
+}
+
+type networkCA10PctTaxCalculator struct{}
+
+func (networkCA10PctTaxCalculator) Calculate(_ context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
+	if req.Address == nil || req.Address.Country != "US" || req.Address.State != "CA" {
+		return billing.TaxCalculationResult{CalculationID: "calc_net_zero", TaxAmount: "0.00", TaxInclusiveAmount: "0.00"}, nil
+	}
+	var (
+		lines         []billing.TaxCalculatedLine
+		totalTaxMinor int64
+	)
+	for _, ln := range req.Lines {
+		amt, err := moneyutil.DecimalToRailMinor(string(req.Currency), string(ln.Amount))
+		if err != nil {
+			return billing.TaxCalculationResult{}, err
+		}
+		taxMinor := (int64(amt)*100_000 + 500_000) / 1_000_000
+		totalTaxMinor += taxMinor
+		pos := ln.Position
+		lines = append(lines, billing.TaxCalculatedLine{
+			LinePosition:     &pos,
+			DisplayName:      "CA Sales Tax",
+			Jurisdiction:     "US-CA",
+			TaxType:          billing.TaxTypeSalesTax,
+			RatePPM:          100_000,
+			TaxableAmount:    ln.Amount,
+			TaxAmount:        catalog.Decimal(fmt.Sprintf("%d.%02d", taxMinor/100, taxMinor%100)),
+			TaxabilityReason: billing.TaxabilityStandard,
+		})
+	}
+	if req.ShippingAmount != "" && req.ShippingAmount != "0.00" {
+		shipAmt, err := moneyutil.DecimalToRailMinor(string(req.Currency), string(req.ShippingAmount))
+		if err != nil {
+			return billing.TaxCalculationResult{}, err
+		}
+		shipTax := (int64(shipAmt)*100_000 + 500_000) / 1_000_000
+		totalTaxMinor += shipTax
+		lines = append(lines, billing.TaxCalculatedLine{
+			DisplayName:      "CA Sales Tax",
+			Jurisdiction:     "US-CA",
+			TaxType:          billing.TaxTypeSalesTax,
+			RatePPM:          100_000,
+			TaxableAmount:    req.ShippingAmount,
+			TaxAmount:        catalog.Decimal(fmt.Sprintf("%d.%02d", shipTax/100, shipTax%100)),
+			TaxabilityReason: billing.TaxabilityStandard,
+		})
+	}
+	return billing.TaxCalculationResult{
+		CalculationID:      "calc_net_ca",
+		TaxAmount:          catalog.Decimal(fmt.Sprintf("%d.%02d", totalTaxMinor/100, totalTaxMinor%100)),
+		TaxInclusiveAmount: "0.00",
+		Lines:              lines,
+	}, nil
+}
+
+func (networkCA10PctTaxCalculator) Commit(context.Context, billing.TaxCommitRequest) (billing.TaxCommitResult, error) {
+	return billing.TaxCommitResult{TransactionID: "tx_net_ca"}, nil
+}
+
+func (networkCA10PctTaxCalculator) Reverse(context.Context, billing.TaxReversalRequest) (billing.TaxReversalResult, error) {
+	return billing.TaxReversalResult{ReversalID: "rev_net_ca"}, nil
 }

@@ -66,6 +66,7 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -75,6 +76,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/signals"
+	"github.com/open-rails/openrails/internal/taxproviders"
 	"github.com/open-rails/openrails/network"
 )
 
@@ -199,8 +201,15 @@ type Runtime struct {
 	CustomerSessions *customersessions.Service
 	// Discounts manages reusable discounts and customer-facing promo codes.
 	Discounts *discounts.Service
-	// TaxCalculator is the host-supplied external tax engine (Deps.TaxCalculator).
+	// TaxProviders is the registry of external tax provider drivers.
+	TaxProviders *taxproviders.Registry
+	// TaxCalculator is the runtime external tax engine (MerchantTaxRouter
+	// delegating to per-merchant Vault tax_providers/<key> with fallback to
+	// Deps.TaxCalculator).
 	TaxCalculator billing.TaxCalculator
+	// TaxValuator converts non-fiat settlement currencies (e.g. SOL) to USD at
+	// sale time for external tax calculation.
+	TaxValuator tax.AssetValuator
 	// ShippingCalculator is the host-supplied external shipping engine (Deps.ShippingCalculator).
 	ShippingCalculator billing.ShippingCalculator
 	// Network is the opt-in deployment-global customer profile service; nil

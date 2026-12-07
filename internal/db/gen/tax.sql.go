@@ -14,11 +14,11 @@ import (
 
 const copyCheckoutInvoiceTaxLines = `-- name: CopyCheckoutInvoiceTaxLines :exec
 INSERT INTO billing.invoice_tax_lines (
-    merchant_id, invoice_id, "position", invoice_line_id, tax_rate_id,
+    merchant_id, invoice_id, "position", invoice_line_id,
     display_name, jurisdiction, tax_type, rate_ppm, inclusive,
     taxable_amount, tax_amount, taxability_reason, provider_ref, created_at
 )
-SELECT tl.merchant_id, $1::uuid, tl."position", il.id, tl.tax_rate_id,
+SELECT tl.merchant_id, $1::uuid, tl."position", il.id,
        tl.display_name, tl.jurisdiction, tl.tax_type, tl.rate_ppm, tl.inclusive,
        tl.taxable_amount, tl.tax_amount, tl.taxability_reason, tl.provider_ref, $2::timestamptz
 FROM billing.checkout_session_tax_lines tl
@@ -50,17 +50,18 @@ func (q *Queries) CopyCheckoutInvoiceTaxLines(ctx context.Context, arg CopyCheck
 }
 
 const createCheckoutSessionTaxLine = `-- name: CreateCheckoutSessionTaxLine :exec
+
 INSERT INTO billing.checkout_session_tax_lines (
-    merchant_id, checkout_session_id, "position", line_position, tax_rate_id,
+    merchant_id, checkout_session_id, "position", line_position,
     display_name, jurisdiction, tax_type, rate_ppm, inclusive,
     taxable_amount, tax_amount, taxability_reason, provider_ref
 ) VALUES (
     $1::uuid, $2::uuid, $3::int,
-    $4::int, $5::uuid,
-    $6::text, $7::text, $8::text,
-    $9::int, $10::boolean,
-    $11::bigint, $12::bigint,
-    $13::text, $14::text
+    $4::int,
+    $5::text, $6::text, $7::text,
+    $8::int, $9::boolean,
+    $10::bigint, $11::bigint,
+    $12::text, $13::text
 )
 `
 
@@ -69,7 +70,6 @@ type CreateCheckoutSessionTaxLineParams struct {
 	CheckoutSessionID uuid.UUID
 	Position          int32
 	LinePosition      *int32
-	TaxRateID         *uuid.UUID
 	DisplayName       string
 	Jurisdiction      *string
 	TaxType           string
@@ -81,13 +81,14 @@ type CreateCheckoutSessionTaxLineParams struct {
 	ProviderRef       *string
 }
 
+// Checkout session tax lines, immutable invoice tax lines,
+// external tax commit/reversal write-once pointers, and reversal tax sums.
 func (q *Queries) CreateCheckoutSessionTaxLine(ctx context.Context, arg CreateCheckoutSessionTaxLineParams) error {
 	_, err := q.db.Exec(ctx, createCheckoutSessionTaxLine,
 		arg.MerchantID,
 		arg.CheckoutSessionID,
 		arg.Position,
 		arg.LinePosition,
-		arg.TaxRateID,
 		arg.DisplayName,
 		arg.Jurisdiction,
 		arg.TaxType,
@@ -103,16 +104,16 @@ func (q *Queries) CreateCheckoutSessionTaxLine(ctx context.Context, arg CreateCh
 
 const createInvoiceTaxLine = `-- name: CreateInvoiceTaxLine :exec
 INSERT INTO billing.invoice_tax_lines (
-    merchant_id, id, invoice_id, "position", invoice_line_id, tax_rate_id,
+    merchant_id, id, invoice_id, "position", invoice_line_id,
     display_name, jurisdiction, tax_type, rate_ppm, inclusive,
     taxable_amount, tax_amount, taxability_reason, provider_ref, created_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
-    $4::int, $5::uuid, $6::uuid,
-    $7::text, $8::text, $9::text,
-    $10::int, $11::boolean,
-    $12::bigint, $13::bigint,
-    $14::text, $15::text, $16::timestamptz
+    $4::int, $5::uuid,
+    $6::text, $7::text, $8::text,
+    $9::int, $10::boolean,
+    $11::bigint, $12::bigint,
+    $13::text, $14::text, $15::timestamptz
 )
 `
 
@@ -122,7 +123,6 @@ type CreateInvoiceTaxLineParams struct {
 	InvoiceID        uuid.UUID
 	Position         int32
 	InvoiceLineID    *uuid.UUID
-	TaxRateID        *uuid.UUID
 	DisplayName      string
 	Jurisdiction     *string
 	TaxType          string
@@ -142,7 +142,6 @@ func (q *Queries) CreateInvoiceTaxLine(ctx context.Context, arg CreateInvoiceTax
 		arg.InvoiceID,
 		arg.Position,
 		arg.InvoiceLineID,
-		arg.TaxRateID,
 		arg.DisplayName,
 		arg.Jurisdiction,
 		arg.TaxType,
@@ -155,71 +154,6 @@ func (q *Queries) CreateInvoiceTaxLine(ctx context.Context, arg CreateInvoiceTax
 		arg.Now,
 	)
 	return err
-}
-
-const createTaxRate = `-- name: CreateTaxRate :one
-
-INSERT INTO billing.tax_rates (
-    merchant_id, id, display_name, jurisdiction, country, state, postal_code_prefix,
-    tax_type, rate_ppm, inclusive, active, created_at, updated_at
-) VALUES (
-    $1::uuid, $2::uuid, $3::text,
-    $4::text, $5::text, $6::text,
-    $7::text, $8::text, $9::int,
-    $10::boolean, $11::boolean, $12::timestamptz, $12::timestamptz
-)
-RETURNING merchant_id, id, display_name, jurisdiction, country, state, postal_code_prefix, tax_type, rate_ppm, inclusive, active, created_at, updated_at
-`
-
-type CreateTaxRateParams struct {
-	MerchantID       uuid.UUID
-	ID               uuid.UUID
-	DisplayName      string
-	Jurisdiction     *string
-	Country          string
-	State            *string
-	PostalCodePrefix *string
-	TaxType          string
-	RatePpm          int32
-	Inclusive        bool
-	Active           bool
-	Now              time.Time
-}
-
-// Tax rates, checkout session tax lines, immutable invoice tax lines,
-// external tax commit/reversal write-once pointers, and reversal tax sums.
-func (q *Queries) CreateTaxRate(ctx context.Context, arg CreateTaxRateParams) (BillingTaxRate, error) {
-	row := q.db.QueryRow(ctx, createTaxRate,
-		arg.MerchantID,
-		arg.ID,
-		arg.DisplayName,
-		arg.Jurisdiction,
-		arg.Country,
-		arg.State,
-		arg.PostalCodePrefix,
-		arg.TaxType,
-		arg.RatePpm,
-		arg.Inclusive,
-		arg.Active,
-		arg.Now,
-	)
-	var i BillingTaxRate
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.DisplayName,
-		&i.Jurisdiction,
-		&i.Country,
-		&i.State,
-		&i.PostalCodePrefix,
-		&i.TaxType,
-		&i.RatePpm,
-		&i.Inclusive,
-		&i.Active,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }
 
 const deleteCheckoutSessionTaxLines = `-- name: DeleteCheckoutSessionTaxLines :exec
@@ -261,37 +195,6 @@ func (q *Queries) GetSubscriptionLastInvoiceTaxAddress(ctx context.Context, arg 
 	return tax_address, err
 }
 
-const getTaxRate = `-- name: GetTaxRate :one
-SELECT merchant_id, id, display_name, jurisdiction, country, state, postal_code_prefix, tax_type, rate_ppm, inclusive, active, created_at, updated_at FROM billing.tax_rates
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-`
-
-type GetTaxRateParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) GetTaxRate(ctx context.Context, arg GetTaxRateParams) (BillingTaxRate, error) {
-	row := q.db.QueryRow(ctx, getTaxRate, arg.MerchantID, arg.ID)
-	var i BillingTaxRate
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.DisplayName,
-		&i.Jurisdiction,
-		&i.Country,
-		&i.State,
-		&i.PostalCodePrefix,
-		&i.TaxType,
-		&i.RatePpm,
-		&i.Inclusive,
-		&i.Active,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const isRefundLinkedToCreditNote = `-- name: IsRefundLinkedToCreditNote :one
 SELECT EXISTS (
     SELECT 1 FROM billing.credit_notes
@@ -312,55 +215,8 @@ func (q *Queries) IsRefundLinkedToCreditNote(ctx context.Context, arg IsRefundLi
 	return column_1, err
 }
 
-const listActiveTaxRatesByCountry = `-- name: ListActiveTaxRatesByCountry :many
-SELECT merchant_id, id, display_name, jurisdiction, country, state, postal_code_prefix, tax_type, rate_ppm, inclusive, active, created_at, updated_at FROM billing.tax_rates
-WHERE merchant_id = $1::uuid
-  AND country = $2::text
-  AND active = true
-ORDER BY id
-`
-
-type ListActiveTaxRatesByCountryParams struct {
-	MerchantID uuid.UUID
-	Country    string
-}
-
-func (q *Queries) ListActiveTaxRatesByCountry(ctx context.Context, arg ListActiveTaxRatesByCountryParams) ([]BillingTaxRate, error) {
-	rows, err := q.db.Query(ctx, listActiveTaxRatesByCountry, arg.MerchantID, arg.Country)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingTaxRate
-	for rows.Next() {
-		var i BillingTaxRate
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.DisplayName,
-			&i.Jurisdiction,
-			&i.Country,
-			&i.State,
-			&i.PostalCodePrefix,
-			&i.TaxType,
-			&i.RatePpm,
-			&i.Inclusive,
-			&i.Active,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listCheckoutSessionTaxLines = `-- name: ListCheckoutSessionTaxLines :many
-SELECT merchant_id, checkout_session_id, position, line_position, tax_rate_id, display_name, jurisdiction, tax_type, rate_ppm, inclusive, taxable_amount, tax_amount, taxability_reason, provider_ref FROM billing.checkout_session_tax_lines
+SELECT merchant_id, checkout_session_id, position, line_position, display_name, jurisdiction, tax_type, rate_ppm, inclusive, taxable_amount, tax_amount, taxability_reason, provider_ref FROM billing.checkout_session_tax_lines
 WHERE merchant_id = $1::uuid
   AND checkout_session_id = ANY($2::uuid[])
 ORDER BY checkout_session_id, "position"
@@ -385,7 +241,6 @@ func (q *Queries) ListCheckoutSessionTaxLines(ctx context.Context, arg ListCheck
 			&i.CheckoutSessionID,
 			&i.Position,
 			&i.LinePosition,
-			&i.TaxRateID,
 			&i.DisplayName,
 			&i.Jurisdiction,
 			&i.TaxType,
@@ -407,7 +262,7 @@ func (q *Queries) ListCheckoutSessionTaxLines(ctx context.Context, arg ListCheck
 }
 
 const listInvoiceTaxLines = `-- name: ListInvoiceTaxLines :many
-SELECT merchant_id, id, invoice_id, position, invoice_line_id, tax_rate_id, display_name, jurisdiction, tax_type, rate_ppm, inclusive, taxable_amount, tax_amount, taxability_reason, provider_ref, created_at FROM billing.invoice_tax_lines
+SELECT merchant_id, id, invoice_id, position, invoice_line_id, display_name, jurisdiction, tax_type, rate_ppm, inclusive, taxable_amount, tax_amount, taxability_reason, provider_ref, created_at FROM billing.invoice_tax_lines
 WHERE merchant_id = $1::uuid
   AND invoice_id = ANY($2::uuid[])
 ORDER BY invoice_id, "position"
@@ -433,7 +288,6 @@ func (q *Queries) ListInvoiceTaxLines(ctx context.Context, arg ListInvoiceTaxLin
 			&i.InvoiceID,
 			&i.Position,
 			&i.InvoiceLineID,
-			&i.TaxRateID,
 			&i.DisplayName,
 			&i.Jurisdiction,
 			&i.TaxType,
@@ -444,67 +298,6 @@ func (q *Queries) ListInvoiceTaxLines(ctx context.Context, arg ListInvoiceTaxLin
 			&i.TaxabilityReason,
 			&i.ProviderRef,
 			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listTaxRatesPage = `-- name: ListTaxRatesPage :many
-SELECT merchant_id, id, display_name, jurisdiction, country, state, postal_code_prefix, tax_type, rate_ppm, inclusive, active, created_at, updated_at FROM billing.tax_rates
-WHERE merchant_id = $1::uuid
-  AND ($2::text IS NULL OR country = $2::text)
-  AND ($3::boolean IS NULL OR active = $3::boolean)
-  AND ($4::timestamptz IS NULL
-       OR (created_at, id) < ($4::timestamptz, $5::uuid))
-ORDER BY created_at DESC, id DESC
-LIMIT $6::int
-`
-
-type ListTaxRatesPageParams struct {
-	MerchantID     uuid.UUID
-	Country        *string
-	Active         *bool
-	AfterCreatedAt *time.Time
-	AfterID        *uuid.UUID
-	RowLimit       int32
-}
-
-func (q *Queries) ListTaxRatesPage(ctx context.Context, arg ListTaxRatesPageParams) ([]BillingTaxRate, error) {
-	rows, err := q.db.Query(ctx, listTaxRatesPage,
-		arg.MerchantID,
-		arg.Country,
-		arg.Active,
-		arg.AfterCreatedAt,
-		arg.AfterID,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingTaxRate
-	for rows.Next() {
-		var i BillingTaxRate
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.DisplayName,
-			&i.Jurisdiction,
-			&i.Country,
-			&i.State,
-			&i.PostalCodePrefix,
-			&i.TaxType,
-			&i.RatePpm,
-			&i.Inclusive,
-			&i.Active,
-			&i.CreatedAt,
-			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -692,50 +485,6 @@ func (q *Queries) SumInvoiceTaxReversed(ctx context.Context, arg SumInvoiceTaxRe
 		&i.StandaloneRefundTaxReversed,
 		&i.StandaloneRefundGross,
 		&i.CnGrossReversed,
-	)
-	return i, err
-}
-
-const updateTaxRate = `-- name: UpdateTaxRate :one
-UPDATE billing.tax_rates
-SET display_name = COALESCE($1::text, display_name),
-    active = COALESCE($2::boolean, active),
-    updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid AND id = $5::uuid
-RETURNING merchant_id, id, display_name, jurisdiction, country, state, postal_code_prefix, tax_type, rate_ppm, inclusive, active, created_at, updated_at
-`
-
-type UpdateTaxRateParams struct {
-	DisplayName *string
-	Active      *bool
-	Now         time.Time
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-}
-
-func (q *Queries) UpdateTaxRate(ctx context.Context, arg UpdateTaxRateParams) (BillingTaxRate, error) {
-	row := q.db.QueryRow(ctx, updateTaxRate,
-		arg.DisplayName,
-		arg.Active,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
-	var i BillingTaxRate
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.DisplayName,
-		&i.Jurisdiction,
-		&i.Country,
-		&i.State,
-		&i.PostalCodePrefix,
-		&i.TaxType,
-		&i.RatePpm,
-		&i.Inclusive,
-		&i.Active,
-		&i.CreatedAt,
-		&i.UpdatedAt,
 	)
 	return i, err
 }

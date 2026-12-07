@@ -392,6 +392,23 @@ func (m *memWritableSource) PutCustodian(_ context.Context, id billing.MerchantI
 	return written, nil
 }
 
+func (m *memWritableSource) PutTaxProvider(_ context.Context, id billing.MerchantID, key string, doc merchantdocs.TaxProvider, cas int64) (merchantdocs.Doc[merchantdocs.TaxProvider], error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.sets[id].Clone()
+	if s.TaxProviders == nil {
+		s.TaxProviders = map[string]merchantdocs.Doc[merchantdocs.TaxProvider]{}
+	}
+	k := strings.ToLower(strings.TrimSpace(key))
+	if s.TaxProviders[k].Revision != cas {
+		return merchantdocs.Doc[merchantdocs.TaxProvider]{}, merchantdocs.ErrRevisionMismatch
+	}
+	written := merchantdocs.Doc[merchantdocs.TaxProvider]{Value: doc, Revision: cas + 1}
+	s.TaxProviders[k] = written
+	m.sets[id] = s
+	return written, nil
+}
+
 func (m *memWritableSource) Delete(_ context.Context, id billing.MerchantID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

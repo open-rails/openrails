@@ -84,8 +84,8 @@ const (
 	// LogObjectCustomer is a customer's own terms, limits and usage
 	// suspension: its object id is the customer's id.
 	LogObjectCustomer LogObjectType = "customer"
-	// LogObjectTaxRate is one manual tax rate: its object id is the rate's id (txr_<uuid>).
-	LogObjectTaxRate LogObjectType = "tax_rate"
+	// LogObjectTaxProvider is one external tax provider document: its object id is the provider key.
+	LogObjectTaxProvider LogObjectType = "tax_provider"
 	// LogObjectShippingRate is one manual shipping rate: its object id is the rate's id (shr_<uuid>).
 	LogObjectShippingRate LogObjectType = "shipping_rate"
 )

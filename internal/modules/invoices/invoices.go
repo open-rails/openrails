@@ -187,11 +187,17 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Payment
 	if taxExempt == "" {
 		taxExempt = billing.TaxExemptNone
 	}
+	var taxBehavior *billing.TaxBehavior
+	if o.TaxBehavior != nil && *o.TaxBehavior != "" {
+		b := billing.TaxBehavior(*o.TaxBehavior)
+		taxBehavior = &b
+	}
 	out := billing.Invoice{
 		ID: billing.InvoiceID(o.ID), CustomerID: billing.CustomerID(o.CustomerID), Origin: billing.InvoiceOrigin(o.Origin),
 		Status: billing.InvoiceStatus(o.Status), Number: o.Number, Currency: catalog.Currency(o.Currency),
 		Subtotal: money.Amount(o.Subtotal, o.Currency), DiscountAmount: money.Amount(o.DiscountAmount, o.Currency),
 		TaxAmount: money.Amount(o.TaxAmount, o.Currency), TaxInclusiveAmount: money.Amount(o.TaxInclusiveAmount, o.Currency),
+		TaxProviderKey: o.TaxProviderKey, TaxBehavior: taxBehavior, TaxValuation: tax.ParseStoredValuation(o.TaxValuation),
 		Total:          money.Amount(o.Total, o.Currency),
 		CreditedAmount: money.Amount(o.CreditedAmount, o.Currency), AmountDue: money.Amount(o.AmountDue(), o.Currency),
 		TaxAddress:    tax.ParseStoredAddress(o.TaxAddress),

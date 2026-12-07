@@ -1,55 +1,14 @@
--- Tax rates, checkout session tax lines, immutable invoice tax lines,
+-- Checkout session tax lines, immutable invoice tax lines,
 -- external tax commit/reversal write-once pointers, and reversal tax sums.
-
--- name: CreateTaxRate :one
-INSERT INTO billing.tax_rates (
-    merchant_id, id, display_name, jurisdiction, country, state, postal_code_prefix,
-    tax_type, rate_ppm, inclusive, active, created_at, updated_at
-) VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(display_name)::text,
-    sqlc.narg(jurisdiction)::text, sqlc.arg(country)::text, sqlc.narg(state)::text,
-    sqlc.narg(postal_code_prefix)::text, sqlc.arg(tax_type)::text, sqlc.arg(rate_ppm)::int,
-    sqlc.arg(inclusive)::boolean, sqlc.arg(active)::boolean, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
-)
-RETURNING *;
-
--- name: GetTaxRate :one
-SELECT * FROM billing.tax_rates
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
-
--- name: UpdateTaxRate :one
-UPDATE billing.tax_rates
-SET display_name = COALESCE(sqlc.narg(display_name)::text, display_name),
-    active = COALESCE(sqlc.narg(active)::boolean, active),
-    updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-RETURNING *;
-
--- name: ListTaxRatesPage :many
-SELECT * FROM billing.tax_rates
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(country)::text IS NULL OR country = sqlc.narg(country)::text)
-  AND (sqlc.narg(active)::boolean IS NULL OR active = sqlc.narg(active)::boolean)
-  AND (sqlc.narg(after_created_at)::timestamptz IS NULL
-       OR (created_at, id) < (sqlc.narg(after_created_at)::timestamptz, sqlc.narg(after_id)::uuid))
-ORDER BY created_at DESC, id DESC
-LIMIT sqlc.arg(row_limit)::int;
-
--- name: ListActiveTaxRatesByCountry :many
-SELECT * FROM billing.tax_rates
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND country = sqlc.arg(country)::text
-  AND active = true
-ORDER BY id;
 
 -- name: CreateCheckoutSessionTaxLine :exec
 INSERT INTO billing.checkout_session_tax_lines (
-    merchant_id, checkout_session_id, "position", line_position, tax_rate_id,
+    merchant_id, checkout_session_id, "position", line_position,
     display_name, jurisdiction, tax_type, rate_ppm, inclusive,
     taxable_amount, tax_amount, taxability_reason, provider_ref
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(checkout_session_id)::uuid, sqlc.arg(position)::int,
-    sqlc.narg(line_position)::int, sqlc.narg(tax_rate_id)::uuid,
+    sqlc.narg(line_position)::int,
     sqlc.arg(display_name)::text, sqlc.narg(jurisdiction)::text, sqlc.arg(tax_type)::text,
     sqlc.arg(rate_ppm)::int, sqlc.arg(inclusive)::boolean,
     sqlc.arg(taxable_amount)::bigint, sqlc.arg(tax_amount)::bigint,
@@ -69,11 +28,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 
 -- name: CopyCheckoutInvoiceTaxLines :exec
 INSERT INTO billing.invoice_tax_lines (
-    merchant_id, invoice_id, "position", invoice_line_id, tax_rate_id,
+    merchant_id, invoice_id, "position", invoice_line_id,
     display_name, jurisdiction, tax_type, rate_ppm, inclusive,
     taxable_amount, tax_amount, taxability_reason, provider_ref, created_at
 )
-SELECT tl.merchant_id, sqlc.arg(invoice_id)::uuid, tl."position", il.id, tl.tax_rate_id,
+SELECT tl.merchant_id, sqlc.arg(invoice_id)::uuid, tl."position", il.id,
        tl.display_name, tl.jurisdiction, tl.tax_type, tl.rate_ppm, tl.inclusive,
        tl.taxable_amount, tl.tax_amount, tl.taxability_reason, tl.provider_ref, sqlc.arg(now)::timestamptz
 FROM billing.checkout_session_tax_lines tl
@@ -88,12 +47,12 @@ ORDER BY tl."position";
 
 -- name: CreateInvoiceTaxLine :exec
 INSERT INTO billing.invoice_tax_lines (
-    merchant_id, id, invoice_id, "position", invoice_line_id, tax_rate_id,
+    merchant_id, id, invoice_id, "position", invoice_line_id,
     display_name, jurisdiction, tax_type, rate_ppm, inclusive,
     taxable_amount, tax_amount, taxability_reason, provider_ref, created_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid,
-    sqlc.arg(position)::int, sqlc.narg(invoice_line_id)::uuid, sqlc.narg(tax_rate_id)::uuid,
+    sqlc.arg(position)::int, sqlc.narg(invoice_line_id)::uuid,
     sqlc.arg(display_name)::text, sqlc.narg(jurisdiction)::text, sqlc.arg(tax_type)::text,
     sqlc.arg(rate_ppm)::int, sqlc.arg(inclusive)::boolean,
     sqlc.arg(taxable_amount)::bigint, sqlc.arg(tax_amount)::bigint,

@@ -93,7 +93,6 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 	address := billing.AddressID(uuid.New())
 	discount := billing.DiscountID(uuid.New())
 	discountCode := billing.DiscountCodeID(uuid.New())
-	taxRate := billing.TaxRateID(uuid.New())
 	shippingRate := billing.ShippingRateID(uuid.New())
 	backfill := billing.UsageBackfillID(uuid.New())
 	price, _ := billing.ParsePriceID("pro:monthly:v1")
@@ -449,19 +448,12 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Discounts().UpdateCode(ctx, discountCode, billing.UpdateDiscountCodeParams{Status: billing.DiscountCodeStatusInactive})
 			return err
 		}},
-		{"POST /v1/tax-rates", "/v1/tax-rates", "", billing.CreateTaxRateParams{DisplayName: "NY Sales Tax", Country: "US", State: new("NY"), TaxType: billing.TaxTypeSalesTax, RatePPM: 88750}, func(c *Client) error {
-			_, err := c.TaxRates().Create(ctx, billing.CreateTaxRateParams{DisplayName: "NY Sales Tax", Country: "US", State: new("NY"), TaxType: billing.TaxTypeSalesTax, RatePPM: 88750})
+		{"GET /v1/tax-providers", "/v1/tax-providers", "", nil, func(c *Client) error {
+			_, err := c.TaxProviders().List(ctx)
 			return err
 		}},
-		{"GET /v1/tax-rates", "/v1/tax-rates", "", billing.TaxRateListParams{Country: "US", Active: new(true)}, func(c *Client) error {
-			return drain(c.TaxRates().List(ctx, billing.TaxRateListParams{Country: "US", Active: new(true)}))
-		}},
-		{"GET /v1/tax-rates/{id}", "/v1/tax-rates/" + taxRate.String(), "", nil, func(c *Client) error {
-			_, err := c.TaxRates().Get(ctx, taxRate)
-			return err
-		}},
-		{"PATCH /v1/tax-rates/{id}", "/v1/tax-rates/" + taxRate.String(), "", billing.UpdateTaxRateParams{Active: new(false)}, func(c *Client) error {
-			_, err := c.TaxRates().Update(ctx, taxRate, billing.UpdateTaxRateParams{Active: new(false)})
+		{"PUT /v1/tax-providers/{key}", "/v1/tax-providers/primary", "", billing.SetTaxProviderParams{Kind: billing.TaxProviderHTTP, Environment: billing.EnvironmentLive, Active: new(true)}, func(c *Client) error {
+			_, err := c.TaxProviders().Set(ctx, "primary", billing.SetTaxProviderParams{Kind: billing.TaxProviderHTTP, Environment: billing.EnvironmentLive, Active: new(true)})
 			return err
 		}},
 		{"POST /v1/shipping-rates", "/v1/shipping-rates", "", billing.CreateShippingRateParams{Code: "standard", DisplayName: "US Standard", Currency: "USD", Country: "US", BaseAmount: "5.99"}, func(c *Client) error {

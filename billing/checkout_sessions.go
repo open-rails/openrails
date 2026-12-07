@@ -80,6 +80,9 @@ type CheckoutSession struct {
 	ShippingQuoteExpiresAt *time.Time             `json:"shipping_quote_expires_at,omitempty"`
 	TaxAmount              catalog.Decimal        `json:"tax_amount"`
 	TaxInclusiveAmount     catalog.Decimal        `json:"tax_inclusive_amount"`
+	TaxProviderKey         *string                `json:"tax_provider_key,omitempty"`
+	TaxBehavior            *TaxBehavior           `json:"tax_behavior,omitempty"`
+	TaxValuation           *TaxValuation          `json:"tax_valuation,omitempty"`
 	Total                  catalog.Decimal        `json:"total"`
 	Discount               *DiscountSnapshot      `json:"discount"`
 	TaxAddress             *TaxAddress            `json:"tax_address"`

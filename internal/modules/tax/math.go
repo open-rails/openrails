@@ -1,7 +1,6 @@
-// Package tax implements vendor-neutral tax calculation (zero-overhead none,
-// built-in manual billing.tax_rates, and pluggable external TaxCalculator),
-// exact integer math via math/big, and pro-rata tax reversals on refunds and
-// credit notes.
+// Package tax implements vendor-neutral tax calculation (zero-overhead none
+// and pluggable external TaxCalculator), exact integer math via math/big, and
+// pro-rata tax reversals on refunds and credit notes.
 package tax
 
 import (

@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/presence"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -31,6 +32,7 @@ const ExternalCalculateTimeout = 5 * time.Second
 type LineInput struct {
 	Position    int
 	ProductID   uuid.UUID
+	ProductKey  string
 	PriceID     billing.PriceID
 	TaxCode     string
 	Description string
@@ -44,14 +46,31 @@ type Input struct {
 	MerchantID    uuid.UUID
 	CustomerID    uuid.UUID
 	Currency      string
+	CalculatedAt  time.Time
+	CustomerIP    string
+	CustomerName  string
+	CustomerEmail string
+	// SettlementCurrency overrides the settlement currency reported to external
+	// calculators when it differs from Currency (for example a USD-denominated
+	// Solana subscription settled in USDC).
+	SettlementCurrency string
+	// BehaviorOverride optionally overrides settings.DefaultBehavior (for
+	// example fixed-pull Solana recurring renewals force TaxBehaviorInclusive).
+	BehaviorOverride billing.TaxBehavior
+	// RequireInclusiveOnly rejects non-zero exclusive tax from the external
+	// calculator (used by fixed-pull Solana recurring renewals where on-chain
+	// delegated amount cannot increase).
+	RequireInclusiveOnly bool
+	// Valuator resolves non-fiat settlement currencies (e.g. SOL) to USD at sale
+	// time for external tax calculation.
+	Valuator      AssetValuator
 	Address       *billing.TaxAddress
 	CustomerTaxID *billing.TaxID
 	TaxExempt     billing.TaxExempt
 	Lines         []LineInput
 	// ShippingAmount is the selected shipping charge in native currency units.
 	ShippingAmount int64
-	// ShippingTaxable controls whether TaxModeManual applies destination tax to
-	// ShippingAmount (from MerchantSettings.Shipping.Taxable).
+	// ShippingTaxable is retained in InputFingerprint for shipping taxability tracking.
 	ShippingTaxable bool
 	// ShippingTaxCode is the optional vendor-neutral tax category code passed to
 	// external TaxCalculators for ShippingAmount (from MerchantSettings.Shipping.TaxCode).
@@ -66,7 +85,6 @@ type Input struct {
 type CalculatedTaxLine struct {
 	Position         int                      `json:"position"`
 	LinePosition     *int                     `json:"line_position,omitempty"`
-	TaxRateID        *uuid.UUID               `json:"tax_rate_id,omitempty"`
 	DisplayName      string                   `json:"display_name"`
 	Jurisdiction     *string                  `json:"jurisdiction,omitempty"`
 	TaxType          billing.TaxType          `json:"tax_type"`
@@ -81,6 +99,9 @@ type CalculatedTaxLine struct {
 // Calculation is the complete result of a tax calculation in native units.
 type Calculation struct {
 	Provider           billing.TaxProvider
+	ProviderKey        *string
+	Behavior           *billing.TaxBehavior
+	Valuation          *billing.TaxValuation
 	CalculationID      *string
 	Address            *billing.TaxAddress
 	CustomerTaxID      *billing.TaxID
@@ -125,12 +146,49 @@ func PrecomputedFromContext(ctx context.Context) *Precomputed {
 	return p
 }
 
+// CustomerIPFromContext returns the verified client IP attached to ctx by the
+// route gate, or "" when absent.
+func CustomerIPFromContext(ctx context.Context) string {
+	if addr, ok := presence.Address(ctx); ok && addr.IsValid() {
+		return addr.String()
+	}
+	return ""
+}
+
+// LoadCustomerContact reads a customer's kept display name and email from
+// billing.notifier_contacts for external tax requests (best-effort: absent
+// contacts return empty strings).
+func LoadCustomerContact(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) (name, email string) {
+	if q == nil || merchantID == uuid.Nil || customerID == uuid.Nil {
+		return "", ""
+	}
+	rows, err := q.ListCustomerContacts(ctx, gen.ListCustomerContactsParams{
+		MerchantID:  merchantID,
+		CustomerIds: []uuid.UUID{customerID},
+	})
+	if err != nil || len(rows) == 0 {
+		return "", ""
+	}
+	c := rows[0]
+	if c.DisplayName != nil {
+		name = strings.TrimSpace(*c.DisplayName)
+	}
+	if name == "" && c.UserName != nil {
+		name = strings.TrimSpace(*c.UserName)
+	}
+	if c.Email != nil {
+		email = strings.TrimSpace(*c.Email)
+	}
+	return name, email
+}
+
 // InputFingerprint produces a deterministic SHA-256 digest of all inputs that
 // affect an external tax calculation.
 func InputFingerprint(in Input) string {
 	type fpLine struct {
 		Position      int             `json:"p"`
 		ProductID     uuid.UUID       `json:"prod"`
+		ProductKey    string          `json:"pk,omitempty"`
 		PriceID       billing.PriceID `json:"price"`
 		TaxCode       string          `json:"tc"`
 		Quantity      int             `json:"q"`
@@ -141,6 +199,7 @@ func InputFingerprint(in Input) string {
 		lines[i] = fpLine{
 			Position:      l.Position,
 			ProductID:     l.ProductID,
+			ProductKey:    strings.TrimSpace(l.ProductKey),
 			PriceID:       l.PriceID,
 			TaxCode:       l.TaxCode,
 			Quantity:      l.Quantity,
@@ -148,35 +207,52 @@ func InputFingerprint(in Input) string {
 		}
 	}
 	payload := struct {
-		MerchantID      uuid.UUID           `json:"m"`
-		CustomerID      uuid.UUID           `json:"c"`
-		Currency        string              `json:"cur"`
-		Address         *billing.TaxAddress `json:"addr"`
-		CustomerTaxID   *billing.TaxID      `json:"tid"`
-		TaxExempt       billing.TaxExempt   `json:"ex"`
-		ShippingAmount  int64               `json:"sa,omitempty"`
-		ShippingTaxable bool                `json:"st,omitempty"`
-		ShippingTaxCode string              `json:"stc,omitempty"`
-		Lines           []fpLine            `json:"l"`
+		MerchantID         uuid.UUID           `json:"m"`
+		CustomerID         uuid.UUID           `json:"c"`
+		Currency           string              `json:"cur"`
+		SettlementCurrency string              `json:"scur,omitempty"`
+		BehaviorOverride   billing.TaxBehavior `json:"beh,omitempty"`
+		CustomerIP         string              `json:"ip,omitempty"`
+		CustomerName       string              `json:"cn,omitempty"`
+		CustomerEmail      string              `json:"ce,omitempty"`
+		Address            *billing.TaxAddress `json:"addr"`
+		CustomerTaxID      *billing.TaxID      `json:"tid"`
+		TaxExempt          billing.TaxExempt   `json:"ex"`
+		ShippingAmount     int64               `json:"sa,omitempty"`
+		ShippingTaxable    bool                `json:"st,omitempty"`
+		ShippingTaxCode    string              `json:"stc,omitempty"`
+		Lines              []fpLine            `json:"l"`
 	}{
-		MerchantID:      in.MerchantID,
-		CustomerID:      in.CustomerID,
-		Currency:        strings.ToUpper(strings.TrimSpace(in.Currency)),
-		Address:         in.Address,
-		CustomerTaxID:   in.CustomerTaxID,
-		TaxExempt:       in.TaxExempt,
-		ShippingAmount:  in.ShippingAmount,
-		ShippingTaxable: in.ShippingTaxable,
-		ShippingTaxCode: strings.TrimSpace(in.ShippingTaxCode),
-		Lines:           lines,
+		MerchantID:         in.MerchantID,
+		CustomerID:         in.CustomerID,
+		Currency:           strings.ToUpper(strings.TrimSpace(in.Currency)),
+		SettlementCurrency: strings.ToUpper(strings.TrimSpace(in.SettlementCurrency)),
+		BehaviorOverride:   in.BehaviorOverride,
+		CustomerIP:         strings.TrimSpace(in.CustomerIP),
+		CustomerName:       strings.TrimSpace(in.CustomerName),
+		CustomerEmail:      strings.TrimSpace(in.CustomerEmail),
+		Address:            in.Address,
+		CustomerTaxID:      in.CustomerTaxID,
+		TaxExempt:          in.TaxExempt,
+		ShippingAmount:     in.ShippingAmount,
+		ShippingTaxable:    in.ShippingTaxable,
+		ShippingTaxCode:    strings.TrimSpace(in.ShippingTaxCode),
+		Lines:              lines,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
+func checkRetiredTaxMode(mode billing.TaxMode) error {
+	if strings.EqualFold(strings.TrimSpace(string(mode)), "manual") {
+		return apperr.Invalidf("tax.mode %q was retired; configure %q or %q with an external tax provider", mode, billing.TaxModeNone, billing.TaxModeExternal).WithParam("tax.mode")
+	}
+	return nil
+}
+
 // CalculateInTx evaluates tax inside an open Postgres transaction. For
-// tax.mode="none" and tax.mode="manual" it runs locally; for
+// tax.mode="none" it returns immediately with zero queries; for
 // tax.mode="external" it NEVER invokes external network I/O and instead
 // validates a precomputed calculation from ctx (returning
 // ErrExternalRecalcNeeded if inputs changed concurrently under lock).
@@ -184,6 +260,9 @@ func CalculateInTx(ctx context.Context, q *gen.Queries, log *slog.Logger, settin
 	mode := settings.Mode
 	if mode == "" {
 		mode = billing.TaxModeNone
+	}
+	if err := checkRetiredTaxMode(mode); err != nil {
+		return nil, err
 	}
 	if mode != billing.TaxModeExternal || in.Currency == "" || currency.IsUnitCode(in.Currency) {
 		return Calculate(ctx, q, log, settings, nil, in)
@@ -238,10 +317,13 @@ func DefaultSettings() billing.TaxSettings {
 //
 // When settings.Mode is empty or "none", this executes zero DB queries, zero
 // external calls, and returns TaxAmount=0, TaxInclusiveAmount=0, Lines=nil.
-func Calculate(ctx context.Context, q *gen.Queries, log *slog.Logger, settings billing.TaxSettings, external billing.TaxCalculator, in Input) (*Calculation, error) {
+func Calculate(ctx context.Context, _ *gen.Queries, log *slog.Logger, settings billing.TaxSettings, external billing.TaxCalculator, in Input) (*Calculation, error) {
 	mode := settings.Mode
 	if mode == "" {
 		mode = billing.TaxModeNone
+	}
+	if err := checkRetiredTaxMode(mode); err != nil {
+		return nil, err
 	}
 	exempt := in.TaxExempt
 	if exempt == "" {
@@ -262,180 +344,19 @@ func Calculate(ctx context.Context, q *gen.Queries, log *slog.Logger, settings b
 		return out, nil
 	}
 
-	if in.Address == nil {
-		if settings.RequireAddress {
-			if in.AllowMissingAddress {
-				return out, nil
-			}
-			return nil, apperr.New(http.StatusBadRequest, billing.CodeTaxAddressRequired, "A tax address is required before calculating tax.").WithParam("tax_address")
-		}
-		if mode == billing.TaxModeManual {
+	if in.Address == nil && settings.RequireAddress {
+		if in.AllowMissingAddress {
 			return out, nil
 		}
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeTaxAddressRequired, "A tax address is required before calculating tax.").WithParam("tax_address")
 	}
 
 	switch mode {
-	case billing.TaxModeManual:
-		return calculateManual(ctx, q, out, in)
 	case billing.TaxModeExternal:
 		return calculateExternal(ctx, log, settings, external, out, in)
 	default:
-		out.Provider = billing.TaxProviderNone
-		return out, nil
+		return nil, apperr.Invalidf("unsupported tax.mode %q", mode).WithParam("tax.mode")
 	}
-}
-
-func calculateManual(ctx context.Context, q *gen.Queries, out *Calculation, in Input) (*Calculation, error) {
-	if in.Address == nil || (len(in.Lines) == 0 && (!in.ShippingTaxable || in.ShippingAmount <= 0)) {
-		return out, nil
-	}
-	candidates, err := q.ListActiveTaxRatesByCountry(ctx, gen.ListActiveTaxRatesByCountryParams{
-		MerchantID: in.MerchantID,
-		Country:    in.Address.Country,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("tax: list active rates: %w", err)
-	}
-	rates := ResolveManualRates(candidates, *in.Address)
-	step := MinorUnitStep(in.Currency)
-	pos := 0
-
-	// Exempt or reverse-charge customer posture produces 0 tax with explicit taxability_reason.
-	if out.TaxExempt == billing.TaxExemptExempt || out.TaxExempt == billing.TaxExemptReverse {
-		reason := billing.TaxabilityExempt
-		fallbackName := "Tax Exempt"
-		if out.TaxExempt == billing.TaxExemptReverse {
-			reason = billing.TaxabilityReverseCharge
-			fallbackName = "Reverse Charge"
-		}
-		emitExempt := func(lp *int, taxableAmt int64) {
-			if len(rates) == 0 {
-				out.Lines = append(out.Lines, CalculatedTaxLine{
-					Position:         pos,
-					LinePosition:     lp,
-					DisplayName:      fallbackName,
-					TaxType:          billing.TaxTypeOther,
-					RatePPM:          0,
-					Inclusive:        false,
-					TaxableAmount:    taxableAmt,
-					TaxAmount:        0,
-					TaxabilityReason: reason,
-				})
-				pos++
-				return
-			}
-			for _, rate := range rates {
-				rateID := rate.ID
-				out.Lines = append(out.Lines, CalculatedTaxLine{
-					Position:         pos,
-					LinePosition:     lp,
-					TaxRateID:        &rateID,
-					DisplayName:      rate.DisplayName,
-					Jurisdiction:     rate.Jurisdiction,
-					TaxType:          billing.TaxType(rate.TaxType),
-					RatePPM:          int(rate.RatePpm),
-					Inclusive:        rate.Inclusive,
-					TaxableAmount:    taxableAmt,
-					TaxAmount:        0,
-					TaxabilityReason: reason,
-				})
-				pos++
-			}
-		}
-		for _, line := range in.Lines {
-			if line.TaxableAmount <= 0 {
-				continue
-			}
-			lp := line.Position
-			emitExempt(&lp, line.TaxableAmount)
-		}
-		if in.ShippingTaxable && in.ShippingAmount > 0 {
-			emitExempt(nil, in.ShippingAmount)
-		}
-		return out, nil
-	}
-
-	if len(rates) == 0 {
-		return out, nil
-	}
-
-	var totalInclusivePPM int64
-	for _, rate := range rates {
-		if rate.Inclusive && rate.RatePpm > 0 {
-			totalInclusivePPM += int64(rate.RatePpm)
-		}
-	}
-
-	applyRates := func(lp *int, taxableAmt int64) error {
-		var lineInclSum int64
-		for _, rate := range rates {
-			var amt int64
-			if rate.Inclusive {
-				amt = ComputeCombinedInclusiveTax(taxableAmt, int(rate.RatePpm), totalInclusivePPM, step)
-				if lineInclSum > math.MaxInt64-amt || lineInclSum+amt > taxableAmt {
-					amt = max(taxableAmt-lineInclSum, 0)
-				}
-				lineInclSum += amt
-			} else {
-				amt = ComputeExclusiveTax(taxableAmt, int(rate.RatePpm), step)
-			}
-			reason := billing.TaxabilityStandard
-			if rate.RatePpm == 0 {
-				reason = billing.TaxabilityZeroRated
-			}
-			rateID := rate.ID
-			out.Lines = append(out.Lines, CalculatedTaxLine{
-				Position:         pos,
-				LinePosition:     lp,
-				TaxRateID:        &rateID,
-				DisplayName:      rate.DisplayName,
-				Jurisdiction:     rate.Jurisdiction,
-				TaxType:          billing.TaxType(rate.TaxType),
-				RatePPM:          int(rate.RatePpm),
-				Inclusive:        rate.Inclusive,
-				TaxableAmount:    taxableAmt,
-				TaxAmount:        amt,
-				TaxabilityReason: reason,
-			})
-			pos++
-			if rate.Inclusive {
-				if out.TaxInclusiveAmount > math.MaxInt64-amt {
-					return apperr.Invalidf("tax_inclusive_amount overflows")
-				}
-				out.TaxInclusiveAmount += amt
-				if lp != nil {
-					out.LineInclusiveTax[*lp] += amt
-				}
-			} else {
-				if out.TaxAmount > math.MaxInt64-amt {
-					return apperr.Invalidf("tax_amount overflows")
-				}
-				out.TaxAmount += amt
-				if lp != nil {
-					out.LineTaxAmounts[*lp] += amt
-				}
-			}
-		}
-		return nil
-	}
-
-	for _, line := range in.Lines {
-		if line.TaxableAmount <= 0 {
-			continue
-		}
-		lp := line.Position
-		if err := applyRates(&lp, line.TaxableAmount); err != nil {
-			return nil, err
-		}
-	}
-	// Apply destination tax to shipping when merchant settings mark shipping
-	// taxable, emitting order-level tax lines (line_position = NULL).
-	if in.ShippingTaxable && in.ShippingAmount > 0 {
-		if err := applyRates(nil, in.ShippingAmount); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
 }
 
 func calculateExternal(ctx context.Context, log *slog.Logger, settings billing.TaxSettings, external billing.TaxCalculator, out *Calculation, in Input) (*Calculation, error) {
@@ -449,13 +370,60 @@ func calculateExternal(ctx context.Context, log *slog.Logger, settings billing.T
 		}
 		return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeTaxCalculationFailed, "External tax calculator is not configured.")
 	}
-	behavior := settings.DefaultBehavior
+	behavior := in.BehaviorOverride
+	if behavior == "" {
+		behavior = settings.DefaultBehavior
+	}
 	if behavior == "" {
 		behavior = billing.TaxBehaviorExclusive
 	}
+	behCopy := behavior
+	out.Behavior = &behCopy
+
+	calculatedAt := in.CalculatedAt
+	if calculatedAt.IsZero() {
+		calculatedAt = time.Now().UTC() //openrails:clock default when caller omits CalculatedAt
+	} else {
+		calculatedAt = calculatedAt.UTC()
+	}
+
+	// Non-fiat settlement currencies (e.g. SOL via Pyth, USDC via 1:1 peg) are
+	// valued into USD at sale time so external tax providers always calculate,
+	// commit, and reverse in exact sale-time fiat USD.
+	reqCurrency := moneyutil.NormalizeCurrency(in.Currency)
+	settlementCur := moneyutil.NormalizeCurrency(in.SettlementCurrency)
+	if settlementCur == "" {
+		settlementCur = reqCurrency
+	}
+	valuation, err := ResolveValuation(ctx, reqCurrency, in.Valuator, calculatedAt)
+	if err != nil {
+		if fallbackZero {
+			if log != nil {
+				log.WarnContext(ctx, "external tax valuation failed; falling back to zero tax", "error", err, "merchant_id", in.MerchantID, "currency", reqCurrency)
+			}
+			return out, nil
+		}
+		return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeTaxCalculationFailed, "External tax currency valuation failed.")
+	}
+	if valuation != nil {
+		reqCurrency = string(valuation.TargetCurrency)
+		out.Valuation = valuation
+	}
+
+	formatForReq := func(nativeAmt int64) (catalog.Decimal, error) {
+		if valuation != nil {
+			usdNative, err := ConvertNativeToUSD(nativeAmt, in.Currency, valuation)
+			if err != nil {
+				return "", err
+			}
+			return moneyutil.FormatMoney(usdNative, reqCurrency)
+		}
+		return moneyutil.FormatMoney(nativeAmt, reqCurrency)
+	}
+
 	reqLines := make([]billing.TaxCalculationLine, 0, len(in.Lines))
 	for _, line := range in.Lines {
-		amtDec, err := moneyutil.FormatMoney(line.TaxableAmount, in.Currency)
+		amtDec, err := formatForReq(line.TaxableAmount)
 		if err != nil {
 			return nil, fmt.Errorf("tax: format line amount: %w", err)
 		}
@@ -470,6 +438,7 @@ func calculateExternal(ctx context.Context, log *slog.Logger, settings billing.T
 		reqLines = append(reqLines, billing.TaxCalculationLine{
 			Position:    line.Position,
 			ProductID:   billing.ProductID(line.ProductID),
+			ProductKey:  strings.TrimSpace(line.ProductKey),
 			PriceID:     line.PriceID,
 			TaxCode:     taxCode,
 			Description: line.Description,
@@ -477,19 +446,29 @@ func calculateExternal(ctx context.Context, log *slog.Logger, settings billing.T
 			Amount:      amtDec,
 		})
 	}
+	customerIP := strings.TrimSpace(in.CustomerIP)
+	if customerIP == "" {
+		customerIP = CustomerIPFromContext(ctx)
+	}
 	req := billing.TaxCalculationRequest{
-		MerchantID:      billing.MerchantID(in.MerchantID),
-		CustomerID:      billing.CustomerID(in.CustomerID),
-		Currency:        catalog.Currency(in.Currency),
-		Address:         in.Address,
-		CustomerTaxID:   in.CustomerTaxID,
-		TaxExempt:       out.TaxExempt,
-		Behavior:        behavior,
-		ShippingTaxCode: strings.TrimSpace(in.ShippingTaxCode),
-		Lines:           reqLines,
+		MerchantID:         billing.MerchantID(in.MerchantID),
+		CustomerID:         billing.CustomerID(in.CustomerID),
+		Currency:           catalog.Currency(reqCurrency),
+		SettlementCurrency: catalog.Currency(settlementCur),
+		Valuation:          valuation,
+		CalculatedAt:       calculatedAt,
+		CustomerIP:         customerIP,
+		CustomerName:       strings.TrimSpace(in.CustomerName),
+		CustomerEmail:      strings.TrimSpace(in.CustomerEmail),
+		Address:            in.Address,
+		CustomerTaxID:      in.CustomerTaxID,
+		TaxExempt:          out.TaxExempt,
+		Behavior:           behavior,
+		ShippingTaxCode:    strings.TrimSpace(in.ShippingTaxCode),
+		Lines:              reqLines,
 	}
 	if in.ShippingAmount > 0 {
-		shipDec, err := moneyutil.FormatMoney(in.ShippingAmount, in.Currency)
+		shipDec, err := formatForReq(in.ShippingAmount)
 		if err != nil {
 			return nil, fmt.Errorf("tax: format shipping amount: %w", err)
 		}
@@ -504,21 +483,48 @@ func calculateExternal(ctx context.Context, log *slog.Logger, settings billing.T
 			if log != nil {
 				log.WarnContext(ctx, "external tax calculation failed; falling back to zero tax", "error", err, "merchant_id", in.MerchantID)
 			}
+			out.Valuation = nil
 			return out, nil
 		}
 		return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeTaxCalculationFailed, "External tax calculation failed.")
 	}
 
-	parsed, err := parseExternalResult(res, in.Currency, len(in.Lines))
+	parsed, err := parseExternalResult(res, reqCurrency, len(in.Lines))
 	if err != nil {
 		if fallbackZero {
 			if log != nil {
 				log.WarnContext(ctx, "external tax calculation returned invalid result; falling back to zero tax", "error", err, "merchant_id", in.MerchantID)
 			}
+			out.Valuation = nil
 			return out, nil
 		}
 		return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeTaxCalculationFailed, "External tax calculation returned an invalid result.")
 	}
+	if in.RequireInclusiveOnly && parsed.TaxAmount > 0 {
+		if fallbackZero {
+			if log != nil {
+				log.WarnContext(ctx, "external tax calculation returned exclusive tax for inclusive-only flow; falling back to zero tax", "merchant_id", in.MerchantID)
+			}
+			out.Valuation = nil
+			return out, nil
+		}
+		return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeTaxCalculationFailed, "External tax calculation returned exclusive tax for an inclusive-only renewal.")
+	}
+
+	if valuation != nil {
+		if err := convertParsedResultToSettlement(parsed, in.Currency, valuation); err != nil {
+			if fallbackZero {
+				if log != nil {
+					log.WarnContext(ctx, "external tax settlement conversion failed; falling back to zero tax", "error", err, "merchant_id", in.MerchantID)
+				}
+				out.Valuation = nil
+				return out, nil
+			}
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeTaxCalculationFailed, "External tax settlement conversion failed.")
+		}
+	}
+
+	out.ProviderKey = parsed.ProviderKey
 	out.CalculationID = parsed.CalculationID
 	out.TaxAmount = parsed.TaxAmount
 	out.TaxInclusiveAmount = parsed.TaxInclusiveAmount
@@ -526,6 +532,51 @@ func calculateExternal(ctx context.Context, log *slog.Logger, settings billing.T
 	out.LineInclusiveTax = parsed.LineInclusiveTax
 	out.Lines = parsed.Lines
 	return out, nil
+}
+
+// convertParsedResultToSettlement converts USD-denominated tax figures returned
+// by an external provider back into the invoice/checkout settlement currency
+// (e.g. SOL lamports or USDC micro-units) using the exact frozen sale-time rate,
+// ensuring sums match lines with zero drift.
+func convertParsedResultToSettlement(parsed *Calculation, settlementCurrency string, val *billing.TaxValuation) error {
+	lineExcl := map[int]int64{}
+	lineIncl := map[int]int64{}
+	var sumExcl, sumIncl int64
+	for i := range parsed.Lines {
+		l := &parsed.Lines[i]
+		taxable, err := ConvertUSDToNative(l.TaxableAmount, settlementCurrency, val)
+		if err != nil {
+			return err
+		}
+		taxAmt, err := ConvertUSDToNative(l.TaxAmount, settlementCurrency, val)
+		if err != nil {
+			return err
+		}
+		l.TaxableAmount = taxable
+		l.TaxAmount = taxAmt
+		if l.Inclusive {
+			if sumIncl > math.MaxInt64-taxAmt {
+				return errors.New("tax_inclusive_amount overflows")
+			}
+			sumIncl += taxAmt
+			if l.LinePosition != nil {
+				lineIncl[*l.LinePosition] += taxAmt
+			}
+		} else {
+			if sumExcl > math.MaxInt64-taxAmt {
+				return errors.New("tax_amount overflows")
+			}
+			sumExcl += taxAmt
+			if l.LinePosition != nil {
+				lineExcl[*l.LinePosition] += taxAmt
+			}
+		}
+	}
+	parsed.TaxAmount = sumExcl
+	parsed.TaxInclusiveAmount = sumIncl
+	parsed.LineTaxAmounts = lineExcl
+	parsed.LineInclusiveTax = lineIncl
+	return nil
 }
 
 func validTextNoNUL(s string) bool {
@@ -550,6 +601,12 @@ func parseExternalResult(res billing.TaxCalculationResult, cur string, numInputL
 	out := &Calculation{
 		LineTaxAmounts:   map[int]int64{},
 		LineInclusiveTax: map[int]int64{},
+	}
+	if !validTextNoNUL(res.ProviderKey) {
+		return nil, fmt.Errorf("provider_key must be valid UTF-8 without NUL bytes")
+	}
+	if pk := strings.TrimSpace(res.ProviderKey); pk != "" {
+		out.ProviderKey = &pk
 	}
 	if !validTextNoNUL(res.CalculationID) {
 		return nil, fmt.Errorf("calculation_id must be valid UTF-8 without NUL bytes")
@@ -711,6 +768,7 @@ func AddressFromShipping(addr *billing.ShippingAddress) *billing.TaxAddress {
 		PostalCode: strings.TrimSpace(addr.PostalCode),
 		City:       strings.TrimSpace(addr.City),
 		Line1:      strings.TrimSpace(addr.Line1),
+		Line2:      strings.TrimSpace(addr.Line2),
 	}
 }
 
@@ -746,6 +804,15 @@ func TaxIDFromCustomer(kind, val *string) *billing.TaxID {
 	return &billing.TaxID{Type: *kind, Value: *val}
 }
 
+// BehaviorStringPtr converts a *billing.TaxBehavior to a nullable SQL string pointer.
+func BehaviorStringPtr(b *billing.TaxBehavior) *string {
+	if b == nil || *b == "" {
+		return nil
+	}
+	s := string(*b)
+	return &s
+}
+
 // MarshalOptionalJSON marshals v to JSON bytes or returns nil if v is nil.
 func MarshalOptionalJSON(v any) ([]byte, error) {
 	if v == nil {
@@ -760,6 +827,10 @@ func MarshalOptionalJSON(v any) ([]byte, error) {
 		if x == nil {
 			return nil, nil
 		}
+	case *billing.TaxValuation:
+		if x == nil {
+			return nil, nil
+		}
 	}
 	return json.Marshal(v)
 }
@@ -771,15 +842,9 @@ func WireTaxLines(money *moneyutil.Wire, cur string, lines []CalculatedTaxLine) 
 	}
 	out := make([]billing.TaxLine, 0, len(lines))
 	for _, l := range lines {
-		var rateID *billing.TaxRateID
-		if l.TaxRateID != nil {
-			id := billing.TaxRateID(*l.TaxRateID)
-			rateID = &id
-		}
 		out = append(out, billing.TaxLine{
 			Position:         l.Position,
 			LinePosition:     l.LinePosition,
-			TaxRateID:        rateID,
 			DisplayName:      l.DisplayName,
 			Jurisdiction:     l.Jurisdiction,
 			TaxType:          l.TaxType,
@@ -806,15 +871,9 @@ func WireCheckoutTaxLines(money *moneyutil.Wire, cur string, rows []gen.BillingC
 			v := int(*r.LinePosition)
 			lp = &v
 		}
-		var rateID *billing.TaxRateID
-		if r.TaxRateID != nil {
-			id := billing.TaxRateID(*r.TaxRateID)
-			rateID = &id
-		}
 		out = append(out, billing.TaxLine{
 			Position:         int(r.Position),
 			LinePosition:     lp,
-			TaxRateID:        rateID,
 			DisplayName:      r.DisplayName,
 			Jurisdiction:     r.Jurisdiction,
 			TaxType:          billing.TaxType(r.TaxType),
@@ -842,16 +901,10 @@ func WireInvoiceTaxLines(money *moneyutil.Wire, cur string, rows []gen.BillingIn
 			v := billing.InvoiceLineID(*r.InvoiceLineID)
 			ilID = &v
 		}
-		var rateID *billing.TaxRateID
-		if r.TaxRateID != nil {
-			v := billing.TaxRateID(*r.TaxRateID)
-			rateID = &v
-		}
 		out = append(out, billing.TaxLine{
 			ID:               &id,
 			Position:         int(r.Position),
 			InvoiceLineID:    ilID,
-			TaxRateID:        rateID,
 			DisplayName:      r.DisplayName,
 			Jurisdiction:     r.Jurisdiction,
 			TaxType:          billing.TaxType(r.TaxType),
@@ -864,22 +917,4 @@ func WireInvoiceTaxLines(money *moneyutil.Wire, cur string, rows []gen.BillingIn
 		})
 	}
 	return out
-}
-
-// WireTaxRate converts a DB tax_rates row to wire billing.TaxRate.
-func WireTaxRate(r gen.BillingTaxRate) billing.TaxRate {
-	return billing.TaxRate{
-		ID:               billing.TaxRateID(r.ID),
-		DisplayName:      r.DisplayName,
-		Jurisdiction:     r.Jurisdiction,
-		Country:          r.Country,
-		State:            r.State,
-		PostalCodePrefix: r.PostalCodePrefix,
-		TaxType:          billing.TaxType(r.TaxType),
-		RatePPM:          int(r.RatePpm),
-		Inclusive:        r.Inclusive,
-		Active:           r.Active,
-		CreatedAt:        r.CreatedAt.UTC(),
-		UpdatedAt:        r.UpdatedAt.UTC(),
-	}
 }

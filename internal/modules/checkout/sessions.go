@@ -515,6 +515,10 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if err != nil {
 			return err
 		}
+		taxValRaw, err := tax.MarshalOptionalJSON(quote.TaxValuation)
+		if err != nil {
+			return err
+		}
 		shipProvider := string(quote.ShippingProvider)
 		if shipProvider == "" {
 			shipProvider = string(billing.ShippingProviderNone)
@@ -556,8 +560,10 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			ShippingAmount: quote.ShippingAmount, ShippingProvider: shipProvider,
 			ShippingQuoteID: quote.ShippingQuoteID, ShippingQuoteExpiresAt: quote.ShippingQuoteExpiresAt,
 			TaxAmount: quote.TaxAmount, TaxInclusiveAmount: quote.TaxInclusiveAmount,
-			TaxProvider: taxProvider, TaxCalculationID: quote.TaxCalculationID,
-			TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+			TaxProvider: taxProvider, TaxProviderKey: quote.TaxProviderKey,
+			TaxBehavior: tax.BehaviorStringPtr(quote.TaxBehavior), TaxValuation: taxValRaw,
+			TaxCalculationID: quote.TaxCalculationID,
+			TaxAddress:       taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
 			Total:         quote.Total,
 			RequestDigest: in.Digest, LinesDigest: in.LinesDigest, Now: now, ExpiresAt: now.Add(lifetime),
 		}
@@ -675,7 +681,6 @@ func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSess
 			CheckoutSessionID: row.ID,
 			Position:          position,
 			LinePosition:      lp,
-			TaxRateID:         tl.TaxRateID,
 			DisplayName:       tl.DisplayName,
 			Jurisdiction:      tl.Jurisdiction,
 			TaxType:           string(tl.TaxType),
@@ -1020,11 +1025,18 @@ func (s *Session) View() (billing.CheckoutSession, error) {
 		total = money.Amount(models.DerefInt64(s.Total), cur)
 	}
 	taxLines := tax.WireCheckoutTaxLines(&money, cur, s.TaxLines)
+	var taxBehavior *billing.TaxBehavior
+	if s.TaxBehavior != nil && *s.TaxBehavior != "" {
+		b := billing.TaxBehavior(*s.TaxBehavior)
+		taxBehavior = &b
+	}
 	out := billing.CheckoutSession{
 		ID: billing.CheckoutSessionID(s.ID), CustomerID: billing.CustomerID(sessionCustomerUUID(s.BillingCheckoutSession)),
 		Origin: billing.CheckoutSessionOrigin(s.Origin), Status: billing.CheckoutSessionStatus(s.Status), Revision: s.Revision,
 		Currency: catalog.Currency(cur), Subtotal: subtotal, DiscountAmount: discountAmt,
-		TaxAmount: taxAmt, TaxInclusiveAmount: taxInclAmt, Total: total,
+		TaxAmount: taxAmt, TaxInclusiveAmount: taxInclAmt,
+		TaxProviderKey: s.TaxProviderKey, TaxBehavior: taxBehavior, TaxValuation: tax.ParseStoredValuation(s.TaxValuation),
+		Total:      total,
 		TaxAddress: tax.ParseStoredAddress(s.TaxAddress),
 		TaxLines:   taxLines,
 		Discount:   s.DiscountSnapshot.Wire(&money),

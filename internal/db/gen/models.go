@@ -292,7 +292,7 @@ type BillingCheckoutSession struct {
 	TaxAmount *int64
 	// Inclusive tax already contained within subtotal - discount_amount; never added to total.
 	TaxInclusiveAmount *int64
-	// Tax engine used when freezing the checkout session: none, manual, or external.
+	// Tax engine used when freezing the checkout session: none or external.
 	TaxProvider *string
 	// Opaque calculation reference returned by an external TaxCalculator.
 	TaxCalculationID *string
@@ -320,6 +320,12 @@ type BillingCheckoutSession struct {
 	ShippingQuoteID *string
 	// Timestamp after which an external shipping quote must be refreshed before payment.
 	ShippingQuoteExpiresAt *time.Time
+	// Per-merchant Vault tax_providers/<key> identifier that calculated tax for this checkout session; NULL when none or host-embedded.
+	TaxProviderKey *string
+	// Frozen tax behavior applied when pricing this checkout session: exclusive or inclusive.
+	TaxBehavior *string
+	// Frozen sale-time currency valuation snapshot (e.g. SOL to USD via Pyth) used to calculate, commit, and reverse tax.
+	TaxValuation []byte
 }
 
 // Frozen catalog terms copied to invoice lines at settlement. Retention: deleted with their checkout session.
@@ -351,7 +357,6 @@ type BillingCheckoutSessionTaxLine struct {
 	CheckoutSessionID uuid.UUID
 	Position          int32
 	LinePosition      *int32
-	TaxRateID         *uuid.UUID
 	DisplayName       string
 	Jurisdiction      *string
 	TaxType           string
@@ -929,7 +934,7 @@ type BillingInvoice struct {
 	TaxAmount int64
 	// Inclusive tax contained within subtotal - discount_amount; never added to total.
 	TaxInclusiveAmount int64
-	// Tax engine used for this invoice: none, manual, or external.
+	// Tax engine used for this invoice: none or external.
 	TaxProvider string
 	// Opaque calculation reference passed to an external TaxCalculator on commit.
 	TaxCalculationID *string
@@ -953,6 +958,12 @@ type BillingInvoice struct {
 	ShippingAmount int64
 	// Immutable shipping engine used for this invoice: none, manual, or external.
 	ShippingProvider string
+	// Immutable per-merchant Vault tax_providers/<key> identifier that calculated tax for this invoice; routes Commit and Reverse even after archival.
+	TaxProviderKey *string
+	// Immutable tax behavior applied when pricing this invoice: exclusive or inclusive.
+	TaxBehavior *string
+	// Immutable sale-time currency valuation snapshot (e.g. SOL to USD via Pyth) used by Commit and Reverse workers.
+	TaxValuation []byte
 }
 
 // Each merchant's invoice numbering, created by its first invoice. Finalizing an invoice takes the next number under this row's lock, held until its transaction ends: a merchant's numbers follow one another in commit order, and a rolled-back finalization takes none.
@@ -1022,7 +1033,6 @@ type BillingInvoiceTaxLine struct {
 	InvoiceID        uuid.UUID
 	Position         int32
 	InvoiceLineID    *uuid.UUID
-	TaxRateID        *uuid.UUID
 	DisplayName      string
 	Jurisdiction     *string
 	TaxType          string
@@ -2140,25 +2150,6 @@ type BillingSubscriptionItem struct {
 	UpdatedAt              time.Time
 	// When a non-primary item left the subscription; NULL while live. Retained for invoice line and MRR history references.
 	RemovedAt *time.Time
-}
-
-// Merchant-configured manual tax rates keyed by jurisdiction scope (country, optional state, optional postal code prefix, and tax type); financial terms are immutable once created and only display_name and active may change. Retention: permanent, never pruned.
-type BillingTaxRate struct {
-	MerchantID       uuid.UUID
-	ID               uuid.UUID
-	DisplayName      string
-	Jurisdiction     *string
-	Country          string
-	State            *string
-	PostalCodePrefix *string
-	TaxType          string
-	// Tax rate in parts per million (0..1000000, e.g. 8.875% = 88750).
-	RatePpm int32
-	// Whether the tax rate is included in the catalog price (true) or added on top of it (false).
-	Inclusive bool
-	Active    bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
 }
 
 // A customer's usage in one currency or unit: when it opened (the anchor of its anniversary usage periods) and when it next posts. Usage and running charges open it; its money is the wallet (a unit) or the receivable (a real currency).

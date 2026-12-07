@@ -734,16 +734,14 @@ Manage reusable percentage or fixed-amount discounts and customer-facing promo c
 | `GetCode` | read one promo code (`GET /v1/discount-codes/{id}`) |
 | `UpdateCode` | update a promo code's status, caps or expiration (`PATCH /v1/discount-codes/{id}`) |
 
-### TaxRates
+### TaxProviders
 
-Manage built-in manual tax rates for merchants configured with `tax.mode: "manual"` (`Client.TaxRates()`, `/v1/tax-rates`). Jurisdiction scope (`Country`, `State`, `PostalCodePrefix`), `TaxType`, `RatePPM` (parts per million, e.g. `88750` for 8.875%), and `Inclusive` are immutable once created; `DisplayName` and `Active` may be updated. At checkout and invoice finalization, OpenRails resolves the most specific active matching rate (longest `PostalCodePrefix`, then `State`, then country-wide), composes discounts before tax (`total = subtotal - discount_amount + tax_amount`), freezes immutable tax lines on invoices, and computes pro-rata tax reversals on credit notes and refunds. Merchants using `tax.mode: "none"` (the default) incur zero tax queries or overhead, while merchants using `tax.mode: "external"` delegate calculation, durable commit, and durable reversal to the host's `embedded.Deps.TaxCalculator` implementation (such as Stripe Tax, Avalara, or Anrok).
+Manage per-merchant external tax provider configurations backed by Vault KV v2 for merchants configured with `tax.mode: "external"` (`Client.TaxProviders()`, `/v1/tax-providers`). OpenRails is a plug-in host for external tax-remittance providers (such as Anrok, Sphere, Numeral, or Avalara AvaTax) rather than a manual tax-rate engine; merchants using `tax.mode: "none"` (the default) incur zero tax overhead, while `tax.mode: "external"` routes calculation, durable commit, and durable reversal to the merchant's active Vault-backed provider (or the host's `embedded.Deps.TaxCalculator` fallback). Write-only secrets (`APIKey`) are never echoed back on reads, updates support compare-and-swap via `ExpectedRevision`, and archiving a provider (`Active: false`) preserves its credentials so historical `Commit` and `Reverse` jobs continue to resolve by `tax_provider_key`.
 
 | Method | Use it to |
 |---|---|
-| `Create` | create a manual tax rate for a jurisdiction scope (`POST /v1/tax-rates`) |
-| `List` | list manual tax rates, newest first, with optional `Country` and `Active` filters (`GET /v1/tax-rates`) |
-| `Get` | read one manual tax rate (`GET /v1/tax-rates/{id}`) |
-| `Update` | update a tax rate's mutable `DisplayName` or `Active` status (`PATCH /v1/tax-rates/{id}`) |
+| `List` | list configured external tax providers for the merchant (`GET /v1/tax-providers`) |
+| `Set` | create, update, or archive a per-merchant external tax provider configuration (`PUT /v1/tax-providers/{key}`) |
 
 ### ShippingRates
 

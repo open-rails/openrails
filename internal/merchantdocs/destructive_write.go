@@ -81,6 +81,12 @@ func documentValue(set Set, name string) (any, int64) {
 		}
 		return set.Merchant.Value, set.Merchant.Revision
 	}
+	if tpKey, ok := ParseTaxProviderDoc(name); ok {
+		if d, ok := set.TaxProviders[tpKey]; ok {
+			return d.Value, d.Revision
+		}
+		return nil, set.RefusedRevisions[name]
+	}
 	psp, custodian := ParseDoc(name)
 	if psp != "" {
 		if d, ok := set.PSPs[psp]; ok {

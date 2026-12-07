@@ -71,6 +71,9 @@ type Renewal struct {
 	DiscountCodeID        *uuid.UUID
 	DiscountSnapshot      *models.DiscountSnapshot
 	TaxProvider           billing.TaxProvider
+	TaxProviderKey        *string
+	TaxBehavior           *billing.TaxBehavior
+	TaxValuation          *billing.TaxValuation
 	TaxCalculationID      *string
 	TaxAddress            *billing.TaxAddress
 	TaxExempt             billing.TaxExempt
@@ -149,12 +152,17 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 	if err != nil {
 		return gen.BillingInvoice{}, err
 	}
+	taxValRaw, err := tax.MarshalOptionalJSON(r.TaxValuation)
+	if err != nil {
+		return gen.BillingInvoice{}, err
+	}
 	n, err := q.CreateRenewalInvoice(ctx, gen.CreateRenewalInvoiceParams{
 		MerchantID: merchantID, ID: id, CustomerID: r.CustomerID, Currency: r.Currency,
 		Subtotal: subtotal, DiscountAmount: r.DiscountAmount,
 		TaxAmount: r.TaxAmount, TaxInclusiveAmount: r.TaxInclusiveAmount,
-		TaxProvider: taxProvider, TaxCalculationID: r.TaxCalculationID,
-		TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
+		TaxProvider: taxProvider, TaxProviderKey: r.TaxProviderKey, TaxBehavior: tax.BehaviorStringPtr(r.TaxBehavior), TaxValuation: taxValRaw,
+		TaxCalculationID: r.TaxCalculationID,
+		TaxAddress:       taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
 		Total:      r.Amount,
 		DiscountID: r.DiscountID, DiscountCodeID: r.DiscountCodeID, DiscountSnapshot: discountSnap,
 		Number: number, SubscriptionID: r.SubscriptionID, PeriodStartsAt: start, PeriodEndsAt: r.PeriodEnd.UTC(),

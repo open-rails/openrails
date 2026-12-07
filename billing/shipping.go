@@ -147,7 +147,8 @@ type ShippingSettings struct {
 	// DefaultSelection selects cheapest (default), first, or none when no
 	// option has been selected yet.
 	DefaultSelection ShippingDefaultSelection `json:"default_selection,omitempty" yaml:"default_selection,omitempty"`
-	// Taxable controls whether manual tax mode taxes the shipping charge.
+	// Taxable controls whether shipping charges are marked taxable for tax
+	// calculation.
 	Taxable bool `json:"taxable,omitempty" yaml:"taxable,omitempty"`
 	// TaxCode is an optional vendor-neutral tax category code passed to
 	// external tax calculators for the shipping charge.
