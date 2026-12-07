@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -62,7 +63,10 @@ func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.Billin
 		lifecycle := h.lifecycle(d)
 		params := &subscriptions.RenewMembershipParams{Prepared: &p.Renewal, PaymentMethodID: p.PaymentMethodID, Rail: models.Rail(p.Rail), RailSubscriptionID: p.RailSubscriptionID, TransactionID: retained.TransactionID(), Amount: p.Renewal.Amount, AmountProvided: true, Currency: p.Renewal.Currency}
 		_, terminal := subscriptions.TerminalCancelReason(sub)
-		movedOn := sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(p.Renewal.PeriodEnd)
+		movedOn, err := rebillMovedOn(ctx, d, h.Clock, sub, p, retained.TransactionID())
+		if err != nil {
+			return err
+		}
 		if movedOn {
 			params.PaymentMetadata = map[string]any{"refund_review": subscriptions.LateChargeReview}
 		}
@@ -80,6 +84,28 @@ func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.Billin
 		return intents.Ambiguous("rebill paid; local completion will resume from retained receipt: " + err.Error())
 	}
 	return outcome
+}
+
+// rebillMovedOn reports whether sub left the period the rebill charged, as
+// the engine's renewal judges it: it is neither still due at the rebill's
+// boundary on its price nor renewed by this charge.
+func rebillMovedOn(ctx context.Context, d *db.DB, clock clockwork.Clock, sub *models.Subscription, p subscriptions.ManualRebillPayload, transaction string) (bool, error) {
+	t := p.Renewal
+	if sub.CurrentPeriodEndsAt == nil {
+		return true, nil
+	}
+	if sub.CurrentPeriodEndsAt.Equal(t.PeriodStart) && sub.PriceID == t.FromPriceID && sub.ProductID == t.FromProductID {
+		return false, nil
+	}
+	if !sub.CurrentPeriodEndsAt.Equal(t.PeriodEnd) || sub.PriceID != t.PriceID || sub.ProductID != t.ProductID {
+		return true, nil
+	}
+	// Renewed to the rebill's end: by this charge, or another paid it.
+	_, err := payments.NewPaymentService(d, clock).GetByPSPTransactionID(ctx, models.Rail(p.Rail), transaction)
+	if db.IsNotFound(err) {
+		return true, nil
+	}
+	return false, err
 }
 
 func (h *ManualRebillHandler) finalizeDecline(ctx context.Context, in gen.BillingAction, p subscriptions.ManualRebillPayload) intents.Outcome {
