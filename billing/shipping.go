@@ -105,6 +105,12 @@ func (p ShippingProvider) Valid() bool {
 // ShippingProviderKind identifies a registered external shipping provider driver.
 type ShippingProviderKind string
 
+const (
+	// ShippingProviderEasyPost delegates shipping rate and delivery-time quoting
+	// to EasyPost REST v2.
+	ShippingProviderEasyPost ShippingProviderKind = "easypost"
+)
+
 // ShippingProviderConfig is one merchant-declared external shipping provider
 // account stored in Vault under shipping_providers/<key>. Credentials report
 // presence only; secret values are write-only and never returned.

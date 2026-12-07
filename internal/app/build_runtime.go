@@ -289,8 +289,16 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		Log:      logger,
 	})
 	shippingRegistry := shippingproviders.DefaultRegistry()
+	shippingEndpoints := map[string]string{}
+	if endpoints.EasyPostAPIURL != "" {
+		shippingEndpoints[string(billing.ShippingProviderEasyPost)] = endpoints.EasyPostAPIURL
+	}
+	if len(shippingEndpoints) == 0 {
+		shippingEndpoints = nil
+	}
 	shippingRouter := shippingproviders.NewRouter(shippingproviders.RouterOptions{
-		Registry: shippingRegistry,
+		Registry:  shippingRegistry,
+		Endpoints: shippingEndpoints,
 		Config: func(ctx context.Context, mid billing.MerchantID) (map[string]shippingproviders.ProviderDoc, error) {
 			if m := merchantsFn(); m != nil {
 				return m.ShippingProviderDocs(ctx, mid)

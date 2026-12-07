@@ -38767,7 +38767,10 @@
             "type": "integer"
           },
           "kind": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "easypost"
+            ]
           },
           "environment": {
             "type": "string",
@@ -39024,7 +39027,10 @@
             "type": "string"
           },
           "kind": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "easypost"
+            ]
           },
           "environment": {
             "type": "string",
