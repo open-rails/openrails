@@ -411,7 +411,11 @@ func TestPerfParitySnapshots(t *testing.T) {
 	subUsAsOf := base.Add(time.Microsecond + 900*time.Nanosecond)
 	gotBuckets, gotKeys, ok := clampedSnapshotBuckets(subUsEdges, subUsAsOf)
 	require.True(t, ok)
-	require.Equal(t, []time.Time{base, base.Add(time.Microsecond)}, gotBuckets)
+	wantBuckets := []time.Time{base, base.Add(time.Microsecond)}
+	require.Len(t, gotBuckets, len(wantBuckets))
+	for i := range wantBuckets {
+		require.True(t, wantBuckets[i].Equal(gotBuckets[i]), "bucket %d: want %v got %v", i, wantBuckets[i], gotBuckets[i])
+	}
 	require.Equal(t, []int32{1, 1, 2, 2}, gotKeys)
 }
 

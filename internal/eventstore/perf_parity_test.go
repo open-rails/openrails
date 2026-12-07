@@ -134,7 +134,27 @@ ORDER BY ingested_at ASC, event_id ASC`, midLit, timeLiteral(from), timeLiteral(
 		tCopy, idCopy := last.IngestedAt, last.EventID
 		afterT, afterID = &tCopy, &idCopy
 	}
-	require.Equal(t, want, got, "paginated ReadRawUsageWindow diverged from reference")
+	assertRawEventsEqual := func(wantEvs, gotEvs []RawUsageEvent, label string) {
+		t.Helper()
+		require.Len(t, gotEvs, len(wantEvs), label)
+		for i := range wantEvs {
+			w, g := wantEvs[i], gotEvs[i]
+			require.Equal(t, w.EventID, g.EventID, label)
+			require.Equal(t, w.CustomerID, g.CustomerID, label)
+			require.Equal(t, w.CustomerKey, g.CustomerKey, label)
+			require.Equal(t, w.EventType, g.EventType, label)
+			require.Equal(t, w.Invoker, g.Invoker, label)
+			require.Equal(t, w.Source, g.Source, label)
+			require.Equal(t, w.ID, g.ID, label)
+			require.True(t, w.OccurredAt.Equal(g.OccurredAt), "%s[%d].OccurredAt: want %v got %v", label, i, w.OccurredAt, g.OccurredAt)
+			require.True(t, w.IngestedAt.Equal(g.IngestedAt), "%s[%d].IngestedAt: want %v got %v", label, i, w.IngestedAt, g.IngestedAt)
+			require.Equal(t, w.Properties, g.Properties, label)
+			require.Equal(t, w.Currency, g.Currency, label)
+			require.Equal(t, w.Stated, g.Stated, label)
+			require.Equal(t, w.Erased, g.Erased, label)
+		}
+	}
+	assertRawEventsEqual(want, got, "paginated ReadRawUsageWindow")
 	require.GreaterOrEqual(t, pages, 5)
 
 	// Wide window where to.Sub(from) saturates math.MaxInt64 (~292 years):
@@ -143,7 +163,7 @@ ORDER BY ingested_at ASC, event_id ASC`, midLit, timeLiteral(from), timeLiteral(
 	defer cancel()
 	wideGot, err := store.ReadRawUsageWindow(wideCtx, time.Time{}, to, []string{"evt"}, nil, nil, 100)
 	require.NoError(t, err)
-	require.Equal(t, want, wideGot, "wide-window ReadRawUsageWindow diverged from reference")
+	assertRawEventsEqual(want, wideGot, "wide-window ReadRawUsageWindow")
 
 	emptyMid := billing.MerchantID(uuid.New())
 	emptyWide, err := store.ReadRawUsageWindow(merchant.WithID(wideCtx, emptyMid), time.Time{}, to, []string{"evt"}, nil, nil, 10)
@@ -220,6 +240,23 @@ HAVING sum(toInt64(sign)) > 0`
 		}
 		sortBuckets(got)
 		sortBuckets(want)
-		require.Equal(t, want, got)
+		require.Len(t, got, len(want))
+		for i := range want {
+			w, g := want[i], got[i]
+			require.Equal(t, w.CustomerID, g.CustomerID)
+			require.True(t, w.BucketAt.Equal(g.BucketAt), "BucketAt[%d]: want %v got %v", i, w.BucketAt, g.BucketAt)
+			require.Equal(t, w.Currency, g.Currency)
+			require.Equal(t, w.EventType, g.EventType)
+			require.Equal(t, w.Meter, g.Meter)
+			require.Equal(t, w.Cell, g.Cell)
+			require.Equal(t, w.PriceID, g.PriceID)
+			require.True(t, w.PeriodStartsAt.Equal(g.PeriodStartsAt), "PeriodStartsAt[%d]: want %v got %v", i, w.PeriodStartsAt, g.PeriodStartsAt)
+			require.Equal(t, w.Invoker, g.Invoker)
+			require.Equal(t, w.Requests, g.Requests)
+			require.Equal(t, w.Quantity, g.Quantity)
+			require.Equal(t, w.Stated, g.Stated)
+			require.Equal(t, w.Amount, g.Amount)
+			require.Equal(t, w.Discount, g.Discount)
+		}
 	}
 }

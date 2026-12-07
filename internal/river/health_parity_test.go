@@ -101,13 +101,38 @@ func TestReadHealthParityAndPlan(t *testing.T) {
 	jobsTable := pgx.Identifier{schema, "river_job"}.Sanitize()
 	leaderTable := pgx.Identifier{schema, "river_leader"}.Sanitize()
 
+	assertTimePtrEqual := func(want, got *time.Time, label string) {
+		t.Helper()
+		if want == nil {
+			require.Nil(t, got, label)
+			return
+		}
+		require.NotNil(t, got, label)
+		require.True(t, want.Equal(*got), "%s: want %v got %v", label, *want, *got)
+	}
+	assertWorkerHealthEqual := func(want, got []billing.WorkerHealth) {
+		t.Helper()
+		require.Len(t, got, len(want))
+		for i := range want {
+			w, g := want[i], got[i]
+			require.Equal(t, w.Kind, g.Kind)
+			require.Equal(t, w.TimeoutSeconds, g.TimeoutSeconds)
+			require.Equal(t, w.PeriodSeconds, g.PeriodSeconds)
+			require.Equal(t, w.Overrunning, g.Overrunning)
+			require.Equal(t, w.Retryable, g.Retryable)
+			require.Equal(t, w.Discarded, g.Discarded)
+			require.Equal(t, w.LastError, g.LastError)
+			assertTimePtrEqual(w.LastCompletedAt, g.LastCompletedAt, w.Kind+".LastCompletedAt")
+		}
+	}
+
 	// 1. Empty tables parity.
 	gotEmpty, err := ReadHealth(ctx, pool, schema)
 	require.NoError(t, err)
 	wantEmpty, wantLeaderEmpty, err := legacyReadHealthKinds(ctx, pool, schema)
 	require.NoError(t, err)
-	require.Equal(t, wantEmpty, gotEmpty.Kinds)
-	require.Equal(t, wantLeaderEmpty, gotEmpty.LeaderElectedAt)
+	assertWorkerHealthEqual(wantEmpty, gotEmpty.Kinds)
+	assertTimePtrEqual(wantLeaderEmpty, gotEmpty.LeaderElectedAt, "empty LeaderElectedAt")
 	require.Nil(t, gotEmpty.LastPass)
 	require.Nil(t, gotEmpty.PassQueuedAt)
 
@@ -206,12 +231,12 @@ func TestReadHealthParityAndPlan(t *testing.T) {
 	wantKinds, wantLeader, err := legacyReadHealthKinds(ctx, pool, schema)
 	require.NoError(t, err)
 
-	require.Equal(t, wantKinds, got.Kinds)
-	require.Equal(t, wantLeader, got.LeaderElectedAt)
+	assertWorkerHealthEqual(wantKinds, got.Kinds)
+	assertTimePtrEqual(wantLeader, got.LeaderElectedAt, "LeaderElectedAt")
 	require.NotNil(t, got.LastPass)
-	require.Equal(t, passDone, got.LastPass.FinishedAt.UTC())
+	require.True(t, passDone.Equal(got.LastPass.FinishedAt), "last pass finished at: want %v got %v", passDone, got.LastPass.FinishedAt)
 	require.NotNil(t, got.PassQueuedAt)
-	require.Equal(t, passQueued, got.PassQueuedAt.UTC())
+	require.True(t, passQueued.Equal(*got.PassQueuedAt), "pass queued at: want %v got %v", passQueued, *got.PassQueuedAt)
 
 	// Spot-check specific invariants.
 	byKind := map[string]billing.WorkerHealth{}
@@ -223,7 +248,7 @@ func TestReadHealthParityAndPlan(t *testing.T) {
 	require.NotNil(t, byKind[periodicKind].LastError)
 	require.Equal(t, "newest failure", *byKind[periodicKind].LastError)
 	require.NotNil(t, byKind[periodicKind].LastCompletedAt)
-	require.Equal(t, newerAt.Add(time.Second), byKind[periodicKind].LastCompletedAt.UTC())
+	require.True(t, newerAt.Add(time.Second).Equal(*byKind[periodicKind].LastCompletedAt), "last completed at: want %v got %v", newerAt.Add(time.Second), *byKind[periodicKind].LastCompletedAt)
 	require.Nil(t, byKind[periodicKind2].LastError)
 	require.Nil(t, byKind[nonPeriodicKind].LastCompletedAt)
 	require.NotNil(t, byKind[nonPeriodicKind].LastError)
