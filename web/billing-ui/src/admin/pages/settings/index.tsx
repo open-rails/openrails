@@ -60,6 +60,7 @@ import {
 } from "#orba/components/ui/tabs"
 import type {
   CardVault,
+  CreatePSPParams,
   MerchantConfigurationState,
   PSP,
   PSPCredential,
@@ -102,7 +103,12 @@ import {
 import { CustodySettings, cardVaultSupportsRail } from "./custody"
 import { UsageBillingTab, useUsageBillingShown } from "./usage-billing"
 import { ControlsCard } from "./controls"
-import { PSPWebhookSetup } from "./psp-webhook-setup"
+import {
+  PSPWebhookSetup,
+  pspWebhookAccount,
+  railSupportsWebhookSetup,
+  type PSPWebhookAccount,
+} from "./psp-webhook-setup"
 
 // Base UI marks a tab's orientation with data-orientation, which tabs.tsx's
 // data-horizontal indicator rules never match, so the indicator is placed here.
@@ -612,7 +618,7 @@ export function PSPsTab() {
             </p>
           </div>
           {edits && !error && (
-            <PSPDialog
+            <AddPSPDialog
               key={selectedMerchant() ?? ""}
               railDefinitions={railDefinitions}
               cardVaults={cardVaultList}
@@ -999,6 +1005,7 @@ export function PSPRow({
                 key={`${selectedMerchant() ?? ""}:${psp.id}`}
                 psp={psp}
                 vaultKinds={vaultKinds}
+                settingFields={definition?.fields}
                 credentialKeys={(
                   definition?.credential_keys ??
                   Object.keys(psp.credentials ?? {})
@@ -1036,28 +1043,102 @@ export function PSPRow({
 const NEW_PAYMENTS_OFF =
   "Off: existing subscriptions still renew, refunds and webhooks still work; no new checkout uses it."
 
-// Public settings a PSP's rail takes, readable and editable.
-const PUBLIC_SETTINGS: Record<
+// Public settings a PSP's rail takes, readable and editable in both Add and Edit.
+export const PSP_SETTING_FIELDS: Record<
   string,
   {
-    key: "tokenization_key" | "publishable_key"
     label: string
     hint: string
     info: string
   }
 > = {
-  nmi: {
-    key: "tokenization_key",
+  tokenization_key: {
     label: "Tokenization key",
     hint: "NMI's public Collect.js key, for the card form.",
     info: "Browser-side public Collect.js key embedded in your checkout page so customer card numbers are tokenized directly with NMI without raw card numbers ever touching your server.",
   },
-  stripe: {
-    key: "publishable_key",
+  publishable_key: {
     label: "Publishable key",
     hint: "Stripe's public key, for the card form. It starts with pk_.",
     info: "Browser-side public Stripe key (starts with pk_) used by Stripe Elements to tokenize cards safely in the customer's browser without raw card numbers touching your server.",
   },
+}
+
+const DEFAULT_RAIL_SETTING_FIELDS: Record<string, string[]> = {
+  nmi: ["tokenization_key"],
+  stripe: ["publishable_key"],
+}
+
+export function pspSettingFieldKeys(
+  rail: string,
+  definition?: Pick<RailDefinition, "fields">
+): string[] {
+  const fromDef = (definition?.fields ?? []).filter(Boolean)
+  const keys =
+    fromDef.length > 0 ? fromDef : (DEFAULT_RAIL_SETTING_FIELDS[rail] ?? [])
+  return Array.from(new Set(keys))
+}
+
+function readPSPSettingValue(psp: PSP, key: string): string {
+  const value = (psp as Record<string, unknown>)[key]
+  return typeof value === "string" ? value : ""
+}
+
+export function PSPSettingFields({
+  idPrefix,
+  fieldKeys,
+  values,
+  onChange,
+}: {
+  idPrefix: string
+  fieldKeys: string[]
+  values: Record<string, string>
+  onChange: (next: Record<string, string>) => void
+}) {
+  const { id: adminId, text } = useAdminUI()
+  if (fieldKeys.length === 0) return null
+  return (
+    <div className="grid gap-3" data-testid="psp-setting-fields">
+      {fieldKeys.map((name) => {
+        const meta = PSP_SETTING_FIELDS[name]
+        const label = text(meta?.label ?? credentialLabel(name))
+        const hint = meta?.hint ? text(meta.hint) : undefined
+        const info = meta?.info ? <p>{text(meta.info)}</p> : undefined
+        const fieldId = `${idPrefix}-${name}`
+        return (
+          <Field key={name} label={label} hint={hint} info={info} id={fieldId}>
+            <Input
+              id={adminId(fieldId)}
+              name={name}
+              autoComplete="off"
+              value={values[name] ?? ""}
+              onChange={(event) =>
+                onChange({
+                  ...values,
+                  [name]: event.target.value,
+                })
+              }
+            />
+          </Field>
+        )
+      })}
+    </div>
+  )
+}
+
+export function isWebhookCredentialKey(key: string): boolean {
+  return !overlapSlot(key) && key.startsWith("webhook_")
+}
+
+export function splitPSPCredentialKeys(credentialKeys: string[]): {
+  setupKeys: string[]
+  webhookKeys: string[]
+} {
+  const editable = credentialKeys.filter((name) => !overlapSlot(name))
+  return {
+    setupKeys: editable.filter((name) => !isWebhookCredentialKey(name)),
+    webhookKeys: editable.filter((name) => isWebhookCredentialKey(name)),
+  }
 }
 
 const CREDENTIAL_INFO: Record<string, string> = {
@@ -1423,12 +1504,14 @@ export function EditPSPDialogFooter({
 export function EditPSPDialog({
   psp,
   vaultKinds,
+  settingFields,
   credentialKeys,
   publicUrl,
   publicUrlLoading,
 }: {
   psp: PSP
   vaultKinds: Record<string, string>
+  settingFields?: string[]
   credentialKeys: string[]
   publicUrl?: string
   publicUrlLoading?: boolean
@@ -1462,15 +1545,20 @@ export function EditPSPDialog({
   const isSolana = psp.rail === "solana"
   const isCCBill = psp.rail === "ccbill"
   const currentTreasury = psp.treasury ?? ""
-  const setting = PUBLIC_SETTINGS[psp.rail]
-  const current = setting ? (psp[setting.key] ?? "") : ""
+  const settingKeys = pspSettingFieldKeys(
+    psp.rail,
+    settingFields ? { fields: settingFields } : undefined
+  )
+  const currentSettings: Record<string, string> = Object.fromEntries(
+    settingKeys.map((key) => [key, readPSPSettingValue(psp, key)])
+  )
   const selectableVaultOptions = editPSPCardVaultOptions(psp)
   const storage = psp.card_vault ?? ""
   const hasArchivedCurrentVault =
     storage !== "" && !selectableVaultOptions.includes(storage)
   const currentValues = () => ({
     treasury: currentTreasury,
-    setting: current,
+    settings: { ...currentSettings },
     storage,
     credentials: {} as Record<string, string>,
   })
@@ -1480,7 +1568,13 @@ export function EditPSPDialog({
       const supplied = Object.fromEntries(
         Object.entries(value.credentials).filter(([, item]) => item.trim())
       )
-      const changed = setting && value.setting.trim() !== current
+      const settingUpdates: Record<string, string> = {}
+      for (const key of settingKeys) {
+        const nextVal = (value.settings[key] ?? "").trim()
+        if (nextVal !== (currentSettings[key] ?? "")) {
+          settingUpdates[key] = nextVal
+        }
+      }
       const nextTreasury = value.treasury.trim()
       const treasuryChanged =
         isSolana && nextTreasury !== "" && nextTreasury !== currentTreasury
@@ -1490,9 +1584,9 @@ export function EditPSPDialog({
         const params: UpdatePSPParams = {
           expected_revision: revision.current,
           credentials: supplied,
+          ...settingUpdates,
         }
         if (treasuryChanged) params.treasury = nextTreasury
-        if (setting && changed) params[setting.key] = value.setting.trim()
         if (!isCCBill && value.storage !== storage)
           params.card_vault = value.storage
         await updatePSP.mutateAsync({ id: psp.id, psp: params })
@@ -1659,22 +1753,15 @@ export function EditPSPDialog({
               )}
             </form.Field>
           )}
-          {setting && (
-            <form.Field name="setting">
+          {settingKeys.length > 0 && (
+            <form.Field name="settings">
               {(field) => (
-                <Field
-                  label={text(setting.label)}
-                  hint={text(setting.hint)}
-                  info={<p>{text(setting.info)}</p>}
-                  id={`edit-${psp.id}-setting`}
-                >
-                  <Input
-                    id={adminId(`edit-${psp.id}-setting`)}
-                    autoComplete="off"
-                    value={field.state.value}
-                    onChange={(event) => field.handleChange(event.target.value)}
-                  />
-                </Field>
+                <PSPSettingFields
+                  idPrefix={`edit-${psp.id}-setting`}
+                  fieldKeys={settingKeys}
+                  values={field.state.value}
+                  onChange={field.handleChange}
+                />
               )}
             </form.Field>
           )}
@@ -1719,12 +1806,7 @@ export function EditPSPDialog({
             rail={psp.rail}
             publicUrl={publicUrl}
             publicUrlLoading={publicUrlLoading}
-            account={{
-              gateway_id: psp.gateway_id,
-              account_id: psp.account_id,
-              client_accnum: psp.client_accnum,
-              client_subacc: psp.client_subacc,
-            }}
+            account={pspWebhookAccount(psp)}
           />
           {editableCredentialKeys.length > 0 && (
             <form.Field name="credentials">
@@ -1746,7 +1828,7 @@ export function EditPSPDialog({
               [
                 state.values.treasury,
                 state.values.credentials,
-                state.values.setting,
+                state.values.settings,
                 state.values.storage,
                 state.isSubmitting,
               ] as const
@@ -1755,7 +1837,7 @@ export function EditPSPDialog({
             {([
               treasuryValue,
               values,
-              settingValue,
+              settingsValues,
               storageValue,
               isSubmitting,
             ]) => {
@@ -1763,10 +1845,15 @@ export function EditPSPDialog({
               const treasuryInvalid = isSolana && !treasuryTrimmed
               const treasuryDirty =
                 isSolana && treasuryTrimmed !== currentTreasury
+              const settingsDirty = settingKeys.some(
+                (key) =>
+                  (settingsValues[key] ?? "").trim() !==
+                  (currentSettings[key] ?? "")
+              )
               const dirty =
                 treasuryDirty ||
                 Object.values(values).some((value) => value.trim()) ||
-                settingValue.trim() !== current ||
+                settingsDirty ||
                 (!isCCBill && storageValue !== storage)
               return (
                 <EditPSPDialogFooter
@@ -1878,7 +1965,204 @@ function railProviderLabel(rail: string, displayName: string): string {
   return RAIL_NAMES[rail] ?? (displayName || rail)
 }
 
-function PSPDialog({
+export function buildCreatePSPPayload({
+  value,
+  definition,
+  eligibleVaults,
+}: {
+  value: {
+    rail: string
+    environment: string
+    key: string
+    card_vault: string
+    account: Record<string, string>
+    settings: Record<string, string>
+    credentials: Record<string, string>
+  }
+  definition?: Pick<
+    RailDefinition,
+    "account_fields" | "fields" | "credential_keys"
+  >
+  eligibleVaults: string[]
+}): CreatePSPParams {
+  const { setupKeys } = splitPSPCredentialKeys(
+    definition?.credential_keys ?? []
+  )
+  const credentials = Object.fromEntries(
+    setupKeys
+      .map((name) => [name, (value.credentials[name] ?? "").trim()] as const)
+      .filter(([, item]) => item !== "")
+  )
+  const settingKeys = pspSettingFieldKeys(value.rail, definition)
+  const settings = Object.fromEntries(
+    settingKeys
+      .map((name) => [name, (value.settings[name] ?? "").trim()] as const)
+      .filter(([, item]) => item !== "")
+  )
+  const cardVault =
+    value.rail !== "ccbill" &&
+    value.card_vault &&
+    eligibleVaults.includes(value.card_vault)
+      ? value.card_vault
+      : ""
+  return {
+    key: value.key.trim().toLowerCase(),
+    rail: value.rail as PSP["rail"],
+    environment: value.environment as PSP["environment"],
+    ...(cardVault ? { card_vault: cardVault } : {}),
+    ...Object.fromEntries(
+      (definition?.account_fields ?? []).map((name) => [
+        name,
+        (value.account[name] ?? "").trim(),
+      ])
+    ),
+    ...settings,
+    ...(Object.keys(credentials).length ? { credentials } : {}),
+  }
+}
+
+export function webhookOnboardingSuffix(rail: string): string {
+  switch (rail) {
+    case "nmi":
+      return " was created. Add this webhook URL in your provider's dashboard, then save the signing secret below — or skip for now and finish later from Edit."
+    case "ccbill":
+      return " was created. Set your webhook token below and configure this webhook URL in CCBill Admin — or skip for now and finish later from Edit."
+    case "stripe":
+      return " was created. If you manage this endpoint manually in Stripe, copy the URL below and save its signing secret — or finish later from Edit."
+    default:
+      return " was created. Configure this webhook URL in your provider's dashboard, or finish later from Edit."
+  }
+}
+
+export function webhookSaveButtonLabel(rail: string): string {
+  return rail === "ccbill" ? "Save webhook token" : "Save webhook secret"
+}
+
+export function webhookSavedToastMessage(rail: string): string {
+  return rail === "ccbill" ? "Webhook token saved" : "Webhook secret saved"
+}
+
+export function AddPSPWebhookStep({
+  psp,
+  account,
+  webhookCredentialKeys,
+  credentials,
+  onCredentialsChange,
+  publicUrl,
+  publicUrlLoading,
+  saving,
+  onSave,
+  onSkip,
+}: {
+  psp: Pick<
+    PSP,
+    | "id"
+    | "key"
+    | "rail"
+    | "gateway_id"
+    | "account_id"
+    | "client_accnum"
+    | "client_subacc"
+  > & {
+    credentials?: PSP["credentials"]
+    webhook_overlap_expires_at?: PSP["webhook_overlap_expires_at"]
+  }
+  account: PSPWebhookAccount
+  webhookCredentialKeys: string[]
+  credentials: Record<string, string>
+  onCredentialsChange: (next: Record<string, string>) => void
+  publicUrl?: string
+  publicUrlLoading?: boolean
+  saving: boolean
+  onSave: () => void
+  onSkip: () => void
+}) {
+  const { text } = useAdminUI()
+  const hasWebhookCredentialInputs = webhookCredentialKeys.length > 0
+  const hasEnteredSecret = webhookCredentialKeys.some(
+    (name) => (credentials[name] ?? "").trim() !== ""
+  )
+  const existingCredentials = psp.credentials ?? undefined
+  const hasAnyConfiguredWebhook = webhookCredentialKeys.some((name) =>
+    Boolean(existingCredentials?.[name]?.configured)
+  )
+  const webhookCredentialsAlreadyConfigured =
+    hasWebhookCredentialInputs &&
+    (psp.rail === "stripe"
+      ? Boolean(existingCredentials?.webhook_signing_secret?.configured)
+      : webhookCredentialKeys.every((name) =>
+          Boolean(existingCredentials?.[name]?.configured)
+        ))
+  const saveLabel = webhookSaveButtonLabel(psp.rail)
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (hasWebhookCredentialInputs && hasEnteredSecret && !saving) {
+          onSave()
+        }
+      }}
+      className="grid gap-4"
+      data-testid="psp-webhook-onboarding"
+    >
+      <div className="grid gap-3">
+        <PSPWebhookSetup
+          rail={psp.rail}
+          publicUrl={publicUrl}
+          publicUrlLoading={publicUrlLoading}
+          account={account}
+        />
+        {hasWebhookCredentialInputs && (
+          <PSPCredentialInputs
+            idPrefix={`pv-webhook-${psp.id}`}
+            credentialKeys={webhookCredentialKeys}
+            existing={hasAnyConfiguredWebhook ? existingCredentials : undefined}
+            webhookOverlapExpiresAt={psp.webhook_overlap_expires_at}
+            values={credentials}
+            onChange={onCredentialsChange}
+            showNeverShownNote
+          />
+        )}
+      </div>
+      <DialogFooter>
+        {hasWebhookCredentialInputs ? (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={saving}
+              onClick={onSkip}
+            >
+              <AdminMessage
+                id={
+                  webhookCredentialsAlreadyConfigured ? "Done" : "Skip for now"
+                }
+              />
+            </Button>
+            <Button type="submit" disabled={saving || !hasEnteredSecret}>
+              {saving ? text("Saving…") : text(saveLabel)}
+            </Button>
+          </>
+        ) : (
+          <Button type="button" onClick={onSkip}>
+            <AdminMessage id={"Done"} />
+          </Button>
+        )}
+      </DialogFooter>
+    </form>
+  )
+}
+
+interface AddPSPWebhookState {
+  psp: PSP
+  account: PSPWebhookAccount
+  webhookCredentialKeys: string[]
+  credentials: Record<string, string>
+}
+
+export function AddPSPDialog({
   railDefinitions,
   cardVaults,
   vaultKinds,
@@ -1893,28 +2177,45 @@ function PSPDialog({
   publicUrl?: string
   publicUrlLoading?: boolean
 }) {
-  const { toast, toastApiError, adminMutations, selectedMerchant } =
-    useAdminServices()
+  const {
+    toast,
+    toastApiError,
+    toastStaleEdit,
+    adminMutations,
+    adminQueries,
+    selectedMerchant,
+  } = useAdminServices()
 
   const { text: adminText, id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
+  const [webhookStep, setWebhookStep] =
+    React.useState<AddPSPWebhookState | null>(null)
+  const [savingWebhook, setSavingWebhook] = React.useState(false)
+  const creatingRef = React.useRef(false)
+  const savingWebhookRef = React.useRef(false)
+  const openSessionRef = React.useRef(0)
   const [merchant] = React.useState(() => selectedMerchant() ?? "")
   const queryClient = useQueryClient()
   const createPSP = useMutation(adminMutations.createPSP(queryClient))
+  const updatePSP = useMutation(adminMutations.updatePSP(queryClient))
+
+  const emptyFormValues = () => ({
+    rail: "",
+    environment: "",
+    key: "",
+    card_vault: "",
+    account: {} as Record<string, string>,
+    settings: {} as Record<string, string>,
+    credentials: {} as Record<string, string>,
+  })
+
   const form = useForm({
-    defaultValues: {
-      rail: "",
-      environment: "",
-      key: "",
-      card_vault: "",
-      account: {} as Record<string, string>,
-      credentials: {} as Record<string, string>,
-    },
+    defaultValues: emptyFormValues(),
     onSubmit: async ({ value }) => {
-      const credentials = Object.fromEntries(
-        Object.entries(value.credentials).filter(([, item]) => item !== "")
-      )
+      if (creatingRef.current) return
+      const session = openSessionRef.current
+      creatingRef.current = true
       try {
         if ((selectedMerchant() ?? "") !== merchant)
           throw new Error("Merchant changed; reopen this form")
@@ -1925,39 +2226,146 @@ function PSPDialog({
           cardVaults,
           platformVaultClasses
         )
-        const cardVault =
-          value.rail !== "ccbill" &&
-          value.card_vault &&
-          eligibleVaults.includes(value.card_vault)
-            ? value.card_vault
-            : ""
-        await createPSP.mutateAsync({
-          key: value.key.trim().toLowerCase(),
-          rail: value.rail as PSP["rail"],
-          environment: value.environment as PSP["environment"],
-          ...(cardVault ? { card_vault: cardVault } : {}),
-          ...Object.fromEntries(
-            (definition?.account_fields ?? []).map((name) => [
-              name,
-              (value.account[name] ?? "").trim(),
-            ])
-          ),
-          ...(Object.keys(credentials).length ? { credentials } : {}),
+        const payload = buildCreatePSPPayload({
+          value,
+          definition,
+          eligibleVaults,
         })
-        form.reset()
-        toast.success("PSP added")
-        setOpen(false)
+        const created = await createPSP.mutateAsync(payload)
+        if (openSessionRef.current !== session) return
+        form.reset(emptyFormValues())
+        toast.success(adminText("PSP added"))
+        if (railSupportsWebhookSetup(created.rail)) {
+          const { webhookKeys } = splitPSPCredentialKeys(
+            definition?.credential_keys ??
+              Object.keys(created.credentials ?? {})
+          )
+          setWebhookStep({
+            psp: created,
+            account: pspWebhookAccount(created, value.account),
+            webhookCredentialKeys: webhookKeys,
+            credentials: {},
+          })
+        } else {
+          setOpen(false)
+        }
       } catch (err) {
+        if (openSessionRef.current !== session) return
         toastApiError(err, "Add PSP")
       } finally {
+        creatingRef.current = false
         createPSP.reset()
       }
     },
   })
 
+  const resetAndClose = () => {
+    openSessionRef.current += 1
+    form.reset(emptyFormValues())
+    setWebhookStep(null)
+    setSavingWebhook(false)
+    creatingRef.current = false
+    savingWebhookRef.current = false
+    createPSP.reset()
+    updatePSP.reset()
+    setOpen(false)
+  }
+
   const handleOpenChange = (next: boolean) => {
-    if (!next) form.reset()
-    setOpen(next)
+    if (!next) {
+      if (creatingRef.current || savingWebhookRef.current) return
+      resetAndClose()
+      return
+    }
+    openSessionRef.current += 1
+    form.reset(emptyFormValues())
+    setWebhookStep(null)
+    setOpen(true)
+  }
+
+  const handleSaveWebhookSecret = async () => {
+    if (!webhookStep || savingWebhookRef.current) return
+    const supplied = Object.fromEntries(
+      webhookStep.webhookCredentialKeys
+        .map(
+          (name) =>
+            [name, (webhookStep.credentials[name] ?? "").trim()] as const
+        )
+        .filter(([, item]) => item !== "")
+    )
+    if (Object.keys(supplied).length === 0) return
+    const session = openSessionRef.current
+    const stepPsp = webhookStep.psp
+    const saveActionLabel = adminText(webhookSaveButtonLabel(stepPsp.rail))
+    savingWebhookRef.current = true
+    setSavingWebhook(true)
+    try {
+      if ((selectedMerchant() ?? "") !== merchant)
+        throw new Error("Merchant changed; reopen this form")
+      await updatePSP.mutateAsync({
+        id: stepPsp.id,
+        psp: {
+          expected_revision: stepPsp.revision,
+          credentials: supplied,
+        },
+      })
+      if (openSessionRef.current !== session) return
+      toast.success(adminText(webhookSavedToastMessage(stepPsp.rail)))
+      savingWebhookRef.current = false
+      resetAndClose()
+    } catch (err) {
+      if (openSessionRef.current !== session) return
+      if (err instanceof ApiError && err.revisionMismatch) {
+        const nextRevision = err.metadata?.revision
+        if (typeof nextRevision === "number") {
+          void queryClient.invalidateQueries({
+            queryKey: adminQueries.psps().queryKey,
+          })
+          toastStaleEdit(`PSP ${stepPsp.key}`)
+          setWebhookStep((current) =>
+            current
+              ? {
+                  ...current,
+                  psp: { ...current.psp, revision: nextRevision },
+                }
+              : current
+          )
+          return
+        }
+        try {
+          const page = await queryClient.fetchQuery({
+            ...adminQueries.psps(),
+            staleTime: 0,
+          })
+          if (openSessionRef.current !== session) return
+          const fresh = page.data.find((item) => item.id === stepPsp.id)
+          toastStaleEdit(`PSP ${stepPsp.key}`)
+          if (fresh && !fresh.archived) {
+            setWebhookStep((current) =>
+              current
+                ? {
+                    ...current,
+                    psp: fresh,
+                    account: pspWebhookAccount(fresh, current.account),
+                  }
+                : current
+            )
+            return
+          }
+        } catch {
+          if (openSessionRef.current !== session) return
+          toastStaleEdit(`PSP ${stepPsp.key}`)
+        }
+        savingWebhookRef.current = false
+        resetAndClose()
+        return
+      }
+      toastApiError(err, saveActionLabel)
+    } finally {
+      savingWebhookRef.current = false
+      setSavingWebhook(false)
+      updatePSP.reset()
+    }
   }
 
   return (
@@ -1970,377 +2378,453 @@ function PSPDialog({
         }
       />
       <DialogContent className={DIALOG_FORM}>
-        <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id={"Add a PSP"} />
-          </DialogTitle>
-          <DialogDescription>
-            <AdminMessage
-              id={
-                "Connect the account that will take money for you. Credentials go straight into the secret store and are never shown again."
+        {webhookStep ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>
+                <AdminMessage id={"Set up webhooks"} />
+              </DialogTitle>
+              <DialogDescription>
+                <AdminMessage id={"PSP "} />
+                <code className="font-mono">{webhookStep.psp.key}</code>
+                <AdminMessage
+                  id={webhookOnboardingSuffix(webhookStep.psp.rail)}
+                />
+              </DialogDescription>
+            </DialogHeader>
+            <AddPSPWebhookStep
+              psp={webhookStep.psp}
+              account={webhookStep.account}
+              webhookCredentialKeys={webhookStep.webhookCredentialKeys}
+              credentials={webhookStep.credentials}
+              onCredentialsChange={(next) =>
+                setWebhookStep((current) =>
+                  current ? { ...current, credentials: next } : current
+                )
               }
+              publicUrl={publicUrl}
+              publicUrlLoading={publicUrlLoading}
+              saving={savingWebhook}
+              onSave={() => void handleSaveWebhookSecret()}
+              onSkip={() => handleOpenChange(false)}
             />
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            event.stopPropagation()
-            void form.handleSubmit()
-          }}
-          className="grid gap-4"
-        >
-          <div className="grid gap-3">
-            <form.Field
-              name="rail"
-              validators={{
-                onChange: ({ value }) =>
-                  value ? undefined : "Choose a payment rail",
-              }}
-            >
-              {(field) => (
-                <Field
-                  label={adminText("Payment rail")}
-                  id={"pv-rail"}
-                  info={
-                    <p>
-                      <AdminMessage
-                        id={
-                          "The payment processor or network this account runs on (such as NMI, Stripe, CCBill, or Solana). Cannot be changed after creation."
-                        }
-                      />
-                    </p>
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>
+                <AdminMessage id={"Add a PSP"} />
+              </DialogTitle>
+              <DialogDescription>
+                <AdminMessage
+                  id={
+                    "Connect the account that will take money for you. Credentials go straight into the secret store and are never shown again."
                   }
+                />
+              </DialogDescription>
+            </DialogHeader>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                void form.handleSubmit()
+              }}
+              className="grid gap-4"
+            >
+              <div className="grid gap-3">
+                <form.Field
+                  name="rail"
+                  validators={{
+                    onChange: ({ value }) =>
+                      value ? undefined : "Choose a payment rail",
+                  }}
                 >
-                  <Select
-                    items={railDefinitions.map((definition) => ({
-                      value: definition.rail,
-                      label: railProviderLabel(
-                        definition.rail,
-                        definition.display_name
-                      ),
-                    }))}
-                    value={field.state.value || null}
-                    onValueChange={(value) => {
-                      const nextRail = value ?? ""
-                      field.handleChange(nextRail)
-                      // Each rail names its account, asks for credentials and
-                      // has environments of its own, so none carries over; its
-                      // real-money environment is the default.
-                      form.setFieldValue("account", {})
-                      form.setFieldValue("credentials", {})
-                      form.setFieldValue("card_vault", "")
-                      form.setFieldValue(
-                        "environment",
-                        railDefinitions.find((d) => d.rail === nextRail)
-                          ?.environments[0] ?? ""
-                      )
-                    }}
-                  >
-                    <SelectTrigger
-                      id={adminId("pv-rail")}
-                      className="w-full"
-                      aria-invalid={field.state.meta.errors.length > 0}
+                  {(field) => (
+                    <Field
+                      label={adminText("Payment rail")}
+                      id={"pv-rail"}
+                      info={
+                        <p>
+                          <AdminMessage
+                            id={
+                              "The payment processor or network this account runs on (such as NMI, Stripe, CCBill, or Solana). Cannot be changed after creation."
+                            }
+                          />
+                        </p>
+                      }
                     >
-                      <SelectValue placeholder={adminText("Pick a rail…")} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {railDefinitions.map((definition) => (
-                        <SelectItem
-                          key={definition.rail}
-                          value={definition.rail}
-                        >
-                          {railProviderLabel(
+                      <Select
+                        items={railDefinitions.map((definition) => ({
+                          value: definition.rail,
+                          label: railProviderLabel(
                             definition.rail,
                             definition.display_name
-                          )}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <FormFieldErrors errors={field.state.meta.errors} />
-                </Field>
-              )}
-            </form.Field>
-            <form.Subscribe selector={(state) => state.values.rail}>
-              {(rail) => {
-                const environments =
-                  railDefinitions.find((definition) => definition.rail === rail)
-                    ?.environments ?? []
-                return (
-                  <form.Field
-                    name="environment"
-                    validators={{
-                      onChange: ({ value }) =>
-                        value
-                          ? undefined
-                          : "Choose whether it moves real money",
-                    }}
-                  >
-                    {(field) => (
-                      <Field
-                        label={adminText("Environment")}
-                        id={"pv-environment"}
-                        hint={adminText(
-                          "Whether this PSP moves real money. It is checked with the provider before the PSP is used."
-                        )}
-                        info={
-                          <p>
-                            <AdminMessage
-                              id={
-                                "Live (or Mainnet) moves real customer money. Test, Sandbox, Devnet, and Testnet use the provider's test system where no real money moves. OpenRails verifies that your credentials match the chosen environment."
-                              }
-                            />
-                          </p>
-                        }
-                      >
-                        <Select
-                          items={environments.map((environment) => ({
-                            value: environment,
-                            label: adminText(
-                              ENVIRONMENT_LABELS[environment] ?? environment
-                            ),
-                          }))}
-                          value={field.state.value || null}
-                          onValueChange={(value) => {
-                            const nextEnv = value ?? ""
-                            field.handleChange(nextEnv)
-                            const eligible = addCardVaultOptions(
-                              rail,
-                              nextEnv,
-                              cardVaults,
-                              platformVaultClasses
-                            )
-                            if (
-                              !eligible.includes(
-                                form.getFieldValue("card_vault")
-                              )
-                            ) {
-                              form.setFieldValue("card_vault", "")
-                            }
-                          }}
-                        >
-                          <SelectTrigger
-                            id={adminId("pv-environment")}
-                            className="w-full"
-                            disabled={!rail}
-                            aria-invalid={field.state.meta.errors.length > 0}
-                          >
-                            <SelectValue
-                              placeholder={adminText("Pick an environment…")}
-                            />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {environments.map((environment) => (
-                              <SelectItem key={environment} value={environment}>
-                                {adminText(
-                                  ENVIRONMENT_LABELS[environment] ?? environment
-                                )}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <FormFieldErrors errors={field.state.meta.errors} />
-                      </Field>
-                    )}
-                  </form.Field>
-                )
-              }}
-            </form.Subscribe>
-            <form.Field
-              name="key"
-              validators={{
-                onChange: ({ value }) =>
-                  /^[a-z0-9][a-z0-9_-]{0,62}$/.test(value.trim().toLowerCase())
-                    ? undefined
-                    : "Lowercase letters, digits, - or _",
-              }}
-            >
-              {(field) => (
-                <Field
-                  label={adminText("Name")}
-                  id={"pv-key"}
-                  hint={adminText(
-                    "Your name for this PSP. Internal only; not displayed to customers."
-                  )}
-                  info={
-                    <p>
-                      <AdminMessage
-                        id={
-                          "An internal identifier you choose for this PSP account in OpenRails (for example nmi-main or stripe-live). Customers never see it, and it cannot be renamed later."
-                        }
-                      />
-                    </p>
-                  }
-                >
-                  <Input
-                    id={adminId("pv-key")}
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(event) => field.handleChange(event.target.value)}
-                    aria-invalid={field.state.meta.errors.length > 0}
-                  />
-                  <FormFieldErrors errors={field.state.meta.errors} />
-                </Field>
-              )}
-            </form.Field>
-            <form.Subscribe selector={(state) => state.values.rail}>
-              {(rail) => (
-                <form.Field name="account">
-                  {(field) => (
-                    <>
-                      {railDefinitions
-                        .find((d) => d.rail === rail)
-                        ?.account_fields.map((name) => {
-                          const infoText = ACCOUNT_FIELDS[name]?.info
-                          return (
-                            <Field
-                              key={name}
-                              label={adminText(
-                                ACCOUNT_FIELDS[name]?.label ??
-                                  credentialLabel(name)
-                              )}
-                              id={`pv-account-${name}`}
-                              hint={
-                                ACCOUNT_FIELDS[name]?.hint
-                                  ? adminText(ACCOUNT_FIELDS[name].hint)
-                                  : undefined
-                              }
-                              info={
-                                infoText ? (
-                                  <p>{adminText(infoText)}</p>
-                                ) : undefined
-                              }
-                            >
-                              <Input
-                                id={adminId(`pv-account-${name}`)}
-                                className={
-                                  name === "treasury" ? "font-mono" : undefined
-                                }
-                                value={field.state.value[name] ?? ""}
-                                onBlur={field.handleBlur}
-                                onChange={(event) =>
-                                  field.handleChange({
-                                    ...field.state.value,
-                                    [name]: event.target.value,
-                                  })
-                                }
-                              />
-                            </Field>
+                          ),
+                        }))}
+                        value={field.state.value || null}
+                        onValueChange={(value) => {
+                          const nextRail = value ?? ""
+                          field.handleChange(nextRail)
+                          // Each rail names its account, asks for settings and
+                          // credentials, and has environments of its own, so
+                          // none carries over; its real-money environment is
+                          // the default.
+                          form.setFieldValue("account", {})
+                          form.setFieldValue("settings", {})
+                          form.setFieldValue("credentials", {})
+                          form.setFieldValue("card_vault", "")
+                          form.setFieldValue(
+                            "environment",
+                            railDefinitions.find((d) => d.rail === nextRail)
+                              ?.environments[0] ?? ""
                           )
-                        })}
-                    </>
+                        }}
+                      >
+                        <SelectTrigger
+                          id={adminId("pv-rail")}
+                          className="w-full"
+                          aria-invalid={field.state.meta.errors.length > 0}
+                        >
+                          <SelectValue
+                            placeholder={adminText("Pick a rail…")}
+                          />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {railDefinitions.map((definition) => (
+                            <SelectItem
+                              key={definition.rail}
+                              value={definition.rail}
+                            >
+                              {railProviderLabel(
+                                definition.rail,
+                                definition.display_name
+                              )}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormFieldErrors errors={field.state.meta.errors} />
+                    </Field>
                   )}
                 </form.Field>
-              )}
-            </form.Subscribe>
-            <form.Subscribe
-              selector={(state) =>
-                [state.values.rail, state.values.environment] as const
-              }
-            >
-              {([rail, environment]) => {
-                if (!railSupportsCardVaultSelection(rail)) return null
-                const options = addCardVaultOptions(
-                  rail,
-                  environment,
-                  cardVaults,
-                  platformVaultClasses
-                )
-                return (
-                  <form.Field name="card_vault">
-                    {(field) => (
-                      <PSPCardVaultSelectField
-                        rail={rail}
-                        id="pv-card-vault"
-                        options={options}
+                <form.Subscribe selector={(state) => state.values.rail}>
+                  {(rail) => {
+                    const environments =
+                      railDefinitions.find(
+                        (definition) => definition.rail === rail
+                      )?.environments ?? []
+                    return (
+                      <form.Field
+                        name="environment"
+                        validators={{
+                          onChange: ({ value }) =>
+                            value
+                              ? undefined
+                              : "Choose whether it moves real money",
+                        }}
+                      >
+                        {(field) => (
+                          <Field
+                            label={adminText("Environment")}
+                            id={"pv-environment"}
+                            hint={adminText(
+                              "Whether this PSP moves real money. It is checked with the provider before the PSP is used."
+                            )}
+                            info={
+                              <p>
+                                <AdminMessage
+                                  id={
+                                    "Live (or Mainnet) moves real customer money. Test, Sandbox, Devnet, and Testnet use the provider's test system where no real money moves. OpenRails verifies that your credentials match the chosen environment."
+                                  }
+                                />
+                              </p>
+                            }
+                          >
+                            <Select
+                              items={environments.map((environment) => ({
+                                value: environment,
+                                label: adminText(
+                                  ENVIRONMENT_LABELS[environment] ?? environment
+                                ),
+                              }))}
+                              value={field.state.value || null}
+                              onValueChange={(value) => {
+                                const nextEnv = value ?? ""
+                                field.handleChange(nextEnv)
+                                const eligible = addCardVaultOptions(
+                                  rail,
+                                  nextEnv,
+                                  cardVaults,
+                                  platformVaultClasses
+                                )
+                                if (
+                                  !eligible.includes(
+                                    form.getFieldValue("card_vault")
+                                  )
+                                ) {
+                                  form.setFieldValue("card_vault", "")
+                                }
+                              }}
+                            >
+                              <SelectTrigger
+                                id={adminId("pv-environment")}
+                                className="w-full"
+                                disabled={!rail}
+                                aria-invalid={
+                                  field.state.meta.errors.length > 0
+                                }
+                              >
+                                <SelectValue
+                                  placeholder={adminText(
+                                    "Pick an environment…"
+                                  )}
+                                />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {environments.map((environment) => (
+                                  <SelectItem
+                                    key={environment}
+                                    value={environment}
+                                  >
+                                    {adminText(
+                                      ENVIRONMENT_LABELS[environment] ??
+                                        environment
+                                    )}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            <FormFieldErrors errors={field.state.meta.errors} />
+                          </Field>
+                        )}
+                      </form.Field>
+                    )
+                  }}
+                </form.Subscribe>
+                <form.Field
+                  name="key"
+                  validators={{
+                    onChange: ({ value }) =>
+                      /^[a-z0-9][a-z0-9_-]{0,62}$/.test(
+                        value.trim().toLowerCase()
+                      )
+                        ? undefined
+                        : "Lowercase letters, digits, - or _",
+                  }}
+                >
+                  {(field) => (
+                    <Field
+                      label={adminText("Name")}
+                      id={"pv-key"}
+                      hint={adminText(
+                        "Your name for this PSP. Internal only; not displayed to customers."
+                      )}
+                      info={
+                        <p>
+                          <AdminMessage
+                            id={
+                              "An internal identifier you choose for this PSP account in OpenRails (for example nmi-main or stripe-live). Customers never see it, and it cannot be renamed later."
+                            }
+                          />
+                        </p>
+                      }
+                    >
+                      <Input
+                        id={adminId("pv-key")}
                         value={field.state.value}
-                        vaultKinds={vaultKinds}
-                        onChange={(next) => field.handleChange(next)}
+                        onBlur={field.handleBlur}
+                        onChange={(event) =>
+                          field.handleChange(event.target.value)
+                        }
+                        aria-invalid={field.state.meta.errors.length > 0}
                       />
-                    )}
-                  </form.Field>
-                )
-              }}
-            </form.Subscribe>
-            <form.Subscribe
-              selector={(state) =>
-                [state.values.rail, state.values.account] as const
-              }
-            >
-              {([rail, account]) => (
-                <PSPWebhookSetup
-                  rail={rail}
-                  publicUrl={publicUrl}
-                  publicUrlLoading={publicUrlLoading}
-                  account={account}
-                />
-              )}
-            </form.Subscribe>
-            <form.Subscribe selector={(state) => state.values.rail}>
-              {(rail) => {
-                const selectedProvider = railDefinitions.find(
-                  (definition) => definition.rail === rail
-                )
-                return (
-                  <form.Field name="credentials">
-                    {(field) => (
-                      <PSPCredentialInputs
-                        idPrefix="pv-credential"
-                        credentialKeys={selectedProvider?.credential_keys ?? []}
-                        values={field.state.value}
-                        onChange={field.handleChange}
-                      />
-                    )}
-                  </form.Field>
-                )
-              }}
-            </form.Subscribe>
-          </div>
-          <DialogFooter>
-            <form.Subscribe
-              selector={(state) =>
-                [
-                  state.values.rail,
-                  state.values.environment,
-                  state.values.key,
-                  state.values.account,
-                  state.canSubmit,
-                  state.isSubmitting,
-                ] as const
-              }
-            >
-              {([rail, environment, key, account, canSubmit, isSubmitting]) => (
-                <>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => handleOpenChange(false)}
-                  >
-                    <AdminMessage id={"Cancel"} />
-                  </Button>
-                  <Button
-                    type="submit"
-                    disabled={
-                      !rail ||
-                      !environment ||
-                      !key.trim() ||
-                      !railDefinitions
-                        .find((d) => d.rail === rail)
-                        ?.account_fields.every((name) =>
-                          (account[name] ?? "").trim()
-                        ) ||
-                      !canSubmit ||
-                      isSubmitting
-                    }
-                  >
-                    {isSubmitting ? adminText("Saving…") : adminText("Add PSP")}
-                  </Button>
-                </>
-              )}
-            </form.Subscribe>
-          </DialogFooter>
-        </form>
+                      <FormFieldErrors errors={field.state.meta.errors} />
+                    </Field>
+                  )}
+                </form.Field>
+                <form.Subscribe selector={(state) => state.values.rail}>
+                  {(rail) => (
+                    <form.Field name="account">
+                      {(field) => (
+                        <>
+                          {railDefinitions
+                            .find((d) => d.rail === rail)
+                            ?.account_fields.map((name) => {
+                              const infoText = ACCOUNT_FIELDS[name]?.info
+                              return (
+                                <Field
+                                  key={name}
+                                  label={adminText(
+                                    ACCOUNT_FIELDS[name]?.label ??
+                                      credentialLabel(name)
+                                  )}
+                                  id={`pv-account-${name}`}
+                                  hint={
+                                    ACCOUNT_FIELDS[name]?.hint
+                                      ? adminText(ACCOUNT_FIELDS[name].hint)
+                                      : undefined
+                                  }
+                                  info={
+                                    infoText ? (
+                                      <p>{adminText(infoText)}</p>
+                                    ) : undefined
+                                  }
+                                >
+                                  <Input
+                                    id={adminId(`pv-account-${name}`)}
+                                    className={
+                                      name === "treasury"
+                                        ? "font-mono"
+                                        : undefined
+                                    }
+                                    value={field.state.value[name] ?? ""}
+                                    onBlur={field.handleBlur}
+                                    onChange={(event) =>
+                                      field.handleChange({
+                                        ...field.state.value,
+                                        [name]: event.target.value,
+                                      })
+                                    }
+                                  />
+                                </Field>
+                              )
+                            })}
+                        </>
+                      )}
+                    </form.Field>
+                  )}
+                </form.Subscribe>
+                <form.Subscribe selector={(state) => state.values.rail}>
+                  {(rail) => {
+                    const selectedProvider = railDefinitions.find(
+                      (definition) => definition.rail === rail
+                    )
+                    const settingKeys = rail
+                      ? pspSettingFieldKeys(rail, selectedProvider)
+                      : []
+                    if (settingKeys.length === 0) return null
+                    return (
+                      <form.Field name="settings">
+                        {(field) => (
+                          <PSPSettingFields
+                            idPrefix="pv-setting"
+                            fieldKeys={settingKeys}
+                            values={field.state.value}
+                            onChange={field.handleChange}
+                          />
+                        )}
+                      </form.Field>
+                    )
+                  }}
+                </form.Subscribe>
+                <form.Subscribe
+                  selector={(state) =>
+                    [state.values.rail, state.values.environment] as const
+                  }
+                >
+                  {([rail, environment]) => {
+                    if (!railSupportsCardVaultSelection(rail)) return null
+                    const options = addCardVaultOptions(
+                      rail,
+                      environment,
+                      cardVaults,
+                      platformVaultClasses
+                    )
+                    return (
+                      <form.Field name="card_vault">
+                        {(field) => (
+                          <PSPCardVaultSelectField
+                            rail={rail}
+                            id="pv-card-vault"
+                            options={options}
+                            value={field.state.value}
+                            vaultKinds={vaultKinds}
+                            onChange={(next) => field.handleChange(next)}
+                          />
+                        )}
+                      </form.Field>
+                    )
+                  }}
+                </form.Subscribe>
+                <form.Subscribe selector={(state) => state.values.rail}>
+                  {(rail) => {
+                    const selectedProvider = railDefinitions.find(
+                      (definition) => definition.rail === rail
+                    )
+                    const { setupKeys } = splitPSPCredentialKeys(
+                      selectedProvider?.credential_keys ?? []
+                    )
+                    return (
+                      <form.Field name="credentials">
+                        {(field) => (
+                          <PSPCredentialInputs
+                            idPrefix="pv-credential"
+                            credentialKeys={setupKeys}
+                            values={field.state.value}
+                            onChange={field.handleChange}
+                          />
+                        )}
+                      </form.Field>
+                    )
+                  }}
+                </form.Subscribe>
+              </div>
+              <DialogFooter>
+                <form.Subscribe
+                  selector={(state) =>
+                    [
+                      state.values.rail,
+                      state.values.environment,
+                      state.values.key,
+                      state.values.account,
+                      state.canSubmit,
+                      state.isSubmitting,
+                    ] as const
+                  }
+                >
+                  {([
+                    rail,
+                    environment,
+                    key,
+                    account,
+                    canSubmit,
+                    isSubmitting,
+                  ]) => (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isSubmitting}
+                        onClick={() => handleOpenChange(false)}
+                      >
+                        <AdminMessage id={"Cancel"} />
+                      </Button>
+                      <Button
+                        type="submit"
+                        disabled={
+                          !rail ||
+                          !environment ||
+                          !key.trim() ||
+                          !railDefinitions
+                            .find((d) => d.rail === rail)
+                            ?.account_fields.every((name) =>
+                              (account[name] ?? "").trim()
+                            ) ||
+                          !canSubmit ||
+                          isSubmitting
+                        }
+                      >
+                        {isSubmitting
+                          ? adminText("Saving…")
+                          : adminText("Add PSP")}
+                      </Button>
+                    </>
+                  )}
+                </form.Subscribe>
+              </DialogFooter>
+            </form>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   )

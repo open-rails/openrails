@@ -28,6 +28,26 @@ export type PSPWebhookAccount = {
   client_subacc?: string
 }
 
+export function pspWebhookAccount(
+  psp: PSPWebhookAccount,
+  fallback?: PSPWebhookAccount
+): PSPWebhookAccount {
+  return {
+    gateway_id:
+      psp.gateway_id?.trim() || fallback?.gateway_id?.trim() || undefined,
+    account_id:
+      psp.account_id?.trim() || fallback?.account_id?.trim() || undefined,
+    client_accnum:
+      psp.client_accnum?.trim() || fallback?.client_accnum?.trim() || undefined,
+    client_subacc:
+      psp.client_subacc?.trim() || fallback?.client_subacc?.trim() || undefined,
+  }
+}
+
+export function railSupportsWebhookSetup(rail: string): boolean {
+  return buildPSPWebhookUrl(rail, "https://example.invalid", {}) !== null
+}
+
 export type WebhookPublicUrlIssue =
   | { kind: "unset" }
   | { kind: "invalid" }
@@ -311,7 +331,7 @@ export function PSPWebhookSetup({
       {showWarning && issue && (
         <p
           role="alert"
-          className="rounded-md bg-held-surface px-2.5 py-1.5 text-xs text-held"
+          className="bg-held-surface text-held rounded-md px-2.5 py-1.5 text-xs"
           data-testid="psp-webhook-url-warning"
           data-warning-kind={issue.kind}
         >
