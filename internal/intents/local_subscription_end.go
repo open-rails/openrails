@@ -53,8 +53,6 @@ func DueEndMeta(e subscriptions.DueEnd) (kind, reason string) {
 		return "issuer_deferred", "the issuer deferred every retry past its next renewal"
 	case subscriptions.EndPolicySpent:
 		return "policy_spent", "the merchant's current dunning policy allows no more retries"
-	case subscriptions.EndPeriodElapsed:
-		return "period_elapsed", "its retry came due after the period it pays for could be collected"
 	default:
 		return "held_outcome", "its held terminal outcome applies once destructive actions are armed"
 	}

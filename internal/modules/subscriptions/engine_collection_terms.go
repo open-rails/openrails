@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -105,13 +104,6 @@ func EngineRenewalAdmissionEnd(status models.SubscriptionStatus, start, end time
 		return graceEnd, nil
 	}
 	return end, nil
-}
-
-// EngineRenewalElapsed reports a renewal case whose period a subscription in
-// status can no longer collect at now.
-func EngineRenewalElapsed(status models.SubscriptionStatus, c collection.Case, now time.Time) (bool, error) {
-	end, err := EngineRenewalAdmissionEnd(status, c.PeriodStart, c.PeriodEnd)
-	return err == nil && !end.After(now), err
 }
 
 func DecodeSubscriptionCollectionPayload(in gen.BillingAction) (SubscriptionCollectionPayload, error) {

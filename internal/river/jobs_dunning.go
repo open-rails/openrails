@@ -571,12 +571,6 @@ func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subsc
 		if spent, err := c.Spent(policy); err == nil && spent {
 			return end(subscriptions.EndPolicySpent, c.NextAttemptAt), nil
 		}
-		if sub.CollectionPolicy == models.CollectionPolicyEngine {
-			// A retry the period it pays for no longer admits ends the case.
-			if elapsed, err := subscriptions.EngineRenewalElapsed(sub.Status, c, now); err != nil || elapsed {
-				return end(subscriptions.EndPeriodElapsed, c.NextAttemptAt), err
-			}
-		}
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
 		if w.EngineCollections == nil {
