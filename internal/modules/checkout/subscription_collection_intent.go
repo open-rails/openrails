@@ -711,7 +711,7 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 			}
 		}
 		if isCanceled && !params.KeepCanceled || (!current && !replay) {
-			params.PaymentMetadata = map[string]any{"refund_review": "accepted engine charge completed after lifecycle changed"}
+			params.PaymentMetadata = map[string]any{"refund_review": subscriptions.LateChargeReview}
 			if err := h.lifecycle(d).RecordConfirmedChargeWithoutRenewal(ctx, params); err != nil || !isCanceled {
 				return err
 			}

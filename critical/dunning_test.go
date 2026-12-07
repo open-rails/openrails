@@ -20,9 +20,11 @@ import (
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -440,6 +442,53 @@ func TestDunning(t *testing.T) {
 		require.NotNil(t, retry.LastFailureReason)
 		require.Contains(t, *retry.LastFailureReason, "relevance window passed")
 		require.Len(t, p.charges(), charges, "the card is not charged after the window")
+	})
+	t.Run("OR-J16-S218/a-retry-charge-that-completes-after-its-period-moved-on-is-kept-for-refund-review", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		fleet := skippedNMIRenewal(t, a, p, sub)
+		arrived, release := make(chan struct{}), make(chan struct{})
+		var hit, opened sync.Once
+		defer opened.Do(func() { close(release) })
+		remove := failpoint.Set(func(ctx context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.BeforeComplete && site.Kind == "manual_rebill" && site.Subscription == sub.ID.UUID() {
+				hit.Do(func() { close(arrived) })
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		})
+		defer remove()
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		select {
+		case <-arrived:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the retry never charged")
+		}
+		retry := recoveryRetry(t, a, sub.ID)
+		terms, err := subscriptions.DecodeManualRebillPayload(retry)
+		require.NoError(t, err)
+		// While the charged retry completes, the subscription is already paid
+		// through a later period than the one the retry charged.
+		moved := terms.Renewal.PeriodEnd.Add(7 * 24 * time.Hour)
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
+			" SET current_period_starts_at = $1, current_period_ends_at = $2, row_version = row_version + 1 WHERE merchant_id = $3 AND id = $4",
+			terms.Renewal.PeriodEnd, moved, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		require.NoError(t, err)
+		opened.Do(func() { close(release) })
+		eventually(t, func() bool { return retryStatus(a, retry.ID) == intents.StatusSucceeded }, 20*time.Second, 20*time.Millisecond, "the retry completes")
+
+		var evidence map[string]any
+		require.NoError(t, json.Unmarshal(recoveryRetry(t, a, sub.ID).ResultEvidence, &evidence))
+		var review *string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT metadata->>'refund_review' FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND transaction_id = $3", a.alpha.MerchantID().UUID(), sub.ID.UUID(), evidence["transaction_id"]).Scan(&review))
+		require.NotNil(t, review, "the late charge is kept for refund review")
+		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		sameInstant(t, moved, *after.CurrentPeriodEndsAt, "the late charge renews nothing")
 	})
 	t.Run("OR-J16-S214/a-held-retry-released-after-its-window-expires-and-its-case-ends", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)

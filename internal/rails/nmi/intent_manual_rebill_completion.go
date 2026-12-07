@@ -61,7 +61,12 @@ func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.Billin
 		}
 		lifecycle := h.lifecycle(d)
 		params := &subscriptions.RenewMembershipParams{Prepared: &p.Renewal, PaymentMethodID: p.PaymentMethodID, Rail: models.Rail(p.Rail), RailSubscriptionID: p.RailSubscriptionID, TransactionID: retained.TransactionID(), Amount: p.Renewal.Amount, AmountProvided: true, Currency: p.Renewal.Currency}
-		if _, terminal := subscriptions.TerminalCancelReason(sub); terminal || (sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(p.Renewal.PeriodEnd)) {
+		_, terminal := subscriptions.TerminalCancelReason(sub)
+		movedOn := sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(p.Renewal.PeriodEnd)
+		if movedOn {
+			params.PaymentMetadata = map[string]any{"refund_review": subscriptions.LateChargeReview}
+		}
+		if terminal || movedOn {
 			err = lifecycle.RecordConfirmedChargeWithoutRenewal(ctx, params)
 		} else {
 			err = lifecycle.RenewMembership(ctx, params)
