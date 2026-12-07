@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"golang.org/x/sync/errgroup"
 )
 
 // MaxBatch caps the queries one batch asks: a full board (80 widgets, a
@@ -156,15 +157,28 @@ func (m *batchMemo) delOf(ctx context.Context, asOf time.Time) (delinquentSet, e
 	return f.del, f.err
 }
 
+func (m *batchMemo) execute(ctx context.Context, plan *Plan) (*Result, error) {
+	k, err := m.knownOf(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	res, err := m.s.figures(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	return m.s.finalizeFreshness(ctx, plan, k, res, m.s.figures)
+}
+
 func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.MetricsPage, queries []billing.MetricsBatchQuery,
 	allow func(*Plan) error, settled func(Page), answer func(BatchAnswer)) error {
 	zone, reg, err := s.zoneAndRegistry(ctx)
 	if err != nil {
 		return err
 	}
+	memo := &batchMemo{s: s, knowns: map[knownKey]*knownFlight{}, dels: map[time.Time]*delFlight{}}
 	currency, picked, productIDs, inView := "", []string(nil), []string(nil), 0
 	if page != nil {
-		p, err := s.page(ctx, now, zone, page, allow)
+		p, err := s.page(ctx, now, zone, page, allow, memo)
 		if err != nil {
 			return err
 		}
@@ -226,7 +240,6 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 		return nil
 	}
 
-	memo := &batchMemo{s: s, knowns: map[knownKey]*knownFlight{}, dels: map[time.Time]*delFlight{}}
 	var mu sync.Mutex
 	emit := func(j *batchJob, res *Result, err error) {
 		mu.Lock()
@@ -643,7 +656,7 @@ func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string,
 // activity there come first by cash, then those customers hold in the
 // merchant's own units. With the event store out of reach the currency asked
 // is kept, listed last if missing: its activity may be usage alone.
-func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, page *billing.MetricsPage, allow func(*Plan) error) (Page, error) {
+func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, page *billing.MetricsPage, allow func(*Plan) error, memo *batchMemo) (Page, error) {
 	withoutUsage := []string{"cash", "credits_sold", "mrr"}
 	activity := billing.QueryMetricsParams{Measures: append(withoutUsage, "usage_charged"), By: []string{"currency"}, Range: &page.Range}
 	plan, invalid := ValidateIn(&activity, now, zone)
@@ -659,25 +672,66 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 	if invalid != nil {
 		return Page{}, invalid
 	}
-	res, err := s.Execute(ctx, plan)
-	if errors.Is(err, eventstore.ErrUnavailable) {
-		// The store out of reach fails only the usage lines: the page's
-		// currencies are settled from what PostgreSQL holds.
-		usageUnknown = true
-		activity.Measures = withoutUsage
-		plan, _ = ValidateIn(&activity, now, zone)
-		res, err = s.Execute(ctx, plan)
+	held := billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"currency"}, Range: &page.Range,
+		Filters: map[string][]string{"account": {"customer_units"}}}
+	heldPlan, heldInvalid := ValidateIn(&held, now, zone)
+
+	execute := s.Execute
+	if memo != nil {
+		execute = memo.execute
 	}
-	if err != nil {
+
+	var (
+		activityRes *Result
+		heldRes     *Result
+		products    []billing.MetricsPageProduct
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		res, err := execute(gctx, plan)
+		if errors.Is(err, eventstore.ErrUnavailable) {
+			// The store out of reach fails only the usage lines: the page's
+			// currencies are settled from what PostgreSQL holds.
+			usageUnknown = true
+			fallback := billing.QueryMetricsParams{Measures: withoutUsage, By: []string{"currency"}, Range: &page.Range}
+			fallbackPlan, _ := ValidateIn(&fallback, now, zone)
+			res, err = execute(gctx, fallbackPlan)
+		}
+		if err != nil {
+			return err
+		}
+		activityRes = res
+		return nil
+	})
+	if heldInvalid == nil {
+		g.Go(func() error {
+			res, err := execute(gctx, heldPlan)
+			if err != nil {
+				return err
+			}
+			heldRes = res
+			return nil
+		})
+	}
+	g.Go(func() error {
+		prods, err := s.products(gctx)
+		if err != nil {
+			return err
+		}
+		products = prods
+		return nil
+	})
+	if err := g.Wait(); err != nil {
 		return Page{}, err
 	}
+
 	type row struct {
 		currency string
 		cash     *big.Rat
 	}
-	cash := slices.IndexFunc(res.Columns, func(c Column) bool { return c.Name == "cash" })
-	rows := make([]row, 0, len(res.Rows))
-	for _, r := range res.Rows {
+	cash := slices.IndexFunc(activityRes.Columns, func(c Column) bool { return c.Name == "cash" })
+	rows := make([]row, 0, len(activityRes.Rows))
+	for _, r := range activityRes.Rows {
 		code, _ := r[0].(string)
 		amount := new(big.Rat)
 		if cash >= 0 {
@@ -693,18 +747,12 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 		rows = append(rows, row{code, amount})
 	}
 	slices.SortStableFunc(rows, func(a, b row) int { return b.cash.Cmp(a.cash) })
-	out := Page{Range: res.Range, Timezone: res.Timezone, Freshness: res.Freshness}
+	out := Page{Range: activityRes.Range, Timezone: activityRes.Timezone, Freshness: activityRes.Freshness, Products: products}
 	for _, r := range rows {
 		out.Currencies = append(out.Currencies, r.currency)
 	}
-	held := billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"currency"}, Range: &page.Range,
-		Filters: map[string][]string{"account": {"customer_units"}}}
-	if plan, invalid := ValidateIn(&held, now, zone); invalid == nil {
-		res, err := s.Execute(ctx, plan)
-		if err != nil {
-			return Page{}, err
-		}
-		for _, r := range res.Rows {
+	if heldRes != nil {
+		for _, r := range heldRes.Rows {
 			if code, _ := r[0].(string); code != "" && !slices.Contains(out.Currencies, code) {
 				out.Currencies = append(out.Currencies, code)
 			}
@@ -723,8 +771,7 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 			out.Currency = out.Currencies[0]
 		}
 	}
-	out.Products, err = s.products(ctx)
-	return out, err
+	return out, nil
 }
 
 // products are the merchant's priced products as customers hold them: a
