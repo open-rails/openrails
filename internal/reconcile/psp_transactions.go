@@ -84,6 +84,7 @@ func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.Merchant
 			}
 			return err
 		}
+		recordPSPReadProgress(ctx, v.DB, mid.UUID(), psp, now)
 		// Once a day its live roster is walked for schedules the book lacks.
 		if err := v.walkRosterDaily(ctx, armed, provider, mid, psp, now); err != nil {
 			v.Log.WarnContext(ctx, "psp transactions: the roster walk failed; the next daily read walks it", "psp_id", psp, logx.Err(err))

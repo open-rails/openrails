@@ -74,3 +74,125 @@ func TestPSPFreshnessOfTransitionsAfterFailureCleared(t *testing.T) {
 	require.Nil(t, after.KnownThrough)
 	require.Nil(t, after.LastReadAt)
 }
+
+func TestPSPFreshnessOfDetectsQuietPSPAfter24Hours(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	older := now.Add(-25 * time.Hour)
+	exact24h := now.Add(-24 * time.Hour)
+	recent := now.Add(-2 * time.Hour)
+	superseded := now.Add(-72 * time.Hour)
+
+	t.Run("active PSP with live subscriptions and >24h since last read surfaces non-blanking warning", func(t *testing.T) {
+		f := PSPFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "nmi",
+			ReadAt:            &older,
+			LiveSubscriptions: true,
+			HasData:           true,
+		}, now)
+		require.True(t, f.Current, "advisory warning must keep Current=true to avoid split-brain with stale_since and false metric blanking")
+		require.Nil(t, f.StaleSince, "no persisted stale episode was opened")
+		require.NotNil(t, f.KnownThrough)
+		require.True(t, f.KnownThrough.Equal(older))
+		require.Equal(t, billing.KnownThroughRead, f.Source)
+		require.Equal(t, billing.PSPNoRecentUpdates, f.Cause)
+		require.Equal(t, billing.PSPSeverityWarning, f.Severity)
+	})
+
+	t.Run("active PSP with live subscriptions and >24h since last webhook surfaces non-blanking warning", func(t *testing.T) {
+		f := PSPFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "stripe",
+			LastWebhookAt:     &older,
+			LiveSubscriptions: true,
+			HasData:           true,
+		}, now)
+		require.True(t, f.Current)
+		require.Nil(t, f.StaleSince)
+		require.NotNil(t, f.KnownThrough)
+		require.True(t, f.KnownThrough.Equal(older))
+		require.Equal(t, billing.KnownThroughWebhook, f.Source)
+		require.Equal(t, billing.PSPNoRecentUpdates, f.Cause)
+		require.Equal(t, billing.PSPSeverityWarning, f.Severity)
+	})
+
+	t.Run("active PSP with live subscriptions and >24h since last pull surfaces non-blanking warning", func(t *testing.T) {
+		f := PSPFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "ccbill",
+			LastPullAt:        &older,
+			LiveSubscriptions: true,
+			HasData:           true,
+		}, now)
+		require.True(t, f.Current)
+		require.Nil(t, f.StaleSince)
+		require.NotNil(t, f.KnownThrough)
+		require.True(t, f.KnownThrough.Equal(older))
+		require.Equal(t, billing.KnownThroughRead, f.Source)
+		require.Equal(t, billing.PSPNoRecentUpdates, f.Cause)
+		require.Equal(t, billing.PSPSeverityWarning, f.Severity)
+	})
+
+	t.Run("webhooks_silent takes precedence over no_recent_updates when webhooks are explicitly flagged silent", func(t *testing.T) {
+		f := PSPFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "stripe",
+			ReadAt:            &older,
+			LiveSubscriptions: true,
+			WebhooksSilent:    true,
+			HasData:           true,
+		}, now)
+		require.True(t, f.Current)
+		require.Equal(t, billing.PSPWebhooksSilent, f.Cause)
+		require.Equal(t, billing.PSPSeverityWarning, f.Severity)
+	})
+
+	t.Run("recent webhook keeps PSP current even when read_at is >24h old", func(t *testing.T) {
+		f := PSPFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "stripe",
+			ReadAt:            &older,
+			LastWebhookAt:     &recent,
+			LiveSubscriptions: true,
+			HasData:           true,
+		}, now)
+		require.True(t, f.Current)
+		require.Equal(t, billing.KnownThroughNow, f.Source)
+		require.Empty(t, f.Cause)
+	})
+
+	t.Run("exactly 24h stays current (strictly >24h)", func(t *testing.T) {
+		f := PSPFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "nmi",
+			ReadAt:            &exact24h,
+			LiveSubscriptions: true,
+			HasData:           true,
+		}, now)
+		require.True(t, f.Current)
+		require.Empty(t, f.Cause)
+	})
+
+	t.Run("brand-new PSP with no timestamps yet stays current", func(t *testing.T) {
+		f := PSPFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "nmi",
+			LiveSubscriptions: true,
+			HasData:           true,
+		}, now)
+		require.True(t, f.Current)
+		require.Empty(t, f.Cause)
+	})
+
+	t.Run("PSP without live subscriptions or superseded stays current", func(t *testing.T) {
+		noLive := PSPFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "nmi",
+			ReadAt:            &older,
+			LiveSubscriptions: false,
+			HasData:           true,
+		}, now)
+		require.True(t, noLive.Current)
+
+		sup := PSPFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "nmi",
+			ReadAt:            &older,
+			LiveSubscriptions: true,
+			SupersededAt:      &superseded,
+			HasData:           true,
+		}, now)
+		require.True(t, sup.Current)
+	})
+}

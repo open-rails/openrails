@@ -1434,4 +1434,426 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       await denied.context.close()
     }
   })
+
+  it("enforces Add PSP / Edit PSP field parity and runs post-create webhook onboarding with concrete IDs, CAS retry, Skip, Escape reset, and non-webhook close", async () => {
+    const rails = [
+      {
+        rail: "nmi",
+        display_name: "Credit Card",
+        account_fields: ["gateway_id"],
+        fields: ["tokenization_key"],
+        credential_keys: ["security_key", "webhook_signing_secret"],
+        environments: ["live", "test", "sandbox"],
+      },
+      {
+        rail: "stripe",
+        display_name: "Stripe",
+        account_fields: ["account_id"],
+        fields: ["publishable_key"],
+        credential_keys: [
+          "secret_key",
+          "webhook_signing_secret",
+          "webhook_signing_secret_thin",
+        ],
+        environments: ["live", "test"],
+      },
+      {
+        rail: "ccbill",
+        display_name: "Credit Card",
+        account_fields: ["client_accnum", "client_subacc"],
+        fields: [],
+        credential_keys: [
+          "salt",
+          "datalink_username",
+          "datalink_password",
+          "webhook_token",
+        ],
+        environments: ["live", "sandbox"],
+      },
+      {
+        rail: "solana",
+        display_name: "Solana",
+        account_fields: ["treasury"],
+        fields: [],
+        credential_keys: [],
+        environments: ["mainnet", "devnet", "testnet"],
+      },
+    ]
+
+    const storedPsps = []
+    const createBodies = []
+    const patchCalls = []
+    let pspListGets = 0
+    let nmiPatchAttempt = 0
+    let releaseSolanaCreate = null
+    let solanaCreateStarted = null
+    const solanaCreateStartedPromise = new Promise((resolve) => {
+      solanaCreateStarted = resolve
+    })
+
+    const handlers = {
+      "GET /config": async (route) => {
+        await route.fulfill({
+          json: {
+            ...baseConfig,
+            public_url: "https://billing.example.com",
+            rails,
+          },
+        })
+      },
+      "GET /psps": async (route) => {
+        pspListGets += 1
+        await route.fulfill({
+          json: { data: [...storedPsps], next_cursor: "" },
+        })
+      },
+      "POST /psps": async (route) => {
+        const body = route.request().postDataJSON()
+        if (body.rail === "solana") {
+          solanaCreateStarted()
+          await new Promise((resolve) => {
+            releaseSolanaCreate = resolve
+          })
+        }
+        createBodies.push(body)
+        const id = `psp_${body.rail}_${storedPsps.length + 1}`
+        const def = rails.find((r) => r.rail === body.rail)
+        const creds = Object.fromEntries(
+          (def?.credential_keys ?? []).map((key) => [
+            key,
+            {
+              configured: Boolean(body.credentials?.[key]),
+              required: key === "security_key" || key === "secret_key" || key === "salt",
+              validated_at: null,
+            },
+          ])
+        )
+        const created = {
+          id,
+          key: body.key,
+          rail: body.rail,
+          environment: body.environment,
+          archived: false,
+          takes_new_payments: false,
+          open_obligations: 0,
+          armed: true,
+          status: "active",
+          status_reason: null,
+          freshness: { status: "fresh" },
+          gateway_id: body.gateway_id,
+          account_id: body.account_id,
+          client_accnum: body.client_accnum,
+          client_subacc: body.client_subacc,
+          treasury: body.treasury,
+          tokenization_key: body.tokenization_key,
+          publishable_key: body.publishable_key,
+          card_vault: body.card_vault,
+          card_storage_options:
+            body.rail === "nmi" || body.rail === "stripe" ? [""] : [],
+          credentials: creds,
+          revision: 1,
+          created_at: "2026-12-07T00:00:00Z",
+          updated_at: "2026-12-07T00:00:00Z",
+        }
+        storedPsps.push(created)
+        await route.fulfill({ status: 201, json: created })
+      },
+      "PATCH /psps/psp_nmi_1": async (route) => {
+        const id = "psp_nmi_1"
+        const body = route.request().postDataJSON()
+        patchCalls.push({ id, body })
+        const existing = storedPsps.find((p) => p.id === id)
+        if (nmiPatchAttempt === 0) {
+          nmiPatchAttempt += 1
+          existing.revision = 2
+          // Match real Go backend's metadata-less 409 revision_mismatch response.
+          await route.fulfill({
+            status: 409,
+            json: {
+              error: {
+                code: "revision_mismatch",
+                message: "PSP changed since it was read",
+              },
+            },
+          })
+          return
+        }
+        existing.revision += 1
+        for (const [k, v] of Object.entries(body.credentials ?? {})) {
+          if (v) {
+            existing.credentials[k] = {
+              ...(existing.credentials[k] ?? { required: false, validated_at: null }),
+              configured: true,
+            }
+          }
+        }
+        await route.fulfill({ status: 200, json: existing })
+      },
+      "PATCH /psps/psp_stripe_2": async (route) => {
+        patchCalls.push({ id: "psp_stripe_2", body: route.request().postDataJSON() })
+        await route.fulfill({ status: 200, json: storedPsps[1] })
+      },
+      "PATCH /psps/psp_ccbill_3": async (route) => {
+        patchCalls.push({ id: "psp_ccbill_3", body: route.request().postDataJSON() })
+        await route.fulfill({ status: 200, json: storedPsps[2] })
+      },
+      "GET /card-vaults": async (route) => {
+        await route.fulfill({ json: { data: [], next_cursor: "" } })
+      },
+      "GET /controls": async (route) => {
+        await route.fulfill({ json: { writes: "open", revision: 1 } })
+      },
+    }
+
+    const { context, page } = await openHarness("/admin/billing/settings/psps", {
+      handlers,
+    })
+
+    try {
+      const pspSection = page
+        .locator("section")
+        .filter({ has: page.getByRole("heading", { name: "PSPs", exact: true }) })
+      await pspSection.getByText("No PSPs configured.").waitFor()
+      const getsBeforeCreate = pspListGets
+
+      // 1. Add NMI PSP: Step 1 shows tokenization_key + security_key, hides webhook URL & webhook_signing_secret.
+      await pspSection.getByRole("button", { name: "Add PSP" }).click()
+      const dialog = page.getByRole("dialog")
+      await dialog.waitFor()
+      await dialog.getByRole("combobox", { name: "Payment rail" }).click()
+      await page.getByRole("option", { name: "NMI" }).click()
+
+      await dialog.getByLabel("Tokenization key").waitFor()
+      assert.equal(
+        await dialog.getByTestId("psp-webhook-setup").count(),
+        0,
+        "Add PSP Step 1 must not render webhook setup panel"
+      )
+      assert.equal(
+        await dialog.locator('input[name="webhook_signing_secret"]').count(),
+        0,
+        "Add PSP Step 1 must not render webhook_signing_secret"
+      )
+      await dialog.locator('input[name="security_key"]').waitFor()
+
+      await dialog.getByLabel("Name").fill("nmi-main")
+      await dialog.getByLabel("Gateway ID").fill("579145")
+      await dialog.getByLabel("Tokenization key").fill("tok_live_abc")
+      await dialog.locator('input[name="security_key"]').fill("sec_live_123")
+      await dialog.getByRole("button", { name: "Add PSP" }).click()
+
+      // Step 2: Set up webhooks with concrete gateway_id pre-filled (never <gateway_id>).
+      await dialog.getByRole("heading", { name: "Set up webhooks" }).waitFor()
+      assert.ok(
+        (await dialog.textContent())?.includes("nmi-main"),
+        "Step 2 must confirm created PSP key"
+      )
+      const nmiWebhookUrl = (
+        await dialog.getByTestId("psp-webhook-url").textContent()
+      )?.trim()
+      assert.equal(
+        nmiWebhookUrl,
+        "https://billing.example.com/v1/webhooks/nmi/579145"
+      )
+      assert.equal(nmiWebhookUrl?.includes("<gateway_id>"), false)
+      assert.equal(createBodies.length, 1)
+      assert.deepEqual(createBodies[0], {
+        key: "nmi-main",
+        rail: "nmi",
+        environment: "live",
+        gateway_id: "579145",
+        tokenization_key: "tok_live_abc",
+        credentials: { security_key: "sec_live_123" },
+      })
+
+      // PSP list must refresh immediately after POST /v1/psps even while Step 2 is open.
+      // (Use CSS selector while the modal dialog marks background content aria-hidden.)
+      await page.locator('tr[data-psp="nmi-main"]').waitFor()
+      assert.ok(pspListGets > getsBeforeCreate)
+
+      // Save webhook secret is disabled until entered, handles CAS revision_mismatch retry, then closes cleanly.
+      const saveWebhookBtn = dialog.getByRole("button", {
+        name: "Save webhook secret",
+      })
+      assert.equal(await saveWebhookBtn.isDisabled(), true)
+      await dialog
+        .locator('input[name="webhook_signing_secret"]')
+        .fill("whsec_nmi_123")
+      assert.equal(await saveWebhookBtn.isDisabled(), false)
+
+      // First click hits real backend's metadata-less 409 revision_mismatch (rev 1 -> 2),
+      // refetches GET /v1/psps to pick up revision 2, and keeps dialog open with entered secret intact.
+      const getsBeforeConflict = pspListGets
+      const firstPatch = page.waitForResponse(
+        (res) =>
+          res.request().method() === "PATCH" &&
+          res.url().includes("/psps/psp_nmi_1")
+      )
+      const refetchAfterConflict = page.waitForResponse(
+        (res) =>
+          res.request().method() === "GET" &&
+          new URL(res.url()).pathname.endsWith("/v1/psps")
+      )
+      await saveWebhookBtn.click()
+      assert.equal((await firstPatch).status(), 409)
+      assert.equal((await refetchAfterConflict).status(), 200)
+      assert.ok(pspListGets > getsBeforeConflict)
+      await dialog.getByRole("heading", { name: "Set up webhooks" }).waitFor()
+      assert.equal(
+        await dialog
+          .locator('input[name="webhook_signing_secret"]')
+          .inputValue(),
+        "whsec_nmi_123"
+      )
+      // Retry click succeeds with expected_revision: 2.
+      await saveWebhookBtn.click()
+      await dialog.waitFor({ state: "hidden" })
+
+      assert.equal(patchCalls.length, 2)
+      assert.deepEqual(patchCalls[0], {
+        id: "psp_nmi_1",
+        body: {
+          expected_revision: 1,
+          credentials: { webhook_signing_secret: "whsec_nmi_123" },
+        },
+      })
+      assert.deepEqual(patchCalls[1], {
+        id: "psp_nmi_1",
+        body: {
+          expected_revision: 2,
+          credentials: { webhook_signing_secret: "whsec_nmi_123" },
+        },
+      })
+
+      // Edit PSP for nmi-main also shows tokenization_key and concrete gateway_id in Webhook URL.
+      await pspSection
+        .locator('tr[data-psp="nmi-main"]')
+        .getByRole("button", { name: "Edit" })
+        .click()
+      const editDialog = page.getByRole("dialog")
+      await editDialog.waitFor()
+      assert.equal(
+        await editDialog.getByLabel("Tokenization key").inputValue(),
+        "tok_live_abc"
+      )
+      assert.equal(
+        (await editDialog.getByTestId("psp-webhook-url").textContent())?.trim(),
+        "https://billing.example.com/v1/webhooks/nmi/579145"
+      )
+      await page.keyboard.press("Escape")
+      await editDialog.waitFor({ state: "hidden" })
+
+      // 2. Add Stripe PSP: Step 1 shows publishable_key + secret_key, hides webhook inputs; Step 2 allows Skip for now.
+      await pspSection.getByRole("button", { name: "Add PSP" }).click()
+      await dialog.waitFor()
+      await dialog.getByRole("heading", { name: "Add a PSP" }).waitFor()
+      await dialog.getByRole("combobox", { name: "Payment rail" }).click()
+      await page.getByRole("option", { name: "Stripe" }).click()
+
+      await dialog.getByLabel("Publishable key").waitFor()
+      assert.equal(await dialog.getByTestId("psp-webhook-setup").count(), 0)
+      assert.equal(
+        await dialog.locator('input[name="webhook_signing_secret"]').count(),
+        0
+      )
+      assert.equal(
+        await dialog.locator('input[name="webhook_signing_secret_thin"]').count(),
+        0
+      )
+
+      await dialog.getByLabel("Name").fill("stripe-main")
+      await dialog.getByLabel("Account ID").fill("acct_live_999")
+      await dialog.getByLabel("Publishable key").fill("pk_live_123")
+      await dialog.locator('input[name="secret_key"]').fill("sk_live_456")
+      await dialog.getByRole("button", { name: "Add PSP" }).click()
+
+      await dialog.getByRole("heading", { name: "Set up webhooks" }).waitFor()
+      assert.equal(
+        (await dialog.getByTestId("psp-webhook-url").textContent())?.trim(),
+        "https://billing.example.com/v1/webhooks/stripe/acct_live_999"
+      )
+      assert.deepEqual(createBodies[1], {
+        key: "stripe-main",
+        rail: "stripe",
+        environment: "live",
+        account_id: "acct_live_999",
+        publishable_key: "pk_live_123",
+        credentials: { secret_key: "sk_live_456" },
+      })
+
+      await dialog.getByRole("button", { name: "Skip for now" }).click()
+      await dialog.waitFor({ state: "hidden" })
+      assert.equal(
+        patchCalls.length,
+        2,
+        "Skip for now must not issue a PATCH request"
+      )
+      await pspSection.locator('tr[data-psp="stripe-main"]').waitFor()
+
+      // 3. Add CCBill PSP: Step 1 hides webhook_token; Step 2 shows concrete accnum-subacc; Escape resets state cleanly.
+      await pspSection.getByRole("button", { name: "Add PSP" }).click()
+      await dialog.waitFor()
+      await dialog.getByRole("heading", { name: "Add a PSP" }).waitFor()
+      await dialog.getByRole("combobox", { name: "Payment rail" }).click()
+      await page.getByRole("option", { name: "CCBill" }).click()
+
+      assert.equal(await dialog.getByTestId("psp-webhook-setup").count(), 0)
+      assert.equal(await dialog.locator('input[name="webhook_token"]').count(), 0)
+      await dialog.locator('input[name="salt"]').waitFor()
+
+      await dialog.getByLabel("Name", { exact: true }).fill("ccbill-main")
+      await dialog.getByLabel("Client account number").fill("945280")
+      await dialog.getByLabel("Client subaccount").fill("0000")
+      await dialog.locator('input[name="salt"]').fill("salt_secret")
+      await dialog.getByRole("button", { name: "Add PSP" }).click()
+
+      await dialog.getByRole("heading", { name: "Set up webhooks" }).waitFor()
+      assert.equal(
+        (await dialog.getByTestId("psp-webhook-url").textContent())?.trim(),
+        "https://billing.example.com/v1/webhooks/ccbill/945280-0000/<webhook-token>"
+      )
+      await dialog.locator('input[name="webhook_token"]').waitFor()
+      await dialog.getByRole("button", { name: "Save webhook token" }).waitFor()
+      await page.keyboard.press("Escape")
+      await dialog.waitFor({ state: "hidden" })
+
+      // 4. Re-opening Add PSP starts fresh on Step 1; Solana closes immediately after create without Step 2.
+      await pspSection.getByRole("button", { name: "Add PSP" }).click()
+      await dialog.waitFor()
+      await dialog.getByRole("heading", { name: "Add a PSP" }).waitFor()
+      assert.equal(await dialog.getByTestId("psp-webhook-onboarding").count(), 0)
+
+      await dialog.getByRole("combobox", { name: "Payment rail" }).click()
+      await page.getByRole("option", { name: "Solana" }).click()
+      await dialog.getByLabel("Name").fill("solana-main")
+      await dialog
+        .getByLabel("Treasury wallet address")
+        .fill("11111111111111111111111111111111")
+      await dialog.getByRole("button", { name: "Add PSP" }).click()
+      await solanaCreateStartedPromise
+      // While Step 1 POST /v1/psps is in flight, Cancel is disabled and Escape cannot close the dialog.
+      assert.equal(
+        await dialog.getByRole("button", { name: "Cancel" }).isDisabled(),
+        true,
+        "Step 1 Cancel button must be disabled while POST /v1/psps is in flight"
+      )
+      await page.keyboard.press("Escape")
+      assert.equal(
+        await dialog.isVisible(),
+        true,
+        "Escape must not close Add PSP dialog while POST /v1/psps is in flight"
+      )
+      releaseSolanaCreate()
+
+      await dialog.waitFor({ state: "hidden" })
+      assert.equal(
+        await page.getByTestId("psp-webhook-onboarding").count(),
+        0,
+        "Solana must not show post-create webhook onboarding step"
+      )
+      await pspSection.locator('tr[data-psp="solana-main"]').waitFor()
+    } finally {
+      await context.close()
+    }
+  })
 })

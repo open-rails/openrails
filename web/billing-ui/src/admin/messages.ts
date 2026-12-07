@@ -1288,6 +1288,8 @@ export const billingAdminMessages = {
     "No new payment uses it: its credentials are incomplete or do not resolve.",
   "Out of date: ": "Out of date: ",
   "As of ": "As of ",
+  "Stale as of ": "Stale as of ",
+  "Projected from ": "Projected from ",
   ": data through ": ": data through ",
   " day old; ": " day old; ",
   " days old; ": " days old; ",
@@ -1307,6 +1309,10 @@ export const billingAdminMessages = {
   "webhooks silent while reads succeed": "webhooks silent while reads succeed",
   "Register its webhook endpoint again.":
     "Register its webhook endpoint again.",
+  "no successful updates in over 24 hours":
+    "no successful updates in over 24 hours",
+  "Check its credentials and webhook delivery.":
+    "Check its credentials and webhook delivery.",
   "Provider writes": "Provider writes",
   "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with automated cancellations requiring approval until turned on here.":
     "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with automated cancellations requiring approval until turned on here.",
@@ -1490,6 +1496,10 @@ export const billingAdminMessages = {
   "Nothing recorded in this window.": "Nothing recorded in this window.",
   "Its provider's record runs to ": "Its provider's record runs to ",
   ": this is the figure as of then.": ": this is the figure as of then.",
+  ": this count is projected forward from then after known scheduled ends.":
+    ": this count is projected forward from then after known scheduled ends.",
+  ": values after that are shaded and unverified.":
+    ": values after that are shaded and unverified.",
   "The cash the renewals due in this window are expected to bring: what is due, less expected cancels and failed payments. New sales are left out.":
     "The cash the renewals due in this window are expected to bring: what is due, less expected cancels and failed payments. New sales are left out.",
   "Monthly recurring revenue: each live subscription's price as a monthly amount.":
@@ -1968,4 +1978,21 @@ export const billingAdminMessages = {
   "Built-in (Stripe)": "Built-in (Stripe)",
   "Hosted vault": "Hosted vault",
   "Load card vault stats": "Load card vault stats",
+  "PSP added": "PSP added",
+  "Set up webhooks": "Set up webhooks",
+  "PSP ": "PSP ",
+  " was created. Add this webhook URL in your provider's dashboard, then save the signing secret below — or skip for now and finish later from Edit.":
+    " was created. Add this webhook URL in your provider's dashboard, then save the signing secret below — or skip for now and finish later from Edit.",
+  " was created. Set your webhook token below and configure this webhook URL in CCBill Admin — or skip for now and finish later from Edit.":
+    " was created. Set your webhook token below and configure this webhook URL in CCBill Admin — or skip for now and finish later from Edit.",
+  " was created. If you manage this endpoint manually in Stripe, copy the URL below and save its signing secret — or finish later from Edit.":
+    " was created. If you manage this endpoint manually in Stripe, copy the URL below and save its signing secret — or finish later from Edit.",
+  " was created. Configure this webhook URL in your provider's dashboard, or finish later from Edit.":
+    " was created. Configure this webhook URL in your provider's dashboard, or finish later from Edit.",
+  "Skip for now": "Skip for now",
+  Done: "Done",
+  "Save webhook secret": "Save webhook secret",
+  "Webhook secret saved": "Webhook secret saved",
+  "Save webhook token": "Save webhook token",
+  "Webhook token saved": "Webhook token saved",
 } as const

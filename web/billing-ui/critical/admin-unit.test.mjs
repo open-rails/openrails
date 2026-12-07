@@ -74,6 +74,11 @@ let kpiBetter
 let CohortViz
 let knownThroughMonthIndex
 let AREA_FILL_OPACITY
+let firstStaleBucketIndex
+let pivotTimeSeries
+let staleAsOf
+let isProjectedMemberFigure
+let FreshnessNote
 let MetricTooltip
 let ChartContainer
 let ChartLegendContent
@@ -81,7 +86,15 @@ let PSPWebhookSetup
 let NMI_WEBHOOK_EVENTS
 let buildPSPWebhookUrl
 let webhookPublicUrlIssue
+let pspWebhookAccount
+let railSupportsWebhookSetup
 let PSPCredentialInputs
+let PSPSettingFields
+let pspSettingFieldKeys
+let splitPSPCredentialKeys
+let buildCreatePSPPayload
+let AddPSPWebhookStep
+let webhookOnboardingSuffix
 
 before(async () => {
   ssr = await createServer({
@@ -151,8 +164,17 @@ before(async () => {
   ;({ CohortViz, knownThroughMonthIndex } = await ssr.ssrLoadModule(
     "/src/admin/pages/dashboard/viz/cohort.tsx"
   ))
-  ;({ AREA_FILL_OPACITY } = await ssr.ssrLoadModule(
+  ;({ AREA_FILL_OPACITY, firstStaleBucketIndex } = await ssr.ssrLoadModule(
     "/src/admin/pages/dashboard/viz/time-series.tsx"
+  ))
+  ;({ pivotTimeSeries } = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/lib.ts"
+  ))
+  ;({ staleAsOf, isProjectedMemberFigure } = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/widget-tile.tsx"
+  ))
+  ;({ FreshnessNote } = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/freshness-note.tsx"
   ))
   ;({ MetricTooltip } = await ssr.ssrLoadModule(
     "/src/admin/pages/dashboard/viz/shared.tsx"
@@ -165,10 +187,18 @@ before(async () => {
     NMI_WEBHOOK_EVENTS,
     buildPSPWebhookUrl,
     webhookPublicUrlIssue,
+    pspWebhookAccount,
+    railSupportsWebhookSetup,
   } = await ssr.ssrLoadModule("/src/admin/pages/settings/psp-webhook-setup.tsx"))
-  ;({ PSPCredentialInputs } = await ssr.ssrLoadModule(
-    "/src/admin/pages/settings/index.tsx"
-  ))
+  ;({
+    PSPCredentialInputs,
+    PSPSettingFields,
+    pspSettingFieldKeys,
+    splitPSPCredentialKeys,
+    buildCreatePSPPayload,
+    AddPSPWebhookStep,
+    webhookOnboardingSuffix,
+  } = await ssr.ssrLoadModule("/src/admin/pages/settings/index.tsx"))
 })
 
 after(async () => {
@@ -922,6 +952,244 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(undatedHtml.includes("Awaiting provider history"))
     assert.equal(undatedHtml.includes("<table"), false)
     assert.equal(/Incomplete/.test(undatedHtml), false)
+  })
+
+  it("pivots stale MRR nulls without fake zeros, keeps projected Members across known_through, and dates stale charts/tiles", () => {
+    // Stale MRR: known through Dec 5, null after Dec 5, absent combo on Dec 6 stays null.
+    const mrrPivoted = pivotTimeSeries(
+      {
+        columns: [
+          { name: "time", kind: "time" },
+          { name: "currency", kind: "dimension" },
+          { name: "mrr", kind: "measure", unit: "money" },
+        ],
+        rows: [
+          ["2026-12-04T00:00:00Z", "USD", "70120.00"],
+          ["2026-12-05T00:00:00Z", "USD", null],
+          ["2026-12-06T00:00:00Z", "USD", null],
+        ],
+        grain: "day",
+        timezone: "UTC",
+        range: { from: "2026-12-04T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+        known_through: "2026-12-05T00:00:00Z",
+        undated: true,
+      },
+      "USD"
+    )
+    assert.equal(mrrPivoted.data.length, 3)
+    assert.equal(mrrPivoted.data[0]["series-0"], 70120)
+    assert.equal(mrrPivoted.data[1]["series-0"], null)
+    assert.equal(mrrPivoted.data[2]["series-0"], null)
+
+    // Projected Members: non-null values at/after known_through are preserved while known_through drives the grey band.
+    const membersPivoted = pivotTimeSeries({
+      columns: [
+        { name: "time", kind: "time" },
+        { name: "member_state", kind: "dimension" },
+        { name: "members", kind: "measure", unit: "count" },
+      ],
+      rows: [
+        ["2026-12-04T00:00:00Z", "stable", 1500],
+        ["2026-12-04T00:00:00Z", "leaving", 10],
+        ["2026-12-05T00:00:00Z", "stable", 1498],
+        ["2026-12-06T00:00:00Z", "stable", 1495],
+      ],
+      grain: "day",
+      timezone: "UTC",
+      range: { from: "2026-12-04T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+      known_through: "2026-12-05T00:00:00Z",
+      undated: true,
+    })
+    assert.equal(membersPivoted.data.length, 3)
+    const stableKey = membersPivoted.series.find((s) => s.label === "Stable").key
+    const leavingKey = membersPivoted.series.find(
+      (s) => s.label === "Leaving"
+    ).key
+    assert.equal(membersPivoted.data[0][stableKey], 1500)
+    assert.equal(membersPivoted.data[1][stableKey], 1498)
+    assert.equal(membersPivoted.data[2][stableKey], 1495)
+    assert.equal(
+      membersPivoted.data[2][leavingKey],
+      0,
+      "projected bucket fills 0 for absent member_state so stacked area aligns"
+    )
+
+    // Fractional-second known_through ("2026-12-05T00:00:00.5Z"): numeric Date.parse keeps 00:00:00Z < 00:00:00.5Z.
+    const fractionalPivoted = pivotTimeSeries(
+      {
+        columns: [
+          { name: "time", kind: "time" },
+          { name: "currency", kind: "dimension" },
+          { name: "mrr", kind: "measure", unit: "money" },
+        ],
+        rows: [
+          ["2026-12-05T00:00:00Z", "USD", null],
+          ["2026-12-06T00:00:00Z", "USD", null],
+        ],
+        grain: "day",
+        timezone: "UTC",
+        range: { from: "2026-12-05T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+        known_through: "2026-12-05T00:00:00.5Z",
+        undated: false,
+      },
+      "USD"
+    )
+    assert.equal(
+      fractionalPivoted.data[0]["series-0"],
+      0,
+      "2026-12-05T00:00:00Z is numerically before 2026-12-05T00:00:00.5Z"
+    )
+    assert.equal(fractionalPivoted.data[1]["series-0"], null)
+
+    // Multi-PSP cash chart past known_through: live stripe present, absent stale nmi stays null (never 0).
+    const multiPSPCash = pivotTimeSeries(
+      {
+        columns: [
+          { name: "time", kind: "time" },
+          { name: "psp", kind: "dimension" },
+          { name: "currency", kind: "dimension" },
+          { name: "cash", kind: "measure", unit: "money" },
+        ],
+        rows: [
+          ["2026-12-04T00:00:00Z", "psp_stripe", "USD", "500.00"],
+          ["2026-12-04T00:00:00Z", "psp_nmi", "USD", "300.00"],
+          ["2026-12-06T00:00:00Z", "psp_stripe", "USD", "550.00"],
+        ],
+        grain: "day",
+        timezone: "UTC",
+        range: { from: "2026-12-04T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+        known_through: "2026-12-05T00:00:00Z",
+        undated: false,
+      },
+      "USD"
+    )
+    const stripeKey = multiPSPCash.series.find((s) =>
+      s.dimensions.includes("psp_stripe")
+    ).key
+    const nmiKey = multiPSPCash.series.find((s) =>
+      s.dimensions.includes("psp_nmi")
+    ).key
+    assert.equal(multiPSPCash.data[1][stripeKey], 550)
+    assert.equal(
+      multiPSPCash.data[1][nmiKey],
+      null,
+      "absent stale PSP on multi-PSP cash chart must stay null, never fabricate 0"
+    )
+
+    // firstStaleBucketIndex detects partial final bucket and fractional timestamps.
+    assert.equal(
+      firstStaleBucketIndex(
+        [
+          { bucket: "Dec 4", bucketISO: "2026-12-04T00:00:00Z" },
+          { bucket: "Dec 5", bucketISO: "2026-12-05T00:00:00Z" },
+        ],
+        "2026-12-05T00:00:00.5Z",
+        "2026-12-06T00:00:00Z"
+      ),
+      1,
+      "partial final bucket containing fractional incompleteFrom must be flagged"
+    )
+    assert.equal(
+      firstStaleBucketIndex(
+        [
+          { bucket: "Dec 4", bucketISO: "2026-12-04T00:00:00Z" },
+          { bucket: "Dec 5", bucketISO: "2026-12-05T00:00:00Z" },
+        ],
+        "2026-12-06T00:00:00Z",
+        "2026-12-06T00:00:00Z"
+      ),
+      -1
+    )
+
+    // staleAsOf applies to both KPI figures and time-series charts when known_through is >=24h behind range end,
+    // and never fires on a transient <24h blip even when range.to is in the future.
+    assert.equal(
+      staleAsOf({
+        columns: [
+          { name: "time", kind: "time" },
+          { name: "mrr", kind: "measure", unit: "money" },
+        ],
+        rows: [],
+        range: { from: "2026-12-01T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+        known_through: "2026-12-05T00:00:00Z",
+      }),
+      "2026-12-05T00:00:00Z"
+    )
+    const oneMinAgo = new Date(Date.now() - 60_000).toISOString()
+    const thirtyDaysAhead = new Date(
+      Date.now() + 30 * 86_400_000
+    ).toISOString()
+    assert.equal(
+      staleAsOf({
+        columns: [{ name: "mrr", kind: "measure", unit: "money" }],
+        rows: [],
+        range: { from: oneMinAgo, to: thirtyDaysAhead },
+        known_through: oneMinAgo,
+      }),
+      null,
+      "transient 1-minute blip must not be marked stale due to future range.to"
+    )
+    assert.equal(
+      staleAsOf({
+        columns: [{ name: "mrr", kind: "measure", unit: "money" }],
+        rows: [],
+        range: { from: "2026-12-01T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+        known_through: null,
+      }),
+      null
+    )
+
+    // Projected Members KPI uses distinct copy from rewound MRR KPIs and time series.
+    assert.equal(
+      isProjectedMemberFigure({
+        columns: [{ name: "members", kind: "measure", unit: "count" }],
+        rows: [[1500]],
+        range: { from: "2026-12-01T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+      }),
+      true
+    )
+    assert.equal(
+      isProjectedMemberFigure({
+        columns: [
+          { name: "time", kind: "time" },
+          { name: "members", kind: "measure", unit: "count" },
+        ],
+        rows: [],
+        range: { from: "2026-12-01T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+      }),
+      false
+    )
+    assert.equal(
+      isProjectedMemberFigure({
+        columns: [{ name: "mrr", kind: "measure", unit: "money" }],
+        rows: [],
+        range: { from: "2026-12-01T00:00:00Z", to: "2026-12-07T00:00:00Z" },
+      }),
+      false
+    )
+
+    // FreshnessNote displays current=true advisory no_recent_updates PSPs as out of date.
+    const noteHtml = renderToStaticMarkup(
+      React.createElement(FreshnessNote, {
+        freshness: [
+          {
+            psp_id: "psp_quiet",
+            key: "mobius",
+            rail: "nmi",
+            current: true,
+            has_data: true,
+            known_through: "2026-12-05T00:00:00Z",
+            source: "read",
+            cause: "no_recent_updates",
+            severity: "warning",
+            awaiting: [],
+          },
+        ],
+      })
+    )
+    assert.ok(noteHtml.includes("Out of date: "))
+    assert.ok(noteHtml.includes("mobius"))
+    assert.ok(noteHtml.includes('data-severity="warning"'))
   })
 
   it("renders unified /ops/connections with connection health, provider reads, import runs, actions, and ?psp focus filter", () => {
@@ -3883,5 +4151,375 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       admin: "read",
     })
     assert.ok(consoleDeniedHtml.includes("merchant configuration"))
+  })
+
+  it("keeps Add PSP and Edit PSP setting fields in parity, splits webhook credentials out of Step 1, and renders concrete post-create webhook onboarding", async () => {
+    const { billingAdminMessages } = await ssr.ssrLoadModule(
+      "/src/admin/messages.ts"
+    )
+    for (const key of [
+      "PSP added",
+      "Set up webhooks",
+      "PSP ",
+      webhookOnboardingSuffix("nmi"),
+      webhookOnboardingSuffix("ccbill"),
+      webhookOnboardingSuffix("stripe"),
+      webhookOnboardingSuffix("other"),
+      "Skip for now",
+      "Done",
+      "Save webhook secret",
+      "Webhook secret saved",
+      "Save webhook token",
+      "Webhook token saved",
+    ]) {
+      assert.equal(
+        billingAdminMessages[key],
+        key,
+        `expected message key ${JSON.stringify(key)} in messages.ts`
+      )
+    }
+    assert.equal(
+      webhookOnboardingSuffix("stripe").includes("Vault mode"),
+      false,
+      "Stripe onboarding description must not duplicate PSPWebhookSetup Vault-mode copy"
+    )
+
+    // 1. Rail setting fields resolve identically from RailDefinition.fields or rail defaults.
+    assert.deepEqual(
+      pspSettingFieldKeys("nmi", { fields: ["tokenization_key"] }),
+      ["tokenization_key"]
+    )
+    assert.deepEqual(pspSettingFieldKeys("nmi", { fields: [] }), [
+      "tokenization_key",
+    ])
+    assert.deepEqual(
+      pspSettingFieldKeys("stripe", { fields: ["publishable_key"] }),
+      ["publishable_key"]
+    )
+    assert.deepEqual(pspSettingFieldKeys("stripe"), ["publishable_key"])
+    assert.deepEqual(pspSettingFieldKeys("ccbill", { fields: [] }), [])
+    assert.deepEqual(pspSettingFieldKeys("solana", { fields: [] }), [])
+
+    const nmiSettingHtml = renderWithServices(
+      React.createElement(PSPSettingFields, {
+        idPrefix: "pv-setting",
+        fieldKeys: pspSettingFieldKeys("nmi", { fields: ["tokenization_key"] }),
+        values: { tokenization_key: "tok_live_123" },
+        onChange: () => {},
+      })
+    )
+    assert.ok(nmiSettingHtml.includes("Tokenization key"))
+    assert.ok(nmiSettingHtml.includes('name="tokenization_key"'))
+    assert.ok(nmiSettingHtml.includes('value="tok_live_123"'))
+
+    const stripeSettingHtml = renderWithServices(
+      React.createElement(PSPSettingFields, {
+        idPrefix: "pv-setting",
+        fieldKeys: pspSettingFieldKeys("stripe", {
+          fields: ["publishable_key"],
+        }),
+        values: { publishable_key: "pk_live_abc" },
+        onChange: () => {},
+      })
+    )
+    assert.ok(stripeSettingHtml.includes("Publishable key"))
+    assert.ok(stripeSettingHtml.includes('name="publishable_key"'))
+    assert.ok(stripeSettingHtml.includes('value="pk_live_abc"'))
+
+    // 2. Credential splitting separates Step 1 gateway credentials from Step 2 webhook credentials and hides _previous overlap slots.
+    assert.deepEqual(
+      splitPSPCredentialKeys([
+        "security_key",
+        "webhook_signing_secret",
+        "webhook_signing_secret_previous",
+      ]),
+      {
+        setupKeys: ["security_key"],
+        webhookKeys: ["webhook_signing_secret"],
+      }
+    )
+    assert.deepEqual(
+      splitPSPCredentialKeys([
+        "salt",
+        "datalink_username",
+        "datalink_password",
+        "webhook_token",
+        "webhook_token_previous",
+      ]),
+      {
+        setupKeys: ["salt", "datalink_username", "datalink_password"],
+        webhookKeys: ["webhook_token"],
+      }
+    )
+    assert.deepEqual(
+      splitPSPCredentialKeys([
+        "secret_key",
+        "webhook_signing_secret",
+        "webhook_signing_secret_thin",
+        "webhook_signing_secret_previous",
+      ]),
+      {
+        setupKeys: ["secret_key"],
+        webhookKeys: ["webhook_signing_secret", "webhook_signing_secret_thin"],
+      }
+    )
+    assert.deepEqual(splitPSPCredentialKeys([]), {
+      setupKeys: [],
+      webhookKeys: [],
+    })
+
+    // 3. buildCreatePSPPayload includes non-empty rail setting fields and setup credentials only (never webhook secrets or stale rail fields).
+    const nmiPayload = buildCreatePSPPayload({
+      value: {
+        rail: "nmi",
+        environment: "live",
+        key: " NMI-Main ",
+        card_vault: "bt_live",
+        account: { gateway_id: " 579145 " },
+        settings: {
+          tokenization_key: " tok_live_xyz ",
+          publishable_key: "pk_should_not_leak",
+        },
+        credentials: {
+          security_key: " sec_live_1 ",
+          webhook_signing_secret: "whsec_should_not_send_on_create",
+        },
+      },
+      definition: {
+        account_fields: ["gateway_id"],
+        fields: ["tokenization_key"],
+        credential_keys: ["security_key", "webhook_signing_secret"],
+      },
+      eligibleVaults: ["", "bt_live"],
+    })
+    assert.deepEqual(nmiPayload, {
+      key: "nmi-main",
+      rail: "nmi",
+      environment: "live",
+      card_vault: "bt_live",
+      gateway_id: "579145",
+      tokenization_key: "tok_live_xyz",
+      credentials: { security_key: "sec_live_1" },
+    })
+
+    const stripeBlankSettingPayload = buildCreatePSPPayload({
+      value: {
+        rail: "stripe",
+        environment: "test",
+        key: "stripe-test",
+        card_vault: "",
+        account: { account_id: "acct_123" },
+        settings: { publishable_key: "   " },
+        credentials: { secret_key: "sk_test_abc" },
+      },
+      definition: {
+        account_fields: ["account_id"],
+        fields: ["publishable_key"],
+        credential_keys: [
+          "secret_key",
+          "webhook_signing_secret",
+          "webhook_signing_secret_thin",
+        ],
+      },
+      eligibleVaults: [""],
+    })
+    assert.deepEqual(stripeBlankSettingPayload, {
+      key: "stripe-test",
+      rail: "stripe",
+      environment: "test",
+      account_id: "acct_123",
+      credentials: { secret_key: "sk_test_abc" },
+    })
+
+    // 4. Webhook onboarding eligibility & concrete account resolution.
+    assert.equal(railSupportsWebhookSetup("nmi"), true)
+    assert.equal(railSupportsWebhookSetup("ccbill"), true)
+    assert.equal(railSupportsWebhookSetup("stripe"), true)
+    assert.equal(railSupportsWebhookSetup("solana"), false)
+    assert.equal(railSupportsWebhookSetup(""), false)
+
+    assert.deepEqual(
+      pspWebhookAccount(
+        { gateway_id: "579145" },
+        { gateway_id: "fallback_should_not_win" }
+      ),
+      {
+        gateway_id: "579145",
+        account_id: undefined,
+        client_accnum: undefined,
+        client_subacc: undefined,
+      }
+    )
+    assert.deepEqual(pspWebhookAccount({}, { gateway_id: "579145" }), {
+      gateway_id: "579145",
+      account_id: undefined,
+      client_accnum: undefined,
+      client_subacc: undefined,
+    })
+
+    // 5. AddPSPWebhookStep renders concrete copyable Webhook URLs, secret inputs, and Skip/Save buttons.
+    const nmiStepHtml = renderWithServices(
+      React.createElement(AddPSPWebhookStep, {
+        psp: {
+          id: "psp_nmi_1",
+          key: "nmi-main",
+          rail: "nmi",
+          gateway_id: "579145",
+        },
+        account: pspWebhookAccount({ gateway_id: "579145" }),
+        webhookCredentialKeys: ["webhook_signing_secret"],
+        credentials: {},
+        onCredentialsChange: () => {},
+        publicUrl: "https://billing.example.com",
+        saving: false,
+        onSave: () => {},
+        onSkip: () => {},
+      })
+    )
+    assert.ok(
+      nmiStepHtml.includes("https://billing.example.com/v1/webhooks/nmi/579145")
+    )
+    assert.equal(nmiStepHtml.includes("&lt;gateway_id&gt;"), false)
+    assert.ok(nmiStepHtml.includes('name="webhook_signing_secret"'))
+    assert.ok(nmiStepHtml.includes("Skip for now"))
+    assert.ok(nmiStepHtml.includes("Save webhook secret"))
+
+    const ccbillStepHtml = renderWithServices(
+      React.createElement(AddPSPWebhookStep, {
+        psp: {
+          id: "psp_ccb_1",
+          key: "ccbill-main",
+          rail: "ccbill",
+          client_accnum: "945280",
+          client_subacc: "0000",
+        },
+        account: pspWebhookAccount({
+          client_accnum: "945280",
+          client_subacc: "0000",
+        }),
+        webhookCredentialKeys: ["webhook_token"],
+        credentials: {},
+        onCredentialsChange: () => {},
+        publicUrl: "https://billing.example.com",
+        saving: false,
+        onSave: () => {},
+        onSkip: () => {},
+      })
+    )
+    assert.ok(
+      ccbillStepHtml.includes(
+        "https://billing.example.com/v1/webhooks/ccbill/945280-0000/&lt;webhook-token&gt;"
+      )
+    )
+    assert.equal(ccbillStepHtml.includes("&lt;client_accnum&gt;"), false)
+    assert.ok(ccbillStepHtml.includes('name="webhook_token"'))
+    assert.ok(ccbillStepHtml.includes("Save webhook token"))
+    assert.equal(ccbillStepHtml.includes("Save webhook secret"), false)
+
+    const stripeStepHtml = renderWithServices(
+      React.createElement(AddPSPWebhookStep, {
+        psp: {
+          id: "psp_str_1",
+          key: "stripe-main",
+          rail: "stripe",
+          account_id: "acct_live_999",
+        },
+        account: pspWebhookAccount({ account_id: "acct_live_999" }),
+        webhookCredentialKeys: [
+          "webhook_signing_secret",
+          "webhook_signing_secret_thin",
+        ],
+        credentials: {},
+        onCredentialsChange: () => {},
+        publicUrl: "http://localhost:8080",
+        saving: false,
+        onSave: () => {},
+        onSkip: () => {},
+      })
+    )
+    assert.ok(
+      stripeStepHtml.includes(
+        "http://localhost:8080/v1/webhooks/stripe/acct_live_999"
+      )
+    )
+    assert.equal(stripeStepHtml.includes("&lt;account_id&gt;"), false)
+    assert.ok(stripeStepHtml.includes('data-warning-kind="loopback"'))
+    assert.ok(stripeStepHtml.includes('name="webhook_signing_secret"'))
+    assert.ok(stripeStepHtml.includes('name="webhook_signing_secret_thin"'))
+    assert.ok(stripeStepHtml.includes("Skip for now"))
+
+    // 6. Already-configured webhook credentials show Set / Leave blank to keep and switch Skip for now to Done.
+    const stripeConfiguredStepHtml = renderWithServices(
+      React.createElement(AddPSPWebhookStep, {
+        psp: {
+          id: "psp_str_2",
+          key: "stripe-auto",
+          rail: "stripe",
+          account_id: "acct_live_auto",
+          credentials: {
+            secret_key: { configured: true, required: true, validated_at: null },
+            webhook_signing_secret: {
+              configured: true,
+              required: true,
+              validated_at: null,
+            },
+            webhook_signing_secret_thin: {
+              configured: false,
+              required: false,
+              validated_at: null,
+            },
+          },
+        },
+        account: pspWebhookAccount({ account_id: "acct_live_auto" }),
+        webhookCredentialKeys: [
+          "webhook_signing_secret",
+          "webhook_signing_secret_thin",
+        ],
+        credentials: {},
+        onCredentialsChange: () => {},
+        publicUrl: "https://billing.example.com",
+        saving: false,
+        onSave: () => {},
+        onSkip: () => {},
+      })
+    )
+    assert.ok(stripeConfiguredStepHtml.includes("Leave blank to keep"))
+    assert.ok(stripeConfiguredStepHtml.includes(">Set<"))
+    assert.ok(stripeConfiguredStepHtml.includes(">Done<"))
+    assert.equal(stripeConfiguredStepHtml.includes("Skip for now"), false)
+
+    const nmiConfiguredStepHtml = renderWithServices(
+      React.createElement(AddPSPWebhookStep, {
+        psp: {
+          id: "psp_nmi_2",
+          key: "nmi-replay",
+          rail: "nmi",
+          gateway_id: "579145",
+          credentials: {
+            security_key: {
+              configured: true,
+              required: true,
+              validated_at: null,
+            },
+            webhook_signing_secret: {
+              configured: true,
+              required: true,
+              validated_at: null,
+            },
+          },
+        },
+        account: pspWebhookAccount({ gateway_id: "579145" }),
+        webhookCredentialKeys: ["webhook_signing_secret"],
+        credentials: {},
+        onCredentialsChange: () => {},
+        publicUrl: "https://billing.example.com",
+        saving: false,
+        onSave: () => {},
+        onSkip: () => {},
+      })
+    )
+    assert.ok(nmiConfiguredStepHtml.includes("Leave blank to keep"))
+    assert.ok(nmiConfiguredStepHtml.includes(">Done<"))
+    assert.equal(nmiConfiguredStepHtml.includes("Skip for now"), false)
   })
 })

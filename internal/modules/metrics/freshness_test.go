@@ -339,4 +339,187 @@ func TestCohortRetentionFreshnessGating(t *testing.T) {
 		require.NotNil(t, kt)
 		require.True(t, kt.Equal(staleAt))
 	})
+
+	t.Run("bookIncomplete blocks cohort_retention while allowing stale MRR through bookAsOf", func(t *testing.T) {
+		k := &known{
+			list:           []billing.PSPKnownThrough{unreadPSP},
+			held:           []billing.PSPKnownThrough{unreadPSP},
+			bookThrough:    map[billing.PSPID]time.Time{pspID: bookAsOf},
+			bookIncomplete: map[billing.PSPID]bool{pspID: true},
+		}
+		cohortRes := &Result{
+			Columns: columns(plan),
+			Rows: [][]any{
+				{"2026-01", "0", "subscribers", "USD", 1.0},
+				{"2026-01", "1", "subscribers", "USD", 0.9},
+			},
+		}
+		out, err := svc.lastKnownWith(t.Context(), plan, k, cohortRes, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("incomplete book must not issue cohort cut query")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		for _, row := range out.Rows {
+			require.Nil(t, row[len(row)-1], "cohort_retention stays null when bookIncomplete is set")
+		}
+		require.Nil(t, k.knownThrough(plan))
+
+		mrrPlan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr"},
+			By:       []string{"time", "currency"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "60d"},
+		}, now)
+		require.Nil(t, verr)
+		kt := k.knownThrough(mrrPlan)
+		require.NotNil(t, kt)
+		require.True(t, kt.Equal(bookAsOf), "MRR displays through bookAsOf even when bookIncomplete is true")
+	})
+}
+
+func TestUnpricedSecondPSPAndMembersKnownThrough(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	bookAsOf := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	mobiusID := billing.PSPID(uuid.New())
+	ccbillID := billing.PSPID(uuid.New())
+
+	mobius := billing.PSPKnownThrough{
+		PSPID: mobiusID,
+		Key:   "mobius",
+		Rail:  billing.RailNMI,
+		PSPFreshness: billing.PSPFreshness{
+			Current:      false,
+			KnownThrough: nil,
+			Source:       billing.KnownThroughNone,
+			Cause:        billing.PSPNotConfigured,
+			HasData:      true,
+		},
+	}
+	ccbill := billing.PSPKnownThrough{
+		PSPID: ccbillID,
+		Key:   "ccbill",
+		Rail:  billing.RailCCBill,
+		PSPFreshness: billing.PSPFreshness{
+			Current:      false,
+			KnownThrough: nil,
+			Source:       billing.KnownThroughNone,
+			Cause:        billing.PSPNotConfigured,
+			HasData:      true,
+		},
+	}
+
+	k := &known{
+		list:           []billing.PSPKnownThrough{mobius, ccbill},
+		held:           []billing.PSPKnownThrough{mobius, ccbill},
+		bookThrough:    map[billing.PSPID]time.Time{mobiusID: bookAsOf},
+		bookUnpriced:   map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+		bookAsOf:       map[billing.PSPID]time.Time{mobiusID: bookAsOf, ccbillID: bookAsOf},
+		bookIncomplete: map[billing.PSPID]bool{mobiusID: true, ccbillID: true},
+	}
+
+	d4 := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	d5 := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	d6 := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+
+	t.Run("unpriced ccbill does not blank mobius MRR on all-PSP query", func(t *testing.T) {
+		plan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr"},
+			By:       []string{"time", "currency"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+
+		rows := [][]any{
+			{d4, "USD", MoneyCell{Amount: 7012000}},
+			{d5, "USD", MoneyCell{Amount: 7012000}},
+			{d6, "USD", MoneyCell{Amount: 7012000}},
+		}
+		k.markSeries(plan, rows)
+		require.Equal(t, MoneyCell{Amount: 7012000}, rows[0][2], "MRR before bookAsOf kept")
+		require.Nil(t, rows[1][2], "MRR at bookAsOf nulled")
+		require.Nil(t, rows[2][2], "MRR after bookAsOf nulled")
+
+		kt := k.knownThrough(plan)
+		require.NotNil(t, kt)
+		require.True(t, kt.Equal(bookAsOf))
+	})
+
+	t.Run("unpriced ccbill alone still returns nil MRR and nil cancellations", func(t *testing.T) {
+		cancelPlan, verr := ValidateAt(&Query{
+			Measures: []string{"cancellations"},
+			By:       []string{"time"},
+			Grain:    "day",
+			Filters:  map[string][]string{"psp": {ccbillID.String()}},
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+
+		cancelRows := [][]any{{d4, int64(0)}}
+		k.markSeries(cancelPlan, cancelRows)
+		require.Nil(t, cancelRows[0][1], "unpriced PSP filtered alone must stay nil")
+		require.Nil(t, k.knownThrough(cancelPlan))
+
+		onlyCCBill := &known{
+			list:           []billing.PSPKnownThrough{ccbill},
+			held:           []billing.PSPKnownThrough{ccbill},
+			bookUnpriced:   map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+			bookAsOf:       map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+			bookIncomplete: map[billing.PSPID]bool{ccbillID: true},
+		}
+		mrrPlan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr"},
+			By:       []string{"time", "currency"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+		mrrRows := [][]any{{d4, "USD", MoneyCell{Amount: 0}}}
+		onlyCCBill.markSeries(mrrPlan, mrrRows)
+		require.Nil(t, mrrRows[0][2], "merchant with only an unpriced PSP must stay nil, never fake $0")
+		require.Nil(t, onlyCCBill.knownThrough(mrrPlan))
+	})
+
+	t.Run("members exposes bookAsOf known_through without nulling projected trailing points", func(t *testing.T) {
+		plan, verr := ValidateAt(&Query{
+			Measures: []string{"members"},
+			By:       []string{"time"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+
+		rows := [][]any{
+			{d4, int64(1500)},
+			{d5, int64(1498)},
+			{d6, int64(1495)},
+		}
+		k.markSeries(plan, rows)
+		require.Equal(t, int64(1500), rows[0][1])
+		require.Equal(t, int64(1498), rows[1][1], "projected members at bookAsOf must not be nulled")
+		require.Equal(t, int64(1495), rows[2][1], "projected members after bookAsOf must not be nulled")
+
+		kt := k.knownThrough(plan)
+		require.NotNil(t, kt)
+		require.True(t, kt.Equal(bookAsOf), "members exposes bookAsOf so UI paints the grey projected band")
+	})
+
+	t.Run("forward-looking and non-PSP measures never report stale knownThrough", func(t *testing.T) {
+		dated := mobius
+		dated.KnownThrough = &bookAsOf
+		dated.Source = billing.KnownThroughRead
+		kDated := &known{
+			list: []billing.PSPKnownThrough{dated},
+			held: []billing.PSPKnownThrough{dated},
+		}
+		for _, q := range []*Query{
+			{Measures: []string{"scheduled_mrr"}, Range: &QueryRange{Next: "30d"}},
+			{Measures: []string{"expected_renewal_revenue"}, Range: &QueryRange{Next: "30d"}},
+			{Measures: []string{"unconfirmed_mrr"}, Range: &QueryRange{Last: "30d"}},
+		} {
+			plan, verr := ValidateAt(q, now)
+			require.Nil(t, verr)
+			require.Nil(t, kDated.knownThrough(plan), "non-PSP/forward-looking measure %v must never get stale knownThrough", q.Measures)
+		}
+	})
 }

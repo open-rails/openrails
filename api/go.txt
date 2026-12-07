@@ -882,6 +882,7 @@ pkg openrails/billing, const PSPImportUnmatched PSPImportRecordStatus = "unmatch
 pkg openrails/billing, const PSPImportUnresolved PSPImportRecordStatus = "unresolved"
 pkg openrails/billing, const PSPImportViaCustomerID PSPImportRuleVia = "customer_id"
 pkg openrails/billing, const PSPImportViaDirectory PSPImportRuleVia = "directory"
+pkg openrails/billing, const PSPNoRecentUpdates PSPStaleCause = "no_recent_updates"
 pkg openrails/billing, const PSPNotConfigured PSPStaleCause = "not_configured"
 pkg openrails/billing, const PSPSeverityCritical PSPStaleSeverity = "critical"
 pkg openrails/billing, const PSPSeverityInfo PSPStaleSeverity = "info"

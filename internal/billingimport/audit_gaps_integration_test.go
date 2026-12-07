@@ -482,3 +482,80 @@ func TestListSubscriptionVaultRefsFallback(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
+	database, schema := testImportPostgres(t, "imp_asof_grace")
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	asOf := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	midGapEnd := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	futureEnd := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	histStart := asOf.Add(-30 * 24 * time.Hour)
+
+	mid := billing.MerchantID(uuid.New())
+	_, _, _, _, _, _, priceA1Pub, _, _ := testImportCatalog(t, database, schema, mid, now)
+	reg := rails.NewRegistry(nmi.New(nmi.Deps{DB: database}))
+
+	custLive := billing.CustomerID(uuid.New())
+	custMidGapCancel := billing.CustomerID(uuid.New())
+	custFutureCancel := billing.CustomerID(uuid.New())
+
+	res, err := billingimport.Import(t.Context(), slog.New(slog.NewTextHandler(io.Discard, nil)), billingimport.Options{
+		DB:         database,
+		Rails:      reg,
+		MerchantID: mid,
+		Clock:      clockwork.NewFakeClockAt(now),
+		Book: billingimport.DeclaredBilling{
+			AsOf:       asOf,
+			DefaultPSP: billing.PSPRef{Key: "nmi-main"},
+			Customers: []billing.DeclaredCustomer{
+				{Customer: custLive},
+				{Customer: custMidGapCancel},
+				{Customer: custFutureCancel},
+			},
+			Subscriptions: []billing.DeclaredSubscription{
+				{
+					SourceID: "sub-live", Customer: custLive, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_live_asof",
+					StartedAt: &histStart,
+					History:   []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf}},
+				},
+				{
+					SourceID: "sub-midgap-cancel", Customer: custMidGapCancel, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_midgap_cancel",
+					StartedAt: &histStart,
+					End:       &billing.DeclaredEnd{At: midGapEnd, CancelType: billing.CancelTypeUser},
+					History:   []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf}},
+				},
+				{
+					SourceID: "sub-future-cancel", Customer: custFutureCancel, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_future_cancel",
+					StartedAt: &histStart,
+					End:       &billing.DeclaredEnd{At: futureEnd, CancelType: billing.CancelTypeUser},
+					History:   []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf}},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Empty(t, res.Blocked, "%+v", res.Reasons)
+
+	readProvisional := func(cust billing.CustomerID) (starts time.Time, ends *time.Time) {
+		t.Helper()
+		require.NoError(t, database.DataPool().QueryRow(t.Context(),
+			`SELECT starts_at, ends_at FROM `+schema+`.product_access
+			 WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'grace' AND provisional IS TRUE AND deleted_at IS NULL`,
+			mid.UUID(), cust.UUID()).Scan(&starts, &ends))
+		return starts, ends
+	}
+
+	liveStart, liveEnd := readProvisional(custLive)
+	require.True(t, liveStart.Equal(asOf), "unverified provisional grace must anchor at book.AsOf, not now")
+	require.Nil(t, liveEnd)
+
+	midStart, midEnd := readProvisional(custMidGapCancel)
+	require.True(t, midStart.Equal(asOf), "mid-gap scheduled cancel must bridge [asOf, end.At)")
+	require.NotNil(t, midEnd)
+	require.True(t, midEnd.Equal(midGapEnd))
+
+	futStart, futEnd := readProvisional(custFutureCancel)
+	require.True(t, futStart.Equal(asOf), "future scheduled cancel must bridge [asOf, end.At)")
+	require.NotNil(t, futEnd)
+	require.True(t, futEnd.Equal(futureEnd))
+}

@@ -181,11 +181,12 @@ const CHURN_WORDS: Record<string, [string, string]> = {
   chargeback: ["Chargebacks", "Customers lost to a chargeback."],
 }
 
-const formatAsOfDate = (iso: string) =>
+const formatAsOfDate = (iso: string, timeZone?: string) =>
   new Date(iso).toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
     year: "numeric",
+    ...(timeZone ? { timeZone } : {}),
   })
 
 const queryErrorText = (err: unknown) =>
@@ -588,8 +589,16 @@ function InfoButton({
         {asOf ? (
           <p className="mt-1.5 text-muted-foreground">
             <AdminMessage id={"Its provider's record runs to "} />
-            {formatAsOfDate(asOf)}
-            <AdminMessage id={": this is the figure as of then."} />
+            {formatAsOfDate(asOf, data?.timezone)}
+            <AdminMessage
+              id={
+                data?.columns.some((c) => c.kind === "time")
+                  ? ": values after that are shaded and unverified."
+                  : data && isProjectedMemberFigure(data)
+                    ? ": this count is projected forward from then after known scheduled ends."
+                    : ": this is the figure as of then."
+              }
+            />
           </p>
         ) : null}
         {notes.map((note) => (
@@ -738,26 +747,66 @@ function TileBody({
     drawn
   )
   if (!asOf) return view
-  // A figure past its PSPs' known-through is their last known value.
+  const isSeries = data.columns.some((c) => c.kind === "time")
+  const projectedFigure = !isSeries && isProjectedMemberFigure(data)
+  // A figure or series past its PSPs' known-through marks the staleness date;
+  // projected member KPIs say "Projected from <date>" rather than implying a
+  // rewound snapshot, and series charts pair it with the shaded band swatch.
   return (
     <div className="flex h-full flex-col gap-1">
       <div className="min-h-0 flex-1">{view}</div>
-      <span className="text-xs text-muted-foreground" data-as-of={asOf}>
-        <AdminMessage id={"As of "} />
-        {formatAsOfDate(asOf)}
+      <span
+        className="flex items-center gap-1.5 text-xs text-muted-foreground"
+        data-as-of={asOf}
+      >
+        {isSeries ? (
+          <span
+            aria-hidden
+            className="inline-block size-2.5 shrink-0 rounded-[2px] border border-dashed border-muted-foreground/50 bg-muted-foreground/15"
+          />
+        ) : null}
+        <span>
+          <AdminMessage
+            id={projectedFigure ? "Projected from " : "Stale as of "}
+          />
+          {formatAsOfDate(asOf, data.timezone)}
+        </span>
       </span>
     </div>
   )
 }
 
-// staleAsOf is when a figure (no time) was last known, once 24 hours or more
-// old; a series draws its unknown part as missing instead.
-function staleAsOf(data: MetricsResult): string | null {
-  if (!data.known_through || data.columns.some((c) => c.kind === "time"))
-    return null
-  return Date.now() - Date.parse(data.known_through) >= 86_400_000
-    ? data.known_through
-    : null
+const PROJECTED_KPI_MEASURES = new Set(["members", "net_new_members"])
+
+// isProjectedMemberFigure reports a non-time-series member tile whose headline
+// projects forward across the stale window rather than rewinding to known_through.
+export function isProjectedMemberFigure(data: MetricsResult): boolean {
+  if (data.columns.some((c) => c.kind === "time")) return false
+  const measures = data.columns.filter((c) => c.kind === "measure")
+  return (
+    measures.length > 0 &&
+    measures.every((c) => PROJECTED_KPI_MEASURES.has(c.name))
+  )
+}
+
+// staleAsOf is when a figure or series was last confirmed once 24 hours or
+// more behind now (clamping range.to to now when known_through <= now so
+// future range endpoints never inflate lag on transient <24h blips).
+export function staleAsOf(data: MetricsResult): string | null {
+  if (!data.known_through) return null
+  const kt = Date.parse(data.known_through)
+  if (!Number.isFinite(kt)) return null
+  const now = Date.now()
+  const rangeEnd = Date.parse(data.range.to)
+  const ref =
+    kt <= now
+      ? Number.isFinite(rangeEnd)
+        ? Math.min(rangeEnd, now)
+        : now
+      : Number.isFinite(rangeEnd)
+        ? rangeEnd
+        : now
+  return Math.max(now - kt, ref - kt) >= 86_400_000 ? data.known_through : null
 }
 
 // useShownProducts are the products a tile covers, the same array while
