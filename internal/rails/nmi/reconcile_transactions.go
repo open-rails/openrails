@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db"
@@ -38,7 +39,7 @@ func ReadNewTransactions(ctx context.Context, d *db.DB, lc *subscriptions.Subscr
 		return err
 	}
 	d.Log.InfoContext(ctx, "psp transactions: NMI read", "psp_id", psp, "from", from, "through", now, "transactions", total)
-	rows := int32(min(total, math.MaxInt32))
+	rows := safecast.MustConvert[int32](min(max(total, 0), math.MaxInt32))
 	return setMark(now, &rows)
 }
 

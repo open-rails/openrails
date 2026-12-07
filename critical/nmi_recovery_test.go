@@ -286,10 +286,22 @@ func settleImport(t *testing.T, w *world) {
 				return err
 			}))
 		}
+		hasDeferred := false
+		if wait != nil && !preparatoryPending && psp.Armed {
+			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+				var err error
+				hasDeferred, err = rt.DB.Gen(ctx).HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{
+					MerchantID: mid.UUID(), PspID: psp.ID.UUID(),
+				})
+				return err
+			}))
+		}
 		// A disarmed PSP (or one whose preparatory reads failed) runs no catch-up.
 		if psp.Armed && (wait == nil || !preparatoryPending) {
-			_, err := verifier.ReadHistory(t.Context(), mid, psp.ID.UUID())
-			require.NoError(t, err)
+			if hasDeferred {
+				_, err := verifier.ReadHistory(t.Context(), mid, psp.ID.UUID())
+				require.NoError(t, err)
+			}
 			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
 		}
 	}
