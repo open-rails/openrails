@@ -1,7 +1,7 @@
 {
   "name": "@openrails/billing-ui",
   "version": "0.0.0",
-  "description": "Embeddable OpenRails purchase and account-billing UI: client, React hooks and styled components.",
+  "description": "Embeddable OpenRails purchase, account-billing, and staff administration UI: client, React hooks, styled components, and ./admin console.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -43,6 +43,11 @@
       "types": "./dist/wire.d.ts",
       "import": "./dist/wire.js"
     },
+    "./admin": {
+      "types": "./dist/admin/index.d.ts",
+      "import": "./dist/admin.js"
+    },
+    "./admin/styles.css": "./dist/admin-styles.css",
     "./locales/*": {
       "types": "./dist/locales/*.d.ts",
       "import": "./dist/locales/*.js"
@@ -55,13 +60,15 @@
   "types": "./dist/index.d.ts",
   "style": "./dist/styles.css",
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && vite build --config vite.admin.config.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "pnpm critical:build && cd ../../critical && GOWORK=off go test -tags=integration -count=1 -p 2 -timeout 6m -run '^TestPublicSDK$' .",
+    "test:unit": "node --test critical/admin-unit.test.mjs",
+    "test:admin-browser": "node --test critical/admin-audit-regressions.test.mjs",
     "test:e2e": "pnpm test",
-    "critical:build": "pnpm build && vite build --config critical/vite.config.ts && vite build --config critical/hosted/vite.config.ts && vite build --config critical/invoice/vite.config.ts && tsc --noEmit --project critical/tsconfig.json",
-    "critical:static": "pnpm typecheck && pnpm lint && tsc --noEmit --project critical/tsconfig.json && node critical/check-package.mjs",
+    "critical:build": "pnpm build && vite build --config critical/vite.config.ts && vite build --config critical/hosted/vite.config.ts && vite build --config critical/invoice/vite.config.ts && vite build --config critical/admin/vite.config.ts && tsc --noEmit --project critical/tsconfig.json",
+    "critical:static": "pnpm typecheck && pnpm lint && tsc --noEmit --project critical/tsconfig.json && node critical/check-package.mjs && pnpm test:unit",
     "contract": "cd ../.. && go -C tools run ./contracts -write",
     "contract:check": "cd ../.. && go -C tools run ./contracts",
     "format": "prettier --write \"**/*.{css,ts,tsx,json,md}\"",
@@ -74,7 +81,13 @@
   },
   "peerDependencies": {
     "react": ">=18 <20",
-    "react-dom": ">=18 <20"
+    "react-dom": ">=18 <20",
+    "@tanstack/react-query": ">=5 <6"
+  },
+  "peerDependenciesMeta": {
+    "@tanstack/react-query": {
+      "optional": true
+    }
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
@@ -82,8 +95,15 @@
     "@hugeicons/core-free-icons": "^4.2.3",
     "@hugeicons/react": "^1.1.9",
     "@stripe/stripe-js": "^9.17.0",
+    "@tanstack/react-form": "^1.33.3",
+    "@tanstack/react-table": "^8.21.3",
     "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "cn": "0.4.0",
+    "react-grid-layout": "^2.2.3",
+    "recharts": "^3.9.2",
+    "sonner": "^2.0.7",
+    "tailwind-merge": "^3.6.0",
     "zod": "^4.6.6"
   },
   "devDependencies": {
@@ -93,6 +113,7 @@
     "@solana/pay": "^1.0.26",
     "@solana/sysvars": "^5.5.1",
     "@tailwindcss/vite": "^4.3.3",
+    "@tanstack/react-query": "^5.101.4",
     "@types/node": "^26.2.0",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",

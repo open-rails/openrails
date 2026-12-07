@@ -573,7 +573,7 @@ The flow is in [authentication](authentication.md#standalone-the-servers-own-acc
 
 ### Admin screens in your own site
 
-A merchant's staff can work in your own admin pages, signed in to your app, with no second sign-in and no redirect. Your page renders `@openrails/billing-admin`'s `BillingAdmin` ([`@openrails/billing-admin`](../web/billing-admin/README.md)) and it calls the server's staff routes under `/v1/*` cross-origin, which answer any origin without credentials ([CORS](#tls-proxies-cors-and-webhooks)).
+A merchant's staff can work in your own admin pages, signed in to your app, with no second sign-in and no redirect. Your page renders `@openrails/billing-ui/admin`'s `BillingAdmin` ([`@openrails/billing-ui`](../web/billing-ui/README.md#staff-administration)) and it calls the server's staff routes under `/v1/*` cross-origin, which answer any origin without credentials ([CORS](#tls-proxies-cors-and-webhooks)).
 
 1. Declare your app the merchant's trusted issuer: `remote_application` in the merchant manifest, or one registered at run time. Its role there, the merchant's owner, is the most its tokens may do.
 2. Your app gives the signed-in staff member an access token for the server: an RFC 9068 access token (`typ: at+jwt`) from your issuer, its `aud` the server's `public_url`, its `scope` including `openrails:merchant`, and the person's `merchant:` permissions in `permissions` (or `roles` the application's role map names). With AuthKit, register the server as a resource with `openrails:merchant` and your browser client exchanges the person's session for it (RFC 8693, resource indicator RFC 8707), as for customer tokens.
