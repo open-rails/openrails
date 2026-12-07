@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"sync"
 	"testing"
@@ -14,11 +15,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/jobargs"
@@ -110,14 +113,30 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.Equal(t, 1, queued(), "a person's Read now waits for its run")
 		before := p.core.Reads()
 
-		// A run whose check of the PSP's other runs fails (no queue client
-		// to ask) cannot tell another run is reading: it waits.
+		// A run whose advisory lock session cannot be dialed cannot tell
+		// whether another run is reading the PSP: it waits even though its
+		// query pool is healthy.
+		pooledCfg := a.pool.Config()
+		pooledCfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheDescribe
+		pooled, err := pgxpool.NewWithConfig(t.Context(), pooledCfg)
+		require.NoError(t, err)
+		defer pooled.Close()
+		badSession := a.pool.Config()
+		badSession.ConnConfig.Host = "127.0.0.1"
+		badSession.ConnConfig.Port = 1
+		badSession.ConnConfig.Fallbacks = nil
+		badSession.ConnConfig.ConnectTimeout = 250 * time.Millisecond
+		uncheckableDB, err := db.NewWithPGXPoolAndSessions(slog.Default(), pooled, a.schema, badSession)
+		require.NoError(t, err)
+		v := worldVerifier(a.world)
+		v.DB = uncheckableDB
+
 		args := jobargs.PSPReadsArgs{MerchantID: a.alpha.MerchantID().UUID(), PSPID: psp.UUID()}
 		raw, err := json.Marshal(args)
 		require.NoError(t, err)
 		attempted := a.clock.Now()
 		job := &river.Job[jobargs.PSPReadsArgs]{JobRow: &rivertype.JobRow{ID: 1 << 40, Kind: jobargs.KindPSPReads, EncodedArgs: raw, AttemptedAt: &attempted}, Args: args}
-		err = (&riverjobs.PSPReadsWorker{Verifier: worldVerifier(a.world)}).Work(merchant.WithID(t.Context(), a.alpha.MerchantID()), job)
+		err = (&riverjobs.PSPReadsWorker{Verifier: v}).Work(merchant.WithID(t.Context(), a.alpha.MerchantID()), job)
 		var snooze *rivertype.JobSnoozeError
 		require.ErrorAs(t, err, &snooze, "a run that cannot tell waits")
 		require.Equal(t, before, p.core.Reads(), "it reads nothing from NMI")
