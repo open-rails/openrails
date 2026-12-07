@@ -109,7 +109,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 		StripeTransport:         http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
 		Clock: clockwork.NewFakeClock(), Meter: noop.NewMeterProvider(),
 		ProviderEndpoints: ProviderEndpoints{NMIGatewayURL: "http://127.0.0.1:1", StripeAPIURL: "http://127.0.0.1:2", SolanaRPCURL: "http://127.0.0.1:3",
-			CCBillDataLinkURL: "http://127.0.0.1:4", SphereAPIURL: "http://127.0.0.1:5", CCBillWebhookSources: []string{"127.0.0.1/32"}},
+			CCBillDataLinkURL: "http://127.0.0.1:4", SphereAPIURL: "http://127.0.0.1:5", AnrokAPIURL: "http://127.0.0.1:6", CCBillWebhookSources: []string{"127.0.0.1/32"}},
 	}
 	for _, field := range mirror.Zero(deps, embeddedPkg) {
 		t.Fatalf("the test leaves %s zero", field)

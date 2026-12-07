@@ -132,6 +132,9 @@ const (
 	// TaxProviderSphere delegates Calculate, Commit, and Reverse to Sphere's
 	// Tax Calculation and Transaction v1 APIs.
 	TaxProviderSphere TaxProviderKind = "sphere"
+	// TaxProviderAnrok delegates Calculate, Commit, and Reverse to Anrok's
+	// Seller Transactions API.
+	TaxProviderAnrok TaxProviderKind = "anrok"
 )
 
 // TaxProviderConfig is one merchant-declared external tax provider account
@@ -332,6 +335,7 @@ type TaxCommitRequest struct {
 	Subtotal           catalog.Decimal  `json:"subtotal"`
 	DiscountAmount     catalog.Decimal  `json:"discount_amount"`
 	ShippingAmount     catalog.Decimal  `json:"shipping_amount,omitempty"`
+	ShippingTaxCode    string           `json:"shipping_tax_code,omitempty"`
 	TaxAmount          catalog.Decimal  `json:"tax_amount"`
 	TaxInclusiveAmount catalog.Decimal  `json:"tax_inclusive_amount"`
 	Total              catalog.Decimal  `json:"total"`

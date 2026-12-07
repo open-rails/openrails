@@ -2943,76 +2943,206 @@ describe("billing-admin unit checks (browser-free)", () => {
     )
   })
 
-  it("renders TaxSettingsPage skeleton while loading and external providers without manual rates", async () => {
-    const { TaxSettingsPage } = await ssr.ssrLoadModule(
-      "/src/pages/settings/tax.tsx"
-    )
+  it("renders TaxSettingsPage skeleton while loading and supports Anrok, Sphere, and HTTP external providers", async () => {
+    const { TaxSettingsPage, TaxProviderForm, buildTaxProviderRequest } =
+      await ssr.ssrLoadModule("/src/pages/settings/tax.tsx")
     // Pending configuration shows skeleton instead of flashing Disabled (none) copy.
-    const loadingHtml = renderWithServices(React.createElement(TaxSettingsPage), {
-      pathname: "/admin/billing/settings/tax",
-      access: { merchant_config: "update" },
-    })
+    const loadingHtml = renderWithServices(
+      React.createElement(TaxSettingsPage),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+      }
+    )
     assert.ok(loadingHtml.includes('data-skeleton="tax-settings"'))
     assert.equal(loadingHtml.includes("Manual rates"), false)
 
-    // Loaded external mode shows External provider and Vault-backed provider row.
-    const loadedHtml = renderWithServices(React.createElement(TaxSettingsPage), {
-      pathname: "/admin/billing/settings/tax",
-      access: { merchant_config: "update" },
-      seed: (qc, services) => {
-        qc.setQueryData(
-          services.adminQueries.merchantConfiguration("Load tax settings")
-            .queryKey,
-          {
-            display_name: "Shop",
-            revision: 3,
-            tax: {
-              mode: "external",
-              default_behavior: "exclusive",
-              require_address: true,
-              fallback_on_error: "fail_closed",
-            },
-          }
-        )
-        qc.setQueryData(services.adminQueries.taxProviders().queryKey, {
-          data: [
-            {
-              key: "anrok-prod",
-              kind: "http",
-              environment: "live",
-              settings: {
-                endpoint_url: "https://tax-bridge.example.com",
-                timeout_seconds: 10,
-              },
-              credentials: { api_key: { configured: true, required: true } },
-              active: true,
-              archived: false,
-              revision: 2,
-            },
-            {
-              key: "sphere-global",
-              kind: "sphere",
-              environment: "live",
-              settings: {
-                default_product_id: "prod_saas_default",
-              },
-              credentials: { api_key: { configured: true, required: true } },
-              active: false,
-              archived: false,
-              revision: 1,
-            },
-          ],
-          has_more: false,
-        })
+    // Loaded external mode shows External provider, Anrok, Sphere, and HTTP rows.
+    const anrokProvider = {
+      key: "anrok-live",
+      kind: "anrok",
+      environment: "live",
+      settings: { default_product_id: "saas-default" },
+      credentials: { api_key: { configured: true, required: true } },
+      active: true,
+      archived: false,
+      revision: 4,
+    }
+    const anrokMinimalProvider = {
+      key: "anrok-test",
+      kind: "anrok",
+      environment: "test",
+      settings: {},
+      credentials: { api_key: { configured: true, required: true } },
+      active: false,
+      archived: false,
+      revision: 1,
+    }
+    const sphereProvider = {
+      key: "sphere-global",
+      kind: "sphere",
+      environment: "live",
+      settings: {
+        default_product_id: "prod_saas_default",
       },
-    })
+      credentials: { api_key: { configured: true, required: true } },
+      active: false,
+      archived: false,
+      revision: 1,
+    }
+    const httpProvider = {
+      key: "http-bridge",
+      kind: "http",
+      environment: "live",
+      settings: {
+        endpoint_url: "https://tax-bridge.example.com",
+        timeout_seconds: 10,
+      },
+      credentials: { api_key: { configured: true, required: true } },
+      active: false,
+      archived: true,
+      revision: 2,
+    }
+    const loadedHtml = renderWithServices(
+      React.createElement(TaxSettingsPage),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.merchantConfiguration("Load tax settings")
+              .queryKey,
+            {
+              display_name: "Shop",
+              revision: 3,
+              tax: {
+                mode: "external",
+                default_behavior: "exclusive",
+                require_address: true,
+                fallback_on_error: "fail_closed",
+              },
+            }
+          )
+          qc.setQueryData(services.adminQueries.taxProviders().queryKey, {
+            data: [
+              anrokProvider,
+              anrokMinimalProvider,
+              sphereProvider,
+              httpProvider,
+            ],
+            has_more: false,
+          })
+        },
+      }
+    )
     assert.ok(loadedHtml.includes("External provider"))
-    assert.ok(loadedHtml.includes("anrok-prod"))
+    assert.ok(loadedHtml.includes("anrok-live"))
+    assert.ok(loadedHtml.includes("api.anrok.com · saas-default"))
+    assert.ok(loadedHtml.includes("anrok-test"))
+    assert.ok(loadedHtml.includes("api.anrok.com"))
+    assert.ok(loadedHtml.includes("http-bridge"))
     assert.ok(loadedHtml.includes("https://tax-bridge.example.com"))
     assert.ok(loadedHtml.includes("sphere-global"))
     assert.ok(loadedHtml.includes("Sphere"))
     assert.ok(loadedHtml.includes("prod_saas_default"))
     assert.equal(loadedHtml.includes("Manual rates"), false)
     assert.equal(loadedHtml.includes("Manual tax rates"), false)
+
+    // Add form exposes Anrok, Sphere, and External HTTP kinds and shows default_product_id for Anrok.
+    const anrokFormHtml = renderWithServices(
+      React.createElement(TaxProviderForm, {
+        provider: null,
+        initialKind: "anrok",
+        onClose: () => {},
+      }),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+      }
+    )
+    assert.ok(anrokFormHtml.includes('value="anrok"'))
+    assert.ok(anrokFormHtml.includes('value="sphere"'))
+    assert.ok(anrokFormHtml.includes('value="http"'))
+    assert.ok(anrokFormHtml.includes("Default product ID (optional)"))
+    assert.equal(anrokFormHtml.includes("HTTPS endpoint URL"), false)
+
+    // Sphere form also shows default_product_id and sph_ placeholder.
+    const sphereFormHtml = renderWithServices(
+      React.createElement(TaxProviderForm, {
+        provider: sphereProvider,
+        onClose: () => {},
+      }),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+      }
+    )
+    assert.ok(sphereFormHtml.includes("prod_saas_default"))
+    assert.equal(sphereFormHtml.includes("HTTPS endpoint URL"), false)
+
+    // Edit form for HTTP keeps endpoint_url and hides default_product_id.
+    const httpEditHtml = renderWithServices(
+      React.createElement(TaxProviderForm, {
+        provider: httpProvider,
+        onClose: () => {},
+      }),
+      {
+        pathname: "/admin/billing/settings/tax",
+        access: { merchant_config: "update" },
+      }
+    )
+    assert.ok(httpEditHtml.includes("HTTPS endpoint URL"))
+    assert.ok(httpEditHtml.includes("https://tax-bridge.example.com"))
+    assert.equal(httpEditHtml.includes("Default product ID (optional)"), false)
+
+    // Payload builder: Anrok does not require endpoint_url and persists optional default_product_id.
+    const anrokBuilt = buildTaxProviderRequest({
+      provider: null,
+      providerKey: "anrok-prod",
+      kind: "anrok",
+      environment: "live",
+      endpointUrl: "",
+      defaultProductId: " saas-core ",
+      apiKey: "ak_live_123",
+      active: true,
+      archived: false,
+    })
+    assert.ok("body" in anrokBuilt)
+    assert.equal(anrokBuilt.key, "anrok-prod")
+    assert.equal(anrokBuilt.body.kind, "anrok")
+    assert.deepEqual(anrokBuilt.body.settings, {
+      default_product_id: "saas-core",
+    })
+    assert.deepEqual(anrokBuilt.body.credentials, { api_key: "ak_live_123" })
+
+    const anrokCleared = buildTaxProviderRequest({
+      provider: anrokProvider,
+      providerKey: "anrok-live",
+      kind: "anrok",
+      environment: "live",
+      endpointUrl: "",
+      defaultProductId: "   ",
+      apiKey: "",
+      active: true,
+      archived: false,
+    })
+    assert.ok("body" in anrokCleared)
+    assert.deepEqual(anrokCleared.body.settings, {})
+    assert.equal(anrokCleared.body.credentials, undefined)
+
+    // Payload builder: HTTP still requires https:// endpoint_url.
+    const httpBad = buildTaxProviderRequest({
+      provider: null,
+      providerKey: "http-prod",
+      kind: "http",
+      environment: "live",
+      endpointUrl: "http://insecure.example.com",
+      defaultProductId: "",
+      apiKey: "sk_test",
+      active: true,
+      archived: false,
+    })
+    assert.ok("error" in httpBad)
+    assert.ok(httpBad.error.includes("https://"))
   })
 })

@@ -38636,6 +38636,7 @@
           "kind": {
             "type": "string",
             "enum": [
+              "anrok",
               "http",
               "sphere"
             ]
@@ -40911,6 +40912,7 @@
           "kind": {
             "type": "string",
             "enum": [
+              "anrok",
               "http",
               "sphere"
             ]
