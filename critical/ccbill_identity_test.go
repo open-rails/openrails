@@ -418,6 +418,22 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Len(t, unbooked, 1)
 		require.Equal(t, "amount_mismatch", unbooked[0].Evidence["operation"])
 		require.Equal(t, ccbill.TransactionID(transaction), unbooked[0].Evidence["transaction_id"])
+
+		// A yen amount with cents does not parse in yen; the currency still decides.
+		const yen = "0812233445566778813"
+		status, body = ccbillNotice(t, a, "UpgradeSuccess", map[string]any{"originalSubscriptionId": "0223344556677889900", "subscriptionId": "0667788990011223345",
+			"transactionId": yen, "flexId": "critical-plus-flex", "billedInitialPrice": "20.50", "billedRecurringPrice": "20.50", "recurringPeriod": "30",
+			"billedCurrencyCode": "392", "nextRenewalDate": next.Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
+		require.NotEqual(t, http.StatusOK, status, body)
+		require.NotContains(t, ccbillPayments(t, a.world, bob), ccbill.TransactionID(yen))
+		same(t, before, onlySubscription(t, a.alpha, bob))
+		var raised []any
+		for _, inc := range incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", billing.IncidentOpen) {
+			if inc.Evidence["operation"] == "amount_mismatch" {
+				raised = append(raised, inc.Evidence["transaction_id"])
+			}
+		}
+		require.Contains(t, raised, any(ccbill.TransactionID(yen)))
 	})
 	t.Run("OR-J38-S82/a-postback-names-its-customer-by-a-username-many-others-contain", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)
