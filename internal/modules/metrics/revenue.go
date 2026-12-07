@@ -13,6 +13,7 @@ import (
 	unit "github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
+	"github.com/open-rails/openrails/internal/shared/livemoney"
 )
 
 // Revenue, deferred revenue and credit balances are computed on read from
@@ -64,8 +65,9 @@ const paymentAccount = `CASE WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHER
 
 // revenueScope is the invoices a range's revenue reads: those with a line
 // still earning from $2 (the earliest instant read), and those with a payment
-// or reversal dated in [$3, $4).
-const revenueScope = `WITH scope AS (
+// or reversal dated in [$3, $4). A bill a test PSP took counts nowhere
+// (livemoney).
+var revenueScope = `WITH scope AS (
     SELECT l.invoice_id FROM billing.invoice_lines l
     WHERE l.merchant_id = $1 AND l.service_starts_at IS NOT NULL AND l.service_ends_at >= $2
     UNION
@@ -74,16 +76,17 @@ const revenueScope = `WITH scope AS (
 ), bills AS (
     SELECT i.* FROM scope s JOIN billing.invoices i ON i.merchant_id = $1 AND i.id = s.invoice_id
     WHERE i.status = 'paid' AND i.completed_at IS NOT NULL AND i.origin <> 'usage' AND i.total > 0
+      AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
+      AND NOT EXISTS (SELECT 1 FROM billing.payments tm WHERE tm.merchant_id = i.merchant_id AND tm.invoice_id = i.id
+        AND ` + livemoney.Test("tm.merchant_id", "tm.psp_id") + `)
 )
 `
 
-// The loaders, each a self-contained statement.
-const (
-	// revenueLinesSQL: each bill's lines in position order, with what they
-	// sell, plus the bill's total, own payment and provider-bill flag so
-	// loadRevenueLines evaluates revenueScope once and derives non-cash
-	// settlements in memory from the loaded payments.
-	revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, b.total, b.payment_id,
+// revenueLinesSQL: each bill's lines in position order, with what they
+// sell, plus the bill's total, own payment and provider-bill flag so
+// loadRevenueLines evaluates revenueScope once and derives non-cash
+// settlements in memory from the loaded payments.
+var revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, b.total, b.payment_id,
        (b.source_kind IS NOT NULL OR (b.psp_id IS NOT NULL AND b.collection_owner <> 'engine')),
        l.id, (l.amount - l.discount_amount - l.tax_inclusive_amount), COALESCE('prod_' || l.product_id::text, ''),
        l.service_starts_at, l.service_ends_at, l.service_ended_at, COALESCE(l.billing_interval_months, 0),
@@ -95,6 +98,8 @@ JOIN billing.invoice_lines l ON l.merchant_id = b.merchant_id AND l.invoice_id =
 LEFT JOIN billing.products pr ON pr.merchant_id = l.merchant_id AND pr.id = l.product_id
 ORDER BY b.id, l.position`
 
+// The loaders, each a self-contained statement.
+const (
 	// revenuePaymentsSQL: the payments that brought each scoped bill money and
 	// their settled reversals, keyed directly by the scoped bill IDs.
 	revenuePaymentsSQL = `SELECT p.invoice_id, p.id, p.amount, p.occurred_at, p.created_at, COALESCE(p.reversal_kind, ''), p.refunded_payment_id,

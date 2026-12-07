@@ -638,7 +638,8 @@ func mrrOnFacts(t *testing.T) {
 	// provider refused) are read from now; checkouts and card testing read
 	// the attempts in their window, each with the first line of the invoice
 	// or checkout session it tried to pay.
-	readable := []string{"mrr_log", "subscriptions", "subscription_items", "customers", "receivables", "payment_methods", "subscription_changes", "price_migrations",
+	// psps: a test PSP's subscription is no MRR once its merchant has a live one.
+	readable := []string{"mrr_log", "psps", "subscriptions", "subscription_items", "customers", "receivables", "payment_methods", "subscription_changes", "price_migrations",
 		"prices", "products", "actions", "payment_attempts", "invoice_lines", "checkout_session_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk",

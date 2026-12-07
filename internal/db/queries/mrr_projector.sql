@@ -64,6 +64,8 @@ SELECT pg_advisory_xact_lock(
 );
 
 -- name: ListCustomerMRRLogs :many
+-- A subscription on a test PSP of a merchant that has a live one projects
+-- nothing (internal/shared/livemoney).
 SELECT r.merchant_id, r.id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind,
        r.occurred_at, r.change_id, r.currency, r.product_id, r.price_id,
        r.mrr_before, r.mrr, r.cause, r.imported, r.returned,
@@ -71,7 +73,23 @@ SELECT r.merchant_id, r.id, r.subscription_id, r.subscription_item_id, r.custome
 FROM billing.mrr_log r
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
   AND r.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.subscriptions s
+      JOIN billing.psps t ON t.merchant_id = s.merchant_id AND t.id = s.psp_id AND NOT t.live
+      WHERE s.merchant_id = r.merchant_id AND s.id = r.subscription_id
+        AND EXISTS (SELECT 1 FROM billing.psps l WHERE l.merchant_id = s.merchant_id AND l.live))
 ORDER BY r.customer_id, r.occurred_at, r.id;
+
+-- name: EnqueueTestPSPMRRRecompute :exec
+-- A merchant's first live PSP, registered in this transaction, takes its
+-- test PSPs' subscriptions out of MRR: their customers project again.
+INSERT INTO billing.mrr_recompute_queue (merchant_id, customer_id)
+SELECT DISTINCT s.merchant_id, s.customer_id
+FROM billing.subscriptions s
+JOIN billing.psps t ON t.merchant_id = s.merchant_id AND t.id = s.psp_id AND NOT t.live
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND EXISTS (SELECT 1 FROM billing.psps n WHERE n.merchant_id = s.merchant_id AND n.id = sqlc.arg(psp_id)::uuid AND n.live AND n.created_at = now())
+  AND NOT EXISTS (SELECT 1 FROM billing.psps o WHERE o.merchant_id = s.merchant_id AND o.id <> sqlc.arg(psp_id)::uuid AND o.live);
 
 -- name: ListCustomerMRRSubPSPs :many
 SELECT s.id, s.psp_id

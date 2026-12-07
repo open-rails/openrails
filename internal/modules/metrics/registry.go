@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/shared/cadence"
+	"github.com/open-rails/openrails/internal/shared/livemoney"
 )
 
 // The registry is the single source of truth for the metrics vocabulary:
@@ -674,6 +675,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      `billing.payments p`,
 		TimeExpr:  `p.occurred_at`,
+		BaseWhere: `NOT ` + livemoney.Test("p.merchant_id", "p.psp_id"),
 		DimJoins:  paymentJoins(),
 		DimExprs:  paymentDimExprs(),
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "account": paymentAccounts},

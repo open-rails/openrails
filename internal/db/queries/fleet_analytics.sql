@@ -1,5 +1,6 @@
 -- Fleet dashboard: cross-merchant aggregates only, never merchant rows. A NULL
--- exclude_merchant_id excludes nothing.
+-- exclude_merchant_id excludes nothing. Money counts when it moved on a live
+-- PSP or on none: a test PSP's sale is never fleet revenue.
 
 -- name: FleetMerchantFunnel :one
 SELECT count(*)::bigint AS total,
@@ -8,10 +9,12 @@ SELECT count(*)::bigint AS total,
             WHERE p.merchant_id = m.id AND p.superseded_at IS NULL)))::bigint AS armed,
        (count(*) FILTER (WHERE EXISTS (
            SELECT 1 FROM billing.payments pay
-            WHERE pay.merchant_id = m.id AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL)))::bigint AS first_revenue,
+            WHERE pay.merchant_id = m.id AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
+              AND (pay.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = pay.merchant_id AND lp.id = pay.psp_id AND lp.live)))))::bigint AS first_revenue,
        (count(*) FILTER (WHERE EXISTS (
            SELECT 1 FROM billing.payments pay
             WHERE pay.merchant_id = m.id AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
+              AND (pay.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = pay.merchant_id AND lp.id = pay.psp_id AND lp.live))
               AND pay.occurred_at >= sqlc.arg(since)::timestamptz)))::bigint AS active_revenue
 FROM billing.merchants m
 WHERE m.deleted_at IS NULL AND m.status = 'active'
@@ -22,6 +25,7 @@ WHERE m.deleted_at IS NULL AND m.status = 'active'
 SELECT p.currency::text AS currency, count(*)::bigint AS payments, COALESCE(sum(p.amount), 0)::bigint AS settled_amount
 FROM billing.payments p
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= sqlc.arg(since)::timestamptz
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR p.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
 GROUP BY p.currency
@@ -67,6 +71,7 @@ JOIN LATERAL (
     HAVING count(*) > 0
 ) m ON true
 WHERE s.status = 'active' AND s.deleted_at IS NULL AND (pr.billing_interval_hours > 0 OR pr.billing_interval_months > 0)
+  AND EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = s.merchant_id AND lp.id = s.psp_id AND lp.live)
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR s.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
 GROUP BY 1
 ORDER BY 1;
@@ -89,6 +94,7 @@ GROUP BY 1;
 SELECT date_trunc('week', p.occurred_at, 'UTC')::timestamptz AS week_start, count(DISTINCT p.merchant_id)::bigint AS merchants
 FROM billing.payments p
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC')
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR p.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
 GROUP BY 1;
@@ -108,6 +114,7 @@ SELECT date_trunc('week', p.occurred_at, 'UTC')::timestamptz AS week_start, p.cu
        count(*)::bigint AS payments, COALESCE(sum(p.amount), 0)::bigint AS settled_amount
 FROM billing.payments p
 WHERE p.reversal_kind IS NULL AND p.deleted_at IS NULL
+  AND (p.psp_id IS NULL OR EXISTS (SELECT 1 FROM billing.psps lp WHERE lp.merchant_id = p.merchant_id AND lp.id = p.psp_id AND lp.live))
   AND p.occurred_at >= date_trunc('week', sqlc.arg(since)::timestamptz, 'UTC')
   AND (sqlc.narg(exclude_merchant_id)::uuid IS NULL OR p.merchant_id <> sqlc.narg(exclude_merchant_id)::uuid)
 GROUP BY 1, 2
